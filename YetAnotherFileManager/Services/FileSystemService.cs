@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text.Json;
+using Photino.NET;
 using PhotinoNetUtils.Extensions;
 using PhotinoNetUtils.Localization;
 using PhotinoNetUtils.Messaging;
@@ -1954,7 +1955,7 @@ internal partial class FileSystemService : INativeMessageHandler
         var targets = entries
             .Where(entry => !entry.IsDirectory && entry.Name.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
             .ToDictionary(entry => entry.FullPath,
-                entry => WindowsShortcut.ReadTarget(entry.FullPath),
+                entry => PhotinoShortcut.ReadTarget(entry.FullPath),
                 StringComparer.OrdinalIgnoreCase);
 
         return targets.Count == 0
