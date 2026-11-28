@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.63.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.63.0..v0.63.1) - 2026-11-28
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([a8427f7](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/a8427f7e26d72304a719d29c7896597868aac6d0))
+
+### Build
+
+- *(libs)* Rebuild with Windows toasts - ([569a5cf](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/569a5cf938cf734d2c6f381e7183e24af5685b42))
+
+
 ## [0.63.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.62.1..v0.63.0) - 2026-11-28
 
 ### ⛰️  Features
