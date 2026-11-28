@@ -4,7 +4,7 @@ using PhotinoNetUtils.Extensions;
 using PhotinoNetUtils.Hosting;
 using PhotinoNetUtils.Interop;
 using PhotinoNetUtils.Messaging;
-using PhotinoNetUtils.Notifications;
+
 using PhotinoNetUtils.Platform;
 using PhotinoNetUtils.Services;
 using PhotinoNetUtils.Utils;
@@ -307,7 +307,7 @@ internal partial class WindowManager
             }
 
             if (Picker is null)
-                NotificationService.Attach(window);
+                PhotinoNotifications.Attach(window);
 
             MainWindowCreated?.Invoke();
         });

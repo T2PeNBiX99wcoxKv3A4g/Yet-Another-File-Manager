@@ -4,7 +4,7 @@ using System.Security.Cryptography;
 using Microsoft.AspNetCore.Http;
 using PhotinoNetUtils.Extensions;
 using PhotinoNetUtils.Localization;
-using PhotinoNetUtils.Notifications;
+using Photino.NET;
 using PhotinoNetUtils.Utils;
 using YetAnotherFileManager.Messaging;
 using YetAnotherFileManager.Models;
@@ -115,7 +115,7 @@ internal partial class ShareAccess
             Challenges.TryRemove(id, out _);
             // Keyed by its own text, so no identifier can ever reach the toast: the title says what
             // happened and the line under it names the browser and where it came from.
-            NotificationService.Notify(
+            PhotinoNotifications.Notify(
                 Localization.Get("a_browser_was_allowed_to_use_a_web_share"), $"{name} · {address}");
         }
         else
@@ -123,7 +123,7 @@ internal partial class ShareAccess
             RecordFailure(id, address);
             await DenyAsync(id, name, address, false);
             Challenges.TryRemove(id, out _);
-            NotificationService.Notify(
+            PhotinoNotifications.Notify(
                 Localization.Get("a_browser_was_refused_a_web_share"), $"{name} · {address}");
         }
 
