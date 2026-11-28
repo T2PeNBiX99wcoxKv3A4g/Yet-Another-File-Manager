@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.63.4](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.63.3..v0.63.4) - 2026-11-28
+
+### 🚜 Refactor
+
+- Notify through PhotinoNotifications - ([869105b](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/869105b0ed861a5648cce0a535cf68263f866f75))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([3032c16](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/3032c1651585fee238dbaf93831d2e074896d4a8))
+
+### Build
+
+- *(libs)* Rebuild with the Linux and macOS hot keys - ([e84b38a](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/e84b38ad6ba0a71a9e2023ac126269c19367fdce))
+- *(libs)* Refresh for the native tray and hot keys - ([ede3c02](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/ede3c02640a4a77a8f619856a6ce17db6a2e4d4a))
+- *(libs)* Rebuild with the review fixes - ([6078f45](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/6078f4596a32a5c7a3840686ddacfea028cd273e))
+- *(libs)* Refresh for native notifications and shortcuts - ([7464fe3](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/7464fe37cc4a26e4e76544aa018b5743f675ee86))
+- Follow the resource handler's new shape - ([9654640](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/96546408e3ba398fe1348b72b48a6a36a129d974))
+
+
 ## [0.63.3](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.63.2..v0.63.3) - 2026-11-28
 
 ### Action
