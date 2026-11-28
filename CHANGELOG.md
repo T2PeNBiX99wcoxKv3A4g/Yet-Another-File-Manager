@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.63.3](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.63.2..v0.63.3) - 2026-11-28
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([f4a37c4](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/f4a37c495f901df2f97b6170997c2f1705b3e159))
+
+### Build
+
+- *(libs)* Refresh Photino.NET and PhotinoNETUtils - ([58ee2eb](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/58ee2eb72b6cb49820b4b2647b410698c7f96c34))
+
+
 ## [0.63.2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.63.1..v0.63.2) - 2026-11-28
 
 ### Action
