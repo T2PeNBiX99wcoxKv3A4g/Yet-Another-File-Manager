@@ -237,14 +237,17 @@ internal partial class WindowManager
             .RegisterWebMessageReceivedHandler((sender, message) =>
                 _ = NativeBridge.HandleMessageAsync(sender as PhotinoWindow, message))
             // Everything the page asks for arrives through the app's own scheme.
-            .RegisterResourceHandler(AppScheme, (sender, method, url, headers, body, out status, out responseHeaders) =>
+            .RegisterResourceHandler(AppScheme, (sender, requestId, method, url, headers, body) =>
             {
                 if (Scheme is { } scheme)
-                    return scheme.Handle(sender, method, url, headers, body, out status, out responseHeaders);
+                    return scheme.Handle(sender, requestId, method, url, headers, body);
 
-                status = 404;
-                responseHeaders = "Content-Type: text/plain";
-                return null;
+                return new PhotinoResourceResponse
+                {
+                    StatusCode = 404,
+                    Headers = "Content-Type: text/plain",
+                    Body = Stream.Null
+                };
             })
             .RegisterWindowClosingHandler((_, _) =>
             {
