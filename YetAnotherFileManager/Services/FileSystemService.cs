@@ -1537,6 +1537,8 @@ internal partial class FileSystemService : INativeMessageHandler
         if (OperatingSystem.IsWindows() && includeLinks && infos.Count <= LinkLimit)
             await CountLinksAsync(infos, links);
 
+        var uncheckedArchives = new ConcurrentBag<(string Name, string Path, long Size)>();
+
         var all = await Task.Run(() =>
         {
             // Attribute reads are independent; doing them in parallel keeps a directory with tens
@@ -1549,13 +1551,16 @@ internal partial class FileSystemService : INativeMessageHandler
                 var info = infos[index];
                 var entry = ToEntry(info, icons.GetValueOrDefault(info.Name), links.GetValueOrDefault(info.FullName));
 
-                // Only archive files pay for opening the container; the result is cached by its
-                // size and timestamp, so a folder listing is not re-reading the same archive.
+                // Only archive files carry the "asks for a password" mark. A cached answer is free;
+                // the rest are checked after the folder is on screen, because opening a large
+                // container just to draw a lock is what made a drive full of archives crawl.
                 if (entry is not null && !entry.IsDirectory && Archives.IsArchive(info.Name))
-                    entry = entry with
-                    {
-                        IsEncrypted = Archives.IsEncrypted(info.FullName)
-                    };
+                {
+                    if (Archives.KnownEncryption(info.FullName, entry.Size, info.LastWriteTimeUtc.Ticks) is { } known)
+                        entry = entry with { IsEncrypted = known };
+                    else if (entry.Size <= Archives.MaxEncryptionCheckSize)
+                        uncheckedArchives.Add((info.Name, info.FullName, entry.Size));
+                }
 
                 built[index] = entry;
             });
@@ -1586,6 +1591,11 @@ internal partial class FileSystemService : INativeMessageHandler
         var entries = showHidden && showSystem
             ? all
             : all.Where(entry => (showSystem || !entry.IsSystem) && (showHidden || !entry.IsHidden)).ToList();
+
+        // The lock badges arrive after the folder is painted; opening an archive is far too slow to
+        // decide whether its row deserves an icon.
+        if (!uncheckedArchives.IsEmpty)
+            Archives.CheckEncryptionLater(directory.FullName, [.. uncheckedArchives]);
 
         RequestMeasurements(directory.FullName, entries, measure);
         _ = HistoryService.Instance.RecordRecentAsync(directory.FullName);

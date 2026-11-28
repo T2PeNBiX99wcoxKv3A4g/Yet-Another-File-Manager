@@ -161,6 +161,12 @@ internal sealed record FsSizesPayload(string Path, Dictionary<string, long> Size
 /// <summary>Body for <c>fs.counts</c>: child counts measured since the listing was sent.</summary>
 internal sealed record FsCountsPayload(string Path, Dictionary<string, long> Counts);
 
+/// <summary>
+///     Body for <c>fs.archive.encrypted</c>: the archives of a folder that need a password, checked
+///     after the listing was painted.
+/// </summary>
+internal sealed record ArchiveEncryptionPayload(string Path, Dictionary<string, bool> Encrypted);
+
 /**
  * Body for messages that carry a single path, such as the shell menu's working file.
  */

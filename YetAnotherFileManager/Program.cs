@@ -26,9 +26,15 @@ namespace YetAnotherFileManager;
 
 internal static partial class Program
 {
+    /// <summary>How long this process has been starting; the window logs its milestones.</summary>
+    internal static readonly Stopwatch StartupClock = Stopwatch.StartNew();
+
     [STAThread]
     private static void Main(string[] args)
     {
+        // The clock is first touched here: the window logs how long the rest took.
+        StartupClock.Restart();
+
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
             throw new PlatformNotSupportedException("YetAnotherFileManager supports Windows and Linux.");
 
@@ -292,10 +298,6 @@ internal static partial class Program
 
         try
         {
-            // The native helper is part of the build, so a missing library stops the launch here,
-            // with a log entry, instead of surfacing as a failed scan or a failed delete later.
-            RustNative.Initialize();
-
             // A pick run is a separate, short-lived window that answers the caller and exits. It
             // deliberately stays out of the single-instance channel: several pickers may be open.
             if (picker is not null)
@@ -375,7 +377,12 @@ internal static partial class Program
             {
                 // The message loop is about to start, so windows can now be created safely.
                 singleInstance?.StartServer(paths => DispatchPaths(manager, paths));
+                Log.Information("The window was created after {Ms} ms", StartupClock.ElapsedMilliseconds);
             };
+
+            // The helper is needed from the first folder walk, but loading it does not have to hold
+            // the window back: a call that needs it waits on the same static constructor.
+            WarmUpNative();
 
             manager.CreateMainWindow();
 
@@ -446,12 +453,22 @@ internal static partial class Program
         manager.Picker = picker;
 
         var settings = SettingsService.Instance.Current;
+        WarmUpNative();
+
         manager.CreateMainWindow(
             Localization.Get(picker.SaveMode ? "save_as" : picker.FileMode ? "choose_a_file" : "choose_a_folder"),
             settings.PickerWidth, settings.PickerHeight, 720, 480);
 
         manager.Run();
     }
+
+    /// <summary>
+    ///     Loads the Rust helper off the startup path. The window, the settings and the first frame do
+    ///     not need it; the first gallery scan or native thumbnail does, and waits for this same load.
+    /// </summary>
+    private static void WarmUpNative() =>
+        _ = Task.Run(() => Try.Run(RustNative.Initialize)
+            .OnFailure(ex => Log.Error(ex, "The Rust filesystem helper could not be loaded")));
 
     /// <summary>
     ///     Swaps the console logger for a file-only one, so a pick run's standard output carries

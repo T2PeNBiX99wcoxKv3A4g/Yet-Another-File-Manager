@@ -160,6 +160,8 @@ namespace YetAnotherFileManager.Messaging;
 [JsonSerializable(typeof(IconOverrideRequest))]
 [JsonSerializable(typeof(FsSizesPayload))]
 [JsonSerializable(typeof(FsCountsPayload))]
+[JsonSerializable(typeof(ArchiveEncryptionPayload))]
+[JsonSerializable(typeof(Dictionary<string, bool>))]
 [JsonSerializable(typeof(TagsRequest))]
 [JsonSerializable(typeof(ThumbnailServerPayload))]
 [JsonSerializable(typeof(PathPayload))]

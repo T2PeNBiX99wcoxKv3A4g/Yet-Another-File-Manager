@@ -2210,6 +2210,45 @@ export default function App() {
         });
     }, []);
 
+    // A lock badge on an archive arrives after the listing, once the host has opened it in the
+    // background; opening a large container must never hold the folder back.
+    useEffect(() => {
+        if (!Native.available) return;
+
+        return Native.on((evt) => {
+            const event = evt as {
+                type?: string;
+                data?: { path?: string; encrypted?: Record<string, boolean> }
+            };
+            if (event.type !== "fs.archive.encrypted"
+                || typeof event.data?.path !== "string"
+                || !event.data.encrypted) return;
+
+            const {path, encrypted} = event.data;
+
+            setTabs((current) => {
+                if (!current.some((tab) => tab.listing?.path === path))
+                    return current;
+
+                return current.map((tab) => {
+                    if (tab.listing?.path !== path)
+                        return tab;
+
+                    let changed = false;
+                    const entries = tab.listing.entries.map((entry) => {
+                        if (entry.isEncrypted || encrypted[entry.name] !== true)
+                            return entry;
+
+                        changed = true;
+                        return {...entry, isEncrypted: true};
+                    });
+
+                    return changed ? {...tab, listing: {...tab.listing, entries}} : tab;
+                });
+            });
+        });
+    }, []);
+
     // Global shortcuts; a field that has the focus keeps the keys to itself.
     useEffect(() => {
         const onKey = (event: KeyboardEvent) => {

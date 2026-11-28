@@ -28,6 +28,9 @@ internal partial class WindowManager
 
     private bool _allowClose;
 
+    /// <summary>Set once the interface has reported ready, so the startup timing is logged once.</summary>
+    private bool _readyLogged;
+
     /// <summary>Set when the window should stay hidden until its web view has rendered.</summary>
     private bool _hideWhenRendered;
 
@@ -106,6 +109,12 @@ internal partial class WindowManager
     private void OnWebViewReady()
     {
         _mainWindowReady = true;
+
+        if (!_readyLogged)
+        {
+            _readyLogged = true;
+            Log.Information("The interface reported ready after {Ms} ms", Program.StartupClock.ElapsedMilliseconds);
+        }
 
         // A path that arrived while a tray launch was still rendering is a request to see the
         // window, so it must not be hidden right after the navigation is queued.
