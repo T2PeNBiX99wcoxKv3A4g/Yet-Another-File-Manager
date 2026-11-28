@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.63.2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.63.1..v0.63.2) - 2026-11-28
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([92a1c55](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/92a1c554fe1b4cee6541c580e1987b2e37495a36))
+
+### Build
+
+- *(libs)* Rebuild with resize and the finished exports - ([67934ee](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/67934ee4e9ffdf1d2739e060a1f7d23cd082d01d))
+
+
 ## [0.63.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.63.0..v0.63.1) - 2026-11-28
 
 ### Action
