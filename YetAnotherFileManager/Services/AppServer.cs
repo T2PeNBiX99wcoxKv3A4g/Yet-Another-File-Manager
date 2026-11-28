@@ -1,67 +1,104 @@
 using Microsoft.AspNetCore.Builder;
-using PhotinoNetUtils.Hosting;
-using PhotinoNetUtils.Utils;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
 using Serilog;
 
 namespace YetAnotherFileManager.Services;
 
 /// <summary>
-///     The one local server this window talks to: the built interface in a release build, and the
-///     data routes in both builds. A debug build loads the interface from the Vite dev server, so the
-///     same host is still needed there for thumbnails, media and listings.
+///     The data plane of a debug build. The interface comes from Vite there, and a page on http cannot
+///     fetch one of the app's own schemes, so the same <see cref="DataPlane" /> answers on a loopback
+///     port that Vite forwards <c>/data</c> to. A release build has neither this server nor a port: the
+///     page asks <c>yafm://</c> and <see cref="AppSchemeHandler" /> answers.
 /// </summary>
 internal static class AppServer
 {
-    /// <summary>The prefix for this run's data routes, or empty before the server started.</summary>
+#if DEBUG
+    /// <summary>The route prefix this run's data plane answers on, relative to the page's origin.</summary>
     public static string DataUrl { get; private set; } = "";
 
-    public static StaticServer Start()
+    public static IDisposable Start()
     {
-        var server = StaticServer.Start(
-            Constants.DataDirectory,
-            typeof(AppServer).Assembly,
-            "Resources/wwwroot",
-            AppRoutes.Map,
-            // No extra origin is allowed: in a debug build the page is served by Vite, which forwards
-            // /data to this server, so the page and its data are already one origin.
-            [],
-#if DEBUG
-            // The dev server proxies to a fixed port, which is why that port is not picked by the OS.
-            // YAFM_DEV_PORT moves it when something else already holds the default; the dev server
-            // reads the same variable.
-            useUnixSocket: false,
-            port: DevPort,
-            // A path, not an absolute URL: the page resolves it against its own origin (Vite).
-            relativeDataUrl: true
-#else
-            // A release build listens on a Unix domain socket: no port exists at all.
-            useUnixSocket: true
-#endif
-        );
+        var token = Guid.NewGuid().ToString("N");
+        var port = DevPort;
 
-        DataUrl = server.DataUrl;
-        Log.Information("Data plane at {Transport}", server.SocketPath ?? server.DataUrl);
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+        {
+            ContentRootPath = Constants.DataDirectory,
+            EnvironmentName = "Production"
+        });
 
-        return server;
+        builder.Logging.ClearProviders();
+
+        var app = builder.Build();
+
+        app.MapGet($"/data/{token}/{{**path}}", async (HttpContext context, string? path) =>
+        {
+            var headers = string.Join("\r\n",
+                context.Request.Headers.Select(header => $"{header.Key}: {header.Value}"));
+
+            var answer = await DataPlane.HandleAsync(
+                $"/data/{path}", context.Request.QueryString.Value ?? "", headers);
+
+            context.Response.StatusCode = answer.StatusCode;
+
+            foreach (var (name, value) in Headers(answer.Headers))
+                if (!name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
+                    context.Response.Headers[name] = value;
+
+            if (answer.FilePath is { Length: > 0 } file)
+            {
+                context.Response.ContentLength = new FileInfo(file).Length;
+                await context.Response.SendFileAsync(file);
+                return;
+            }
+
+            if (answer.Body is not { } body)
+                return;
+
+            await using (body)
+            {
+                if (body.CanSeek)
+                    context.Response.ContentLength = body.Length;
+
+                await body.CopyToAsync(context.Response.Body);
+            }
+        });
+
+        app.Urls.Add($"http://127.0.0.1:{port}");
+        app.StartAsync().GetAwaiter().GetResult();
+
+        DataUrl = $"/data/{token}";
+        Log.Information("Debug data plane at {Url}", $"http://127.0.0.1:{port}{DataUrl}");
+
+        return new RunningServer(app);
     }
 
-#if DEBUG
     /// <summary>The port Vite forwards <c>/data</c> to, and the one the dev server was told about.</summary>
     private static int DevPort =>
         int.TryParse(Environment.GetEnvironmentVariable("YAFM_DEV_PORT"), out var configured)
             ? configured
             : 3101;
-#endif
-}
 
-/// <summary>Registers every route the window fetches from the local server.</summary>
-internal static class AppRoutes
-{
-    public static void Map(WebApplication app, string token)
+    /// <summary>The one "Name: value" per line format the data plane answers with.</summary>
+    private static IEnumerable<(string Name, string Value)> Headers(string? text)
     {
-        ThumbnailRoutes.Map(app, token);
-        ListingRoute.Map(app, token, ListingSource.Instance);
-        GalleryRoutes.Map(app, token);
-        DataRoutes.Map(app, token);
+        foreach (var raw in (text ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var line = raw.TrimEnd('\r');
+            var colon = line.IndexOf(':');
+
+            if (colon > 0)
+                yield return (line[..colon].Trim(), line[(colon + 1)..].Trim());
+        }
     }
+
+    private sealed class RunningServer(WebApplication app) : IDisposable
+    {
+        public void Dispose() => app.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+#else
+    /// <summary>Where the page reaches the data plane: its own scheme, in this same process.</summary>
+    public static string DataUrl => $"{WindowManager.AppScheme}://app/data";
+#endif
 }

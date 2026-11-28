@@ -118,6 +118,9 @@ The dev server forwards `/data` to the data server a Debug build starts on port 
 its data share one origin. Set `YAFM_DEV_PORT` for both the dev server and the app when that port is
 already taken; the app stops with a message naming the port otherwise.
 
+A Release build starts no local server: the interface, the page's calls and its data are answered by
+the app itself over its own `yafm://` scheme, and there is no port or socket to find.
+
 Cargo is required; the build stops without it. The website and its documentation live in `Site`:
 
 ```bash

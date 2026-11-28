@@ -14,7 +14,8 @@
         <Nullable>enable</Nullable>
         <!-- Required by the [LibraryImport] source generator -->
         <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-        <!-- Generate embedded file manifest when using the Photino.NET StaticFileServer -->
+        <!-- The app's own scheme serves the interface from this manifest, so no folder has to
+             ship beside the executable. -->
         <GenerateEmbeddedFilesManifest>true</GenerateEmbeddedFilesManifest>
         <!-- The Windows share sheet returns the window's data transfer manager as a COM
              interface; the trimmed single-file build turns built-in COM off by default. -->

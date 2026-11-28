@@ -8,7 +8,6 @@ using System.Text.Json;
 using System.Xml.Linq;
 using PhotinoNetUtils;
 using PhotinoNetUtils.Extensions;
-using PhotinoNetUtils.Hosting;
 using PhotinoNetUtils.Interop;
 using PhotinoNetUtils.Localization;
 using PhotinoNetUtils.Messaging;
@@ -324,19 +323,15 @@ internal static partial class Program
             // before it renders, while the message bridge is not answering yet.
             var storedState = UiStateService.Instance.Encoded;
 
-            // One local server for both builds: it serves the built interface in a release build and,
-            // in a debug build, the data routes while the interface comes from Vite.
+#if DEBUG
+            // The interface comes from the Vite dev server. A page on http cannot fetch yafm://, so
+            // the same data plane answers on the loopback port Vite forwards /data to.
             using var server = AppServer.Start();
-
-#if !DEBUG
-            // The page is loaded from the app's own scheme: .NET answers every asset, every call and
-            // every data route behind it, so there is no address, port or token in the URL.
-            var appUrl = $"{WindowManager.AppScheme}://app/index.html?v={AppInfoService.BuildToken}&state={storedState}";
-#else
-            // A Debug build always talks to the Vite dev server, which is where hot reload lives.
-            // The build token keeps a web view from showing a cached document after a rebuild: Vite
-            // answers no-cache, but WebKitGTK in particular still keeps the page for the same URL.
             var appUrl = $"{Constants.DevServerUrl}/index.html?state={storedState}&v={AppInfoService.BuildToken}";
+#else
+            // The page is loaded from the app's own scheme: the host answers every asset, every call
+            // and every data route itself, so there is no address, port or token in the URL.
+            var appUrl = $"{WindowManager.AppScheme}://app/index.html?v={AppInfoService.BuildToken}&state={storedState}";
 #endif
 
             Log.Information("Serving React app at {AppUrl}", appUrl);
@@ -358,10 +353,8 @@ internal static partial class Program
             manager.AppUrl = appUrl;
 
 #if !DEBUG
-            // One origin for the page, its assets, its calls and its data. The data routes keep their
-            // own pipeline and are reached through the same scheme.
-            manager.Scheme = SchemeServer.Create(Constants.DataDirectory, typeof(AppServer).Assembly)
-                .ForwardData(server);
+            // The interface, its calls and its data all answer over yafm:// in this process.
+            manager.Scheme = AppSchemeHandler.Create(Constants.DataDirectory, typeof(Program).Assembly);
 #endif
             manager.IconPath = AppIcon.EnsureExtracted(typeof(Program).Assembly, Constants.Name);
 
@@ -429,7 +422,9 @@ internal static partial class Program
             picker.SaveMode ? "save" : picker.FileMode ? "file" : "folder", picker.Initial, picker.InitialName,
             picker.DefaultExtension, string.Join(';', picker.Extensions), picker.TypeIndex, picker.Types);
 
+#if DEBUG
         using var server = AppServer.Start();
+#endif
 
 #if !DEBUG
         var appUrl = $"{WindowManager.AppScheme}://app/index.html?v={AppInfoService.BuildToken}";
@@ -445,8 +440,7 @@ internal static partial class Program
         manager.AppUrl = CliPicker.AppendTo(appUrl, picker);
 
 #if !DEBUG
-        manager.Scheme = SchemeServer.Create(Constants.DataDirectory, typeof(AppServer).Assembly)
-            .ForwardData(server);
+        manager.Scheme = AppSchemeHandler.Create(Constants.DataDirectory, typeof(Program).Assembly);
 #endif
         manager.IconPath = AppIcon.EnsureExtracted(typeof(Program).Assembly, Constants.Name);
         manager.Picker = picker;

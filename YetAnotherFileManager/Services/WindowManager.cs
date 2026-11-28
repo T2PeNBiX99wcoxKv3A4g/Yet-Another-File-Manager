@@ -4,7 +4,6 @@ using PhotinoNetUtils.Extensions;
 using PhotinoNetUtils.Hosting;
 using PhotinoNetUtils.Interop;
 using PhotinoNetUtils.Messaging;
-
 using PhotinoNetUtils.Platform;
 using PhotinoNetUtils.Services;
 using PhotinoNetUtils.Utils;
@@ -71,10 +70,10 @@ internal partial class WindowManager
     public const string AppScheme = "yafm";
 
     /// <summary>
-    ///     Serves the interface and the page's calls over <see cref="AppScheme" />. Set before the
-    ///     window is created; a debug build leaves it null and loads the interface from Vite.
+    ///     Answers the interface, its calls and its data over <see cref="AppScheme" />. Set before the
+    ///     window is created; a debug build leaves it null because the page comes from Vite.
     /// </summary>
-    public SchemeServer? Scheme { get; set; }
+    public AppSchemeHandler? Scheme { get; set; }
 
     /// <summary>Whether the window is shown at startup instead of hiding to the tray.</summary>
     public bool ShowMainWindowOnStartup { get; set; } = true;
@@ -242,12 +241,7 @@ internal partial class WindowManager
                 if (Scheme is { } scheme)
                     return scheme.Handle(sender, requestId, method, url, headers, body);
 
-                return new PhotinoResourceResponse
-                {
-                    StatusCode = 404,
-                    Headers = "Content-Type: text/plain",
-                    Body = Stream.Null
-                };
+                return AppSchemeHandler.Error(404, "Not Found");
             })
             .RegisterWindowClosingHandler((_, _) =>
             {
@@ -266,8 +260,6 @@ internal partial class WindowManager
                 HideMainWindow();
                 return true;
             });
-
-        Scheme?.Attach(window);
 
         if (IconPath is { Length: > 0 } icon)
             window.SetIconFile(icon);
@@ -292,8 +284,8 @@ internal partial class WindowManager
             }
             else if (OperatingSystem.IsLinux())
             {
-                LinuxWindow.UseClientSideFrame(window.Title);
-                DrawsWindowCorners = LinuxWindow.EnableTransparency(window.Title);
+                LinuxWindow.UseClientSideFrame(window.WindowHandle);
+                DrawsWindowCorners = LinuxWindow.EnableTransparency(window.WindowHandle);
 
                 // WebKitGTK drops the mouse's side buttons before the page sees them; the picker
                 // and the main window each get their own event name.
@@ -505,7 +497,7 @@ internal partial class WindowManager
 
         if (OperatingSystem.IsLinux())
         {
-            if (LinuxGtk.Present(window.Title))
+            if (LinuxGtk.Present(window.WindowHandle))
                 return;
 
             window.SetMinimized(false);
@@ -524,7 +516,7 @@ internal partial class WindowManager
         }
 
         // Minimising leaves the window in the taskbar; hiding it outright does not.
-        if (OperatingSystem.IsLinux() && !LinuxGtk.Hide(window.Title))
+        if (OperatingSystem.IsLinux() && !LinuxGtk.Hide(window.WindowHandle))
             window.SetMinimized(true);
     }
 }

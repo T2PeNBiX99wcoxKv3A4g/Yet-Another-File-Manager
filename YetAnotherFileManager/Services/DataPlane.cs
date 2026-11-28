@@ -1,0 +1,405 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using Photino.NET;
+using PhotinoNetUtils.Hosting;
+using PhotinoNetUtils.Hosting.Listing;
+using Serilog;
+
+namespace YetAnotherFileManager.Services;
+
+/// <summary>
+///     The data the page asks for over <c>yafm://app/data/…</c>: folder pages, the gallery, the
+///     history and recycle lists, thumbnails, PDF pages and media. Each route answers with the bytes
+///     it was asked for, so there is no second server, port or socket between the page and the host.
+/// </summary>
+internal static class DataPlane
+{
+    private const ushort HistoryKind = 1;
+    private const ushort RecycleKind = 2;
+
+    /// <summary>
+    ///     The largest slice one range request is answered with. A video player asks for the piece it
+    ///     is about to play, and a clamped answer is still a valid 206, so a seek never reads a whole
+    ///     film into the managed heap.
+    /// </summary>
+    private const long MaxRangeBytes = 8 * 1024 * 1024;
+
+    /// <summary>Answers one route; the path is <c>/data/…</c> as the page asked for it.</summary>
+    public static async Task<PhotinoResourceResponse> HandleAsync(string path, string query, string? requestHeaders)
+    {
+        var route = path.StartsWith("/data/", StringComparison.Ordinal) ? path[6..] : "";
+        var values = QueryValues.Parse(query);
+        var request = QueryValues.ParseHeaders(requestHeaders);
+
+        try
+        {
+            return route switch
+            {
+                "list" => await ListAsync(values, request),
+                "gallery" => await GalleryAsync(values),
+                "history" => History(),
+                "recycle" => await RecycleAsync(values),
+                "thumb" => await ThumbnailAsync(values),
+                "pdf" => await PdfAsync(values),
+                "media" => Media(values, request),
+                _ => AppSchemeHandler.Error(404, "Not Found")
+            };
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Data request /{Route} failed", route);
+            return AppSchemeHandler.Error(500, "Internal Server Error");
+        }
+    }
+
+    /// <summary>One page of a folder, as the columnar block the window decodes in place.</summary>
+    private static async Task<PhotinoResourceResponse> ListAsync(QueryValues query, QueryValues request)
+    {
+        var path = query["path"];
+
+        if (path.Length == 0)
+            return AppSchemeHandler.Error(400, "Bad Request");
+
+        var from = Math.Max(0, query.Number("from", 0));
+        var count = Math.Clamp(query.Number("count", 400), 0, 100_000);
+        var sort = query["sort"] is { Length: > 0 } value ? value : "name";
+        var descending = string.Equals(query["dir"], "desc", StringComparison.OrdinalIgnoreCase);
+
+        try
+        {
+            var page = await ListingPages.Instance.ReadAsync(path, sort, descending, from, count,
+                CancellationToken.None);
+
+            var etag = $"\"{page.Signature:x8}\"";
+            var headers = $"Cache-Control: no-cache\r\nETag: {etag}\r\n{ListingFormat.TotalHeader}: {page.Total}";
+
+            // The signature is the folder's content, so a repeat request for the first page can be
+            // answered without a body at all.
+            if (from == 0 && request["If-None-Match"].Contains(etag, StringComparison.Ordinal))
+                return new PhotinoResourceResponse { StatusCode = 304, Headers = headers };
+
+            var block = ListingFormat.Encode(page.Entries, page.Path);
+
+            return Text(query, ListingFormat.Dump(block, page.Total), ListingFormat.ContentType, block, headers);
+        }
+        catch (Exception ex)
+        {
+            Log.Debug(ex, "Could not list {Path} for the data plane", path);
+            return AppSchemeHandler.Error(404, "Not Found");
+        }
+    }
+
+    /// <summary>The picture wall's pages; a scan spans folders, so its names are complete paths.</summary>
+    private static async Task<PhotinoResourceResponse> GalleryAsync(QueryValues query)
+    {
+        var offset = Math.Max(0, query.Number("offset", 0));
+        var count = Math.Clamp(query.Number("count", 150), 1, 2_000);
+        var refresh = query["refresh"] == "1";
+
+        var (entries, total) = await Gallery.Instance.PageAsync(offset, count, refresh);
+
+        var page = entries
+            .Select(entry => new ListingEntry(entry.Path, entry.Size, entry.Modified, entry.Modified,
+                false, false, false))
+            .ToArray();
+
+        var block = ListingFormat.Encode(page, "", absoluteNames: true);
+        var headers = $"Cache-Control: no-cache\r\n{ListingFormat.TotalHeader}: {total}";
+
+        return Text(query, ListingFormat.Dump(block, total), ListingFormat.ContentType, block, headers);
+    }
+
+    /// <summary>The undo history, as a block so a once-a-second refresh parses no objects.</summary>
+    private static PhotinoResourceResponse History()
+    {
+        var block = new DataBlock(HistoryKind)
+            .Text("label")
+            .Text("paths")
+            .Number("id")
+            .Number("at")
+            .Number("applied")
+            .Number("restorable");
+
+        foreach (var entry in FileHistory.Instance.List().Entries)
+            block.Row(
+                [entry.Label, string.Join('\u001f', entry.Paths)],
+                entry.Id,
+                entry.At,
+                entry.Applied ? 1 : 0,
+                entry.Restorable ? 1 : 0);
+
+        return Block(block);
+    }
+
+    /// <summary>The recycle bin, including the leftovers only an elevated run can see.</summary>
+    private static async Task<PhotinoResourceResponse> RecycleAsync(QueryValues query)
+    {
+        var includeOrphans = query["orphans"] == "1";
+        var entries = await RecycleBin.ListAsync(includeOrphans, CancellationToken.None);
+
+        var block = new DataBlock(RecycleKind)
+            .Text("id")
+            .Text("name")
+            .Text("originalPath")
+            .Text("owner")
+            .Text("contentPath")
+            .Number("size")
+            .Number("deleted")
+            .Number("isDirectory")
+            .Number("isOrphan")
+            .Number("removable");
+
+        foreach (var entry in entries)
+            block.Row(
+                [
+                    entry.Id,
+                    entry.Name,
+                    entry.OriginalPath,
+                    entry.Owner ?? "",
+                    entry.ContentPath
+                ],
+                entry.Size,
+                entry.Deleted,
+                entry.IsDirectory ? 1 : 0,
+                entry.IsOrphan ? 1 : 0,
+                entry.Removable ? 1 : 0);
+
+        return Block(block);
+    }
+
+    /// <summary>A shell or decoder thumbnail; the web view caches it by its ETag.</summary>
+    private static async Task<PhotinoResourceResponse> ThumbnailAsync(QueryValues query)
+    {
+        var path = query["path"];
+
+        if (path.Length == 0)
+            return AppSchemeHandler.Error(404, "Not Found");
+
+        var size = Math.Clamp(query.Number("size", 128), 32, 512);
+        var bytes = await Thumbnails.GetAsync(path, size, query["v"], CancellationToken.None);
+
+        return bytes is null
+            ? AppSchemeHandler.Error(404, "Not Found")
+            : Bytes(bytes, "image/png", TimeSpan.FromDays(30));
+    }
+
+    /// <summary>A PDF's first page, rendered by the isolated helper that owns PDFium.</summary>
+    private static async Task<PhotinoResourceResponse> PdfAsync(QueryValues query)
+    {
+        var bytes = await Thumbnails.PdfAsync(query["path"], query["v"], CancellationToken.None);
+
+        return bytes is null
+            ? AppSchemeHandler.Error(404, "Not Found")
+            : Bytes(bytes, "image/png", TimeSpan.FromDays(1));
+    }
+
+    /// <summary>A video or audio file, answered in byte ranges so seeking works.</summary>
+    private static PhotinoResourceResponse Media(QueryValues query, QueryValues request)
+    {
+        var path = query["path"];
+
+        if (path.Length == 0 || !File.Exists(path))
+            return AppSchemeHandler.Error(404, "Not Found");
+
+        var type = MediaType(path, query["ext"]);
+        var length = new FileInfo(path).Length;
+        var headers = $"Content-Type: {type}\r\nCache-Control: private, max-age=3600\r\nAccept-Ranges: bytes";
+
+        if (RangeOf(request["Range"], length) is not { } range)
+            return new PhotinoResourceResponse
+            {
+                Headers = $"{headers}\r\nContent-Length: {length}",
+                FilePath = path
+            };
+
+        if (range.End < range.Start)
+            return new PhotinoResourceResponse
+            {
+                StatusCode = 416,
+                Headers = $"{headers}\r\nContent-Range: bytes */{length}"
+            };
+
+        var end = Math.Min(range.End, range.Start + MaxRangeBytes - 1);
+        var count = (int)(end - range.Start + 1);
+        var bytes = new byte[count];
+
+        using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            stream.Seek(range.Start, SeekOrigin.Begin);
+            stream.ReadExactly(bytes);
+        }
+
+        return new PhotinoResourceResponse
+        {
+            StatusCode = 206,
+            Headers =
+                $"{headers}\r\nContent-Range: bytes {range.Start}-{end}/{length}\r\nContent-Length: {count}",
+            Body = new MemoryStream(bytes)
+        };
+    }
+
+    /// <summary>The bytes of a route, or its readable form when <c>format=text</c> is asked for.</summary>
+    private static PhotinoResourceResponse Text(QueryValues query, string text, string contentType, byte[] bytes,
+        string headers) =>
+        string.Equals(query["format"], "text", StringComparison.OrdinalIgnoreCase)
+            ? new PhotinoResourceResponse
+            {
+                Headers = $"Content-Type: text/plain; charset=utf-8\r\n{headers}",
+                Body = new MemoryStream(Encoding.UTF8.GetBytes(text))
+            }
+            : new PhotinoResourceResponse
+            {
+                Headers = $"Content-Type: {contentType}\r\n{headers}",
+                Body = new MemoryStream(bytes)
+            };
+
+    private static PhotinoResourceResponse Block(DataBlock block)
+    {
+        var body = block.Build();
+
+        return new PhotinoResourceResponse
+        {
+            Headers = $"Content-Type: {DataBlock.ContentType}\r\nCache-Control: no-cache\r\n" +
+                      $"{DataBlock.TotalHeader}: {block.Count.ToString(CultureInfo.InvariantCulture)}",
+            Body = new MemoryStream(body)
+        };
+    }
+
+    private static PhotinoResourceResponse Bytes(byte[] bytes, string contentType, TimeSpan maxAge) =>
+        new()
+        {
+            Headers = $"Content-Type: {contentType}\r\n" +
+                      $"Cache-Control: public, max-age={(long)maxAge.TotalSeconds}\r\n" +
+                      $"ETag: {ETag(bytes)}\r\nContent-Length: {bytes.Length}",
+            Body = new MemoryStream(bytes)
+        };
+
+    /// <summary>A quoted ETag derived from the bytes; stable until the bytes change.</summary>
+    private static string ETag(ReadOnlySpan<byte> bytes) =>
+        $"\"{Convert.ToHexString(SHA256.HashData(bytes)[..8]).ToLowerInvariant()}\"";
+
+    /// <summary>
+    ///     One <c>bytes=…</c> range. No header, or one this build cannot read, means the whole file;
+    ///     a start past the end is the unsatisfiable range that is answered with 416.
+    /// </summary>
+    private static (long Start, long End)? RangeOf(string value, long length)
+    {
+        if (!value.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        var spec = value[6..].Split(',')[0].Trim();
+        var dash = spec.IndexOf('-');
+
+        if (dash < 0)
+            return null;
+
+        var startText = spec[..dash];
+        var endText = spec[(dash + 1)..];
+
+        if (startText.Length == 0)
+        {
+            // A suffix range asks for the last N bytes.
+            if (!long.TryParse(endText, NumberStyles.None, CultureInfo.InvariantCulture, out var suffix) ||
+                suffix <= 0)
+                return null;
+
+            return (Math.Max(0, length - suffix), length - 1);
+        }
+
+        if (!long.TryParse(startText, NumberStyles.None, CultureInfo.InvariantCulture, out var start))
+            return null;
+
+        if (start >= length)
+            return (start, start - 1);
+
+        var end = endText.Length > 0 &&
+                  long.TryParse(endText, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed)
+            ? Math.Min(parsed, length - 1)
+            : length - 1;
+
+        return end < start ? null : (start, end);
+    }
+
+    private static string MediaType(string path, string extension)
+    {
+        var hint = extension.TrimStart('.').ToLowerInvariant();
+        var ext = hint.Length > 0 ? $".{hint}" : Path.GetExtension(path).ToLowerInvariant();
+
+        return TypeOf(ext) ?? "application/octet-stream";
+    }
+
+    private static string? TypeOf(string extension) => extension.ToLowerInvariant() switch
+    {
+        ".mp4" or ".m4v" => "video/mp4",
+        ".webm" => "video/webm",
+        ".mkv" => "video/x-matroska",
+        ".mov" => "video/quicktime",
+        ".avi" => "video/x-msvideo",
+        ".wmv" => "video/x-ms-wmv",
+        ".mp3" => "audio/mpeg",
+        ".m4a" => "audio/mp4",
+        ".wav" => "audio/wav",
+        ".flac" => "audio/flac",
+        ".ogg" or ".oga" => "audio/ogg",
+        ".aac" => "audio/aac",
+        ".png" => "image/png",
+        ".jpg" or ".jpeg" => "image/jpeg",
+        ".gif" => "image/gif",
+        ".webp" => "image/webp",
+        ".bmp" => "image/bmp",
+        ".apng" => "image/apng",
+        ".svg" => "image/svg+xml",
+        _ => null
+    };
+
+    /// <summary>The query and header values one request carries, decoded once.</summary>
+    private sealed class QueryValues
+    {
+        private readonly Dictionary<string, string> _values;
+
+        private QueryValues(Dictionary<string, string> values) => _values = values;
+
+        public string this[string name] => _values.GetValueOrDefault(name) ?? "";
+
+        public int Number(string name, int fallback) =>
+            int.TryParse(this[name], NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)
+                ? value
+                : fallback;
+
+        public static QueryValues Parse(string query)
+        {
+            var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var pair in query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var equals = pair.IndexOf('=');
+                var name = Decode(equals < 0 ? pair : pair[..equals]);
+                values[name] = equals < 0 ? "" : Decode(pair[(equals + 1)..]);
+            }
+
+            return new QueryValues(values);
+        }
+
+        public static QueryValues ParseHeaders(string? text)
+        {
+            var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            // The Windows native side joins the headers with the characters \r\n instead of a real
+            // line break; normalizing both forms lets one parser read either spelling.
+            foreach (var line in (text ?? "").Replace("\\r\\n", "\r\n", StringComparison.Ordinal)
+                         .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+            {
+                var colon = line.IndexOf(':');
+
+                if (colon > 0)
+                    values[line[..colon].Trim()] = line[(colon + 1)..].Trim();
+            }
+
+            return new QueryValues(values);
+        }
+
+        /// <summary>Query strings write a space as "+"; a path may contain one.</summary>
+        private static string Decode(string value) => Uri.UnescapeDataString(value.Replace('+', ' '));
+    }
+}

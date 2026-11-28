@@ -114,7 +114,8 @@ internal sealed record FsListPayload(
 /// <summary>Payload for <c>fs.view.set</c>: how one directory is shown.</summary>
 internal sealed record ViewRequest(string Directory, DirectoryView View);
 
-/// <summary>Body for <c>app.thumbnails</c>: the base URL of the loopback thumbnail server.</summary>
+/// <summary>Body for <c>app.thumbnails</c>: the base URL of the data plane (the app's own scheme, or
+/// the debug server's loopback port).</summary>
 internal sealed record ThumbnailServerPayload(string Base);
 
 /// <summary>Payload for <c>fs.tags.set</c>: the tags of one entry, and optionally the tag colors.</summary>

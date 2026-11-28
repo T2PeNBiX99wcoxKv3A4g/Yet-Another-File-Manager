@@ -1,11 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using System.Globalization;
 using System.Runtime.Versioning;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Http;
 using PhotinoNetUtils.Extensions;
-using PhotinoNetUtils.Hosting;
 using PhotinoNetUtils.Utils;
 using YetAnotherFileManager.Interop;
 
@@ -13,11 +9,10 @@ namespace YetAnotherFileManager.Services;
 
 /// <summary>
 ///     The pictures the window shows without the shell: shell thumbnails, the app's own decoders,
-///     media with byte ranges, and the first PDF page. They are ordinary routes on the local server,
-///     so the web view fetches them with its own connection pool and cache instead of pushing base64
-///     strings through the native message bridge.
+///     and the first PDF page. The data plane answers them as bytes, so the web view caches them
+///     instead of receiving base64 strings through the native message bridge.
 /// </summary>
-internal static class ThumbnailRoutes
+internal static class Thumbnails
 {
     /// <summary>
     ///     A wall of pictures is scrolled through once and then looked at again, so the cache holds
@@ -45,34 +40,8 @@ internal static class ThumbnailRoutes
 
     private static long _cachedBytes;
 
-    public static void Map(WebApplication app, string token)
-    {
-        app.MapGet($"/data/{token}/thumb", (Delegate)ThumbAsync);
-        app.MapGet($"/data/{token}/media", Media);
-        app.MapGet($"/data/{token}/pdf", (Delegate)PdfAsync);
-    }
-
-    private static async Task<IResult> ThumbAsync(HttpContext context)
-    {
-        var query = context.Request.Query;
-        var path = query["path"].ToString();
-
-        if (path.Length == 0)
-            return Results.NotFound();
-
-        var size = int.TryParse(query["size"], NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
-            ? Math.Clamp(parsed, 32, 512)
-            : 128;
-
-        var bytes = await ThumbnailAsync(path, size, query["v"].ToString(), context.RequestAborted);
-
-        return bytes is null
-            ? Results.NotFound()
-            : BinaryContent.Bytes(bytes, "image/png", BinaryContent.ETag(bytes),
-                TimeSpan.FromDays(30));
-    }
-
-    private static async Task<byte[]?> ThumbnailAsync(string path, int size, string version,
+    /// <summary>The thumbnail for a path, or null when neither the shell nor a decoder has one.</summary>
+    public static async Task<byte[]?> GetAsync(string path, int size, string version,
         CancellationToken cancellationToken)
     {
         var key = $"{path}|{size}|{version}";
@@ -125,31 +94,8 @@ internal static class ThumbnailRoutes
         }
     }
 
-    /// <summary>Streams a video or audio file; Kestrel answers the byte ranges the element asks for.</summary>
-    private static IResult Media(HttpContext context)
-    {
-        var path = context.Request.Query["path"].ToString();
-
-        if (path.Length == 0 || !File.Exists(path))
-            return Results.NotFound();
-
-        return BinaryContent.File(path, MediaType(path, context.Request.Query["ext"].ToString()),
-            lastModified: File.GetLastWriteTimeUtc(path), maxAge: TimeSpan.FromHours(1));
-    }
-
     /// <summary>Renders a PDF page in the isolated helper and caches the PNG it returns.</summary>
-    private static async Task<IResult> PdfAsync(HttpContext context)
-    {
-        var path = context.Request.Query["path"].ToString();
-        var bytes = await PdfBytesAsync(path, context.Request.Query["v"].ToString(), context.RequestAborted);
-
-        return bytes is null
-            ? Results.NotFound()
-            : BinaryContent.Bytes(bytes, "image/png", BinaryContent.ETag(bytes),
-                TimeSpan.FromDays(1));
-    }
-
-    private static async Task<byte[]?> PdfBytesAsync(string path, string version, CancellationToken cancellationToken)
+    public static async Task<byte[]?> PdfAsync(string path, string version, CancellationToken cancellationToken)
     {
         var key = $"pdf|{path}|{version}";
         if (Cache.TryGetValue(key, out var cached))
@@ -322,36 +268,4 @@ internal static class ThumbnailRoutes
             if (Cache.TryRemove(oldest, out var removed))
                 Interlocked.Add(ref _cachedBytes, -removed.Length);
     }
-
-    private static string MediaType(string path, string extension)
-    {
-        var hint = extension.TrimStart('.').ToLowerInvariant();
-        var ext = hint.Length > 0 ? $".{hint}" : Path.GetExtension(path).ToLowerInvariant();
-
-        return TypeOf(ext) ?? "application/octet-stream";
-    }
-
-    private static string? TypeOf(string extension) => extension.ToLowerInvariant() switch
-    {
-        ".mp4" or ".m4v" => "video/mp4",
-        ".webm" => "video/webm",
-        ".mkv" => "video/x-matroska",
-        ".mov" => "video/quicktime",
-        ".avi" => "video/x-msvideo",
-        ".wmv" => "video/x-ms-wmv",
-        ".mp3" => "audio/mpeg",
-        ".m4a" => "audio/mp4",
-        ".wav" => "audio/wav",
-        ".flac" => "audio/flac",
-        ".ogg" or ".oga" => "audio/ogg",
-        ".aac" => "audio/aac",
-        ".png" => "image/png",
-        ".jpg" or ".jpeg" => "image/jpeg",
-        ".gif" => "image/gif",
-        ".webp" => "image/webp",
-        ".bmp" => "image/bmp",
-        ".apng" => "image/apng",
-        ".svg" => "image/svg+xml",
-        _ => null
-    };
 }
