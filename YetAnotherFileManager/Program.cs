@@ -334,7 +334,9 @@ internal static partial class Program
             var appUrl = $"{WindowManager.AppScheme}://app/index.html?v={AppInfoService.BuildToken}&state={storedState}";
 #else
             // A Debug build always talks to the Vite dev server, which is where hot reload lives.
-            var appUrl = $"{Constants.DevServerUrl}/index.html?state={storedState}";
+            // The build token keeps a web view from showing a cached document after a rebuild: Vite
+            // answers no-cache, but WebKitGTK in particular still keeps the page for the same URL.
+            var appUrl = $"{Constants.DevServerUrl}/index.html?state={storedState}&v={AppInfoService.BuildToken}";
 #endif
 
             Log.Information("Serving React app at {AppUrl}", appUrl);
@@ -432,7 +434,9 @@ internal static partial class Program
 #if !DEBUG
         var appUrl = $"{WindowManager.AppScheme}://app/index.html?v={AppInfoService.BuildToken}";
 #else
-        var appUrl = Constants.DevServerUrl;
+        // The same build token as the main window, so a cached document from a previous build is
+        // never shown after a rebuild.
+        var appUrl = $"{Constants.DevServerUrl}/index.html?v={AppInfoService.BuildToken}";
 #endif
         _ = AppInfoService.Instance;
         _ = FileSystemService.Instance;

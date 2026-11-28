@@ -109,6 +109,9 @@ npm run build     # 輸出到 Resources/wwwroot，Release 建置會使用它
 npm run dev       # Debug 建置連接這裡: http://127.0.0.1:3100
 ```
 
+開發伺服器會把 `/data` 轉給 Debug 建置開在 3101 的資料伺服器，頁面與資料因此是同一個 origin。
+3101 被占用時，開發伺服器與程式都設同一個 `YAFM_DEV_PORT` 即可；否則程式會帶著埠號停下。
+
 cargo 是必要的，缺少時建置會停止。網站與文件在 `Site`：
 
 ```bash

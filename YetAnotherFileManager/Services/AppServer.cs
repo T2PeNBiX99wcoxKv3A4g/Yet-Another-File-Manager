@@ -27,8 +27,10 @@ internal static class AppServer
             [],
 #if DEBUG
             // The dev server proxies to a fixed port, which is why that port is not picked by the OS.
+            // YAFM_DEV_PORT moves it when something else already holds the default; the dev server
+            // reads the same variable.
             useUnixSocket: false,
-            port: 3101,
+            port: DevPort,
             // A path, not an absolute URL: the page resolves it against its own origin (Vite).
             relativeDataUrl: true
 #else
@@ -42,6 +44,14 @@ internal static class AppServer
 
         return server;
     }
+
+#if DEBUG
+    /// <summary>The port Vite forwards <c>/data</c> to, and the one the dev server was told about.</summary>
+    private static int DevPort =>
+        int.TryParse(Environment.GetEnvironmentVariable("YAFM_DEV_PORT"), out var configured)
+            ? configured
+            : 3101;
+#endif
 }
 
 /// <summary>Registers every route the window fetches from the local server.</summary>
