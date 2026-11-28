@@ -22,14 +22,16 @@ internal static class AppServer
             typeof(AppServer).Assembly,
             "Resources/wwwroot",
             AppRoutes.Map,
-#if DEBUG
-            // The page comes from Vite in this build, so a fetch from it is a cross-origin request.
-            // Images and media need no CORS; only the routes read through fetch do.
-            ["http://127.0.0.1:3100", "http://localhost:3100"],
-            // Vite reaches the routes over http, so a debug build keeps a loopback port.
-            useUnixSocket: false
-#else
+            // No extra origin is allowed: in a debug build the page is served by Vite, which forwards
+            // /data to this server, so the page and its data are already one origin.
             [],
+#if DEBUG
+            // The dev server proxies to a fixed port, which is why that port is not picked by the OS.
+            useUnixSocket: false,
+            port: 3101,
+            // A path, not an absolute URL: the page resolves it against its own origin (Vite).
+            relativeDataUrl: true
+#else
             // A release build listens on a Unix domain socket: no port exists at all.
             useUnixSocket: true
 #endif
