@@ -135,6 +135,7 @@ import {
 } from "./api/share";
 import {SharePairDialog} from "./components/SharePairDialog";
 import {fadeInStyle, pageInStyle, splitLineInStyle} from "./ui/motion";
+import {forgetScroll, rememberScrolled, restoreScroll} from "./ui/scrollMemory";
 import {ToolbarButton, ToolbarSeparator} from "./ui/toolbar";
 import {
     comboMatches,
@@ -683,6 +684,44 @@ export default function App() {
     }, [find.query, find.matchCase, find.regex, focusedTab.listing?.path]);
 
     const findCurrent = findHits.length === 0 ? -1 : Math.min(findIndex, findHits.length - 1);
+
+    // A tab's page is unmounted when another tab is shown, so the view forgets where it was
+    // scrolled. The scrollers are recorded as they move and put back when the tab returns.
+    const mainRef = useRef<HTMLElement | null>(null);
+    const scrollTab = useRef(focusedTab.id);
+    scrollTab.current = focusedTab.id;
+
+    const scrollKey = focusedTab.id;
+    const scrollLocation = locationOf(focusedTab);
+
+    useEffect(() => {
+        const root = mainRef.current;
+        if (!root) return;
+
+        const onScroll = (event: Event) => rememberScrolled(root, event.target, scrollTab.current);
+        root.addEventListener("scroll", onScroll, true);
+
+        return () => root.removeEventListener("scroll", onScroll, true);
+    }, []);
+
+    // A tab that navigated somewhere else starts at the top next time, like a new page; positions
+    // are only kept while the tab still shows what was scrolled.
+    const seenScroll = useRef<{id: string; location: string} | null>(null);
+
+    useEffect(() => {
+        const before = seenScroll.current;
+        seenScroll.current = {id: scrollKey, location: scrollLocation};
+
+        if (before && before.id === scrollKey && before.location !== scrollLocation)
+            forgetScroll(scrollKey);
+    }, [scrollKey, scrollLocation]);
+
+    useEffect(() => {
+        const root = mainRef.current;
+        if (!root) return;
+
+        return restoreScroll(root, scrollKey);
+    }, [scrollKey, scrollLocation]);
 
     const resetFind = useCallback(() => {
         setFind((current) => ({...current, open: false, query: ""}));
@@ -3201,7 +3240,7 @@ export default function App() {
                         version={settingsVersion}
                     />
 
-                    <Main>
+                    <Main ref={mainRef}>
                         <FileArea>
                             <FileColumn>
                         {kind !== "files" && mainToolbar}

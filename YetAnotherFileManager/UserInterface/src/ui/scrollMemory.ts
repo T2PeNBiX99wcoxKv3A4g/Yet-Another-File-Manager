@@ -1,0 +1,148 @@
+/**
+ * Where each tab was scrolled to. A tab's page is unmounted when another tab is shown, so the web
+ * view forgets every scroll position in it; this remembers the scrollers that actually moved and
+ * puts them back when the tab returns.
+ */
+
+interface Offsets {
+    top: number;
+    left: number;
+}
+
+/** The scrollers of each tab, addressed by their place in the page instead of by element. */
+const memory = new Map<string, Map<string, Offsets>>();
+
+/**
+ * A stable address for one scroller: its tag and child index on every level below the root. The
+ * same page mounts with the same structure, so the address still finds it after a remount.
+ */
+function pathOf(root: HTMLElement, node: Element): string {
+    const parts: string[] = [];
+    let current: Element | null = node;
+
+    while (current && current !== root) {
+        const parent: Element | null = current.parentElement;
+        if (!parent) return "";
+
+        parts.push(`${current.tagName}:${Array.prototype.indexOf.call(parent.children, current)}`);
+        current = parent;
+    }
+
+    return parts.reverse().join("/");
+}
+
+function find(root: HTMLElement, path: string): HTMLElement | null {
+    if (path.length === 0) return null;
+
+    let current: Element | undefined = root;
+
+    for (const part of path.split("/")) {
+        const [tag, index] = part.split(":");
+        const next: Element | undefined = current?.children[Number(index)];
+
+        if (!next || next.tagName !== tag) return null;
+        current = next;
+    }
+
+    return current instanceof HTMLElement ? current : null;
+}
+
+/** Records one scroll event; only the scroller that actually moved is written. */
+export function rememberScrolled(root: HTMLElement, target: EventTarget | null, key: string) {
+    if (!(target instanceof HTMLElement) || !root.contains(target)) return;
+
+    const path = pathOf(root, target);
+    if (path.length === 0) return;
+
+    let entries = memory.get(key);
+    if (!entries) {
+        entries = new Map();
+        memory.set(key, entries);
+    }
+
+    // Back at the origin: nothing to put back when the tab returns.
+    if (target.scrollTop === 0 && target.scrollLeft === 0) {
+        entries.delete(path);
+        return;
+    }
+
+    entries.set(path, {top: target.scrollTop, left: target.scrollLeft});
+}
+
+/** Drops a tab's positions, such as when the tab moved to another folder. */
+export function forgetScroll(key: string) {
+    memory.delete(key);
+}
+
+/**
+ * Puts a tab's scroll positions back. A page that mounts late (a lazy page, a listing that is still
+ * arriving) grows after the first attempt, so it is retried for a few seconds. The first wheel,
+ * click or key cancels the retries so they never fight the user.
+ */
+export function restoreScroll(root: HTMLElement, key: string): () => void {
+    const stored = memory.get(key);
+    if (!stored || stored.size === 0) return () => undefined;
+
+    // A copy: the scroll events this restore causes are recorded back into the live snapshot, and
+    // a position clamped by a still-growing page must not become the new target.
+    const entries = new Map(stored);
+    const timers = new Set<number>();
+    const until = Date.now() + 15_000;
+    let cancelled = false;
+
+    const stop = () => {
+        cancelled = true;
+
+        for (const timer of timers)
+            window.clearTimeout(timer);
+
+        timers.clear();
+        root.removeEventListener("wheel", stop, true);
+        root.removeEventListener("pointerdown", stop, true);
+        root.removeEventListener("touchstart", stop, true);
+        root.removeEventListener("keydown", stop, true);
+    };
+
+    const apply = () => {
+        if (cancelled) return;
+
+        let waiting = false;
+
+        for (const [path, offsets] of entries) {
+            const node = find(root, path);
+
+            if (!node) {
+                waiting = true;
+                continue;
+            }
+
+            const reachable = Math.max(0, node.scrollHeight - node.clientHeight);
+            const top = Math.min(offsets.top, reachable);
+
+            if (Math.abs(node.scrollTop - top) > 1) node.scrollTop = top;
+            if (offsets.left > 0) node.scrollLeft = offsets.left;
+
+            // The content is still shorter than where the tab was (a listing arriving): the rest
+            // of the position does not exist yet, so look again after it has grown.
+            if (reachable < offsets.top) waiting = true;
+        }
+
+        if (waiting && Date.now() < until) {
+            const timer = window.setTimeout(() => {
+                timers.delete(timer);
+                apply();
+            }, 250);
+
+            timers.add(timer);
+        }
+    };
+
+    root.addEventListener("wheel", stop, {capture: true, passive: true});
+    root.addEventListener("pointerdown", stop, {capture: true, passive: true});
+    root.addEventListener("touchstart", stop, {capture: true, passive: true});
+    root.addEventListener("keydown", stop, true);
+
+    apply();
+
+    return stop;
+}
