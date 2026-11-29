@@ -1,4 +1,4 @@
-import {Fragment, useCallback, useEffect, useState} from "react";
+import {useCallback, useEffect, useState} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {useTranslation} from "@photino-net-utils/bridge";
@@ -93,22 +93,24 @@ export function HistoryView({onOpen, toolbarSlot, onStatusChange}: HistoryViewPr
                 : (
                     <List>
                         {days.map((day) => (
-                            <Fragment key={day.key}>
-                                <DayHeader>{dayLabel(day.at)}</DayHeader>
-                                {day.items.map((entry, index) => (
-                                    <Row
-                                        key={`${entry.path}-${entry.at}-${index}`}
-                                        onClick={(event) => onOpen(entry.path, event.ctrlKey || event.metaKey)}
-                                        title={entry.path}
-                                        type="button"
-                                    >
-                                        <Glyph>{entry.isDirectory ? <FolderIcon size={16}/> : <FileIcon size={16}/>}</Glyph>
-                                        <Name>{entry.name}</Name>
-                                        <Where>{entry.path}</Where>
-                                        <When>{formatClock(entry.at)}</When>
-                                    </Row>
-                                ))}
-                            </Fragment>
+                            <Day key={day.key}>
+                                <DayLabel>{dayLabel(day.at)}</DayLabel>
+                                <DayRows>
+                                    {day.items.map((entry, index) => (
+                                        <Row
+                                            key={`${entry.path}-${entry.at}-${index}`}
+                                            onClick={(event) => onOpen(entry.path, event.ctrlKey || event.metaKey)}
+                                            title={entry.path}
+                                            type="button"
+                                        >
+                                            <Glyph>{entry.isDirectory ? <FolderIcon size={16}/> : <FileIcon size={16}/>}</Glyph>
+                                            <Name>{entry.name}</Name>
+                                            <Where>{entry.path}</Where>
+                                            <When>{formatClock(entry.at)}</When>
+                                        </Row>
+                                    ))}
+                                </DayRows>
+                            </Day>
                         ))}
                     </List>
                 )}
@@ -142,19 +144,37 @@ const List = styled.div`
     padding: 6px 10px 22px;
 `;
 
-/** A day's heading, so the list reads like a browser's history. */
-const DayHeader = styled.h2`
+/** One day of visits: its date on the left, the places it holds on the right. */
+const Day = styled.section`
+    display: grid;
+    grid-template-columns: 104px minmax(0, 1fr);
+    align-items: start;
+    padding: 8px 0;
+    border-top: 1px solid rgba(var(--border-rgb, 148, 163, 184), 0.14);
+
+    &:first-of-type {
+        padding-top: 2px;
+        border-top: 0;
+    }
+`;
+
+/** The day's name, kept in view while its entries scroll past. */
+const DayLabel = styled.div`
     position: sticky;
     top: 0;
-    z-index: 1;
-    margin: 6px 0 2px;
-    padding: 6px 10px 5px;
-    background: rgba(var(--bg-rgb), 0.94);
+    padding: 8px 10px 8px 4px;
     color: var(--text-muted);
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 600;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    text-align: right;
+    white-space: nowrap;
+`;
+
+const DayRows = styled.div`
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
 `;
 
 const Row = styled.button`
