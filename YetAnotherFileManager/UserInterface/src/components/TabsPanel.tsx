@@ -106,9 +106,10 @@ export function TabsPanel({tabs, groups, savedGroups, onSelect, onRestoreGroup, 
                                             {tab.pinned && <PinGlyph><PinIcon size={9}/></PinGlyph>}
                                             {tab.title}
                                         </Name>
-                                        {group
-                                            ? <GroupTag><Dot $color={group.color}/>{group.name}</GroupTag>
-                                            : <Path>{tab.path}</Path>}
+                                        <Meta>
+                                            {group && <GroupTag><Dot $color={group.color}/>{group.name}</GroupTag>}
+                                            <Path>{tab.path}</Path>
+                                        </Meta>
                                     </Text>
                                 </Row>
                             );
@@ -196,7 +197,7 @@ const Panel = styled.div`
     z-index: 60;
     display: flex;
     flex-direction: column;
-    width: 350px;
+    width: 390px;
     max-height: min(70vh, 520px);
     overflow: hidden;
     ${elevatedPanel}
@@ -325,6 +326,8 @@ const PinGlyph = styled.span`
 `;
 
 const Path = styled.span`
+    flex: 1;
+    min-width: 0;
     overflow: hidden;
     color: var(--text-muted);
     font-family: var(--font-mono);
@@ -333,14 +336,21 @@ const Path = styled.span`
     white-space: nowrap;
 `;
 
+/** The path and, for a grouped tab, the group it belongs to on the same line. */
+const Meta = styled.span`
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+`;
+
 const GroupTag = styled.span`
     display: flex;
     align-items: center;
-    gap: 5px;
-    overflow: hidden;
-    color: var(--text-muted);
+    gap: 4px;
+    flex-shrink: 0;
+    color: var(--text-secondary);
     font-size: 10px;
-    text-overflow: ellipsis;
     white-space: nowrap;
 `;
 
