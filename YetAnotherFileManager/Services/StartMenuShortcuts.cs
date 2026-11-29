@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.Versioning;
+using Photino.NET;
 using PhotinoNetUtils.Extensions;
 using PhotinoNetUtils.Platform;
 using PhotinoNetUtils.Utils;
@@ -122,50 +123,27 @@ internal static class StartMenuShortcuts
         return new string([.. name.Where(character => !invalid.Contains(character))]).Trim();
     }
 
-    /// <summary>Writes the .lnk through the shell's own shortcut object; runs on an STA thread.</summary>
-    private static bool Write(string shortcut, string target)
-    {
-        var type = Type.GetTypeFromProgID("WScript.Shell");
-        if (type is null)
-            return false;
-
-        dynamic shell = Activator.CreateInstance(type)!;
-        dynamic link = shell.CreateShortcut(shortcut);
-
-        link.TargetPath = target;
-        link.WorkingDirectory = Directory.Exists(target) ? target : Path.GetDirectoryName(target) ?? "";
-        link.IconLocation = $"{target},0";
-        link.Description = Path.GetFileNameWithoutExtension(shortcut);
-        link.Save();
-
-        return File.Exists(shortcut);
-    }
+    /// <summary>Writes the .lnk through the native shell link writer; runs on an STA thread.</summary>
+    private static bool Write(string shortcut, string target) =>
+        PhotinoShortcut.Create(
+            shortcut,
+            target,
+            workingDirectory: Directory.Exists(target) ? target : Path.GetDirectoryName(target) ?? "",
+            description: Path.GetFileNameWithoutExtension(shortcut));
 
     /// <summary>Uses the shell's own "Pin to Start" verb when this Windows version exposes it.</summary>
     private static bool Pin(string shortcut)
     {
-        var type = Type.GetTypeFromProgID("Shell.Application");
-        if (type is null)
-            return false;
+        var pin = ShellMenu.Read([shortcut], false)
+            .FirstOrDefault(verb => verb.Enabled && IsPinToStart(verb.Label));
 
-        dynamic shell = Activator.CreateInstance(type)!;
-        dynamic folder = shell.Namespace(Path.GetDirectoryName(shortcut));
-        dynamic item = folder.ParseName(Path.GetFileName(shortcut));
-        dynamic verbs = item.Verbs();
-
-        for (var index = 0; index < verbs.Count; index++)
+        if (pin is null)
         {
-            string label = ((string?)verbs.Item(index).Name ?? "").Replace("&", "");
-
-            if (!IsPinToStart(label))
-                continue;
-
-            verbs.Item(index).DoIt();
-            return true;
+            Log.Debug("Windows offered no pin action for {Shortcut}", shortcut);
+            return false;
         }
 
-        Log.Debug("Windows offered no pin action for {Shortcut}", shortcut);
-        return false;
+        return ShellMenu.Invoke([shortcut], false, pin.Verb, pin.Offset);
     }
 
     private static bool IsPinToStart(string label)

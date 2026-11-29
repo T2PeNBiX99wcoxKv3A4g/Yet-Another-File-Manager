@@ -41,9 +41,38 @@ internal partial class WindowManager
 
     private WebViewRecovery? _webViewRecovery;
 
+    /// <summary>
+    ///     The web view folder the main window will use. It is chosen once because a prewarm has to
+    ///     name the exact folder the window is created with, or a second environment is started.
+    /// </summary>
+    private static string? _mainWebViewPath;
+
     private WindowManager()
     {
         WebViewEvents.Ready += OnWebViewReady;
+    }
+
+    /// <summary>
+    ///     Starts the browser environment before the window exists, so WebView2 (or WebKit) brings
+    ///     itself up while the settings, the services and the tray are still being prepared. The
+    ///     constructor then attaches to that environment instead of starting one of its own.
+    /// </summary>
+    internal void Prewarm()
+    {
+        if (Picker is not null)
+            return;
+
+        _mainWebViewPath = WebViewCache.Prepare(Constants.DataDirectory, AppInfoService.BuildToken);
+
+        var warmed = PhotinoWindow.Prewarm(new PhotinoPrewarmOptions
+        {
+            TemporaryFilesPath = _mainWebViewPath,
+            // The window registers this scheme even in a debug build, where the page itself comes
+            // from the Vite server, so the prewarmed environment has to name it too.
+            CustomSchemes = [AppScheme],
+        });
+
+        Log.Information("Browser prewarmed: {Warmed}", warmed);
     }
 
     /// <summary>
@@ -216,9 +245,10 @@ internal partial class WindowManager
     {
         // The shared helper drops the profile when this build is not the one that filled it, so an
         // upgrade never keeps serving the previous interface from the web view's own cache. A
-        // picker keeps its own folder and has no marker.
+        // picker keeps its own folder and has no marker. A prewarmed profile is reused, because the
+        // environment it started only answers for that exact folder.
         var webViewPath = Picker is null
-            ? WebViewCache.Prepare(Constants.DataDirectory, AppInfoService.BuildToken)
+            ? _mainWebViewPath ?? WebViewCache.Prepare(Constants.DataDirectory, AppInfoService.BuildToken)
             : PickerWebViewDataPath;
 
         var window = new PhotinoWindow()

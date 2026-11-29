@@ -38,7 +38,11 @@
              process starting and the window appearing. -->
         <PublishReadyToRun>true</PublishReadyToRun>
         <PublishTrimmed>true</PublishTrimmed>
-        <TrimMode>partial</TrimMode>
+        <!-- Full trimming is worth it on Windows. The Linux build marshals GTK signals through
+             generic delegates, and a fully trimmed copy fails at startup with an invalid program,
+             so Linux keeps the partial mode. -->
+        <TrimMode Condition="$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win'))">full</TrimMode>
+        <TrimMode Condition="'$(TrimMode)' == ''">partial</TrimMode>
         <!-- Suppress trim warnings from third-party libraries -->
         <SuppressTrimAnalysisWarnings>true</SuppressTrimAnalysisWarnings>
     </PropertyGroup>

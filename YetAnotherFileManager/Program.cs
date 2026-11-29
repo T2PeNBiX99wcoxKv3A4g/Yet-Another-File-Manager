@@ -239,6 +239,11 @@ internal static partial class Program
         // Photino message loop / WebView2 require an STA thread.
         Logging.Initialize(Constants.Name, "app");
 
+        // GTK takes the Wayland app id from the program name when it initialises, and the browser
+        // prewarm below initialises it before any window exists.
+        if (OperatingSystem.IsLinux())
+            LinuxGtk.SetProgramName(Constants.Name);
+
         // A crash cannot write its own dump, so this tells Windows where to put one, for the
         // picker's short-lived process as much as for this window.
         CrashDumps.Configure();
@@ -268,6 +273,12 @@ internal static partial class Program
             return;
         }
 
+        // The browser environment takes longer to start than the rest of the setup, so it is
+        // asked for now and the window attaches to it later. A second instance has already gone,
+        // and a picker has a profile of its own.
+        if (picker is null)
+            WindowManager.Instance.Prewarm();
+
         // Settings are read once before any service asks for them; the message loop needs the real
         // values as soon as the window is up. Main must stay synchronous on its STA thread, so this
         // single startup read waits here instead of racing the services.
@@ -288,13 +299,7 @@ internal static partial class Program
             () => SettingsService.Instance.Language);
 
         if (OperatingSystem.IsLinux())
-        {
             LinuxDiagnostics.Write();
-
-            // The Wayland app id must match the desktop entry's file name, or the compositor will not
-            // associate our windows with our icon.
-            LinuxGtk.SetProgramName(Constants.Name);
-        }
 
         try
         {
