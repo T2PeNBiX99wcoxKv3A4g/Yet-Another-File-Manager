@@ -7,8 +7,8 @@ namespace YetAnotherFileManager.Services;
 
 /// <summary>
 ///     A <c>--pick-folder</c> / <c>--pick-file</c> run: the flags that shape the window, and the
-///     hand-off of the result back to the caller. Nothing here touches the normal file manager; the
-///     picker is a short-lived process that opens one window and exits.
+///     hand-off of the result back to the caller. The command line opens it as a short-lived
+///     process; the app's own dialogs open the same options as a second window.
 /// </summary>
 internal sealed record PickerOptions(
     bool FileMode,
@@ -81,9 +81,7 @@ internal static class CliPicker
         }
 
         // The shell's dialog remembers the last type per program; the picker keeps one for itself.
-        if (extension is { Length: > 0 })
-            (await Try.Run(async () => await File.WriteAllTextAsync(LastTypePath, extension, new UTF8Encoding(false))))
-                .OnFailure(ex => Log.Warning(ex, "Could not remember the picked type"));
+        RememberType(extension);
 
         if (options.TypeOutput is { Length: > 0 } typeOutput)
             (await Try.Run(async () => await File.WriteAllTextAsync(typeOutput, $"{type ?? 0}\n", new UTF8Encoding(false))))
@@ -132,6 +130,19 @@ internal static class CliPicker
                 return args[index + 1];
 
         return null;
+    }
+
+    /// <summary>The format the last save wrote, for a caller that names none.</summary>
+    public static string LastType() => ReadLastType();
+
+    /// <summary>Remembers the format a pick or save returned, so the next one starts on it.</summary>
+    public static void RememberType(string? extension)
+    {
+        if (extension is not { Length: > 0 })
+            return;
+
+        Try.Run(() => File.WriteAllText(LastTypePath, extension, new UTF8Encoding(false)))
+            .OnFailure(ex => Log.Warning(ex, "Could not remember the picked type"));
     }
 
     /// <summary>The format the last save wrote, or an empty string on a fresh profile.</summary>

@@ -3,6 +3,7 @@ using Photino.NET;
 using PhotinoNetUtils.Extensions;
 using PhotinoNetUtils.Hosting;
 using PhotinoNetUtils.Interop;
+using PhotinoNetUtils.Localization;
 using PhotinoNetUtils.Messaging;
 using PhotinoNetUtils.Platform;
 using PhotinoNetUtils.Services;
@@ -47,6 +48,26 @@ internal partial class WindowManager
     /// </summary>
     private static string? _mainWebViewPath;
 
+    /// <summary>The picker windows this process is showing, keyed by the window that sent the call.</summary>
+    private readonly Lock _pickerGate = new();
+    private readonly Dictionary<PhotinoWindow, PickerSession> _pickerWindows =
+        new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>One picker window and the <c>pick.open</c> call waiting for its answer.</summary>
+    private sealed class PickerSession(PickerOptions options)
+    {
+        public PickerOptions Options { get; } = options;
+
+        /// <summary>Completes with the chosen paths, or empty when the window was closed.</summary>
+        public TaskCompletionSource<PickOpenPayload> Result { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public bool Completed { get; set; }
+
+        /// <summary>Set once the picker page reports ready; a push cannot be sent before that.</summary>
+        public bool Ready { get; set; }
+    }
+
     private WindowManager()
     {
         WebViewEvents.Ready += OnWebViewReady;
@@ -76,9 +97,8 @@ internal partial class WindowManager
     }
 
     /// <summary>
-    ///     A picker is a second process of this app. Sharing the main window's web view folder makes
-    ///     the second window stay blank, so pickers get a profile of their own; reusing it keeps the
-    ///     window opening quickly after the first run.
+    ///     The web view folder a command-line picker uses. Its own process cannot share the main
+    ///     window's profile, so it gets one. An in-process picker uses the main window's environment.
     /// </summary>
     internal static string PickerWebViewDataPath =>
         Path.Combine(Constants.DataDirectory, "webview-picker");
@@ -174,9 +194,16 @@ internal partial class WindowManager
     [NativeMessage("pick.submit")]
     private async Task<NativeResponse?> SubmitPickAsync(NativeContext context)
     {
-        if (Picker is { } picker)
+        var result = context.Payload<PickResultRequest>();
+
+        if (SessionOf(context.Window) is { } session)
         {
-            var result = context.Payload<PickResultRequest>();
+            ClosePicker(session, result?.Paths ?? [], result?.Extension);
+            return null;
+        }
+
+        if (Picker is { } picker && ReferenceEquals(context.Window, _mainWindow))
+        {
             await CliPicker.CompleteAsync(picker, result?.Paths ?? [], result?.Type, result?.Extension);
             Exit();
         }
@@ -187,11 +214,27 @@ internal partial class WindowManager
     [NativeMessage("pick.cancel")]
     private NativeResponse? CancelPick(NativeContext context)
     {
-        if (Picker is { } cancelled)
+        if (SessionOf(context.Window) is { } session)
+        {
+            ClosePicker(session, []);
+            return null;
+        }
+
+        if (Picker is { } cancelled && ReferenceEquals(context.Window, _mainWindow))
         {
             CliPicker.Cancel(cancelled);
             Exit();
         }
+
+        return null;
+    }
+
+    /// <summary>The picker page asks for its own parameters once it has loaded.</summary>
+    [NativeMessage("app.ready")]
+    private NativeResponse? PickerReady(NativeContext context)
+    {
+        if (SessionOf(context.Window) is { } session)
+            session.Ready = true;
 
         return null;
     }
@@ -215,19 +258,24 @@ internal partial class WindowManager
     ///     URL: a browser's upload dialog names seventy types, which is more than the web view takes.
     /// </summary>
     [NativeMessage("picker.request")]
-    private NativeResponse PickerRequest(NativeContext context) =>
-        context.Reply("picker.request.result", Picker is { } picker
-            ? new PickerWindowRequest(
-                picker.SaveMode ? "save" : picker.FileMode ? "file" : "folder",
-                picker.Multiple,
-                picker.Extensions,
-                picker.Types,
-                picker.TypeIndex,
-                picker.Initial,
-                picker.InitialName,
-                picker.DefaultExtension,
-                picker.LastType)
-            : null);
+    private NativeResponse PickerRequest(NativeContext context)
+    {
+        var options = SessionOf(context.Window)?.Options
+                      ?? (ReferenceEquals(context.Window, _mainWindow) ? Picker : null);
+
+        return context.Reply("picker.request.result", options is null
+            ? null
+            : new PickerWindowRequest(
+                options.SaveMode ? "save" : options.FileMode ? "file" : "folder",
+                options.Multiple,
+                options.Extensions,
+                options.Types,
+                options.TypeIndex,
+                options.Initial,
+                options.InitialName,
+                options.DefaultExtension,
+                options.LastType));
+    }
 
 
     /// <summary>
@@ -474,51 +522,174 @@ internal partial class WindowManager
     }
 
     /// <summary>
-    ///     Runs the standalone picker as its own process and waits for what it returns. The window
-    ///     writes the chosen paths to a temporary file, so the caller needs no console.
+    ///     Opens the picker as a second window of this process. The window asks for its parameters
+    ///     over the bridge and answers <c>pick.submit</c> or <c>pick.cancel</c>, which completes the
+    ///     call that asked for it.
     /// </summary>
-    private static async Task<PickOpenPayload> OpenPickerAsync(PickOpenRequest? request)
+    private Task<PickOpenPayload> OpenPickerAsync(PickOpenRequest? request)
     {
-        if (request is null || Environment.ProcessPath is not { Length: > 0 } executable)
-            return new([]);
+        if (request is null || _mainWindow is null)
+            return Task.FromResult(new PickOpenPayload([]));
 
-        var output = Path.Combine(Path.GetTempPath(), $"yafm-pick-{Guid.NewGuid():N}.txt");
-        var start = new ProcessStartInfo(executable)
-        {
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-        start.ArgumentList.Add(request.Mode == "file" ? Constants.PickFileArgument : Constants.PickFolderArgument);
+        var options = new PickerOptions(
+            request.Mode == "file",
+            false,
+            false,
+            request.Extensions ?? [],
+            request.Initial ?? "",
+            "",
+            "",
+            null,
+            LastType: CliPicker.LastType());
 
-        if (request.Initial is { Length: > 0 } initial)
+        var session = new PickerSession(options);
+
+        RunOnMainWindow(() =>
+            Try.Run(() => OpenPickerWindow(session))
+                .OnFailure(ex =>
+                {
+                    Log.Error(ex, "Could not open the picker window");
+                    CompletePicker(session, []);
+                }));
+
+        return session.Result.Task;
+    }
+
+    /// <summary>Creates the picker window on the UI thread and starts its page.</summary>
+    private void OpenPickerWindow(PickerSession session)
+    {
+        var window = BuildPickerWindow(session);
+
+        lock (_pickerGate)
+            _pickerWindows[window] = session;
+
+        // A secondary window creates its native window here and returns: the first window's message
+        // loop already pumps every window of this process. The URL is set first, because the
+        // constructor validates it.
+        window.Load(CliPicker.AppendTo(AppUrl, session.Options));
+        window.WaitForClose();
+
+        Log.Information("Picker opened in this process: {Mode}", session.Options.FileMode ? "file" : "folder");
+    }
+
+    private PhotinoWindow BuildPickerWindow(PickerSession session)
+    {
+        var options = session.Options;
+        var settings = SettingsService.Instance.Current;
+        var title = Localization.Get(options.SaveMode
+            ? "save_as"
+            : options.FileMode
+                ? "choose_a_file"
+                : "choose_a_folder");
+
+        var window = new PhotinoWindow()
+            .SetLogVerbosity(0)
+            .SetTitle(title)
+            // The picker shares the main window's profile: it is the same browser environment, so
+            // no second one is started and the page has the same origin and storage.
+            .SetTemporaryFilesPath(_mainWebViewPath
+                                   ?? WebViewCache.Prepare(Constants.DataDirectory, AppInfoService.BuildToken))
+            .SetNotificationsEnabled(false)
+            .SetUseOsDefaultSize(false)
+            .SetUseOsDefaultLocation(false)
+            .SetSize(new(settings.PickerWidth, settings.PickerHeight))
+            .SetMinSize(720, 480)
+            .Center()
+            // A picker has to be reachable even when the program that asked for it is a game in
+            // full screen; a topmost window is what comes back into sight there.
+            .SetTopMost(true)
+            .SetContextMenuEnabled(false)
+            .RegisterWebMessageReceivedHandler((sender, message) =>
+                _ = NativeBridge.HandleMessageAsync(sender as PhotinoWindow, message))
+            .RegisterResourceHandler(AppScheme, (sender, requestId, method, url, headers, body) =>
+            {
+                if (Scheme is { } scheme)
+                    return scheme.Handle(sender, requestId, method, url, headers, body);
+
+                return AppSchemeHandler.Error(404, "Not Found");
+            })
+            .RegisterWindowClosingHandler((_, _) =>
+            {
+                // Closing the window is the same answer as cancelling.
+                CompletePicker(session, []);
+                return false;
+            });
+
+        if (IconPath is { Length: > 0 } icon)
+            window.SetIconFile(icon);
+
+        // The picker draws its own title bar, like the main window.
+        if (!OperatingSystem.IsWindows())
+            window.SetChromeless(true);
+
+        window.RegisterWindowCreatedHandler((_, _) =>
         {
-            start.ArgumentList.Add(Constants.PickInitialArgument);
-            start.ArgumentList.Add(initial);
+            if (OperatingSystem.IsWindows())
+            {
+                WindowFrame.RemoveTitleBar(window.WindowHandle);
+            }
+            else if (OperatingSystem.IsLinux())
+            {
+                LinuxWindow.UseClientSideFrame(window.WindowHandle);
+                LinuxWindow.EnableTransparency(window.WindowHandle);
+
+                LinuxMouseButtons.Attach(window.Title, direction =>
+                {
+                    if (!session.Ready || session.Completed)
+                        return;
+
+                    Try.Run(() => window.Invoke(() => window.SendWebMessage(
+                            NativeBridge.SerializeEvent("picker.navigation", new NavigationPayload(direction)))))
+                        .OnFailure(ex => Log.Debug(ex, "Could not send the picker navigation"));
+                });
+            }
+        });
+
+        return window;
+    }
+
+    /// <summary>The picker a window belongs to, or null for the main window.</summary>
+    private PickerSession? SessionOf(PhotinoWindow? window)
+    {
+        if (window is null)
+            return null;
+
+        lock (_pickerGate)
+            return _pickerWindows.GetValueOrDefault(window);
+    }
+
+    /// <summary>Resolves the waiting call and forgets the window, without closing it.</summary>
+    private void CompletePicker(PickerSession session, IReadOnlyList<string> paths)
+    {
+        if (session.Completed)
+            return;
+
+        session.Completed = true;
+        session.Result.TrySetResult(new PickOpenPayload([.. paths]));
+
+        lock (_pickerGate)
+        {
+            var window = _pickerWindows.FirstOrDefault(pair => ReferenceEquals(pair.Value, session)).Key;
+
+            if (window is not null)
+                _pickerWindows.Remove(window);
         }
+    }
 
-        if (request.Extensions is { Count: > 0 } extensions)
-        {
-            start.ArgumentList.Add(Constants.PickFilterArgument);
-            start.ArgumentList.Add(string.Join(';', extensions));
-        }
+    /// <summary>Answers the waiting call and closes the picker window.</summary>
+    private void ClosePicker(PickerSession session, IReadOnlyList<string> paths, string? extension = null)
+    {
+        CliPicker.RememberType(extension);
 
-        start.ArgumentList.Add(Constants.PickOutputArgument);
-        start.ArgumentList.Add(output);
+        PhotinoWindow? window;
+        lock (_pickerGate)
+            window = _pickerWindows.FirstOrDefault(pair => ReferenceEquals(pair.Value, session)).Key;
 
-        try
-        {
-            await Process.RunAsync(start);
+        CompletePicker(session, paths);
 
-            if (!File.Exists(output))
-                return new([]);
-
-            var paths = await File.ReadAllLinesAsync(output);
-            return new(paths.Where(path => path.Length > 0).ToList());
-        }
-        finally
-        {
-            Try.Run(() => File.Delete(output));
-        }
+        if (window is not null)
+            Try.Run(() => window.Invoke(() => window.Close()))
+                .OnFailure(ex => Log.Warning(ex, "Could not close the picker window"));
     }
 
     private void Show(PhotinoWindow window)

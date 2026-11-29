@@ -1,8 +1,8 @@
 import {Native} from "@photino-net-utils/bridge";
 
 /**
- * A promise-based folder picker. The app opens the same standalone picker window the command line
- * uses, so there is one implementation and the host process keeps no modal state.
+ * A promise-based folder picker. The app opens the picker as a second window of this process, so
+ * there is one implementation and no second executable to wait for.
  */
 type Opener = (initial?: string) => Promise<string | null>;
 type FileOpener = (extensions?: string[]) => Promise<string | null>;
