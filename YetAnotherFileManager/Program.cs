@@ -35,6 +35,9 @@ internal static partial class Program
         // The clock is first touched here: the window logs how long the rest took.
         StartupClock.Restart();
 
+        // Every branch may use Photino's native shell links, so this runs before any of them.
+        PhotinoNativeLoader.Install();
+
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
             throw new PlatformNotSupportedException("YetAnotherFileManager supports Windows and Linux.");
 
@@ -238,6 +241,9 @@ internal static partial class Program
         // Main must stay synchronous: [STAThread] is ignored for an async entry point, and the
         // Photino message loop / WebView2 require an STA thread.
         Logging.Initialize(Constants.Name, "app");
+
+        if (PhotinoNativeLoader.NativePath is { Length: > 0 } nativePath)
+            Log.Information("Photino native library: {Path}", nativePath);
 
         // GTK takes the Wayland app id from the program name when it initialises, and the browser
         // prewarm below initialises it before any window exists.

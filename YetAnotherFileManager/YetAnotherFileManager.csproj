@@ -208,23 +208,19 @@
         <Copy SourceFiles="Native\7z\x64\7z.dll" DestinationFolder="$(PublishDir)x64" />
     </Target>
 
-    <!-- Photino loads its native library from the application folder, and a single-file bundle would
-         keep it out of reach, so the file is copied beside the executable instead. The Linux library
-         is built on Linux and kept here beside the project. -->
+    <!-- The native half travels inside the assembly: PhotinoNativeLoader extracts it and answers
+         the Photino.Native imports, so a single-file build needs no loose library beside it. -->
     <ItemGroup>
-        <PhotinoNativeLibrary Include="Libs\Photino.Native.dll"
-                               Condition="'$(RuntimeIdentifier)' == 'win-x64' Or ('$(RuntimeIdentifier)' == '' And $([MSBuild]::IsOSPlatform('Windows')))"/>
-        <PhotinoNativeLibrary Include="Libs\Photino.Native.so"
-                               Condition="'$(RuntimeIdentifier)' == 'linux-x64' Or ('$(RuntimeIdentifier)' == '' And $([MSBuild]::IsOSPlatform('Linux')))"/>
+        <EmbeddedResource Include="Libs\Photino.Native.dll"
+                          LogicalName="YetAnotherFileManager.Native.Photino.Native.dll"
+                          Condition="'$(RuntimeIdentifier)' == 'win-x64' Or ('$(RuntimeIdentifier)' == '' And $([MSBuild]::IsOSPlatform('Windows')))"/>
+        <EmbeddedResource Include="Libs\Photino.Native.so"
+                          LogicalName="YetAnotherFileManager.Native.Photino.Native.so"
+                          Condition="'$(RuntimeIdentifier)' == 'linux-x64' Or ('$(RuntimeIdentifier)' == '' And $([MSBuild]::IsOSPlatform('Linux')))"/>
+        <EmbeddedResource Include="Libs\Photino.Native.dylib"
+                          LogicalName="YetAnotherFileManager.Native.Photino.Native.dylib"
+                          Condition="'$(RuntimeIdentifier)' == 'osx-x64' Or '$(RuntimeIdentifier)' == 'osx-arm64' Or ('$(RuntimeIdentifier)' == '' And $([MSBuild]::IsOSPlatform('OSX')))"/>
     </ItemGroup>
-
-    <Target Name="CopyPhotinoNativeOnBuild" AfterTargets="Build" Condition="'@(PhotinoNativeLibrary)' != ''">
-        <Copy SourceFiles="@(PhotinoNativeLibrary)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true"/>
-    </Target>
-
-    <Target Name="CopyPhotinoNativeOnPublish" AfterTargets="Publish" Condition="'@(PhotinoNativeLibrary)' != ''">
-        <Copy SourceFiles="@(PhotinoNativeLibrary)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true"/>
-    </Target>
 
     <!-- Linux has no 7z.dll to load, so it runs the console tool that 7-Zip publishes for it. -->
     <Target Name="CopySevenZipToolOnPublish" AfterTargets="Publish" Condition="'$(RuntimeIdentifier)' == 'linux-x64'">
