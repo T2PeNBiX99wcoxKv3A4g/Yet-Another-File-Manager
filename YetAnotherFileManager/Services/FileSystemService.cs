@@ -1593,9 +1593,9 @@ internal partial class FileSystemService : INativeMessageHandler
             : all.Where(entry => (showSystem || !entry.IsSystem) && (showHidden || !entry.IsHidden)).ToList();
 
         // The lock badges arrive after the folder is painted; opening an archive is far too slow to
-        // decide whether its row deserves an icon.
+        // decide whether its row deserves an icon. The request only wakes a dedicated worker.
         if (!uncheckedArchives.IsEmpty)
-            Archives.CheckEncryptionLater(directory.FullName, [.. uncheckedArchives]);
+            ArchiveEncryptionService.Request(directory.FullName, [.. uncheckedArchives]);
 
         RequestMeasurements(directory.FullName, entries, measure);
         _ = HistoryService.Instance.RecordRecentAsync(directory.FullName);

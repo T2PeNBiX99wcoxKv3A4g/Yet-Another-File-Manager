@@ -1,0 +1,135 @@
+using System.Collections.Concurrent;
+using YetAnotherFileManager.Messaging;
+
+namespace YetAnotherFileManager.Services;
+
+/// <summary>
+///     Answers which archives of a folder need a password, after that folder is already on screen.
+///     The work has a thread of its own: opening a container is blocking I/O that can take a second
+///     or more on a slow disk, so it must neither hold a listing nor occupy a thread-pool worker the
+///     next listing needs.
+/// </summary>
+/// <remarks>
+///     Every folder that was listed gets its own request, so one tab cannot replace another; the
+///     folder on screen is answered first and the rest follow. One archive is opened at a time and a
+///     folder's batch is capped, which keeps a directory full of archives from seeking the disk for
+///     minutes. A folder listed again replaces only its own older request.
+/// </remarks>
+internal static class ArchiveEncryptionService
+{
+    /// <summary>Time for the listing to paint and the disk to settle before the first archive opens.</summary>
+    private const int QuietMilliseconds = 600;
+
+    /// <summary>Archives checked for one folder; a badge for the smallest rows is enough.</summary>
+    private const int MaxChecksPerFolder = 64;
+
+    /// <summary>Folders waiting at once; a session that lists a whole tree must not queue forever.</summary>
+    private const int MaxPendingFolders = 8;
+
+    private static readonly Lock Gate = new();
+
+    /// <summary>Wakes the worker once; a burst of requests is coalesced into one pass.</summary>
+    private static readonly AutoResetEvent Signal = new(false);
+
+    /// <summary>Bumped per listing of a folder, so an older check cannot answer for a newer one.</summary>
+    private static readonly ConcurrentDictionary<string, int> Versions = new(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly Dictionary<string, Pending> Waiting = new(StringComparer.OrdinalIgnoreCase);
+
+    private static long _sequence;
+    private static int _started;
+
+    /// <summary>
+    ///     Queues one folder's archives. The listing calls this as it returns: it only stores the
+    ///     request and wakes the worker, so no archive is opened on the thread that walked the folder.
+    /// </summary>
+    public static void Request(string directory, IReadOnlyList<(string Name, string Path, long Size)> archives)
+    {
+        if (archives.Count == 0)
+            return;
+
+        var version = Versions.AddOrUpdate(directory, 1, (_, current) => current + 1);
+
+        var request = new Pending(directory, version, Interlocked.Increment(ref _sequence), archives);
+
+        lock (Gate)
+        {
+            Waiting[directory] = request;
+
+            while (Waiting.Count > MaxPendingFolders)
+                Waiting.Remove(Waiting.MinBy(pair => pair.Value.Sequence).Key);
+        }
+
+        if (Interlocked.CompareExchange(ref _started, 1, 0) == 0)
+            new Thread(Work) { IsBackground = true, Name = "Archive encryption" }.Start();
+
+        Signal.Set();
+    }
+
+    /// <summary>The worker: the folder on screen first, then the others, one archive at a time.</summary>
+    private static void Work()
+    {
+        while (true)
+        {
+            Signal.WaitOne();
+
+            // Let the folders paint and their size walks settle before touching the disk again.
+            Thread.Sleep(QuietMilliseconds);
+
+            while (TakeNext() is { } batch)
+            {
+                if (Stale(batch))
+                    continue;
+
+                var known = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+
+                foreach (var (name, path, _) in batch.Archives.OrderBy(archive => archive.Size)
+                             .Take(MaxChecksPerFolder))
+                {
+                    if (Stale(batch))
+                        break;
+
+                    known[name] = Archives.IsEncrypted(path);
+                }
+
+                if (known.Count == 0 || Stale(batch))
+                    continue;
+
+                WindowManager.Instance.RunOnMainWindow(() =>
+                    WindowManager.Instance.Notify("fs.archive.encrypted",
+                        new ArchiveEncryptionPayload(batch.Directory, known)));
+            }
+        }
+    }
+
+    /// <summary>The batch of the folder on screen, or the newest request while no folder is known.</summary>
+    private static Pending? TakeNext()
+    {
+        lock (Gate)
+        {
+            Pending? next = null;
+
+            if (IndexFocus.Current is { } focus)
+                Waiting.TryGetValue(focus, out next);
+
+            next ??= Waiting.Count > 0
+                ? Waiting.Values.MaxBy(batch => batch.Sequence)
+                : null;
+
+            if (next is not null)
+                Waiting.Remove(next.Directory);
+
+            return next;
+        }
+    }
+
+    /// <summary>Whether a newer listing of that folder took over while this batch was running.</summary>
+    private static bool Stale(Pending batch) =>
+        Versions.TryGetValue(batch.Directory, out var current) && current != batch.Version;
+
+    private sealed record Pending(
+        string Directory,
+        int Version,
+        long Sequence,
+        IReadOnlyList<(string Name, string Path, long Size)> Archives);
+}

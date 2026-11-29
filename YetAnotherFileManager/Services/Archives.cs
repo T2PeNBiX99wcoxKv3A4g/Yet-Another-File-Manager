@@ -133,18 +133,11 @@ internal static class Archives
     private static readonly ConcurrentDictionary<string, (long Length, long Ticks, bool Encrypted)>
         EncryptionCache = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>One archive is opened at a time; a folder of archives must not seek the disk to death.</summary>
-    private static readonly SemaphoreSlim EncryptionChecks = new(1, 1);
-
     /// <summary>
     ///     Larger archives are not opened just to draw a lock. Reading a multi-gigabyte container can
     ///     take seconds on a slow disk, and the answer only matters when the archive is opened anyway.
     /// </summary>
     internal const long MaxEncryptionCheckSize = 512L * 1024 * 1024;
-
-    /// <summary>The listing whose encryption checks are current, so a folder the user left stops.</summary>
-    private static readonly ConcurrentDictionary<string, int> EncryptionVersions =
-        new(StringComparer.OrdinalIgnoreCase);
 
     static Archives()
     {
@@ -168,61 +161,6 @@ internal static class Archives
         && cached.Ticks == ticks
             ? cached.Encrypted
             : null;
-
-    /// <summary>
-    ///     Checks the archives of a folder after its listing is already on screen: one at a time,
-    ///     smallest first, and only while that folder is still the one being looked at. The answer
-    ///     reaches the interface as <c>fs.archive.encrypted</c> so a lock appears without a delay.
-    /// </summary>
-    public static void CheckEncryptionLater(string directory,
-        IReadOnlyList<(string Name, string Path, long Size)> archives)
-    {
-        if (archives.Count == 0)
-            return;
-
-        var version = EncryptionVersions.AddOrUpdate(directory, 1, (_, current) => current + 1);
-
-        _ = Task.Run(async () =>
-        {
-            // The first frame and the icons come first; a quiet moment keeps the check from
-            // competing with the folder walk that just finished.
-            await Task.Delay(TimeSpan.FromMilliseconds(600));
-
-            var known = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-
-            foreach (var (name, path, _) in archives.OrderBy(archive => archive.Size))
-            {
-                if (Stale(directory, version))
-                    return;
-
-                await EncryptionChecks.WaitAsync();
-                try
-                {
-                    if (Stale(directory, version))
-                        return;
-
-                    known[name] = IsEncrypted(path);
-                }
-                finally
-                {
-                    EncryptionChecks.Release();
-                }
-            }
-
-            if (known.Count == 0 || Stale(directory, version))
-                return;
-
-            WindowManager.Instance.RunOnMainWindow(() =>
-                WindowManager.Instance.Notify("fs.archive.encrypted",
-                    new ArchiveEncryptionPayload(directory, known)));
-        });
-    }
-
-    /// <summary>Whether another listing of that folder, or another folder, took over.</summary>
-    private static bool Stale(string directory, int version) =>
-        (EncryptionVersions.TryGetValue(directory, out var current) && current != version)
-        || (IndexFocus.Current is { } focus
-            && !focus.Equals(Path.TrimEndingDirectorySeparator(directory), StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     ///     Whether the archive needs a password. The answer is cached by file size and write time, so
