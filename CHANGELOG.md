@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.64.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.64.0..v0.64.1) - 2026-11-29
+
+### 🐛 Bug Fixes
+
+- *(package)* Keep the Rust helper out of the RPM payload - ([e044166](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/e0441663eccbb44a91fab62cf0b973a7ac51c655))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([65a0ef3](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/65a0ef36e330efc07997a0308d0a33872c0ebce1))
+
+
 ## [0.64.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.63.4..v0.64.0) - 2026-11-29
 
 ### ⛰️  Features
