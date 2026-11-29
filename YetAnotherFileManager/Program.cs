@@ -278,6 +278,8 @@ internal static partial class Program
         // and a picker has a profile of its own.
         if (picker is null)
             WindowManager.Instance.Prewarm();
+        else
+            WindowManager.Instance.PrewarmPicker();
 
         // Settings are read once before any service asks for them; the message loop needs the real
         // values as soon as the window is up. Main must stay synchronous on its STA thread, so this
@@ -285,14 +287,20 @@ internal static partial class Program
         SettingsService.Instance.LoadAsync().GetAwaiter().GetResult();
         FileVisibility.SetHidden(SettingsService.Instance.Current.ShowHidden);
 
-        // Older builds took the installer formats over; put them back before the window opens.
-        ArchiveAssociations.RepairInstallerFormats();
+        // Older builds took the installer formats over; put them back before the window opens. A
+        // picker never touches file associations, so its short life does not wait for the repair.
+        if (picker is null)
+            ArchiveAssociations.RepairInstallerFormats();
 
         // Registrations are written only when the user changes them in the settings; starting a copy
         // never touches the registry, so a development build cannot take the installed one's
-        // folder handler, archive handler or link handler back by simply running.
-        GlobalHotkey.Apply(SettingsService.Instance.Current.GlobalHotkey,
-            () => WindowManager.Instance.ShowMainWindow());
+        // folder handler, archive handler or link handler back by simply running. A picker has no
+        // window to bring back, so it does not register the hot key either.
+        if (picker is null)
+        {
+            GlobalHotkey.Apply(SettingsService.Instance.Current.GlobalHotkey,
+                () => WindowManager.Instance.ShowMainWindow());
+        }
 
         // UI strings come from Resources/i18n; the settings select the language.
         Localization.Initialize(typeof(Program).Assembly, "YetAnotherFileManager.Resources.i18n.",

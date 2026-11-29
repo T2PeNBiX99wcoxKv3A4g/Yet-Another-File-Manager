@@ -2205,6 +2205,14 @@ export default function App() {
 
         const unsubscribe = Native.on((evt) => {
             const event = evt as { type?: string; data?: { path?: unknown; startup?: unknown } };
+
+            if (event.type === "app.resume") {
+                // The host holds pushes until this answers: a frozen page replies at once, a dropped
+                // one after it has mounted again.
+                window.setTimeout(() => Native.send({type: "app.ready"}), 200);
+                return;
+            }
+
             if (event.type !== "app.navigate" || typeof event.data?.path !== "string") return;
 
             const target = event.data.path;

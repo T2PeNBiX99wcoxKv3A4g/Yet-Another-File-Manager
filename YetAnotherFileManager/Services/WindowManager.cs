@@ -43,6 +43,14 @@ internal partial class WindowManager
     private WebViewRecovery? _webViewRecovery;
 
     /// <summary>
+    ///     How long the main window may stay hidden before its page is dropped. Long on purpose: a
+    ///     window that comes back within it is exactly as fast as before.
+    /// </summary>
+    private static readonly TimeSpan SuspendDelay = TimeSpan.FromMinutes(5);
+
+    private PageSuspension? _pageSuspension;
+
+    /// <summary>
     ///     The web view folder the main window will use. It is chosen once because a prewarm has to
     ///     name the exact folder the window is created with, or a second environment is started.
     /// </summary>
@@ -94,6 +102,21 @@ internal partial class WindowManager
         });
 
         Log.Information("Browser prewarmed: {Warmed}", warmed);
+    }
+
+    /// <summary>
+    ///     Starts the browser environment a command-line picker will use while the rest of its
+    ///     process is still starting. The profile and scheme have to match the window exactly.
+    /// </summary>
+    internal void PrewarmPicker()
+    {
+        var warmed = PhotinoWindow.Prewarm(new PhotinoPrewarmOptions
+        {
+            TemporaryFilesPath = PickerWebViewDataPath,
+            CustomSchemes = [AppScheme]
+        });
+
+        Log.Information("Picker browser prewarmed: {Warmed}", warmed);
     }
 
     /// <summary>
@@ -175,6 +198,20 @@ internal partial class WindowManager
             RunOnMainWindow(() => Show(_mainWindow!));
         else
             HideWhenRendered();
+    }
+
+    /// <summary>
+    ///     A resumed page has to report in before anything is pushed: a frozen one (Windows) answers
+    ///     at once, a dropped one (Linux) when it has loaded again.
+    /// </summary>
+    private void AskInterfaceToReportIn()
+    {
+        var message = Try.Run(() => NativeBridge.SerializeEvent("app.resume")).GetOrNull();
+        if (message is null || _mainWindow is not { } window)
+            return;
+
+        Try.Run(() => window.Invoke(() => window.SendWebMessage(message)))
+            .OnFailure(ex => Log.Debug(ex, "Could not ask the interface to report in"));
     }
 
     [NativeMessage("app.navigate.done")]
@@ -398,6 +435,20 @@ internal partial class WindowManager
         WebViewEvents.Attach(window);
         window.Load(AppUrl);
         _mainWindow = window;
+
+        if (Picker is null)
+        {
+            // The interface is most of what an app living in the tray holds, so it is dropped once
+            // the window stayed hidden long enough. The service brings it back before the window
+            // appears and holds pushes until the page reports in again.
+            _pageSuspension = new PageSuspension(window, SuspendDelay);
+            _pageSuspension.Suspended += () =>
+            {
+                _mainWindowReady = false;
+                WebViewEvents.Hold();
+            };
+            _pageSuspension.Resumed += AskInterfaceToReportIn;
+        }
     }
 
     /// <summary>Starts the message loop; blocks until the window is closed for good.</summary>
@@ -416,13 +467,19 @@ internal partial class WindowManager
         }
 
         Log.Information("Showing the main window");
-        RunOnMainWindow(() => Show(_mainWindow!));
+        RunOnMainWindow(() =>
+        {
+            // A dropped page starts loading before the window appears, so it is already there.
+            _pageSuspension?.Shown();
+            Show(_mainWindow!);
+        });
     }
 
     public void HideMainWindow()
     {
         Log.Information("Hiding the main window");
         RunOnMainWindow(() => Hide(_mainWindow!));
+        _pageSuspension?.Hidden();
 
         // A hidden window has nothing to draw, so it is a good moment to hand the heap back.
         if (SettingsService.Instance.Current.TrimOnTray)
@@ -458,6 +515,7 @@ internal partial class WindowManager
 
         RunOnMainWindow(() =>
         {
+            _pageSuspension?.Shown();
             Show(_mainWindow!);
             SendNavigation(path, startup);
         });
@@ -469,6 +527,7 @@ internal partial class WindowManager
     public void Exit()
     {
         _allowClose = true;
+        _pageSuspension?.Dispose();
         _webViewRecovery?.Dispose();
         WebViewEvents.Detach();
         RunOnMainWindow(() => _mainWindow?.Close());
@@ -489,6 +548,7 @@ internal partial class WindowManager
 
         _hideWhenRendered = false;
         RunOnMainWindow(() => Hide(window));
+        _pageSuspension?.Hidden();
     }
 
     private void FlushPendingPaths()
