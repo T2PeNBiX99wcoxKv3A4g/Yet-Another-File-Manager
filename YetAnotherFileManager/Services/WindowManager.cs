@@ -43,10 +43,11 @@ internal partial class WindowManager
     private WebViewRecovery? _webViewRecovery;
 
     /// <summary>
-    ///     How long the main window may stay hidden before its page is dropped. Long on purpose: a
-    ///     window that comes back within it is exactly as fast as before.
+    ///     How long the main window may stay hidden before its page is dropped. A window that comes
+    ///     back within it is exactly as fast as before; one left in the tray gives the page's memory
+    ///     back after a minute instead of holding it.
     /// </summary>
-    private static readonly TimeSpan SuspendDelay = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan SuspendDelay = TimeSpan.FromMinutes(1);
 
     private PageSuspension? _pageSuspension;
 
