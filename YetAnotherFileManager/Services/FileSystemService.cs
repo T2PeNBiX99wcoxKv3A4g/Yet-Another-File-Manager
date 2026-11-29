@@ -736,8 +736,10 @@ internal partial class FileSystemService : INativeMessageHandler
                 return context.Reply("app.tasks.finish.result", new OkPayload());
             }
 
-            case "fs.index.tasks":
-                return context.Reply("fs.index.tasks.result", FolderMeasureService.Instance.SnapshotTasks());
+            case "app.background.tasks":
+                return context.Reply("app.background.tasks.result", new BackgroundTasksPayload(
+                    FolderMeasureService.Instance.SnapshotDirectories(),
+                    ArchiveEncryptionService.Snapshot().Directories));
 
             case "app.tasks.clear":
                 TaskCenter.Instance.ClearFinished();
@@ -1397,6 +1399,11 @@ internal partial class FileSystemService : INativeMessageHandler
 
         var payload = await listing;
 
+        // Looking at the parent of a repository is the usual way to find it, so the children are
+        // checked after the walk, in parallel; a folder with no child folders skips this entirely.
+        var repositories = GitStatus.Instance.RepositoriesAsync(payload.Path,
+            [.. payload.Entries.Where(entry => entry.IsDirectory).Select(entry => entry.Name)]);
+
         return context.Reply("fs.list.meta.result", new FsListMetaPayload(
             payload.Path,
             payload.Parent,
@@ -1409,6 +1416,7 @@ internal partial class FileSystemService : INativeMessageHandler
             payload.Counts,
             payload.FolderSizes,
             payload.ArchiveEncrypted,
+            await repositories,
             await git));
     }
 

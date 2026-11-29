@@ -63,6 +63,15 @@ internal sealed partial class GitStatus
     /// <summary>Set once git turned out not to be installed, so no listing keeps asking for it.</summary>
     private volatile bool _missing;
 
+    /// <summary>How long a child's <c>.git</c> answer is reused while its folder is being listed.</summary>
+    private static readonly TimeSpan ChildRepositoryLifetime = TimeSpan.FromSeconds(5);
+
+    /// <summary>A folder with tens of thousands of children must not cost one stat per child.</summary>
+    private const int MaxRepositoryChecks = 512;
+
+    private static readonly ConcurrentDictionary<string, (bool Repository, long At)> ChildRepositories =
+        new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>Drops a repository's status after something changed in it.</summary>
     public static void Invalidate(string? path)
     {
@@ -151,6 +160,54 @@ internal sealed partial class GitStatus
         var repository = await StatusAsync(root);
 
         return repository?.Listing(directory);
+    }
+
+    /// <summary>
+    ///     The direct child folders that are repository roots, by name. A parent does not have to be
+    ///     inside a repository: the marker is the child's own <c>.git</c> directory or file, which is
+    ///     also what a worktree and a submodule carry.
+    /// </summary>
+    public Task<List<string>> RepositoriesAsync(string directory, IReadOnlyList<string> children)
+    {
+        if (children.Count == 0 || Archives.TrySplit(directory, out _, out _))
+            return Task.FromResult(new List<string>());
+
+        var candidates = children.Count > MaxRepositoryChecks
+            ? children.Take(MaxRepositoryChecks).ToList()
+            : children;
+
+        return Task.Run(() =>
+        {
+            var found = new ConcurrentBag<string>();
+
+            Parallel.ForEach(candidates, new ParallelOptions { MaxDegreeOfParallelism = 8 }, name =>
+            {
+                if (IsRepository(Path.Combine(directory, name)))
+                    found.Add(name);
+            });
+
+            return found.Order(StringComparer.OrdinalIgnoreCase).ToList();
+        });
+    }
+
+    /// <summary>Whether a folder holds a <c>.git</c> marker; the answer is cached for a moment.</summary>
+    private static bool IsRepository(string directory)
+    {
+        var now = Environment.TickCount64;
+
+        if (ChildRepositories.TryGetValue(directory, out var cached)
+            && now - cached.At <= (long)ChildRepositoryLifetime.TotalMilliseconds)
+            return cached.Repository;
+
+        var marker = Path.Combine(directory, ".git");
+        var repository = Directory.Exists(marker) || File.Exists(marker);
+
+        // A long session that walks a whole tree must not keep one entry per child folder forever.
+        if (ChildRepositories.Count > 2048)
+            ChildRepositories.Clear();
+
+        ChildRepositories[directory] = (repository, now);
+        return repository;
     }
 
     /// <summary>

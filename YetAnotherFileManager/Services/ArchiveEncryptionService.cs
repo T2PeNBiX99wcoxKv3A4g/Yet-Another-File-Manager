@@ -36,8 +36,59 @@ internal static class ArchiveEncryptionService
 
     private static readonly Dictionary<string, Pending> Waiting = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>The folder the worker is opening archives for right now, if any.</summary>
+    private static string? _current;
+
+    /// <summary>How long a finished burst stays on the background-task chip so it can be seen.</summary>
+    private const int VisibleMilliseconds = 4000;
+
+    private static List<string> _recent = [];
+    private static long _lastActive;
+
     private static long _sequence;
     private static int _started;
+
+    /// <summary>The folders with encryption work, the one being checked first.</summary>
+    public static (string? Current, List<string> Directories) Snapshot()
+    {
+        lock (Gate)
+        {
+            var directories = Waiting.Keys.Order(StringComparer.OrdinalIgnoreCase).ToList();
+
+            if (_current is { Length: > 0 } current && !directories.Contains(current, StringComparer.OrdinalIgnoreCase))
+                directories.Insert(0, current);
+
+            if (directories.Count > 0)
+            {
+                RememberLocked(directories);
+                return (_current, directories);
+            }
+
+            return Environment.TickCount64 - _lastActive > VisibleMilliseconds
+                ? (null, [])
+                : (null, [.. _recent]);
+        }
+    }
+
+    /// <summary>Keeps a just-finished burst visible for a moment instead of blinking past the chip.</summary>
+    private static void RememberLocked()
+    {
+        var directories = Waiting.Keys.Order(StringComparer.OrdinalIgnoreCase).ToList();
+
+        if (_current is { Length: > 0 } current && !directories.Contains(current, StringComparer.OrdinalIgnoreCase))
+            directories.Insert(0, current);
+
+        RememberLocked(directories);
+    }
+
+    private static void RememberLocked(List<string> directories)
+    {
+        if (directories.Count == 0)
+            return;
+
+        _recent = [.. directories];
+        _lastActive = Environment.TickCount64;
+    }
 
     /// <summary>
     ///     Queues one folder's archives. The listing calls this as it returns: it only stores the
@@ -58,6 +109,8 @@ internal static class ArchiveEncryptionService
 
             while (Waiting.Count > MaxPendingFolders)
                 Waiting.Remove(Waiting.MinBy(pair => pair.Value.Sequence).Key);
+
+            RememberLocked();
         }
 
         if (Interlocked.CompareExchange(ref _started, 1, 0) == 0)
@@ -78,26 +131,40 @@ internal static class ArchiveEncryptionService
 
             while (TakeNext() is { } batch)
             {
-                if (Stale(batch))
-                    continue;
-
-                var known = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-
-                foreach (var (name, path, _) in batch.Archives.OrderBy(archive => archive.Size)
-                             .Take(MaxChecksPerFolder))
+                try
                 {
                     if (Stale(batch))
-                        break;
+                        continue;
 
-                    known[name] = Archives.IsEncrypted(path);
+                    var known = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+
+                    foreach (var (name, path, _) in batch.Archives.OrderBy(archive => archive.Size)
+                                 .Take(MaxChecksPerFolder))
+                    {
+                        if (Stale(batch))
+                            break;
+
+                        known[name] = Archives.IsEncrypted(path);
+                    }
+
+                    if (known.Count == 0 || Stale(batch))
+                        continue;
+
+                    WindowManager.Instance.RunOnMainWindow(() =>
+                        WindowManager.Instance.Notify("fs.archive.encrypted",
+                            new ArchiveEncryptionPayload(batch.Directory, known)));
                 }
+                finally
+                {
+                    lock (Gate)
+                    {
+                        if (_current == batch.Directory)
+                            _current = null;
 
-                if (known.Count == 0 || Stale(batch))
-                    continue;
-
-                WindowManager.Instance.RunOnMainWindow(() =>
-                    WindowManager.Instance.Notify("fs.archive.encrypted",
-                        new ArchiveEncryptionPayload(batch.Directory, known)));
+                        _lastActive = Environment.TickCount64;
+                        RememberLocked();
+                    }
+                }
             }
         }
     }
@@ -117,7 +184,11 @@ internal static class ArchiveEncryptionService
                 : null;
 
             if (next is not null)
+            {
                 Waiting.Remove(next.Directory);
+                _current = next.Directory;
+                RememberLocked();
+            }
 
             return next;
         }

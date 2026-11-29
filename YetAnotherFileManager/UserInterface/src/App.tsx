@@ -46,6 +46,7 @@ import {
 import {clearTasks, finishWaitingTask, listTasks, startWaitingTask, type TaskInfo} from "./api/tasks";
 import {FileList} from "./components/FileList";
 import {GitStatusButton} from "./components/GitPanel";
+import {BackgroundTasksButton} from "./components/BackgroundTasksButton";
 import {ContextMenu} from "./components/ContextMenu";
 import {folderName, LocationGlyph} from "./components/LocationGlyph";
 import {type PreviewInfo, PreviewPane} from "./components/PreviewPane";
@@ -3448,6 +3449,7 @@ export default function App() {
                             <span>{statusText}</span>
                             {appInfo ? (
                                 <StatusRight>
+                                    <BackgroundTasksButton/>
                                     {activeGit && <GitStatusButton git={activeGit}/>}
                                     <span>v{appInfo.version} · {appInfo.platform}</span>
                                     {appInfo.debug && <DebugTag>debug</DebugTag>}

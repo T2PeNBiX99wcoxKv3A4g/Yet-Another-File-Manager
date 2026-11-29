@@ -48,6 +48,14 @@ internal partial class FolderMeasureService
 
     private readonly ConcurrentQueue<(string Parent, string Child, bool Counts, int Generation)> _queue = new();
     private readonly ConcurrentDictionary<string, int> _queued = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>How long a finished burst stays on the background-task chip so it can be seen.</summary>
+    private const int VisibleMilliseconds = 4000;
+
+    private readonly Lock _recentGate = new();
+    private List<string> _recent = [];
+    private long _lastActive;
+
     private readonly SemaphoreSlim _signal = new(0);
 
     /// <summary>
@@ -66,16 +74,40 @@ internal partial class FolderMeasureService
             _ = Task.Run(WorkAsync);
     }
 
-    /// <summary>The folders still queued for a size/index walk, for the settings page.</summary>
-    public IndexTasksPayload SnapshotTasks() =>
-        new(_queued.Count, [.. _queued.Keys.Order(StringComparer.OrdinalIgnoreCase)]);
+    /// <summary>The folders queued for a size/index walk, or the burst that just finished.</summary>
+    public List<string> SnapshotDirectories()
+    {
+        var queued = _queued.Keys.Order(StringComparer.OrdinalIgnoreCase).ToList();
+
+        lock (_recentGate)
+        {
+            if (queued.Count > 0)
+                RememberLocked(queued);
+            else if (Environment.TickCount64 - _lastActive > VisibleMilliseconds)
+                _recent = [];
+
+            return queued.Count > 0 ? queued : [.. _recent];
+        }
+    }
+
+    /// <summary>Keeps a just-finished burst visible for a moment instead of blinking past the chip.</summary>
+    private void RememberLocked(List<string> directories)
+    {
+        if (directories.Count == 0)
+            return;
+
+        _recent = directories;
+        _lastActive = Environment.TickCount64;
+    }
 
     public void Request(string directory, IReadOnlyCollection<string> children, bool counts)
     {
         var generation = _versions.AddOrUpdate(directory, 1, (_, current) => current + 1);
         var limit = children.Count <= FullListing ? children.Count : Burst;
 
-        foreach (var child in children.Take(limit))
+        var queued = children.Take(limit).ToArray();
+
+        foreach (var child in queued)
         {
             var key = Path.Combine(directory, child);
 
@@ -84,6 +116,9 @@ internal partial class FolderMeasureService
             _queue.Enqueue((directory, child, counts, generation));
             _signal.Release();
         }
+
+        lock (_recentGate)
+            RememberLocked([.. queued.Select(child => Path.Combine(directory, child))]);
     }
 
     private async Task WorkAsync()

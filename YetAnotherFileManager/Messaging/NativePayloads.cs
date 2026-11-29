@@ -41,6 +41,8 @@ internal sealed record FsListMetaPayload(
     Dictionary<string, long> Counts,
     Dictionary<string, long> FolderSizes,
     bool? ArchiveEncrypted = null,
+    // The direct child folders that are git repository roots, by name.
+    List<string>? Repositories = null,
     // The repository this folder is in and the status of its direct children, when there is one.
     GitListingPayload? Git = null);
 
@@ -215,8 +217,10 @@ internal sealed record GalleryRequest(int Offset, int Count, bool Refresh);
 /// <summary>Body for <c>fs.recent</c>: the folders opened most recently.</summary>
 internal sealed record FsRecentPayload(IReadOnlyList<RecentEntry> Entries);
 
-/// <summary>Body for <c>fs.index.tasks</c>: the folders waiting for a size/index walk.</summary>
-internal sealed record IndexTasksPayload(int Count, IReadOnlyList<string> Directories);
+/// <summary>Body for <c>app.background.tasks</c>: the folders waiting for background work.</summary>
+internal sealed record BackgroundTasksPayload(
+    List<string> Indexing,
+    List<string> Encryption);
 
 /// <summary>Body for <c>fs.frequent</c>: the folders opened most often.</summary>
 internal sealed record FsFrequentPayload(IReadOnlyList<FrequentEntry> Entries);

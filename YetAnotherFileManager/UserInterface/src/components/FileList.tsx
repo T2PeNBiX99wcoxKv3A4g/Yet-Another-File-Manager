@@ -38,7 +38,7 @@ import {baseName, formatBytes, formatDate, plural, samePath} from "../utils/form
 import {typeLabel} from "../utils/fileType";
 import {Timestamp} from "./Timestamp";
 import {readStoredJson, readStoredNumber, writeStoredJson, writeStoredNumber} from "../storage";
-import {CheckIcon, CutIcon, FolderIcon, LinkIcon, LockIcon} from "./Icons";
+import {CheckIcon, CutIcon, FolderIcon, GitBranchIcon, LinkIcon, LockIcon} from "./Icons";
 import {type ArchiveExtractMode, FileMenu} from "./FileMenu";
 import {CompressDialog} from "./CompressDialog";
 import {ConfirmDialog} from "./ConfirmDialog";
@@ -179,6 +179,8 @@ interface RowModel {
     tags: string[];
     /** Porcelain v2's two status letters for this entry, when it is inside a repository. */
     git: string | null;
+    /** True when this directory is the root of a git repository. */
+    repository: boolean;
     /** True when the entry was cut and will move the next time something is pasted. */
     cut?: boolean;
 }
@@ -567,12 +569,17 @@ export function FileList({
             ? new Map(Object.entries(listing.git.entries).map(([name, code]) => [name.toLowerCase(), code]))
             : null;
 
+        const repositories = listing.repositories
+            ? new Set(listing.repositories)
+            : null;
+
         const shape: unknown[] = [
             listing.path,
             listing.signature,
             listing.ordered ?? false,
             listing.tags,
             listing.git,
+            listing.repositories,
             view.sort === "size" || view.sort === "items" ? listing.folderSizes : null,
             view.sort === "size" || view.sort === "items" ? listing.counts : null,
             searching, deferredQuery, findMode, quick, view.sort, view.sortDescending, t, cutPaths,
@@ -591,6 +598,7 @@ export function FileList({
                 ranges: searching ? rangesOf(label, deferredQuery) : null,
                 tags: listing.tags[entry.name] ?? [],
                 git: gitByName?.get(entry.name.toLowerCase()) ?? null,
+                repository: entry.isDirectory && (repositories?.has(entry.name) ?? false),
                 cut: cutPaths.has(entry.fullPath),
             };
         };
@@ -1799,6 +1807,9 @@ export function FileList({
             created: previewEntry.created,
             fields: [
                 {label: t("type"), value: typeLabel(previewEntry.name, previewEntry.isDirectory, previewEntry.linkTarget, t)},
+                ...(previewEntry.isDirectory && listing.repositories?.includes(previewEntry.name)
+                    ? [{label: t("git"), value: t("git_repository")}]
+                    : []),
                 ...(previewEntry.isEncrypted
                     ? [{label: t("encryption"), value: t("password_required")}]
                     : []),
@@ -2905,6 +2916,11 @@ const GridTile = memo(function GridTile({
                         title={row.entry.isDirectory ? gitFolderTitle(t, row.git) : gitTitle(t, row.git)}
                     />
                 )}
+                {row.repository && (
+                    <RepositoryMark title={t("git_repository")}>
+                        <GitBranchIcon size={9}/>
+                    </RepositoryMark>
+                )}
             </TileMedia>
             <TileCaption>
                 {renaming
@@ -3220,6 +3236,12 @@ const ListRow = memo(function ListRow({
                         code={row.git}
                         title={row.entry.isDirectory ? gitFolderTitle(t, row.git) : gitTitle(t, row.git)}
                     />
+                )}
+                {row.repository && (
+                    <RepositoryBadge title={t("git_repository")}>
+                        <GitBranchIcon size={9}/>
+                        {t("git")}
+                    </RepositoryBadge>
                 )}
                 {row.cut && (
                     <CutBadge title={t("this_item_is_cut_and_will_move_when_something_is_pasted")}>
@@ -3691,6 +3713,45 @@ const EncryptedBadge = styled.span`
     letter-spacing: 0.04em;
     text-transform: uppercase;
     white-space: nowrap;
+`;
+
+/** A folder that is a repository root, shown next to its name in the list. */
+const RepositoryBadge = styled.span`
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex-shrink: 0;
+    padding: 1px 6px;
+    border: 1px solid rgba(167, 139, 250, 0.5);
+    border-radius: 999px;
+    background: rgba(167, 139, 250, 0.15);
+    color: #a78bfa;
+    font-size: 8.5px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    white-space: nowrap;
+`;
+
+/** The same fact on a tile, as a small branch mark over the folder icon. */
+const RepositoryMark = styled.span`
+    position: absolute;
+    left: 5px;
+    bottom: 5px;
+    display: grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    border: 1px solid var(--bg-primary);
+    border-radius: 50%;
+    background: #a78bfa;
+    color: #1f2937;
+    pointer-events: none;
+
+    svg {
+        color: inherit;
+        stroke-width: 2.4;
+    }
 `;
 
 /** The color a git status is drawn in; one place so the list and the grid agree. */

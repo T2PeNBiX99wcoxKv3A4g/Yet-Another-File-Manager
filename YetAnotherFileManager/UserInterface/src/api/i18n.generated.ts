@@ -96,6 +96,7 @@ declare module "@photino-net-utils/bridge"
         "back": true;
         "background": true;
         "background_folder_size_and_item_count_walks": true;
+        "background_tasks": true;
         "back_to_the_app_s_built_in_font_for_every_role": true;
         "back_to_the_default_combination_for_every_action": true;
         "baltic_cp1257": true;
@@ -370,6 +371,7 @@ declare module "@photino-net-utils/bridge"
         "git_modified": true;
         "git_no_upstream": true;
         "git_renamed": true;
+        "git_repository": true;
         "git_stage": true;
         "git_synced": true;
         "git_unstage": true;

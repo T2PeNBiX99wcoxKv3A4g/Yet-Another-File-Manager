@@ -128,6 +128,8 @@ export interface DirectoryMeta {
     folderSizes: Record<string, number>;
     /** True when this is a folder inside an archive that needs a password. */
     archiveEncrypted?: boolean | null;
+    /** Direct child folders that are git repository roots, by name. */
+    repositories?: string[] | null;
     /** The repository around this folder; absent outside one and while git is unavailable. */
     git?: GitListing | null;
 }
@@ -597,13 +599,15 @@ export async function setHiddenFiles(show: boolean | null): Promise<{
     }>("fs.hidden.set", {show});
 }
 
-/** Folders waiting for a background size/index walk. */
-export interface IndexTasks {
-    count: number;
-    directories: string[];
+/** The work the app is doing besides the folder on screen, newest state first. */
+export interface BackgroundTasks {
+    /** Folders waiting for a size/index walk. */
+    indexing: string[];
+    /** Folders whose archives are being checked for a password. */
+    encryption: string[];
 }
 
-export async function listIndexTasks(): Promise<IndexTasks> {
-    if (!Native.available) return {count: 0, directories: []};
-    return await Native.request<IndexTasks>("fs.index.tasks");
+export async function listBackgroundTasks(): Promise<BackgroundTasks> {
+    if (!Native.available) return {indexing: [], encryption: []};
+    return await Native.request<BackgroundTasks>("app.background.tasks");
 }

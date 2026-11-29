@@ -15,8 +15,6 @@ import {
     defaultViewSettings,
     type FileVisibility,
     getVisibility,
-    type IndexTasks,
-    listIndexTasks,
     setHiddenFiles,
 } from "../api/files";
 import {clearIconCache, useIconFile, useMediaUrl} from "../api/icons";
@@ -94,7 +92,6 @@ import {
     PlusIcon,
     RefreshIcon,
     ShareIcon,
-    StatusIcon,
     TagIcon,
     TrashIcon,
     VideoIcon,
@@ -294,7 +291,6 @@ const SettingSections: { id: string; label: LocalizationKey }[] = [
     {id: "icons", label: "icons"},
     {id: "extension-icons", label: "icons_by_extension"},
     {id: "folder-index", label: "folder_index"},
-    {id: "indexing", label: "index_tasks"},
     {id: "files", label: "files"},
 ];
 
@@ -321,7 +317,6 @@ const SectionGlyphs: Partial<Record<LocalizationKey, ReactNode>> = {
     icons: <IconThemeIcon size={13}/>,
     icons_by_extension: <FileIcon size={13}/>,
     folder_index: <PackageIcon size={13}/>,
-    index_tasks: <StatusIcon size={13}/>,
     files: <EyeIcon size={13}/>,
 };
 
@@ -3560,14 +3555,6 @@ export function SettingsView({
                     )}
                 </Section>
 
-                <Section ref={anchor("indexing")}>
-                    <Head
-                        note="background_folder_size_and_item_count_walks"
-                        title="index_tasks"
-                    />
-                    <IndexTaskList/>
-                </Section>
-
                 <Section ref={anchor("files")}>
                     <Head
                         note="what_the_listings_include"
@@ -3895,50 +3882,6 @@ function describe(t: Translate, value: boolean | undefined): string {
  * Shown only while per-folder indexes are off, and names the drive the central database grows on.
  * Windows and Linux keep the settings in different places, and only the user knows where that is.
  */
-/** Live view of the folders waiting for a background size/index walk. */
-function IndexTaskList() {
-    const t = useTranslation();
-    const [tasks, setTasks] = useState<IndexTasks | null>(null);
-
-    useEffect(() => {
-        let alive = true;
-        const load = () => listIndexTasks().then(
-            (result) => {
-                if (alive) setTasks(result);
-            },
-            () => {
-                if (alive) setTasks(null);
-            },
-        );
-
-        load();
-        const timer = window.setInterval(load, 1000);
-        return () => {
-            alive = false;
-            window.clearInterval(timer);
-        };
-    }, []);
-
-    if (!tasks)
-        return <Notice>{t("index_task_information_is_unavailable")}</Notice>;
-
-    if (tasks.count === 0)
-        return <Notice>{t("no_indexing_tasks_are_running")}</Notice>;
-
-    return (
-        <Rows>
-            <Row>
-                <Label>{t("count_indexing_tasks", {count: tasks.count})}</Label>
-            </Row>
-            {tasks.directories.slice(0, 50).map((directory) => (
-                <Row key={directory}>
-                    <Value title={directory}>{directory}</Value>
-                </Row>
-            ))}
-        </Rows>
-    );
-}
-
 function folderIndexNotice(t: Translate, platform: string | undefined): string {
     const place = t(platform === "windows" ? "appdata_which_sits_on_the_system_drive_usually_c"
         : platform === "linux" ? "your_home_folder_which_often_shares_a_partition_with_the_system"
