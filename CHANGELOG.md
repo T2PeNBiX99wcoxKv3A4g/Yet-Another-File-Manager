@@ -1,5 +1,59 @@
 # Changelog
 
+## [0.64.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.63.4..v0.64.0) - 2026-11-29
+
+### ⛰️  Features
+
+- *(picker)* Show the picker as a second window - ([3355b26](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/3355b26add3ef5f7b5964879e815648cc1b31c9c))
+- *(ui)* Show background work in the footer and mark git repositories - ([3b8f309](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/3b8f309eb17f7bd9101a4284773d2b439db1c171))
+
+### 🐛 Bug Fixes
+
+- *(debug)* Keep a rebuild from showing a cached document - ([5034929](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/50349296a15347d357060005b74a2d85c511abbf))
+- *(ui)* Keep archive locks that arrive before their listing - ([a77ec1f](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/a77ec1fabfe7928cb5c210db28cde303cbf64c83))
+
+### 🚜 Refactor
+
+- *(archive)* Check encryption on a dedicated background thread - ([9ecaddb](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/9ecaddb2e27cd494f26abd256547aed13a73ab38))
+- Answer the interface and its data over the app scheme - ([2f0d67d](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/2f0d67d19a640ace8ce201092a2dc58b9224fb60))
+
+### ⚡ Performance
+
+- *(debug)* Fetch the data plane through the dev server - ([1db9154](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/1db91545b69b8b10ea743b7fffd5254ab5f8b443))
+- *(startup)* Prewarm the browser and trim fully on Windows - ([2e14556](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/2e14556bec92589253a4c9ef179822e566d1112c))
+- *(ui)* Release the hidden interface and warm the picker - ([dab22be](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/dab22be97fb1c971ea6ac69e6f142ce8269fa04a))
+- Keep archive checks and the native load off the hot paths - ([f0c5c0c](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/f0c5c0c7a587c212b6405f17e595fc44a3ce06db))
+
+### ⚙️ Miscellaneous Tasks
+
+- *(libs)* Update Photino and the shared library to 0.51.0 - ([caf5892](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/caf58922361d30d38f384f7510c87e44deffc313))
+- *(libs)* Update the shared library and bridge to 0.50.1 - ([7074445](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/7074445ed5686c7923bf688236732f78943df86b))
+- *(libs)* Refresh the vendored shared library - ([09c3ec1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/09c3ec10c980b2678ef1dadb7fed2c148eb27067))
+- *(libs)* Update the shared library and bridge to 0.49.0 - ([40fe49a](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/40fe49a6e0326d70b3dd72d4041fec0d9549c222))
+- *(libs)* Update the shared library and bridge to 0.48.0 - ([6ceaa4c](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/6ceaa4ca7c73e7e97ba04abdc9b1cdc970eb8816))
+- *(libs)* Update the shared library and bridge to 0.47.0 - ([9b84431](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/9b8443182c61aa761182ded93e3d31e4c5a00810))
+- Update Photino.Native to the scheme header fix - ([8d50d58](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/8d50d58cf926d7680112581723d2ceb03a892dca))
+- Update PhotinoNETUtils to 0.50.0 - ([38a2e12](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/38a2e128dd2ea56f6d67d534a704b37f9194dcf6))
+- Update Photino binaries to the profile and prewarm build - ([61eb684](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/61eb684149d107b4b582fdeff48c57968ca66957))
+- Update the Photino and shared libraries - ([762c315](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/762c315323b0a4d6f5ffa6af719907b0ee2191c5))
+- Update the Photino native library - ([a8be12d](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/a8be12dbf51fe486a02cc8accca84ec3c39e2051))
+- Update Photino native and managed libraries - ([723e62b](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/723e62bcf0bfcfce84e1a9833af5cfdecc657d33))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([1b054ca](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/1b054caca0cfba8bd00956714f7d2566e875d5e4))
+
+### Build
+
+- *(libs)* Refresh the shared library - ([168a9a5](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/168a9a5b30f4c3c8873b4c9e1f7c0288b9089f82))
+- *(libs)* Refresh the native library from CI - ([fbc1af4](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/fbc1af483473aaeeacc9848e8b9576c85d6e9a3c))
+- *(libs)* Refresh the native library from CI - ([0074984](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/0074984e4911541b152ed807c63ccfd9b8ca7059))
+- *(libs)* Refresh for bounded data answers - ([371ca38](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/371ca38aaa83a59db38b8c5c3500022fd0ca2fd7))
+- *(libs)* Refresh for streamed data answers - ([6961741](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/6961741b3403f721a94ea4436930ac4d7fe0d882))
+- Carry the Rust filesystem helper inside the executable - ([a713643](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/a71364339b62da55618e1a69fcdd7cf0cde196e2))
+- Carry Photino's native library inside the executable - ([4edfcb3](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/4edfcb387f50b2288b13b7e1f65e1f9fc8324b33))
+
+
 ## [0.63.4](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.63.3..v0.63.4) - 2026-11-28
 
 ### 🚜 Refactor
