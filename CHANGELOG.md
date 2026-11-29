@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.64.2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.64.1..v0.64.2) - 2026-11-29
+
+### 🐛 Bug Fixes
+
+- *(git)* Only mark folders whose .git is a real repository - ([2943318](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/294331813dd8e3fb4b7b4899e4772a555722e8d2))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([fdb7728](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/fdb7728412ee31069f1f3053822622a191e49c4c))
+
+
 ## [0.64.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.64.0..v0.64.1) - 2026-11-29
 
 ### 🐛 Bug Fixes
