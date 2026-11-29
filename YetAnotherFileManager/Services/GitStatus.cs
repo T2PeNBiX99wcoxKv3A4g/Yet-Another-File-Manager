@@ -165,7 +165,8 @@ internal sealed partial class GitStatus
     /// <summary>
     ///     The direct child folders that are repository roots, by name. A parent does not have to be
     ///     inside a repository: the marker is the child's own <c>.git</c> directory or file, which is
-    ///     also what a worktree and a submodule carry.
+    ///     also what a worktree and a submodule carry. A folder that merely stores repositories and
+    ///     has a directory named <c>.git</c> is not one.
     /// </summary>
     public Task<List<string>> RepositoriesAsync(string directory, IReadOnlyList<string> children)
     {
@@ -190,7 +191,11 @@ internal sealed partial class GitStatus
         });
     }
 
-    /// <summary>Whether a folder holds a <c>.git</c> marker; the answer is cached for a moment.</summary>
+    /// <summary>
+    ///     Whether a folder holds a real <c>.git</c> marker; a folder used to store repositories can
+    ///     have a directory named <c>.git</c> without being a working tree. The answer is cached for
+    ///     a moment.
+    /// </summary>
     private static bool IsRepository(string directory)
     {
         var now = Environment.TickCount64;
@@ -199,8 +204,7 @@ internal sealed partial class GitStatus
             && now - cached.At <= (long)ChildRepositoryLifetime.TotalMilliseconds)
             return cached.Repository;
 
-        var marker = Path.Combine(directory, ".git");
-        var repository = Directory.Exists(marker) || File.Exists(marker);
+        var repository = HasGitMarker(directory);
 
         // A long session that walks a whole tree must not keep one entry per child folder forever.
         if (ChildRepositories.Count > 2048)
@@ -208,6 +212,62 @@ internal sealed partial class GitStatus
 
         ChildRepositories[directory] = (repository, now);
         return repository;
+    }
+
+    /// <summary>Whether the folder itself is a working tree, not just a folder named <c>.git</c>.</summary>
+    private static bool HasGitMarker(string directory)
+    {
+        var marker = Path.Combine(directory, ".git");
+
+        if (Directory.Exists(marker))
+            return LooksLikeGitDirectory(marker);
+
+        if (!File.Exists(marker))
+            return false;
+
+        // A worktree or a submodule keeps the real directory in a .git file.
+        return Try.Run(() => GitDirectoryOf(marker)).GetOrNull() is { } gitDirectory
+               && LooksLikeGitDirectory(gitDirectory);
+    }
+
+    /// <summary>The directory a <c>.git</c> file points at, resolved against the folder that holds it.</summary>
+    private static string? GitDirectoryOf(string marker)
+    {
+        var line = File.ReadLines(marker).FirstOrDefault();
+
+        if (line is null || !line.StartsWith("gitdir:", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        var path = line["gitdir:".Length..].Trim();
+
+        if (path.Length == 0)
+            return null;
+
+        var parent = Path.GetDirectoryName(marker) ?? "";
+        return Path.GetFullPath(Path.IsPathRooted(path) ? path : Path.Combine(parent, path));
+    }
+
+    /// <summary>
+    ///     The files every real repository has: <c>HEAD</c>, and an object store either here or in
+    ///     the main repository a linked worktree names in <c>commondir</c>.
+    /// </summary>
+    private static bool LooksLikeGitDirectory(string directory)
+    {
+        if (!Directory.Exists(directory))
+            return false;
+
+        var headPath = Path.Combine(directory, "HEAD");
+
+        if (!File.Exists(headPath)
+            || !Directory.Exists(Path.Combine(directory, "objects"))
+            && !File.Exists(Path.Combine(directory, "commondir")))
+            return false;
+
+        var head = Try.Run(() => File.ReadLines(headPath).FirstOrDefault()?.Trim()).GetOrNull();
+
+        return head is { Length: > 0 }
+               && (head.StartsWith("ref: ", StringComparison.Ordinal)
+                   || head.Length is 40 or 64 && head.All(Uri.IsHexDigit));
     }
 
     /// <summary>
@@ -298,8 +358,9 @@ internal sealed partial class GitStatus
     }
 
     /// <summary>
-    ///     The folder's repository root, or null when no parent holds a <c>.git</c>. A worktree and a
-    ///     submodule both use a <c>.git</c> file, so both a file and a directory count.
+    ///     The folder's repository root, or null when no parent holds a real <c>.git</c>. A worktree
+    ///     and a submodule both use a <c>.git</c> file, so both a file and a directory count once its
+    ///     content is a repository.
     /// </summary>
     private string? RootOf(string directory)
     {
@@ -320,9 +381,7 @@ internal sealed partial class GitStatus
 
         while (current is not null)
         {
-            var marker = Path.Combine(current.FullName, ".git");
-
-            if (Directory.Exists(marker) || File.Exists(marker))
+            if (HasGitMarker(current.FullName))
                 return current.FullName;
 
             current = current.Parent;
