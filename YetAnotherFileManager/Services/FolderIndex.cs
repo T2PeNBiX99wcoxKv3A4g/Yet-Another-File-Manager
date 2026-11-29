@@ -187,7 +187,7 @@ internal static class FolderIndex
     public static Task<DirectoryIndex.MetadataSnapshot?> ReadMetadataAsync(string directory) =>
         ReadAsync(directory, async (connection, token) =>
         {
-            await using var transaction = connection.BeginTransaction();
+            await using var transaction = connection.BeginTransaction(deferred: true);
             var metadata = await ReadMetadataOnConnectionAsync(connection, token, transaction);
             await transaction.CommitAsync(token);
             return (DirectoryIndex.MetadataSnapshot?)metadata;
@@ -201,7 +201,7 @@ internal static class FolderIndex
         ReadCachedAsync(string directory) =>
         ReadAsync(directory, async (connection, token) =>
         {
-            await using var transaction = connection.BeginTransaction();
+            await using var transaction = connection.BeginTransaction(deferred: true);
 
             // A damaged table must not take the saved listing down with it.
             var entries = await Try.Run(() => ReadListingOnConnectionAsync(connection, token, transaction))
@@ -308,7 +308,7 @@ internal static class FolderIndex
     public static Task<List<FileEntry>?> ListingAsync(string directory) =>
         ReadAsync<List<FileEntry>?>(directory, async (connection, token) =>
         {
-            await using var transaction = connection.BeginTransaction();
+            await using var transaction = connection.BeginTransaction(deferred: true);
             var entries = await ReadListingOnConnectionAsync(connection, token, transaction);
             await transaction.CommitAsync(token);
             return entries;
