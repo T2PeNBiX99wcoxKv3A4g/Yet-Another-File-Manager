@@ -1,0 +1,174 @@
+import {useCallback, useEffect, useState} from "react";
+import {createPortal} from "react-dom";
+import styled from "styled-components";
+import {useTranslation} from "@photino-net-utils/bridge";
+import {clearVisits, type VisitEntry, listVisits} from "../api/files";
+import {formatDate, plural} from "../utils/format";
+import {ToolbarButton, ToolbarSeparator} from "../ui/toolbar";
+import {ConfirmDialog} from "./ConfirmDialog";
+import {EraserIcon, FileIcon, FolderIcon, RefreshIcon} from "./Icons";
+
+interface HistoryViewProps {
+    /** Opens a visited place; Ctrl opens it in a new tab. */
+    onOpen: (path: string, newTab: boolean) => void;
+    /** The window's toolbar, where this page mounts its own actions. */
+    toolbarSlot?: HTMLElement | null;
+    /** The window's footer, where this page reports what it is showing. */
+    onStatusChange?: (text: string) => void;
+}
+
+/**
+ * Every place a tab has opened, newest first. Unlike the recently closed tabs this list is kept in
+ * the host's history database, so it is still there after a restart.
+ */
+export function HistoryView({onOpen, toolbarSlot, onStatusChange}: HistoryViewProps) {
+    const t = useTranslation();
+    const [entries, setEntries] = useState<VisitEntry[]>([]);
+    const [loading, setLoading] = useState(true);
+    const [confirm, setConfirm] = useState(false);
+
+    const load = useCallback(() => {
+        setLoading(true);
+        void listVisits().then((list) => {
+            setEntries(list);
+            setLoading(false);
+        }, () => setLoading(false));
+    }, []);
+
+    useEffect(() => {
+        load();
+    }, [load]);
+
+    useEffect(() => {
+        onStatusChange?.(loading ? t("scanning") : plural(t, entries.length, "k_1_item", "count_items"));
+    }, [loading, entries.length, onStatusChange, t]);
+
+    const clear = async () => {
+        setConfirm(false);
+        await clearVisits();
+        setEntries([]);
+    };
+
+    return (
+        <Page>
+            {toolbarSlot && createPortal(
+                <>
+                    <ToolbarSeparator/>
+                    <ToolbarButton onClick={load} title={t("refresh")} type="button">
+                        <RefreshIcon size={16}/>
+                    </ToolbarButton>
+                    <ToolbarButton disabled={entries.length === 0} onClick={() => setConfirm(true)}
+                                   title={t("clear_history")} type="button">
+                        <EraserIcon size={16}/>
+                    </ToolbarButton>
+                </>,
+                toolbarSlot,
+            )}
+
+            {!loading && entries.length === 0
+                ? <Empty>{t("no_history_yet")}</Empty>
+                : (
+                    <List>
+                        {entries.map((entry, index) => (
+                            <Row
+                                key={`${entry.path}-${entry.at}-${index}`}
+                                onClick={(event) => onOpen(entry.path, event.ctrlKey || event.metaKey)}
+                                title={entry.path}
+                                type="button"
+                            >
+                                <Glyph>{entry.isDirectory ? <FolderIcon size={16}/> : <FileIcon size={16}/>}</Glyph>
+                                <Name>{entry.name}</Name>
+                                <Where>{entry.path}</Where>
+                                <When>{formatDate(entry.at)}</When>
+                            </Row>
+                        ))}
+                    </List>
+                )}
+
+            <ConfirmDialog
+                confirmLabel={t("clear")}
+                danger
+                message={t("history_clear_note")}
+                onCancel={() => setConfirm(false)}
+                onConfirm={() => void clear()}
+                open={confirm}
+                title={t("clear_history")}
+            />
+        </Page>
+    );
+}
+
+const Page = styled.div`
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+`;
+
+const List = styled.div`
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 6px 10px 22px;
+`;
+
+const Row = styled.button`
+    display: grid;
+    grid-template-columns: 22px minmax(120px, 1fr) minmax(160px, 2fr) auto;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 10px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+
+    &:hover {
+        background: rgba(var(--accent-rgb), 0.08);
+        color: var(--text-primary);
+    }
+`;
+
+const Glyph = styled.span`
+    display: grid;
+    place-items: center;
+    color: var(--text-muted);
+`;
+
+const Name = styled.span`
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-primary);
+`;
+
+const Where = styled.span`
+    min-width: 0;
+    overflow: hidden;
+    font-family: var(--font-path), var(--font-cjk);
+    font-size: 11px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-muted);
+`;
+
+const When = styled.span`
+    flex-shrink: 0;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-muted);
+`;
+
+const Empty = styled.p`
+    padding: 42px 24px;
+    font-size: 13px;
+    color: var(--text-muted);
+    text-align: center;
+`;

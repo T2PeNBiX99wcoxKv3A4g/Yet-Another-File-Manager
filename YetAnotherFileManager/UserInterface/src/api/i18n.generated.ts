@@ -148,6 +148,7 @@ declare module "@photino-net-utils/bridge"
         "choosing": true;
         "clear": true;
         "clear_finished": true;
+        "clear_history": true;
         "clear_the_frequent_list": true;
         "click_to_record_this_shortcut_again": true;
         "click_to_type_a_path": true;
@@ -158,6 +159,7 @@ declare module "@photino-net-utils/bridge"
         "close_search_esc": true;
         "close_split_view": true;
         "close_tab": true;
+        "close_tabs": true;
         "collapse_group": true;
         "collapse_sidebar": true;
         "collects_the_heap_once_the_window_is_hidden_to_the_tray": true;
@@ -409,6 +411,7 @@ declare module "@photino-net-utils/bridge"
         "hide_file_tray": true;
         "hide_the_tray": true;
         "history": true;
+        "history_clear_note": true;
         "holds_icons_cached_folder_sizes_and_the_folder_s_last_listing_so_it_opens_instantly_next_time_hidden_and_marked_as_a_system_file_on_windows_skipped_where_the_folder_is_read_only": true;
         "hold_this_while_clicking_a_folder": true;
         "home": true;
@@ -549,6 +552,7 @@ declare module "@photino-net-utils/bridge"
         "no_folders_are_shared_with_the_app_on_this_device": true;
         "no_folders_are_shared_yet": true;
         "no_folders_in_this_quick_access_panel_yet": true;
+        "no_history_yet": true;
         "no_indexing_tasks_are_running": true;
         "no_link_was_given": true;
         "no_matching_font": true;
@@ -656,6 +660,7 @@ declare module "@photino-net-utils/bridge"
         "pin_a_directory_here": true;
         "pin_a_folder_here": true;
         "pin_tab": true;
+        "pin_tabs": true;
         "pin_to_global_start_menu": true;
         "pin_to_the_sidebar": true;
         "pin_to_user_start_menu": true;
@@ -1021,6 +1026,7 @@ declare module "@photino-net-utils/bridge"
         "ungroup": true;
         "unpin_from_the_sidebar": true;
         "unpin_tab": true;
+        "unpin_tabs": true;
         "unregister": true;
         "updates": true;
         "update_available": true;

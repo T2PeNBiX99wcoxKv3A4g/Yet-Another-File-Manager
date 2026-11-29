@@ -1,4 +1,14 @@
-import {Suspense, lazy, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState} from "react";
+import {
+    Suspense,
+    lazy,
+    type MouseEvent as ReactMouseEvent,
+    useCallback,
+    useDeferredValue,
+    useEffect,
+    useMemo,
+    useRef,
+    useState,
+} from "react";
 import styled from "styled-components";
 import {
     defaultViewSettings,
@@ -171,6 +181,8 @@ const GalleryView = lazy(() =>
     import("./components/GalleryView").then((module) => ({default: module.GalleryView})));
 const RecycleView = lazy(() =>
     import("./components/RecycleView").then((module) => ({default: module.RecycleView})));
+const HistoryView = lazy(() =>
+    import("./components/HistoryView").then((module) => ({default: module.HistoryView})));
 
 /**
  * Every tab is a list of locations; a location is either a folder path or a <c>yafm://</c> link to
@@ -233,7 +245,7 @@ type TabMenuTarget = { x: number; y: number } & ({ tab: string } | { group: stri
 
 /** The small name prompt a group needs, either to be created or renamed. */
 type TabPrompt =
-    | { kind: "new-group"; tab: string }
+    | { kind: "new-group"; tabs: string[] }
     | { kind: "rename-group"; group: string; value: string };
 
 /**
@@ -420,6 +432,10 @@ export default function App() {
     const t = useTranslation();
     const [tabs, setTabs] = useState<Tab[]>(() => [createTab()]);
     const [activeId, setActiveId] = useState(() => tabs[0].id);
+    /** The tabs a Ctrl- or Shift-click has picked out; a right click acts on all of them. */
+    const [selectedTabs, setSelectedTabs] = useState<Set<string>>(() => new Set([tabs[0].id]));
+    /** The tab a Shift-click measures its range from. */
+    const tabAnchor = useRef<string | null>(tabs[0].id);
     const [groups, setGroups] = useState<TabGroup[]>([]);
     /** The tab or group whose context menu is open, if any. */
     const [tabMenu, setTabMenu] = useState<TabMenuTarget | null>(null);
@@ -698,7 +714,8 @@ export default function App() {
         : kind === "settings" ? <GearIcon size={13}/>
             : kind === "recycle" ? <TrashIcon size={13}/>
                 : kind === "gallery" ? <ImageIcon size={13}/>
-                    : undefined;
+                    : kind === "history" ? <ClockIcon size={13}/>
+                        : undefined;
 
     // ---- search ----
 
@@ -726,6 +743,12 @@ export default function App() {
     }, [find.query, find.matchCase, find.regex, focusedTab.listing?.path]);
 
     const findCurrent = findHits.length === 0 ? -1 : Math.min(findIndex, findHits.length - 1);
+
+    // A tab that becomes active on its own (a new tab, a restore, the neighbour of a closed one) is
+    // the selection; a Ctrl-click that picks extra tabs without changing the page is left alone.
+    useEffect(() => {
+        setSelectedTabs((current) => current.has(activeId) ? current : new Set([activeId]));
+    }, [activeId]);
 
     // A tab's page is unmounted when another tab is shown, so the view forgets where it was
     // scrolled. The scrollers are recorded as they move and put back when the tab returns.
@@ -1420,22 +1443,54 @@ export default function App() {
         if (kindOf(copy) === "files") void load(copy.id, folderOf(copy), true);
     }, [load]);
 
-    /** Pins a tab to the front, or unpins it. A pinned tab reopens at every launch. */
-    const togglePinTab = useCallback((id: string) => {
+    /** A plain click selects one tab; Ctrl adds or removes one, Shift takes the run from the anchor. */
+    const selectTab = (id: string, event: ReactMouseEvent<HTMLButtonElement>) => {
+        if (event.ctrlKey || event.metaKey) {
+            setSelectedTabs((current) => {
+                const next = new Set(current);
+                if (next.has(id)) next.delete(id);
+                else next.add(id);
+                if (next.size === 0) next.add(id);
+                return next;
+            });
+            tabAnchor.current = id;
+            return;
+        }
+
+        if (event.shiftKey && tabAnchor.current) {
+            const order = stateRef.current.tabs.filter((tab) => !tab.hidden).map((tab) => tab.id);
+            const from = order.indexOf(tabAnchor.current);
+            const to = order.indexOf(id);
+
+            if (from >= 0 && to >= 0) {
+                setSelectedTabs(new Set(order.slice(Math.min(from, to), Math.max(from, to) + 1)));
+                setActiveId(id);
+                return;
+            }
+        }
+
+        setSelectedTabs(new Set([id]));
+        tabAnchor.current = id;
+        setActiveId(id);
+    };
+
+    /** Pins a run of tabs to the front, or unpins it. A pinned tab reopens at every launch. */
+    const pinTabs = useCallback((ids: string[], pinned: boolean) => {
         setTabs((current) => {
-            const target = current.find((tab) => tab.id === id);
-            if (!target) return current;
+            const chosen = new Set(ids);
+            const next = current.map((tab) => chosen.has(tab.id)
+                ? {...tab, pinned, group: pinned ? undefined : tab.group}
+                : tab);
 
-            if (target.pinned)
-                return current.map((tab) => tab.id === id ? {...tab, pinned: false} : tab);
+            if (!pinned) return next;
 
-            // A pinned tab lives before the rest, after the pins that came before it.
-            const pinned: Tab = {...target, pinned: true, group: undefined};
-            const rest = current.filter((tab) => tab.id !== id);
+            // Pinned tabs live before the rest, after the pins that came before them.
+            const moved = next.filter((tab) => chosen.has(tab.id));
+            if (moved.length === 0) return current;
+
+            const rest = next.filter((tab) => !chosen.has(tab.id));
             const last = rest.reduce((member, tab, index) => tab.pinned ? index : member, -1);
-            const next = [...rest];
-            next.splice(last + 1, 0, pinned);
-            return next;
+            return [...rest.slice(0, last + 1), ...moved, ...rest.slice(last + 1)];
         });
     }, []);
 
@@ -1451,23 +1506,28 @@ export default function App() {
         return group;
     };
 
-    /** Puts a tab after the members of a group, or takes it back out. A pinned tab is unpinned. */
-    const moveTabToGroup = (id: string, groupId: string | null) => {
+    /** Puts tabs after the members of a group, or takes them back out. Pinned tabs are unpinned. */
+    const moveTabsToGroup = (ids: string[], groupId: string | null) => {
         setTabs((current) => {
-            const source = current.find((tab) => tab.id === id);
-            if (!source) return current;
+            const chosen = new Set(ids);
+            const selected = current.filter((tab) => chosen.has(tab.id));
+            if (selected.length === 0) return current;
 
-            const moved: Tab = {...source, group: groupId ?? undefined, pinned: groupId ? false : source.pinned};
-            const next = current.filter((tab) => tab.id !== id);
+            const rest = current.filter((tab) => !chosen.has(tab.id));
+            const moved = selected.map((tab) => ({
+                ...tab,
+                group: groupId ?? undefined,
+                pinned: groupId ? false : tab.pinned,
+            }));
 
-            if (groupId) {
-                const last = next.reduce((member, tab, index) => tab.group === groupId ? index : member, -1);
-                next.splice(last + 1, 0, moved);
-            } else {
-                next.splice(current.findIndex((tab) => tab.id === id), 0, moved);
-            }
+            const first = current.findIndex((tab) => chosen.has(tab.id));
+            const home = current.slice(0, first).filter((tab) => !chosen.has(tab.id)).length;
+            const lastMember = groupId
+                ? rest.reduce((member, tab, index) => tab.group === groupId ? index : member, -1)
+                : -1;
+            const at = lastMember >= 0 ? lastMember + 1 : home;
 
-            return next;
+            return [...rest.slice(0, at), ...moved, ...rest.slice(at)];
         });
     };
 
@@ -1507,6 +1567,37 @@ export default function App() {
             closeTab(tab.id);
     };
 
+    /** Moves a whole group before a tab, which is what dragging its chip does. */
+    const reorderGroup = (groupId: string, beforeId: string) => {
+        setTabs((current) => {
+            const members = current.filter((tab) => tab.group === groupId);
+            const before = current.find((tab) => tab.id === beforeId);
+            if (members.length === 0 || !before || before.group === groupId) return current;
+
+            const rest = current.filter((tab) => tab.group !== groupId);
+            const at = rest.findIndex((tab) => tab.id === beforeId);
+            return [...rest.slice(0, at), ...members, ...rest.slice(at)];
+        });
+    };
+
+    /** Moves one tab to the end of the strip. */
+    const moveTabToEnd = (id: string) => {
+        setTabs((current) => {
+            const tab = current.find((item) => item.id === id);
+            if (!tab) return current;
+            return [...current.filter((item) => item.id !== id), tab];
+        });
+    };
+
+    /** Moves a whole group to the end of the strip. */
+    const moveGroupToEnd = (groupId: string) => {
+        setTabs((current) => {
+            const members = current.filter((tab) => tab.group === groupId);
+            if (members.length === 0) return current;
+            return [...current.filter((tab) => tab.group !== groupId), ...members];
+        });
+    };
+
     /** Finishes the group name prompt: creates the group, or renames the one that asked. */
     const confirmTabPrompt = (value: string) => {
         const request = tabPrompt;
@@ -1516,7 +1607,7 @@ export default function App() {
         if (request.kind === "rename-group")
             renameGroup(request.group, value);
         else
-            moveTabToGroup(request.tab, addGroup(value).id);
+            moveTabsToGroup(request.tabs, addGroup(value).id);
     };
 
     const tabLocationName = (location: string): string => {
@@ -1524,9 +1615,17 @@ export default function App() {
         return view ? t(viewTitles[view]) : quickName(quickAccess, location, baseName(location) || location);
     };
 
+    /** The menu of a tab, acting on the whole selection when the clicked tab is part of it. */
     const tabMenuItems = (id: string): ContextMenuItem[] => {
-        const tab = tabs.find((item) => item.id === id);
+        const visible = tabs.filter((tab) => !tab.hidden);
+        const tab = visible.find((item) => item.id === id);
         if (!tab) return [];
+
+        const selection = visible.filter((item) => selectedTabs.has(item.id)).map((item) => item.id);
+        const ids = selection.includes(id) && selection.length > 1 ? selection : [id];
+        const multiple = ids.length > 1;
+        const allPinned = ids.every((item) => visible.find((entry) => entry.id === item)?.pinned);
+        const grouped = ids.filter((item) => visible.find((entry) => entry.id === item)?.group);
 
         const history = tab.history
             .map((location, index) => ({location, index}))
@@ -1541,48 +1640,69 @@ export default function App() {
             {
                 label: t("new_group"),
                 icon: <PlusIcon size={14}/>,
-                onSelect: () => setTabPrompt({kind: "new-group", tab: tab.id}),
+                onSelect: () => setTabPrompt({kind: "new-group", tabs: ids}),
             },
             ...groups.map((group) => ({
                 label: group.name,
                 icon: <GroupDot style={{background: group.color}}/>,
-                checked: tab.group === group.id,
-                onSelect: () => moveTabToGroup(tab.id, group.id),
+                checked: ids.every((item) => visible.find((entry) => entry.id === item)?.group === group.id),
+                onSelect: () => moveTabsToGroup(ids, group.id),
             })),
         ];
 
-        if (tab.group)
+        if (grouped.length > 0)
             groupItems.push({
                 label: t("remove_from_group"),
                 icon: <CrossIcon size={14}/>,
                 separatorBefore: true,
-                onSelect: () => moveTabToGroup(tab.id, null),
+                onSelect: () => moveTabsToGroup(ids, null),
             });
 
-        return [
-            {label: t("duplicate"), icon: <CopyIcon size={14}/>, onSelect: () => duplicateTab(tab.id)},
-            {
-                label: tab.pinned ? t("unpin_tab") : t("pin_tab"),
-                icon: <PinIcon size={14}/>,
-                onSelect: () => togglePinTab(tab.id)
-            },
-            {
+        const items: ContextMenuItem[] = [];
+
+        if (!multiple)
+            items.push({label: t("duplicate"), icon: <CopyIcon size={14}/>, onSelect: () => duplicateTab(tab.id)});
+
+        items.push({
+            label: multiple
+                ? `${allPinned ? t("unpin_tabs") : t("pin_tabs")} (${ids.length})`
+                : (tab.pinned ? t("unpin_tab") : t("pin_tab")),
+            icon: <PinIcon size={14}/>,
+            onSelect: () => pinTabs(ids, !allPinned),
+        });
+
+        if (!multiple)
+            items.push({
                 label: t("history"),
                 icon: <ClockIcon size={16}/>,
                 separatorBefore: true,
                 disabled: history.length <= 1,
                 children: history,
                 onSelect: () => undefined,
+            });
+
+        items.push({label: t("group"), icon: <PackageIcon size={16}/>, children: groupItems, onSelect: () => undefined});
+        items.push({
+            label: multiple ? `${t("close_tabs")} (${ids.length})` : t("close_tab"),
+            icon: <CrossIcon size={14}/>,
+            separatorBefore: true,
+            danger: true,
+            onSelect: () => {
+                for (const item of ids) closeTab(item);
             },
-            {label: t("group"), icon: <PackageIcon size={16}/>, children: groupItems, onSelect: () => undefined},
-            {
-                label: t("close_tab"),
-                icon: <CrossIcon size={14}/>,
-                separatorBefore: true,
-                danger: true,
-                onSelect: () => closeTab(tab.id),
-            },
-        ];
+        });
+
+        return items;
+    };
+
+    /** The selection the menu acts on; right-clicking outside it selects just that tab. */
+    const openTabMenu = (id: string, x: number, y: number) => {
+        if (!selectedTabs.has(id)) {
+            setSelectedTabs(new Set([id]));
+            tabAnchor.current = id;
+        }
+
+        setTabMenu({x, y, tab: id});
     };
 
     const groupMenuItems = (id: string): ContextMenuItem[] => {
@@ -3488,12 +3608,17 @@ export default function App() {
                         ...group,
                         count: visibleTabs.filter((tab) => tab.group === group.id).length,
                     }))}
+                    selectedTabs={selectedTabs}
                     onClose={closeTab}
                     onGroupContextMenu={(id, x, y) => setTabMenu({x, y, group: id})}
                     onNewTab={() => openFiles()}
-                    onRestoreClosed={reopenClosed}
                     onReorder={moveTab}
-                    onTabContextMenu={(id, x, y) => setTabMenu({x, y, tab: id})}
+                    onReorderGroup={reorderGroup}
+                    onReorderGroupToEnd={moveGroupToEnd}
+                    onReorderToEnd={moveTabToEnd}
+                    onRestoreClosed={reopenClosed}
+                    onTabContextMenu={openTabMenu}
+                    onTabSelect={selectTab}
                     onToggleGroup={toggleGroup}
                     onTransferToTab={transferTo}
                     onSelect={setActiveId}
@@ -3854,8 +3979,7 @@ export default function App() {
                                     onSettingsChanged={reloadSettings}
                                 />
                             ) : kind === "gallery" ? (
-                                <GalleryView
-                                platform={appInfo?.platform}
+                                <GalleryView                                platform={appInfo?.platform}
                                 toolbarSlot={pageActions}
                                 onStatusChange={setPageStatus}
                                     confirmDelete={settings?.confirmDelete ?? configDefaults().confirmDelete}
@@ -3874,6 +3998,12 @@ export default function App() {
                                     selectMatchesToken={selectMatchesToken}
                                     onPreviewChange={reportGalleryPreview}
                                     view={view}
+                                />
+                            ) : kind === "history" ? (
+                                <HistoryView
+                                    onOpen={(path, newTab) => newTab ? openFiles(path) : navigate(path)}
+                                    onStatusChange={setPageStatus}
+                                    toolbarSlot={pageActions}
                                 />
                             ) : (
                                 <RecycleView

@@ -212,6 +212,14 @@ export interface RecentEntry {
     at: number;
 }
 
+/** One place opened in a tab; the list is kept across launches. */
+export interface VisitEntry {
+    path: string;
+    name: string;
+    isDirectory: boolean;
+    at: number;
+}
+
 export interface FrequentEntry {
     path: string;
     name: string;
@@ -529,6 +537,21 @@ export async function listRecent(): Promise<RecentEntry[]> {
 
     const data = await Native.request<{ entries: RecentEntry[] }>("fs.recent");
     return data.entries;
+}
+
+/** Every place opened in a tab, newest first; it survives restarts. */
+export async function listVisits(): Promise<VisitEntry[]> {
+    if (!Native.available) return [];
+
+    const data = await Native.request<{ entries: VisitEntry[] }>("fs.visits");
+    return data.entries;
+}
+
+/** Forgets the visit history. */
+export async function clearVisits(): Promise<void> {
+    if (!Native.available) return;
+
+    await Native.request("fs.visits.clear");
 }
 
 /** The folders opened most often, most-used first. */

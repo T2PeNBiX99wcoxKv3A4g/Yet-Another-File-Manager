@@ -1061,5 +1061,11 @@
   "pink": "粉色",
   "red": "红色",
   "orange": "橙色",
-  "yellow": "黄色"
+  "yellow": "黄色",
+  "pin_tabs": "固定标签页",
+  "unpin_tabs": "取消固定标签页",
+  "close_tabs": "关闭标签页",
+  "no_history_yet": "还没有历史记录",
+  "clear_history": "清除历史记录",
+  "history_clear_note": "标签页中打开过的所有位置都会被清除，且无法恢复。"
 }

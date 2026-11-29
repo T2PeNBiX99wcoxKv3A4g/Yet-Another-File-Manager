@@ -1061,5 +1061,11 @@
   "pink": "ピンク",
   "red": "赤",
   "orange": "オレンジ",
-  "yellow": "黄"
+  "yellow": "黄",
+  "pin_tabs": "タブをピン留め",
+  "unpin_tabs": "タブのピン留めを解除",
+  "close_tabs": "タブを閉じる",
+  "no_history_yet": "まだ履歴はありません",
+  "clear_history": "履歴を消去",
+  "history_clear_note": "タブで開いた場所の記録がすべて消えます。元に戻せません。"
 }

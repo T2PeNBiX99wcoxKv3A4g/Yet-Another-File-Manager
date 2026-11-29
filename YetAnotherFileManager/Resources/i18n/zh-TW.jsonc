@@ -1061,5 +1061,11 @@
   "pink": "粉紅色",
   "red": "紅色",
   "orange": "橘色",
-  "yellow": "黃色"
+  "yellow": "黃色",
+  "pin_tabs": "釘選分頁",
+  "unpin_tabs": "取消釘選分頁",
+  "close_tabs": "關閉分頁",
+  "no_history_yet": "還沒有歷史記錄",
+  "clear_history": "清除歷史記錄",
+  "history_clear_note": "分頁中開啟過的所有位置都會被清除，且無法復原。"
 }

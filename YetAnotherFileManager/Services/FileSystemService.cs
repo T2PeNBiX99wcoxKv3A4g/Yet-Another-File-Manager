@@ -164,7 +164,16 @@ internal partial class FileSystemService : INativeMessageHandler
 
             case "fs.frequent.record":
                 await HistoryService.Instance.RecordFrequentAsync(context.Payload<PathPayload>()?.Path ?? "");
+                await HistoryService.Instance.RecordVisitAsync(context.Payload<PathPayload>()?.Path ?? "");
                 return context.Reply("fs.frequent.record.result", new OkPayload());
+
+            case "fs.visits":
+                return context.Reply("fs.visits.result",
+                    new FsVisitsPayload(await HistoryService.Instance.VisitsAsync()));
+
+            case "fs.visits.clear":
+                await HistoryService.Instance.ClearVisitsAsync();
+                return context.Reply("fs.visits.clear.result", new OkPayload());
 
             case "fs.recent.clear":
                 await HistoryService.Instance.ClearRecentAsync();

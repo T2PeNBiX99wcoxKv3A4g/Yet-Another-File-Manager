@@ -226,6 +226,9 @@ internal sealed record GalleryRequest(int Offset, int Count, bool Refresh);
 /// <summary>Body for <c>fs.recent</c>: the folders opened most recently.</summary>
 internal sealed record FsRecentPayload(IReadOnlyList<RecentEntry> Entries);
 
+/// <summary>Body for <c>fs.visits</c>: the places opened in tabs, newest first, kept across launches.</summary>
+internal sealed record FsVisitsPayload(IReadOnlyList<VisitEntry> Entries);
+
 /// <summary>Body for <c>app.background.tasks</c>: the folders waiting for background work.</summary>
 internal sealed record BackgroundTasksPayload(
     List<string> Indexing,

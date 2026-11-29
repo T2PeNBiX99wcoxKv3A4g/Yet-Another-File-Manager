@@ -12,6 +12,7 @@ const ViewNames: Record<string, ViewKind> = {
     settings: "settings",
     recycle: "recycle",
     gallery: "gallery",
+    history: "history",
 };
 
 /** Whether a value is one of the app's own yafm:// locations. */

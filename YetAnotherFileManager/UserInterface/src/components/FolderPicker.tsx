@@ -883,7 +883,7 @@ export function FolderPicker({
                     currentPath={currentFolder}
                     drives={drives}
                     hiddenPanels={["share"]}
-                    hiddenViews={isFileMode ? ["recycle", "settings"] : ["recycle", "gallery", "settings"]}
+                    hiddenViews={isFileMode ? ["recycle", "history", "settings"] : ["recycle", "gallery", "history", "settings"]}
                     homePath={places.find((place) => place.kind === "home")?.path ?? ""}
                     onNavigate={(target) => navigate(target)}
                     onOpenView={(kind) => {

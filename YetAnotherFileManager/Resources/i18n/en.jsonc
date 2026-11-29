@@ -1061,5 +1061,11 @@
   "pink": "Pink",
   "red": "Red",
   "orange": "Orange",
-  "yellow": "Yellow"
+  "yellow": "Yellow",
+  "pin_tabs": "Pin tabs",
+  "unpin_tabs": "Unpin tabs",
+  "close_tabs": "Close tabs",
+  "no_history_yet": "Nothing visited yet",
+  "clear_history": "Clear history",
+  "history_clear_note": "Every place opened in a tab will be forgotten. This cannot be undone."
 }

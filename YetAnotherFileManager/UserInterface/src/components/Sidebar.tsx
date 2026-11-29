@@ -16,7 +16,7 @@ import {type AppSettings, type FavoriteEntry, getSettings} from "../api/settings
 import {getSharePeers, shareLocation, type SharePeerInfo} from "../api/share";
 import type {TabKind} from "../tabs";
 import {buildPanels, type Panel, PanelGlyph, type PanelKind} from "../panels";
-import {DriveIcon, GearIcon, ImageIcon, OverviewIcon, ServerIcon, TrashIcon} from "./Icons";
+import {ClockIcon, DriveIcon, GearIcon, ImageIcon, OverviewIcon, ServerIcon, TrashIcon} from "./Icons";
 import {PathIcon} from "./PathIcon";
 import {PlaceIcon} from "./PlaceIcon";
 import {quickPlace, useQuickAccess} from "../quick";
@@ -166,6 +166,15 @@ export function Sidebar({
                           type="button">
                         <ImageIcon/>
                         <Label>{t("gallery")}</Label>
+                    </Item>
+                )}
+                {!hiddenViews.includes("history") && (
+                    <Item $active={activeKind === "history"}
+                          data-sidebar-active={activeKind === "history" ? "true" : undefined}
+                          onClick={(event) => onOpenView("history", wantsNewTab(event))} title={t("history")}
+                          type="button">
+                        <ClockIcon/>
+                        <Label>{t("history")}</Label>
                     </Item>
                 )}
             </List>

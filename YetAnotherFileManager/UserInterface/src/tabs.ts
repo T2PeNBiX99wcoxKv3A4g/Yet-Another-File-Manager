@@ -2,7 +2,7 @@ import type {Place} from "./api/files";
 import type {LocalizationKey} from "@photino-net-utils/bridge";
 
 /** What a tab shows: a folder, or one of the app's own pages. */
-export type TabKind = "files" | "home" | "settings" | "recycle" | "gallery";
+export type TabKind = "files" | "home" | "settings" | "recycle" | "gallery" | "history";
 
 export interface TabInfo {
     id: string;
@@ -38,4 +38,5 @@ export const viewTitles: Record<Exclude<TabKind, "files">, LocalizationKey> = {
     settings: "settings",
     recycle: "recycle_bin",
     gallery: "gallery",
+    history: "history",
 };

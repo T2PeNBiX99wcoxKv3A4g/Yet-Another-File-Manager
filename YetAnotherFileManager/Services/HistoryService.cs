@@ -18,6 +18,9 @@ internal partial class HistoryService
     private const int RecentCapacity = 50;
     private const int FrequentCapacity = 100;
 
+    /// <summary>How many visits the history list keeps; the oldest are dropped first.</summary>
+    private const int VisitCapacity = 5_000;
+
     private const string Schema =
         """
         CREATE TABLE IF NOT EXISTS Recent (
@@ -37,6 +40,15 @@ internal partial class HistoryService
             Last    INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS IX_Frequent_Count ON Frequent (Count DESC, Last DESC);
+
+        CREATE TABLE IF NOT EXISTS Visits (
+            Id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            Path        TEXT NOT NULL,
+            Name        TEXT NOT NULL,
+            IsDirectory INTEGER NOT NULL,
+            At          INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS IX_Visits_At ON Visits (At DESC, Id DESC);
         """;
 
     private static readonly string DatabasePath = Path.Combine(Constants.SettingsDirectory, "history.db");
@@ -242,6 +254,86 @@ internal partial class HistoryService
     {
         await _ready.Value;
         await ClearAsync("Frequent");
+    }
+
+    /// <summary>Appends one visit to the history list, dropping the oldest beyond the capacity.</summary>
+    public async Task RecordVisitAsync(string path, bool isDirectory = true)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return;
+
+        var full = Try.Run(() => isDirectory ? new DirectoryInfo(path).FullName : new FileInfo(path).FullName)
+            .GetOrElse(_ => path);
+        var name = Try.Run(() => isDirectory ? new DirectoryInfo(full).Name : new FileInfo(full).Name)
+            .GetOrElse(_ => full);
+
+        await _ready.Value;
+        await _writeGate.WaitAsync();
+        try
+        {
+            (await Try.Run(async () =>
+            {
+                await using var connection = await OpenAsync();
+                await using (var command = connection.CreateCommand())
+                {
+                    command.CommandText =
+                        "INSERT INTO Visits (Path, Name, IsDirectory, At) VALUES ($path, $name, $directory, $at)";
+                    command.Parameters.AddWithValue("$path", full);
+                    command.Parameters.AddWithValue("$name", name.Length > 0 ? name : full);
+                    command.Parameters.AddWithValue("$directory", isDirectory ? 1 : 0);
+                    command.Parameters.AddWithValue("$at", Now());
+                    await command.ExecuteNonQueryAsync();
+                }
+
+                await TrimVisitsAsync(connection);
+            })).OnFailure(ex => Log.Warning(ex, "Could not record a visit to {Path}", path));
+        }
+        finally
+        {
+            _writeGate.Release();
+        }
+    }
+
+    /// <summary>The newest visits, for the history page; the whole list survives a restart.</summary>
+    public async Task<IReadOnlyList<VisitEntry>> VisitsAsync(int limit = 1_000)
+    {
+        if (limit <= 0)
+            return [];
+
+        await _ready.Value;
+
+        var result = await Try.Run(async () =>
+        {
+            await using var connection = await OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText =
+                "SELECT Path, Name, IsDirectory, At FROM Visits ORDER BY At DESC, Id DESC LIMIT $limit";
+            command.Parameters.AddWithValue("$limit", limit);
+
+            await using var reader = await command.ExecuteReaderAsync();
+            var entries = new List<VisitEntry>();
+            while (await reader.ReadAsync())
+                entries.Add(new(reader.GetString(0), reader.GetString(1), reader.GetInt64(2) != 0, reader.GetInt64(3)));
+
+            return (IReadOnlyList<VisitEntry>)entries;
+        });
+
+        return result.OnFailure(ex => Log.Warning(ex, "Could not read the visit history")).GetOrElse(_ => []);
+    }
+
+    public async Task ClearVisitsAsync()
+    {
+        await _ready.Value;
+        await ClearAsync("Visits");
+    }
+
+    private static async Task TrimVisitsAsync(SqliteConnection connection)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = "DELETE FROM Visits WHERE Id NOT IN " +
+                              "(SELECT Id FROM Visits ORDER BY At DESC, Id DESC LIMIT $capacity)";
+        command.Parameters.AddWithValue("$capacity", VisitCapacity);
+        await command.ExecuteNonQueryAsync();
     }
 
     // ---- plumbing ----
