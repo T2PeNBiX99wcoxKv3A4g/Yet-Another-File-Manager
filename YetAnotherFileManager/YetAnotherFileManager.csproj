@@ -159,7 +159,7 @@
 
     <!-- Rust handles bulk filesystem work: the gallery scan, ZIP creation, measuring and deleting
          trees. The library is required, so the build stops when cargo is missing or the crate does
-         not compile, and the file is copied beside the executable. -->
+         not compile, and the library is embedded in the assembly. -->
     <PropertyGroup>
         <RustManifest>$(MSBuildProjectDirectory)/Native/yafm-native/Cargo.toml</RustManifest>
         <RustReleaseDir>$(MSBuildProjectDirectory)/Native/yafm-native/target/release</RustReleaseDir>
@@ -178,20 +178,21 @@
 
     <!-- A machine without a linker cannot run cargo; scripts/build-native.ps1 builds the DLL with the
          MSVC and SDK it finds, and SkipNativeBuild then keeps this target out of the way. -->
-    <Target Name="BuildRustNative" BeforeTargets="Build" Condition="Exists('$(RustManifest)') and '$(SkipNativeBuild)' != 'true'">
+    <Target Name="BuildRustNative" BeforeTargets="PrepareResources" Condition="Exists('$(RustManifest)') and '$(SkipNativeBuild)' != 'true'">
         <Exec Command="&quot;$(CargoCommand)&quot; build --release --manifest-path &quot;$(RustManifest)&quot;" />
     </Target>
 
-    <Target Name="CopyRustNative" AfterTargets="Build" Condition="Exists('$(RustReleaseDir)/$(RustLibraryName)')">
-        <Copy SourceFiles="$(RustReleaseDir)/$(RustLibraryName)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <!-- Cargo produces the library for this host; the embedded resource is added before the
+         resources are split by culture, so a single-file build carries it. -->
+    <Target Name="EmbedRustNative" DependsOnTargets="BuildRustNative" BeforeTargets="SplitResourcesByCulture">
+        <ItemGroup Condition="Exists('$(RustReleaseDir)/$(RustLibraryName)')">
+            <EmbeddedResource Include="$(RustReleaseDir)/$(RustLibraryName)"
+                              LogicalName="YetAnotherFileManager.Native.$(RustLibraryName)" />
+        </ItemGroup>
     </Target>
 
     <Target Name="CopyRustShellMenu" AfterTargets="Build" Condition="'$(OS)' == 'Windows_NT' and Exists('$(RustReleaseDir)/yafm-shellmenu.exe')">
         <Copy SourceFiles="$(RustReleaseDir)/yafm-shellmenu.exe" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
-    </Target>
-
-    <Target Name="CopyRustNativeOnPublish" AfterTargets="Publish" Condition="Exists('$(RustReleaseDir)/$(RustLibraryName)')">
-        <Copy SourceFiles="$(RustReleaseDir)/$(RustLibraryName)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
     </Target>
 
     <!-- The vendored 7z.dll is newer than the one SevenZipExtractor brings, and both are copied to

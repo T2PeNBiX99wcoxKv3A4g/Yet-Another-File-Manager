@@ -73,9 +73,6 @@
                              Value="[INSTALLFOLDER]" />
                 <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
             </Component>
-            <Component Id="NativeHelper" Directory="INSTALLFOLDER" Guid="*">
-                <File Id="YafmNativeDll" Source="$(var.SourceDir)\yafm_native.dll" KeyPath="yes" />
-            </Component>
             <!-- One file per component: an automatically generated guid is only valid for a
                  component whose keypath carries a version, and these Rust binaries carry none. -->
             <Component Id="ShellMenuHelper" Directory="INSTALLFOLDER" Guid="*">

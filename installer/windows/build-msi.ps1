@@ -34,10 +34,6 @@ if (-not (Test-Path (Join-Path $source "YetAnotherFileManager.exe"))) {
     throw "No YetAnotherFileManager.exe in $source; publish for win-x64 first."
 }
 
-if (-not (Test-Path (Join-Path $source "yafm_native.dll"))) {
-    throw "No yafm_native.dll in $source; the app needs the Rust helper."
-}
-
 if (-not (Test-Path (Join-Path $source "yafm-shellmenu.exe"))) {
     throw "No yafm-shellmenu.exe in $source; the shell menu helper was not published."
 }

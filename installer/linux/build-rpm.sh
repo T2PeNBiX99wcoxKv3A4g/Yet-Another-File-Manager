@@ -32,11 +32,6 @@ trap 'rm -rf "$stage" "$topdir"' EXIT
 # rpmbuild wants the payload as a source archive named after the package and version.
 mkdir -p "$stage/yafm-$version"
 install -m 0755 "$publish_dir/YetAnotherFileManager" "$stage/yafm-$version/YetAnotherFileManager"
-if [[ ! -f "$publish_dir/libyafm_native.so" ]]; then
-    echo "No libyafm_native.so in $publish_dir; the app needs the Rust helper." >&2
-    exit 1
-fi
-install -m 0755 "$publish_dir/libyafm_native.so" "$stage/yafm-$version/libyafm_native.so"
 if [[ ! -f "$publish_dir/7zz" ]]; then
     echo "No 7zz in $publish_dir; RAR, ISO and the other 7-Zip formats would not open." >&2
     exit 1

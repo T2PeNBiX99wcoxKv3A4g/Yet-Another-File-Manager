@@ -36,7 +36,7 @@ internal static partial class Program
         StartupClock.Restart();
 
         // Every branch may use Photino's native shell links, so this runs before any of them.
-        PhotinoNativeLoader.Install();
+        EmbeddedNative.InstallPhotino();
 
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
             throw new PlatformNotSupportedException("YetAnotherFileManager supports Windows and Linux.");
@@ -242,7 +242,7 @@ internal static partial class Program
         // Photino message loop / WebView2 require an STA thread.
         Logging.Initialize(Constants.Name, "app");
 
-        if (PhotinoNativeLoader.NativePath is { Length: > 0 } nativePath)
+        if (EmbeddedNative.PhotinoPath is { Length: > 0 } nativePath)
             Log.Information("Photino native library: {Path}", nativePath);
 
         // GTK takes the Wayland app id from the program name when it initialises, and the browser

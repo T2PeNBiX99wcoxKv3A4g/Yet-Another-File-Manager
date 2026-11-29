@@ -13,8 +13,8 @@ namespace YetAnotherFileManager.Interop;
 ///     the native walk spreads that over every core.
 /// </summary>
 /// <remarks>
-///     The library is part of the build, not an optional extra: the project compiles it with cargo and
-///     copies it beside the executable, so every entry point must resolve. A missing file or export
+///     The library is part of the build, not an optional extra: the project compiles it with cargo
+///     and embeds it in the assembly, so every entry point must resolve. A missing library or export
 ///     throws instead of quietly changing how the app works.
 /// </remarks>
 internal static unsafe class RustNative
@@ -48,7 +48,8 @@ internal static unsafe class RustNative
             : "libyafm_native.so";
         var local = Path.Combine(AppContext.BaseDirectory, name);
 
-        var handle = NativeLibrary.Load(File.Exists(local) ? local : name);
+        // The helper travels inside the assembly; a build that kept it beside the exe still works.
+        var handle = NativeLibrary.Load(EmbeddedNative.TryExtract(name) ?? (File.Exists(local) ? local : name));
 
         ScanImagesNative = Resolve<ScanImagesDelegate>(handle, "yafm_scan_images");
         FreeBufferNative = Resolve<FreeBufferDelegate>(handle, "yafm_free");

@@ -1,4 +1,3 @@
-using System.Reflection;
 using System.Runtime.InteropServices;
 using Photino.NET;
 using PhotinoNetUtils.Utils;
@@ -7,24 +6,24 @@ using YetAnotherFileManager.Services;
 namespace YetAnotherFileManager.Interop;
 
 /// <summary>
-///     Extracts the Photino native library that travels inside this assembly, and answers the
-///     framework's <c>Photino.Native</c> imports from it. A single-file build then needs no loose
-///     native file beside the executable, on any platform.
+///     The native libraries that travel inside this assembly: Photino's window layer and the Rust
+///     filesystem helper. A single-file build extracts them under the build's own folder and loads
+///     them from there, so no loose library has to sit beside the executable.
 /// </summary>
-internal static class PhotinoNativeLoader
+internal static class EmbeddedNative
 {
-    private static bool _installed;
+    private static bool _photinoInstalled;
 
-    /// <summary>Where the library was extracted, or null when this build kept it beside the exe.</summary>
-    internal static string? NativePath { get; private set; }
+    /// <summary>Where Photino's library was extracted, or null when this build kept it beside the exe.</summary>
+    internal static string? PhotinoPath { get; private set; }
 
-    /// <summary>Installs the resolver once, before the first Photino call.</summary>
-    public static void Install()
+    /// <summary>Installs Photino's import resolver once, before the first Photino call.</summary>
+    public static void InstallPhotino()
     {
-        if (_installed)
+        if (_photinoInstalled)
             return;
 
-        _installed = true;
+        _photinoInstalled = true;
 
         var name = OperatingSystem.IsWindows()
             ? "Photino.Native.dll"
@@ -32,12 +31,12 @@ internal static class PhotinoNativeLoader
                 ? "Photino.Native.dylib"
                 : "Photino.Native.so";
 
-        var path = Try.Run(() => Extract(name)).GetOrNull();
+        var path = Try.Run(() => TryExtract(name)).GetOrNull();
 
         if (path is null)
             return;
 
-        NativePath = path;
+        PhotinoPath = path;
 
         NativeLibrary.SetDllImportResolver(typeof(PhotinoWindow).Assembly, (library, _, _) =>
             string.Equals(library, "Photino.Native", StringComparison.Ordinal)
@@ -46,15 +45,17 @@ internal static class PhotinoNativeLoader
     }
 
     /// <summary>
-    ///     Writes the resource under the build's own folder, so an upgrade never serves the native
-    ///     half of an older managed library. A concurrent process can win the race; the file it
-    ///     leaves is the same bytes.
+    ///     Writes an embedded native library under the build's own folder, or returns null when this
+    ///     build does not carry it. A concurrent process can win the race; the file it leaves is the
+    ///     same library.
     /// </summary>
-    private static string Extract(string name)
+    internal static string? TryExtract(string name)
     {
         var resource = $"YetAnotherFileManager.Native.{name}";
-        using var stream = typeof(PhotinoNativeLoader).Assembly.GetManifestResourceStream(resource)
-                           ?? throw new InvalidOperationException($"The embedded {resource} is missing.");
+        using var stream = typeof(EmbeddedNative).Assembly.GetManifestResourceStream(resource);
+
+        if (stream is null)
+            return null;
 
         var directory = Path.Combine(Constants.DataDirectory, "native", AppInfoService.BuildToken);
         var path = Path.Combine(directory, name);
