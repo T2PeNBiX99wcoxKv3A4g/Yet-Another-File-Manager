@@ -1048,7 +1048,6 @@
   "error.updatecheckfailed": "无法检查更新。",
   "error.unsupported": "当前运行的版本不支持此操作。",
   "error.invalidjson": "应用发送了主机无法读取的消息。",
-  "close_group": "关闭分组",
   "collapse_group": "收起分组",
   "expand_group": "展开分组",
   "new_group": "新建分组",
@@ -1056,7 +1055,7 @@
   "unpin_tab": "取消固定标签页",
   "remove_from_group": "移出分组",
   "rename_group": "重命名分组",
-  "ungroup": "取消分组",
+  "ungroup": "解除分组",
   "purple": "紫色",
   "pink": "粉色",
   "red": "红色",
@@ -1067,5 +1066,10 @@
   "close_tabs": "关闭标签页",
   "no_history_yet": "还没有历史记录",
   "clear_history": "清除历史记录",
-  "history_clear_note": "标签页中打开过的所有位置都会被清除，且无法恢复。"
+  "history_clear_note": "标签页中打开过的所有位置都会被清除，且无法恢复。",
+  "new_tab_in_group": "在分组中新建标签页",
+  "duplicate_group": "复制分组",
+  "save_group": "保存并关闭分组",
+  "delete_group": "删除分组",
+  "saved_groups": "已关闭的分组"
 }

@@ -617,6 +617,14 @@
       ],
       "items": {},
       "description": "Groups of the saved open tabs: name, colour, collapse state and member places."
+    },
+    "savedTabGroups": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {},
+      "description": "Tab groups saved from the strip, kept so they can be restored later."
     }
   },
   "additionalProperties": false

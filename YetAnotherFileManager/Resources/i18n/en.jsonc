@@ -1048,7 +1048,6 @@
   "error.updatecheckfailed": "Could not check for updates.",
   "error.unsupported": "This action is not supported by the running version.",
   "error.invalidjson": "The app sent a message the host could not read.",
-  "close_group": "Close group",
   "collapse_group": "Collapse group",
   "expand_group": "Expand group",
   "new_group": "New group",
@@ -1067,5 +1066,10 @@
   "close_tabs": "Close tabs",
   "no_history_yet": "Nothing visited yet",
   "clear_history": "Clear history",
-  "history_clear_note": "Every place opened in a tab will be forgotten. This cannot be undone."
+  "history_clear_note": "Every place opened in a tab will be forgotten. This cannot be undone.",
+  "new_tab_in_group": "New tab in group",
+  "duplicate_group": "Duplicate group",
+  "save_group": "Save and close group",
+  "delete_group": "Delete group",
+  "saved_groups": "Closed groups"
 }

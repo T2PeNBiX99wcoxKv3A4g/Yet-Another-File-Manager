@@ -155,7 +155,6 @@ declare module "@photino-net-utils/bridge"
         "clipboard": true;
         "close": true;
         "closes_the_tab_that_is_open": true;
-        "close_group": true;
         "close_search_esc": true;
         "close_split_view": true;
         "close_tab": true;
@@ -259,6 +258,7 @@ declare module "@photino-net-utils/bridge"
         "delete_anyway_seconds_s": true;
         "delete_count_items": true;
         "delete_every_orphan": true;
+        "delete_group": true;
         "delete_n_items": true;
         "delete_permanently": true;
         "deleting_from_the_recycle_bin": true;
@@ -289,6 +289,7 @@ declare module "@photino-net-utils/bridge"
         "drives": true;
         "dunes": true;
         "duplicate": true;
+        "duplicate_group": true;
         "edit": true;
         "edit_location": true;
         "edit_tags": true;
@@ -518,6 +519,7 @@ declare module "@photino-net-utils/bridge"
         "new_group": true;
         "new_protected_rule": true;
         "new_tab": true;
+        "new_tab_in_group": true;
         "new_tag": true;
         "next_match_enter": true;
         "next_tab": true;
@@ -780,8 +782,10 @@ declare module "@photino-net-utils/bridge"
         "save": true;
         "saved": true;
         "saved_colors": true;
+        "saved_groups": true;
         "save_as": true;
         "save_color": true;
+        "save_group": true;
         "save_the_current_colours_as_a_preset": true;
         "scanning": true;
         "scanning_the_recycle_bin": true;

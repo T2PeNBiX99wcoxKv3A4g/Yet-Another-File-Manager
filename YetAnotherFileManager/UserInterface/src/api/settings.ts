@@ -24,6 +24,13 @@ export interface TabGroupState {
     tabs: number[];
 }
 
+/** A group saved and closed from the strip; its places are restored when it is reopened. */
+export interface SavedTabGroupState {
+    name: string;
+    color: string;
+    tabs: string[];
+}
+
 export interface AppSettings {
     systemIcons: boolean;
     customFolderIcons: boolean;
@@ -75,6 +82,8 @@ export interface AppSettings {
     pinnedTabs: number[] | null;
     /** Groups of the saved tabs, with the places in {@link openTabs} that belong to each. */
     tabGroups: TabGroupState[] | null;
+    /** Groups saved and closed from the strip, kept so they can be restored later. */
+    savedTabGroups: SavedTabGroupState[] | null;
     /** The view directories use when they have no settings of their own. */
     defaultView: ViewDefaults | null;
     /** Show ordinary hidden files; the title bar toggles this while the app runs. */
@@ -323,10 +332,10 @@ export async function saveSettings(settings: AppSettings): Promise<AppSettings> 
 }
 /** Remembers the tabs that are open; the host puts them back on the next launch. */
 export async function saveOpenTabs(tabs: string[], active: number, pinned: number[],
-                                    groups: TabGroupState[]): Promise<void> {
+                                    groups: TabGroupState[], savedGroups: SavedTabGroupState[]): Promise<void> {
     if (!Native.available) return;
 
-    await Native.request("app.tabs.set", {tabs, active, pinned, groups});
+    await Native.request("app.tabs.set", {tabs, active, pinned, groups, savedGroups});
 }
 
 /**

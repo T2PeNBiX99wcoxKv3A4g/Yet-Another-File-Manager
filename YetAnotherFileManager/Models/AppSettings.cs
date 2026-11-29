@@ -164,7 +164,9 @@ public sealed record AppSettings(
     [property: Setting(Comment = "Pinned tabs, by their place in the saved open tabs; they reopen even when restoring tabs is off.")]
     List<int>? PinnedTabs = null,
     [property: Setting(Comment = "Groups of the saved open tabs: name, colour, collapse state and member places.")]
-    List<TabGroupState>? TabGroups = null)
+    List<TabGroupState>? TabGroups = null,
+    [property: Setting(Comment = "Tab groups saved from the strip, kept so they can be restored later.")]
+    List<SavedTabGroup>? SavedTabGroups = null)
 {
     /// <summary>
     ///     The key bindings a fresh install starts with. The interface reads them from

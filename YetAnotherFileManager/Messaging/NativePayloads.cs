@@ -249,7 +249,8 @@ internal sealed record OpenTabsRequest(
     List<string> Tabs,
     int Active,
     List<int>? Pinned = null,
-    List<TabGroupState>? Groups = null);
+    List<TabGroupState>? Groups = null,
+    List<SavedTabGroup>? SavedGroups = null);
 
 /// <summary>Payload for <c>app.places.rename</c>: which pinned folder, and its new name.</summary>
 internal sealed record PlaceRenameRequest(string Path, string? Name);

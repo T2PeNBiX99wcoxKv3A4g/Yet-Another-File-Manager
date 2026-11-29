@@ -158,4 +158,6 @@ export interface AppSettingsGenerated {
     pinnedTabs: number[] | null;
     /** Groups of the saved open tabs: name, colour, collapse state and member places. */
     tabGroups: unknown[] | null;
+    /** Tab groups saved from the strip, kept so they can be restored later. */
+    savedTabGroups: unknown[] | null;
 }

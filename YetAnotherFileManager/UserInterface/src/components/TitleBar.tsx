@@ -47,7 +47,7 @@ interface TitleBarProps {
     onSelect: (id: string) => void;
     onClose: (id: string) => void;
     onNewTab: () => void;
-    onReorder: (id: string, beforeId: string) => void;
+    onReorder: (id: string, beforeId: string, after?: boolean) => void;
     onTransferToTab: (paths: string[], target: string, move: boolean) => void;
     view: ResolvedView;
     onViewChange: (change: Partial<DirectoryView>) => void;
@@ -90,7 +90,7 @@ interface TitleBarProps {
     /** A click on a tab, so the caller can read the Ctrl and Shift modifiers. */
     onTabSelect?: (id: string, event: ReactMouseEvent<HTMLButtonElement>) => void;
     /** Moves a whole group before a tab, when its chip is dragged. */
-    onReorderGroup?: (groupId: string, beforeId: string) => void;
+    onReorderGroup?: (groupId: string, beforeId: string, after?: boolean) => void;
     /** Moves one tab to the end of the strip, dropped past the last tab. */
     onReorderToEnd?: (id: string) => void;
     /** Moves a whole group to the end of the strip, dropped past the last tab. */
@@ -151,6 +151,8 @@ export function TitleBar({
     /** The list a collapsed group shows while its chip is hovered. */
     const [groupPopup, setGroupPopup] = useState<{ id: string; left: number; top: number } | null>(null);
     const [dropTab, setDropTab] = useState<string | null>(null);
+    /** Which side of the tab under the pointer a dragged tab or group will land on. */
+    const [dropSide, setDropSide] = useState<"before" | "after">("before");
     const tabHover = useRef<{ id: string; timer: number } | null>(null);
     const scroller = useRef<HTMLDivElement | null>(null);
     const activeTab = useRef<HTMLButtonElement | null>(null);
@@ -297,23 +299,26 @@ export function TitleBar({
                                         event.dataTransfer.effectAllowed = "move";
                                     }}
                                     onDrop={(event) => {
+                                        const members = tabs.filter((tab) => tab.groupId === entry.group.id);
+                                        const rect = event.currentTarget.getBoundingClientRect();
+                                        const after = event.clientX > rect.left + rect.width / 2;
+                                        const anchor = after ? members[members.length - 1] : members[0];
+
                                         if (draggingGroup) {
                                             if (draggingGroup === entry.group.id) return;
 
                                             event.preventDefault();
-                                            const first = tabs.find((tab) => tab.groupId === entry.group.id);
-                                            if (first) onReorderGroup?.(draggingGroup, first.id);
+                                            if (anchor) onReorderGroup?.(draggingGroup, anchor.id, after);
                                             setDraggingGroup(null);
                                             return;
                                         }
 
-                                        if (!dragging) return;
+                                        if (!dragging || members.some((tab) => tab.id === dragging)) return;
 
-                                        // A tab dropped on a chip lands just before the group, as if
-                                        // the chip were a tab of its own.
+                                        // A tab dropped on a chip lands just before or after the group,
+                                        // as if the chip were a tab of its own.
                                         event.preventDefault();
-                                        const first = tabs.find((tab) => tab.groupId === entry.group.id && tab.id !== dragging);
-                                        if (first) onReorder(dragging, first.id);
+                                        if (anchor) onReorder(dragging, anchor.id, after);
                                         setDragging(null);
                                     }}
                                     onPointerEnter={(event) => showGroupPopup(entry.group, event.currentTarget)}
@@ -338,6 +343,7 @@ export function TitleBar({
                             $active={tab.id === activeId}
                             $dragging={dragging === tab.id}
                             $dropTarget={dropTab === tab.id}
+                            $dropAfter={dropSide === "after"}
                             $pinned={Boolean(tab.pinned)}
                             $selected={selectedTabs?.has(tab.id) ?? false}
                             $split={Boolean(tab.split)}
@@ -364,25 +370,37 @@ export function TitleBar({
                                 cancelTabHover();
                             }}
                             onDragOver={(event) => {
-                                if (draggingGroup && draggingGroup !== tab.groupId) {
+                                if (draggingGroup || dragging) {
+                                    if (tab.id !== dragging && tab.groupId !== draggingGroup) {
+                                        const rect = event.currentTarget.getBoundingClientRect();
+                                        const side = event.clientX > rect.left + rect.width / 2 ? "after" : "before";
+
+                                        if (dropTab !== tab.id || dropSide !== side) {
+                                            setDropTab(tab.id);
+                                            setDropSide(side);
+                                        }
+                                    }
+
                                     event.preventDefault();
                                     return;
                                 }
 
-                                if (dragging || (isPathDrag(event.dataTransfer) && canDropOnTab(tab))) {
+                                if (isPathDrag(event.dataTransfer) && canDropOnTab(tab)) {
                                     event.preventDefault();
-                                    if (isPathDrag(event.dataTransfer))
-                                        event.dataTransfer.dropEffect = event.ctrlKey ? "copy" : "move";
+                                    event.dataTransfer.dropEffect = event.ctrlKey ? "copy" : "move";
                                 }
                             }}
                             onDragStart={() => setDragging(tab.id)}
                             onDrop={(event) => {
                                 event.preventDefault();
+                                const rect = event.currentTarget.getBoundingClientRect();
+                                const after = event.clientX > rect.left + rect.width / 2;
+
                                 if (draggingGroup) {
-                                    onReorderGroup?.(draggingGroup, tab.id);
+                                    onReorderGroup?.(draggingGroup, tab.id, after);
                                     setDraggingGroup(null);
                                 } else if (dragging) {
-                                    onReorder(dragging, tab.id);
+                                    onReorder(dragging, tab.id, after);
                                 } else if (canDropOnTab(tab) && isPathDrag(event.dataTransfer)) {
                                     const {paths, move} = readDraggedPaths(event);
                                     if (paths.length > 0) {
@@ -481,9 +499,8 @@ export function TitleBar({
                                 key={tab.id}
                                 onClick={() => {
                                     hideGroupPopup();
-                                    // The list only exists for a collapsed group; picking a tab
-                                    // expands it so the tab is visible where it lands.
-                                    onToggleGroup?.(group.id);
+                                    // The group stays collapsed: the chosen tab becomes the page,
+                                    // while the strip keeps showing only the chip.
                                     onSelect(tab.id);
                                 }}
                                 type="button"
@@ -815,7 +832,7 @@ const ScrollButton = styled.button`
     }
 `;
 
-const Tab = styled.button<{ $active: boolean; $dragging: boolean; $pinned: boolean; $selected: boolean; $split: boolean; $dropTarget: boolean }>`
+const Tab = styled.button<{ $active: boolean; $dragging: boolean; $dropAfter: boolean; $pinned: boolean; $selected: boolean; $split: boolean; $dropTarget: boolean }>`
     display: flex;
     align-items: center;
     gap: 7px;
@@ -837,8 +854,8 @@ const Tab = styled.button<{ $active: boolean; $dragging: boolean; $pinned: boole
     font-size: 12px;
     cursor: pointer;
     opacity: ${({$dragging}) => $dragging ? 0.45 : 1};
-    box-shadow: ${({$dropTarget, $active}) => $dropTarget
-            ? "inset 0 -2px 0 var(--accent-primary), 0 0 12px rgba(var(--accent-rgb), 0.22)"
+    box-shadow: ${({$dropTarget, $dropAfter, $active}) => $dropTarget
+            ? `inset ${$dropAfter ? "-3px" : "3px"} 0 0 var(--accent-primary), 0 0 12px rgba(var(--accent-rgb), 0.22)`
             : $active ? "inset 0 -2px 0 var(--accent-primary)" : "none"};
     transition: background 120ms ease, color 120ms ease, opacity 120ms ease, box-shadow 120ms ease;
 

@@ -1099,12 +1099,23 @@ internal partial class FileSystemService : INativeMessageHandler
             .Where(group => group.Tabs.Count > 0)
             .ToList() ?? [];
 
+        var savedGroups = request.SavedGroups?
+            .Where(group => group.Name.Length > 0)
+            .Take(32)
+            .Select(group => group with
+            {
+                Tabs = group.Tabs.Where(tab => tab.Length > 0).Take(64).ToList()
+            })
+            .Where(group => group.Tabs.Count > 0)
+            .ToList() ?? [];
+
         await SettingsService.Instance.UpdateSilentlyAsync(settings => settings with
         {
             OpenTabs = tabs,
             ActiveTab = Math.Clamp(request.Active, 0, Math.Max(tabs.Count - 1, 0)),
             PinnedTabs = pinned,
-            TabGroups = groups
+            TabGroups = groups,
+            SavedTabGroups = savedGroups
         });
 
         return true;

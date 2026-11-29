@@ -37,7 +37,14 @@ import {
     type ViewDefaults,
 } from "./api/files";
 import {fetchEncrypted, fetchMeasurements} from "./api/listing";
-import {type AppSettings, configDefaults, getSettings, saveOpenTabs, saveSettings} from "./api/settings";
+import {
+    type AppSettings,
+    configDefaults,
+    getSettings,
+    type SavedTabGroupState,
+    saveOpenTabs,
+    saveSettings,
+} from "./api/settings";
 import {type AppInfo, getAppInfo, getUpdateStatus, type UpdateCheck} from "./api/system";
 import {
     type ClipboardFiles,
@@ -240,6 +247,11 @@ interface TabGroup {
     collapsed: boolean;
 }
 
+/** A fresh group id, unique within the window and the saved lists. */
+function newGroupId(): string {
+    return `group-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
 /** Which tab or group a right click on the tab bar opened, and where. */
 type TabMenuTarget = { x: number; y: number } & ({ tab: string } | { group: string });
 
@@ -437,6 +449,8 @@ export default function App() {
     /** The tab a Shift-click measures its range from. */
     const tabAnchor = useRef<string | null>(tabs[0].id);
     const [groups, setGroups] = useState<TabGroup[]>([]);
+    /** Groups the user saved and closed; they wait in the tab's group menu. */
+    const [savedGroups, setSavedGroups] = useState<SavedTabGroupState[]>([]);
     /** The tab or group whose context menu is open, if any. */
     const [tabMenu, setTabMenu] = useState<TabMenuTarget | null>(null);
     /** The name prompt for a new or renamed group. */
@@ -1360,16 +1374,32 @@ export default function App() {
         (active ?? first)?.focus();
     }, []);
 
-    const closeTab = useCallback((id: string) => {
+    /** Closes a run of tabs in one update, with their split partners, and moves the focus on. */
+    const closeTabs = useCallback((ids: string[]) => {
         const {tabs: current, activeId: currentActive} = stateRef.current;
-        const closing = current.find((tab) => tab.id === id);
-        const remaining = current.filter((tab) => tab.id !== id && tab.id !== closing?.splitWith);
+        const chosen = new Set(ids);
 
-        if (closing && !closing.hidden) {
-            closedTabs.current.push(locationOf(closing));
+        // Closing one pane of a split tab closes the other with it.
+        for (const tab of current)
+            if (chosen.has(tab.id) && tab.splitWith)
+                chosen.add(tab.splitWith);
+
+        const closing = current.filter((tab) => chosen.has(tab.id));
+        if (closing.length === 0) return;
+
+        let recorded = false;
+        for (const tab of closing) {
+            if (tab.hidden) continue;
+
+            recorded = true;
+            closedTabs.current.push(locationOf(tab));
             if (closedTabs.current.length > ClosedTabLimit) closedTabs.current.shift();
-            setClosedTabList([...closedTabs.current]);
         }
+
+        if (recorded)
+            setClosedTabList([...closedTabs.current]);
+
+        const remaining = current.filter((tab) => !chosen.has(tab.id));
 
         if (remaining.length === 0) {
             // A window always keeps one tab; closing the last one starts over at the overview.
@@ -1380,12 +1410,14 @@ export default function App() {
             return;
         }
 
-        const index = current.findIndex((tab) => tab.id === id);
-
+        const index = Math.max(current.findIndex((tab) => tab.id === ids[0]), 0);
         setTabs(remaining);
-        if (currentActive === id)
+
+        if (chosen.has(currentActive))
             setActiveId(remaining[Math.min(index, remaining.length - 1)].id);
     }, []);
+
+    const closeTab = useCallback((id: string) => closeTabs([id]), [closeTabs]);
 
     /** Brings back the tab closed last, showing the folder it had. */
     const reopenTab = useCallback(() => {
@@ -1496,7 +1528,7 @@ export default function App() {
 
     const addGroup = (name: string): TabGroup => {
         const group: TabGroup = {
-            id: `group-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+            id: newGroupId(),
             name: name.trim() || t("group"),
             color: GroupColors[groups.length % GroupColors.length],
             collapsed: false,
@@ -1562,13 +1594,100 @@ export default function App() {
         setTabs((current) => current.map((tab) => tab.group === groupId ? {...tab, group: undefined} : tab));
     };
 
-    const closeGroup = (groupId: string) => {
-        for (const tab of stateRef.current.tabs.filter((item) => item.group === groupId && !item.hidden))
-            closeTab(tab.id);
+    /** Removes a group and closes every tab in it. */
+    const deleteGroup = (groupId: string) => {
+        const members = stateRef.current.tabs.filter((tab) => tab.group === groupId);
+        setGroups((current) => current.filter((group) => group.id !== groupId));
+        if (members.length > 0) closeTabs(members.map((tab) => tab.id));
     };
 
-    /** Moves a whole group before a tab, which is what dragging its chip does. */
-    const reorderGroup = (groupId: string, beforeId: string) => {
+    /** Copies a group, with a copy of each of its tabs, right after it. */
+    const duplicateGroup = (groupId: string) => {
+        const group = groups.find((item) => item.id === groupId);
+        if (!group) return;
+
+        const members = stateRef.current.tabs.filter((tab) => tab.group === groupId && !tab.hidden);
+        if (members.length === 0) return;
+
+        const copy: TabGroup = {id: newGroupId(), name: group.name, color: group.color, collapsed: false};
+        const copies = members.map((tab) => ({
+            ...createTab(locationOf(tab)),
+            history: [...tab.history],
+            index: tab.index,
+            fresh: false,
+            view: tab.view,
+            group: copy.id,
+        }));
+
+        setGroups((current) => [...current, copy]);
+        setTabs((current) => {
+            const last = current.reduce((member, tab, index) => tab.group === groupId ? index : member, -1);
+            const next = [...current];
+            next.splice(last + 1, 0, ...copies);
+            return next;
+        });
+        setActiveId(copies[0].id);
+
+        for (const tab of copies)
+            if (kindOf(tab) === "files") void load(tab.id, folderOf(tab), true);
+    };
+
+    /** Saves a group's places and closes its tabs; it waits in the tab's group menu. */
+    const saveAndCloseGroup = (groupId: string) => {
+        const group = groups.find((item) => item.id === groupId);
+        if (!group) return;
+
+        const members = stateRef.current.tabs.filter((tab) => tab.group === groupId && !tab.hidden);
+        if (members.length === 0) return;
+
+        setSavedGroups((current) => [...current, {
+            name: group.name,
+            color: group.color,
+            tabs: members.map(locationOf),
+        }]);
+        setGroups((current) => current.filter((item) => item.id !== groupId));
+        closeTabs(members.map((tab) => tab.id));
+    };
+
+    /** Brings a saved group back, with fresh tabs for the places it held. */
+    const restoreSavedGroup = (index: number) => {
+        const saved = savedGroups[index];
+        if (!saved) return;
+
+        const group: TabGroup = {id: newGroupId(), name: saved.name, color: saved.color, collapsed: false};
+        const opened = saved.tabs.map((location) => ({
+            ...createTab(location),
+            fresh: false,
+            group: group.id,
+        }));
+        if (opened.length === 0) return;
+
+        setGroups((current) => [...current, group]);
+        setTabs((current) => [...current, ...opened]);
+        setSavedGroups((current) => current.filter((_, item) => item !== index));
+        setActiveId(opened[0].id);
+
+        for (const tab of opened)
+            if (kindOf(tab) === "files") void load(tab.id, folderOf(tab), true);
+    };
+
+    /** Adds a fresh tab (the overview) to a group and shows it; a collapsed group opens for it. */
+    const addTabToGroup = (groupId: string) => {
+        const tab: Tab = {...createTab(), group: groupId};
+
+        setTabs((current) => {
+            const last = current.reduce((member, item, index) => item.group === groupId ? index : member, -1);
+            const next = [...current];
+            next.splice(last + 1, 0, tab);
+            return next;
+        });
+        setGroups((current) => current.map((group) =>
+            group.id === groupId ? {...group, collapsed: false} : group));
+        setActiveId(tab.id);
+    };
+
+    /** Moves a whole group next to a tab; the pointer side decides before or after it. */
+    const reorderGroup = (groupId: string, beforeId: string, after = false) => {
         setTabs((current) => {
             const members = current.filter((tab) => tab.group === groupId);
             const before = current.find((tab) => tab.id === beforeId);
@@ -1576,7 +1695,10 @@ export default function App() {
 
             const rest = current.filter((tab) => tab.group !== groupId);
             const at = rest.findIndex((tab) => tab.id === beforeId);
-            return [...rest.slice(0, at), ...members, ...rest.slice(at)];
+            if (at < 0) return current;
+
+            const place = after ? at + 1 : at;
+            return [...rest.slice(0, place), ...members, ...rest.slice(place)];
         });
     };
 
@@ -1658,6 +1780,16 @@ export default function App() {
                 onSelect: () => moveTabsToGroup(ids, null),
             });
 
+        // Groups that were saved and closed wait here until they are opened again.
+        savedGroups.forEach((saved, index) => {
+            groupItems.push({
+                label: `${saved.name} (${saved.tabs.length})`,
+                icon: <GroupDot style={{background: saved.color}}/>,
+                onSelect: () => restoreSavedGroup(index),
+                ...(index === 0 ? {group: t("saved_groups")} : {}),
+            });
+        });
+
         const items: ContextMenuItem[] = [];
 
         if (!multiple)
@@ -1711,8 +1843,24 @@ export default function App() {
 
         return [
             {
+                label: t("new_tab_in_group"),
+                icon: <PlusIcon size={14}/>,
+                onSelect: () => addTabToGroup(group.id),
+            },
+            {
+                label: t("duplicate_group"),
+                icon: <CopyIcon size={14}/>,
+                onSelect: () => duplicateGroup(group.id),
+            },
+            {
+                label: t("save_group"),
+                icon: <ArchiveIcon size={14}/>,
+                onSelect: () => saveAndCloseGroup(group.id),
+            },
+            {
                 label: t("rename_group"),
                 icon: <PencilIcon size={14}/>,
+                separatorBefore: true,
                 onSelect: () => setTabPrompt({kind: "rename-group", group: group.id, value: group.name}),
             },
             {
@@ -1737,7 +1885,7 @@ export default function App() {
                 separatorBefore: true,
                 onSelect: () => ungroup(group.id),
             },
-            {label: t("close_group"), icon: <TrashIcon size={14}/>, danger: true, onSelect: () => closeGroup(group.id)},
+            {label: t("delete_group"), icon: <TrashIcon size={14}/>, danger: true, onSelect: () => deleteGroup(group.id)},
         ];
     };
 
@@ -2429,16 +2577,18 @@ export default function App() {
     }, [changeViewFor, load]);
 
     /** Moves a tab next to another one, which is what dragging a tab does. */
-    const moveTab = useCallback((id: string, beforeId: string) => {
+    const moveTab = useCallback((id: string, beforeId: string, after = false) => {
         setTabs((current) => {
             const from = current.findIndex((tab) => tab.id === id);
-            const to = current.findIndex((tab) => tab.id === beforeId);
-            if (from < 0 || to < 0 || from === to) return current;
+            if (from < 0 || id === beforeId) return current;
 
-            const next = [...current];
-            const [moved] = next.splice(from, 1);
-            next.splice(to, 0, moved);
-            return next;
+            const moved = current[from];
+            const rest = current.filter((_, index) => index !== from);
+            const target = rest.findIndex((tab) => tab.id === beforeId);
+            if (target < 0) return current;
+
+            rest.splice(after ? target + 1 : target, 0, moved);
+            return rest;
         });
     }, []);
 
@@ -2448,6 +2598,8 @@ export default function App() {
 
     /** Puts back the tabs that were open when the window was closed, the first time settings arrive. */
     const restoreOpenTabs = useCallback((saved: AppSettings): boolean => {
+        setSavedGroups(saved.savedTabGroups ?? []);
+
         const all = (saved.openTabs ?? [])
             .map(parseLocation)
             .filter((location): location is string => location !== null);
@@ -2590,17 +2742,22 @@ export default function App() {
         collapsed: group.collapsed,
         tabs: visibleTabs.map((tab, index) => tab.group === group.id ? index : -1).filter((index) => index >= 0),
     })).filter((group) => group.tabs.length > 0);
-    const openTabsKey = JSON.stringify([openLocations, activeIndex, pinnedPlaces, groupPlaces]);
+    const openTabsKey = JSON.stringify([openLocations, activeIndex, pinnedPlaces, groupPlaces, savedGroups]);
 
     useEffect(() => {
         if (!settings) return;
 
-        // With restoring off and nothing pinned there is nothing worth writing.
-        const saved = (settings.pinnedTabs?.length ?? 0) > 0 || (settings.tabGroups?.length ?? 0) > 0;
-        if (!settings.restoreTabs && !saved && pinnedPlaces.length === 0 && groupPlaces.length === 0)
+        // With restoring off, nothing pinned, no groups and nothing saved there is nothing to write.
+        const saved = (settings.pinnedTabs?.length ?? 0) > 0
+            || (settings.tabGroups?.length ?? 0) > 0
+            || (settings.savedTabGroups?.length ?? 0) > 0;
+        if (!settings.restoreTabs && !saved && pinnedPlaces.length === 0 && groupPlaces.length === 0
+            && savedGroups.length === 0)
             return;
 
-        const timer = setTimeout(() => void saveOpenTabs(openLocations, activeIndex, pinnedPlaces, groupPlaces), 700);
+        const timer = setTimeout(
+            () => void saveOpenTabs(openLocations, activeIndex, pinnedPlaces, groupPlaces, savedGroups),
+            700);
         return () => clearTimeout(timer);
     }, [openTabsKey, settings?.restoreTabs]);
 
