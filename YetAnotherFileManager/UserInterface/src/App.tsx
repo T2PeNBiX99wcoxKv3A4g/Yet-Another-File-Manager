@@ -353,6 +353,17 @@ function rememberMeasurement(map: Map<string, Record<string, number>>, path: str
     }
 }
 
+/** The same, for the archive encryption answers that arrive before a listing is in state. */
+function rememberEncryption(map: Map<string, Record<string, boolean>>, path: string,
+                            values: Record<string, boolean>) {
+    map.set(path, {...(map.get(path) ?? {}), ...values});
+
+    if (map.size > 64) {
+        const oldest = map.keys().next().value;
+        if (oldest !== undefined) map.delete(oldest);
+    }
+}
+
 export default function App() {
     const t = useTranslation();
     const [tabs, setTabs] = useState<Tab[]>(() => [createTab()]);
@@ -733,20 +744,45 @@ export default function App() {
     // event still gets its numbers instead of showing dashes until the folder is entered again.
     const measuredSizes = useRef(new Map<string, Record<string, number>>());
     const measuredCounts = useRef(new Map<string, Record<string, number>>());
+    const pendingEncryption = useRef(new Map<string, Record<string, boolean>>());
+
+    /**
+     * Marks the entries whose encryption answer arrived before this listing did. An answer for a
+     * folder that is not in state yet waits here, so the lock cannot be lost to timing.
+     */
+    const encryptEntries = useCallback((path: string, entries: DirectoryListing["entries"]) => {
+        const encrypted = pendingEncryption.current.get(path);
+        if (!encrypted)
+            return entries;
+
+        let changed = false;
+        const next = entries.map((entry) => {
+            if (entry.isEncrypted == null && encrypted[entry.name] === true) {
+                changed = true;
+                return {...entry, isEncrypted: true};
+            }
+
+            return entry;
+        });
+
+        return changed ? next : entries;
+    }, []);
 
     const withMeasurements = useCallback((listing: DirectoryListing): DirectoryListing => {
         const sizes = measuredSizes.current.get(listing.path);
         const counts = measuredCounts.current.get(listing.path);
+        const entries = encryptEntries(listing.path, listing.entries);
 
         if (!sizes && !counts)
-            return listing;
+            return entries === listing.entries ? listing : {...listing, entries};
 
         return {
             ...listing,
+            entries,
             folderSizes: {...listing.folderSizes, ...sizes},
             counts: {...listing.counts, ...counts},
         };
-    }, []);
+    }, [encryptEntries]);
 
     /**
      * Tells the index which folder the window is showing. It is sent before the folder is listed,
@@ -931,14 +967,14 @@ export default function App() {
                     || live.view?.sort !== listing.view?.sort)
                     return {};
 
-                return {listing: {...live, entries: [...live.entries, ...page.entries], total: page.total}};
+                return {listing: {...live, entries: [...live.entries, ...encryptEntries(live.path, page.entries)], total: page.total}};
             });
         } catch {
             // A page that fails leaves what is already on screen alone; the next scroll retries.
         } finally {
             loadingMore.current.delete(key);
         }
-    }, [patch]);
+    }, [encryptEntries, patch]);
 
     /** The tabs whose whole folder is being fetched, so a search does not ask twice. */
     const loadingAll = useRef(new Set<string>());
@@ -966,7 +1002,7 @@ export default function App() {
 
                 if (page.entries.length === 0) break;
 
-                pages.push(page.entries);
+                pages.push(encryptEntries(listing.path, page.entries));
                 from += page.entries.length;
                 total = page.total;
             }
@@ -988,7 +1024,7 @@ export default function App() {
         } finally {
             loadingAll.current.delete(id);
         }
-    }, [patch]);
+    }, [encryptEntries, patch]);
 
     /** Bumped after a backfill, so a select-all covers the rows that just arrived. */
     const [selectAllToken, setSelectAllToken] = useState(0);
@@ -2118,6 +2154,50 @@ export default function App() {
         reloadDrives();
     }, [kind, active.id, reloadRecent, reloadDrives]);
 
+    // A lock badge on an archive arrives after the listing, once the host has opened it in the
+    // background; opening a large container must never hold the folder back. This subscription is
+    // made before `app.ready`, because the host flushes whatever waited for the page right after it.
+    useEffect(() => {
+        if (!Native.available) return;
+
+        return Native.on((evt) => {
+            const event = evt as {
+                type?: string;
+                data?: { path?: string; encrypted?: Record<string, boolean> }
+            };
+            if (event.type !== "fs.archive.encrypted"
+                || typeof event.data?.path !== "string"
+                || !event.data.encrypted) return;
+
+            const {path, encrypted} = event.data;
+
+            // The event can beat the listing into state (a cold disk is much slower than the
+            // worker); keep it so the rows that arrive next still get their lock.
+            rememberEncryption(pendingEncryption.current, path, encrypted);
+
+            setTabs((current) => {
+                if (!current.some((tab) => tab.listing?.path === path))
+                    return current;
+
+                return current.map((tab) => {
+                    if (tab.listing?.path !== path)
+                        return tab;
+
+                    let changed = false;
+                    const entries = tab.listing.entries.map((entry) => {
+                        if (entry.isEncrypted || encrypted[entry.name] !== true)
+                            return entry;
+
+                        changed = true;
+                        return {...entry, isEncrypted: true};
+                    });
+
+                    return changed ? {...tab, listing: {...tab.listing, entries}} : tab;
+                });
+            });
+        });
+    }, []);
+
     // The host pushes a path for command-line arguments and for a second launch (single instance).
     // It waits for `app.ready` first, because sending to a web view that is still loading crashes it.
     useEffect(() => {
@@ -2207,45 +2287,6 @@ export default function App() {
                 return current.map((tab) => tab.listing?.path === path
                     ? {...tab, listing: {...tab.listing, counts: {...tab.listing.counts, ...counts}}}
                     : tab);
-            });
-        });
-    }, []);
-
-    // A lock badge on an archive arrives after the listing, once the host has opened it in the
-    // background; opening a large container must never hold the folder back.
-    useEffect(() => {
-        if (!Native.available) return;
-
-        return Native.on((evt) => {
-            const event = evt as {
-                type?: string;
-                data?: { path?: string; encrypted?: Record<string, boolean> }
-            };
-            if (event.type !== "fs.archive.encrypted"
-                || typeof event.data?.path !== "string"
-                || !event.data.encrypted) return;
-
-            const {path, encrypted} = event.data;
-
-            setTabs((current) => {
-                if (!current.some((tab) => tab.listing?.path === path))
-                    return current;
-
-                return current.map((tab) => {
-                    if (tab.listing?.path !== path)
-                        return tab;
-
-                    let changed = false;
-                    const entries = tab.listing.entries.map((entry) => {
-                        if (entry.isEncrypted || encrypted[entry.name] !== true)
-                            return entry;
-
-                        changed = true;
-                        return {...entry, isEncrypted: true};
-                    });
-
-                    return changed ? {...tab, listing: {...tab.listing, entries}} : tab;
-                });
             });
         });
     }, []);
