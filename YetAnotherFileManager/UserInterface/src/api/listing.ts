@@ -197,3 +197,44 @@ export async function fetchGalleryPage(offset: number, count: number, refresh = 
         total
     };
 }
+
+/**
+ * The sizes and counts a `fs.measure` ping announced for a folder. The message itself only carries
+ * the path; the numbers come from the data plane, so a burst of measurements never travels through
+ * the window's message channel.
+ */
+export async function fetchMeasurements(path: string): Promise<{
+    sizes: Record<string, number>;
+    counts: Record<string, number>;
+}> {
+    const base = await dataBase();
+
+    if (!base)
+        return {sizes: {}, counts: {}};
+
+    const response = await fetch(`${base}/measure?path=${encodeURIComponent(path)}`, {cache: "no-cache"});
+
+    if (!response.ok)
+        throw new Error(`The measurement failed (${response.status}).`);
+
+    const data = await response.json() as { sizes?: Record<string, number>; counts?: Record<string, number> };
+
+    return {sizes: data.sizes ?? {}, counts: data.counts ?? {}};
+}
+
+/** The lock answers an `fs.archive.encrypted` ping announced for a folder. */
+export async function fetchEncrypted(path: string): Promise<Record<string, boolean>> {
+    const base = await dataBase();
+
+    if (!base)
+        return {};
+
+    const response = await fetch(`${base}/encrypted?path=${encodeURIComponent(path)}`, {cache: "no-cache"});
+
+    if (!response.ok)
+        throw new Error(`The encryption check failed (${response.status}).`);
+
+    const data = await response.json() as { encrypted?: Record<string, boolean> };
+
+    return data.encrypted ?? {};
+}

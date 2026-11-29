@@ -468,7 +468,10 @@ internal partial class ShareService
             return;
 
         _published = signature;
-        Push("share.peers", new SharePeersPayload(peers));
+
+        // The list of devices and shares is fetched by the page when it hears this ping, so the
+        // catalogue never travels through the window's message channel.
+        Push("share.peers", new OkPayload());
     }
 
     private static void Push(string type, object payload) =>

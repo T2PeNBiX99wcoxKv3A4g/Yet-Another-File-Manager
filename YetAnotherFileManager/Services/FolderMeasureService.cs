@@ -19,13 +19,17 @@ internal partial class FolderMeasureService
     private const int Levels = 1;
 
     /// <summary>
-    ///     A normal listing measures every child. A cache directory can hold thousands, and walking
-    ///     all of them in the background made navigation crawl, so those stop at the first burst.
+    ///     A folder at or below this size is measured whole. A cache directory can hold thousands,
+    ///     and walking all of them in one visit made navigation crawl, so it is measured in bursts;
+    ///     because cached answers are skipped, the next listing continues where this one stopped.
     /// </summary>
-    private const int Burst = 128;
+    private const int MeasureAll = 2_000;
 
-    private const int FullListing = 512;
+    private const int Burst = 128;
     private const int FlushDelay = 150;
+
+    /// <summary>How many folders keep their last results for the page to fetch.</summary>
+    private const int LatestFolders = 16;
 
     /// <summary>Folders measured at once. One worker leaves a listing of forty folders waiting in line.</summary>
     private static readonly int Workers = Math.Clamp(Environment.ProcessorCount / 2, 2, 4);
@@ -48,6 +52,20 @@ internal partial class FolderMeasureService
 
     private readonly ConcurrentQueue<(string Parent, string Child, bool Counts, int Generation)> _queue = new();
     private readonly ConcurrentDictionary<string, int> _queued = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    ///     The newest results per folder. A ping only names the folder; the page reads the numbers
+    ///     from here over the data plane, which is what keeps a burst of measurements off the
+    ///     window's message channel. Evicted folders are still in their index.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, MeasuredValues> _latest = new(StringComparer.OrdinalIgnoreCase);
+
+    private sealed class MeasuredValues
+    {
+        public ConcurrentDictionary<string, long> Sizes { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public ConcurrentDictionary<string, long> Counts { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public long At { get; set; } = Environment.TickCount64;
+    }
 
     /// <summary>How long a finished burst stays on the background-task chip so it can be seen.</summary>
     private const int VisibleMilliseconds = 4000;
@@ -103,7 +121,7 @@ internal partial class FolderMeasureService
     public void Request(string directory, IReadOnlyCollection<string> children, bool counts)
     {
         var generation = _versions.AddOrUpdate(directory, 1, (_, current) => current + 1);
-        var limit = children.Count <= FullListing ? children.Count : Burst;
+        var limit = children.Count <= MeasureAll ? children.Count : Burst;
 
         var queued = children.Take(limit).ToArray();
 
@@ -261,11 +279,63 @@ internal partial class FolderMeasureService
         var sizes = Take(_pendingSizes);
         var counts = Take(_pendingCounts);
 
-        // The window gets the numbers first; persisting them is best effort and can wait.
-        Notify("fs.sizes", sizes, (parent, values) => new FsSizesPayload(parent, values));
-        Notify("fs.counts", counts, (parent, values) => new FsCountsPayload(parent, values));
+        if (sizes.Count == 0 && counts.Count == 0)
+            return;
+
+        var parents = new HashSet<string>(sizes.Keys, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var parent in counts.Keys)
+            parents.Add(parent);
+
+        // The ping carries the folder and nothing else: a listing of a thousand folders would
+        // otherwise put a thousand numbers through the window's message channel every 150 ms.
+        foreach (var parent in parents)
+        {
+            Remember(parent, sizes, counts);
+            var path = parent;
+
+            WindowManager.Instance.RunOnMainWindow(() =>
+                WindowManager.Instance.Notify("fs.measure", new FsMeasurePayload(path)));
+        }
 
         _ = PersistAsync(sizes, counts);
+    }
+
+    /// <summary>The numbers a ping announced for one folder, for the data plane to answer with.</summary>
+    public (Dictionary<string, long> Sizes, Dictionary<string, long> Counts) Latest(string directory)
+    {
+        if (!_latest.TryGetValue(directory, out var latest))
+            return ([], []);
+
+        latest.At = Environment.TickCount64;
+
+        return (new Dictionary<string, long>(latest.Sizes, StringComparer.OrdinalIgnoreCase),
+            new Dictionary<string, long>(latest.Counts, StringComparer.OrdinalIgnoreCase));
+    }
+
+    private void Remember(string parent, Dictionary<string, Dictionary<string, long>> sizes,
+        Dictionary<string, Dictionary<string, long>> counts)
+    {
+        var latest = _latest.GetOrAdd(parent, _ => new MeasuredValues());
+        latest.At = Environment.TickCount64;
+
+        if (sizes.TryGetValue(parent, out var measuredSizes))
+            foreach (var (name, value) in measuredSizes)
+                latest.Sizes[name] = value;
+
+        if (counts.TryGetValue(parent, out var measuredCounts))
+            foreach (var (name, value) in measuredCounts)
+                latest.Counts[name] = value;
+
+        // Browsing a tree must not grow this without end; an evicted folder keeps its numbers in
+        // its index, which is what the next listing paints from.
+        while (_latest.Count > LatestFolders)
+        {
+            var oldest = _latest.MinBy(pair => pair.Value.At).Key;
+
+            if (oldest is null || oldest == parent || !_latest.TryRemove(oldest, out _))
+                break;
+        }
     }
 
     /// <summary>
@@ -300,13 +370,5 @@ internal partial class FolderMeasureService
                 batch[parent] = new(values, StringComparer.OrdinalIgnoreCase);
 
         return batch;
-    }
-
-    private static void Notify<T>(string type, Dictionary<string, Dictionary<string, long>> batch,
-        Func<string, Dictionary<string, long>, T> payload)
-    {
-        foreach (var (parent, values) in batch)
-            WindowManager.Instance.RunOnMainWindow(() =>
-                WindowManager.Instance.Notify(type, payload(parent, values)));
     }
 }

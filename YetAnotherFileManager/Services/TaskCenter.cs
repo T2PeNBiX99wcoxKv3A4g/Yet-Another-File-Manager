@@ -154,15 +154,12 @@ internal partial class TaskCenter
 
     private void Flush()
     {
-        TasksPayload payload;
-
         lock (_gate)
-        {
             _notifyPending = false;
-            payload = new([.. _tasks]);
-        }
 
+        // The message only says the list changed; the page fetches it with `app.tasks`, so the
+        // rows do not travel through the window's message channel.
         WindowManager.Instance.RunOnMainWindow(() =>
-            WindowManager.Instance.Notify("app.tasks.changed", payload));
+            WindowManager.Instance.Notify("app.tasks.changed", new OkPayload()));
     }
 }

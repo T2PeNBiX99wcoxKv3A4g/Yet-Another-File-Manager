@@ -36,6 +36,16 @@ internal static class ArchiveEncryptionService
 
     private static readonly Dictionary<string, Pending> Waiting = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>How many folders keep their lock answers for the page to fetch.</summary>
+    private const int LatestFolders = 8;
+
+    /// <summary>
+    ///     The answers of the last folders checked. A ping only names the folder; the page reads
+    ///     these over the data plane, so a folder of archives is not laid out in a message.
+    /// </summary>
+    private static readonly Dictionary<string, (Dictionary<string, bool> Values, long At)> Answers =
+        new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>The folder the worker is opening archives for right now, if any.</summary>
     private static string? _current;
 
@@ -150,9 +160,11 @@ internal static class ArchiveEncryptionService
                     if (known.Count == 0 || Stale(batch))
                         continue;
 
+                    Remember(batch.Directory, known);
+
                     WindowManager.Instance.RunOnMainWindow(() =>
                         WindowManager.Instance.Notify("fs.archive.encrypted",
-                            new ArchiveEncryptionPayload(batch.Directory, known)));
+                            new ArchiveEncryptedPayload(batch.Directory)));
                 }
                 finally
                 {
@@ -197,6 +209,46 @@ internal static class ArchiveEncryptionService
     /// <summary>Whether a newer listing of that folder took over while this batch was running.</summary>
     private static bool Stale(Pending batch) =>
         Versions.TryGetValue(batch.Directory, out var current) && current != batch.Version;
+
+    /// <summary>The lock answers a ping announced for one folder, for the data plane to answer with.</summary>
+    public static Dictionary<string, bool> Encrypted(string directory)
+    {
+        lock (Gate)
+        {
+            if (!Answers.TryGetValue(directory, out var answer))
+                return [];
+
+            Answers[directory] = (answer.Values, Environment.TickCount64);
+            return new(answer.Values, StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    private static void Remember(string directory, Dictionary<string, bool> known)
+    {
+        lock (Gate)
+        {
+            if (Answers.TryGetValue(directory, out var answer))
+            {
+                foreach (var (name, value) in known)
+                    answer.Values[name] = value;
+            }
+            else
+            {
+                Answers[directory] = (new(known, StringComparer.OrdinalIgnoreCase), Environment.TickCount64);
+            }
+
+            while (Answers.Count > LatestFolders)
+            {
+                var oldest = Answers.MinBy(pair => pair.Value.At).Key;
+
+                if (oldest is null || oldest == directory || !Answers.Remove(oldest))
+                    break;
+            }
+
+            if (Answers.TryGetValue(directory, out var current))
+                Answers[directory] = (current.Values, Environment.TickCount64);
+        }
+    }
 
     private sealed record Pending(
         string Directory,

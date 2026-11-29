@@ -26,6 +26,7 @@ import {
     toggleHiddenFiles,
     type ViewDefaults,
 } from "./api/files";
+import {fetchEncrypted, fetchMeasurements} from "./api/listing";
 import {type AppSettings, configDefaults, getSettings, saveOpenTabs, saveSettings} from "./api/settings";
 import {type AppInfo, getAppInfo, getUpdateStatus, type UpdateCheck} from "./api/system";
 import {
@@ -1773,27 +1774,50 @@ export default function App() {
     useEffect(() => {
         if (!Native.available) return;
 
-        void listTasks().then((list) => {
-            tasksRef.current = list;
-            setTasks(list);
-        }, () => undefined);
+        let fetching = false;
+        let again = false;
+        let seeded = false;
 
+        const refresh = async () => {
+            if (fetching) {
+                again = true;
+                return;
+            }
+
+            fetching = true;
+
+            try {
+                const next = await listTasks();
+
+                // Open for a new operation and again when one finishes or fails. Progress updates do
+                // not change the state, so they cannot keep re-opening a panel the user just closed.
+                const stateChanged = seeded && next.some((task) => {
+                    const previous = tasksRef.current.find((old) => old.id === task.id);
+                    return !previous || previous.state !== task.state;
+                });
+
+                tasksRef.current = next;
+                setTasks(next);
+                if (stateChanged) setActivityOpen(true);
+                seeded = true;
+            } catch {
+                // A ping that could not be read comes again with the next progress update.
+            } finally {
+                fetching = false;
+
+                if (again) {
+                    again = false;
+                    void refresh();
+                }
+            }
+        };
+
+        void refresh();
+
+        // The message only says the list changed; the rows are fetched here.
         return Native.on((evt) => {
-            const event = evt as { type?: string; data?: { tasks?: TaskInfo[] } };
-            if (event.type !== "app.tasks.changed" || !Array.isArray(event.data?.tasks)) return;
-
-            const next = event.data.tasks;
-
-            // Open for a new operation and again when one finishes or fails. Progress updates do
-            // not change the state, so they cannot keep re-opening a panel the user just closed.
-            const stateChanged = next.some((task) => {
-                const previous = tasksRef.current.find((old) => old.id === task.id);
-                return !previous || previous.state !== task.state;
-            });
-
-            tasksRef.current = next;
-            setTasks(next);
-            if (stateChanged) setActivityOpen(true);
+            if ((evt as { type?: string }).type === "app.tasks.changed")
+                void refresh();
         });
     }, []);
 
@@ -2188,40 +2212,39 @@ export default function App() {
         if (!Native.available) return;
 
         return Native.on((evt) => {
-            const event = evt as {
-                type?: string;
-                data?: { path?: string; encrypted?: Record<string, boolean> }
-            };
-            if (event.type !== "fs.archive.encrypted"
-                || typeof event.data?.path !== "string"
-                || !event.data.encrypted) return;
+            const event = evt as { type?: string; data?: { path?: unknown } };
+            if (event.type !== "fs.archive.encrypted" || typeof event.data?.path !== "string") return;
 
-            const {path, encrypted} = event.data;
+            const path = event.data.path;
 
-            // The event can beat the listing into state (a cold disk is much slower than the
-            // worker); keep it so the rows that arrive next still get their lock.
-            rememberEncryption(pendingEncryption.current, path, encrypted);
+            void fetchEncrypted(path).then((encrypted) => {
+                if (Object.keys(encrypted).length === 0) return;
 
-            setTabs((current) => {
-                if (!current.some((tab) => tab.listing?.path === path))
-                    return current;
+                // The event can beat the listing into state (a cold disk is much slower than the
+                // worker); keep it so the rows that arrive next still get their lock.
+                rememberEncryption(pendingEncryption.current, path, encrypted);
 
-                return current.map((tab) => {
-                    if (tab.listing?.path !== path)
-                        return tab;
+                setTabs((current) => {
+                    if (!current.some((tab) => tab.listing?.path === path))
+                        return current;
 
-                    let changed = false;
-                    const entries = tab.listing.entries.map((entry) => {
-                        if (entry.isEncrypted || encrypted[entry.name] !== true)
-                            return entry;
+                    return current.map((tab) => {
+                        if (tab.listing?.path !== path)
+                            return tab;
 
-                        changed = true;
-                        return {...entry, isEncrypted: true};
+                        let changed = false;
+                        const entries = tab.listing.entries.map((entry) => {
+                            if (entry.isEncrypted || encrypted[entry.name] !== true)
+                                return entry;
+
+                            changed = true;
+                            return {...entry, isEncrypted: true};
+                        });
+
+                        return changed ? {...tab, listing: {...tab.listing, entries}} : tab;
                     });
-
-                    return changed ? {...tab, listing: {...tab.listing, entries}} : tab;
                 });
-            });
+            }, () => undefined);
         });
     }, []);
 
@@ -2275,54 +2298,49 @@ export default function App() {
         return unsubscribe;
     }, [openLocation, openFiles]);
 
-    // Folder sizes are measured in the background; each result lands in whichever tab shows that folder.
+    // Folder sizes and counts are measured in the background. The host only pings the folder; the
+    // numbers are fetched over the data plane, so a burst of measurements never travels through the
+    // window's message channel.
     useEffect(() => {
         if (!Native.available) return;
 
         return Native.on((evt) => {
-            const event = evt as { type?: string; data?: { path?: string; sizes?: Record<string, number> } };
-            if (event.type !== "fs.sizes" || typeof event.data?.path !== "string" || !event.data.sizes) return;
+            const event = evt as { type?: string; data?: { path?: unknown } };
+            if (event.type !== "fs.measure" || typeof event.data?.path !== "string") return;
 
-            const {path, sizes} = event.data;
+            const path = event.data.path;
 
-            // The measurement can arrive before this folder's listing is in state; keeping it also
-            // lets that listing pick the numbers up when it is patched.
-            rememberMeasurement(measuredSizes.current, path, sizes);
+            void fetchMeasurements(path).then(({sizes, counts}) => {
+                if (Object.keys(sizes).length > 0) {
+                    // The measurement can arrive before this folder's listing is in state; keeping
+                    // it also lets that listing pick the numbers up when it is patched.
+                    rememberMeasurement(measuredSizes.current, path, sizes);
 
-            setTabs((current) => {
-                // Every tab showing this folder gets the numbers: two views of the same folder must
-                // not disagree just because only the first one was patched.
-                const matches = current.some((tab) => tab.listing?.path === path);
-                if (!matches)
-                    return current;
+                    setTabs((current) => {
+                        // Every tab showing this folder gets the numbers: two views of the same
+                        // folder must not disagree just because only the first one was patched.
+                        if (!current.some((tab) => tab.listing?.path === path))
+                            return current;
 
-                return current.map((tab) => tab.listing?.path === path
-                    ? {...tab, listing: {...tab.listing, folderSizes: {...tab.listing.folderSizes, ...sizes}}}
-                    : tab);
-            });
-        });
-    }, []);
+                        return current.map((tab) => tab.listing?.path === path
+                            ? {...tab, listing: {...tab.listing, folderSizes: {...tab.listing.folderSizes, ...sizes}}}
+                            : tab);
+                    });
+                }
 
-    // Child counts arrive in the background the same way, for the Items column.
-    useEffect(() => {
-        if (!Native.available) return;
+                if (Object.keys(counts).length > 0) {
+                    rememberMeasurement(measuredCounts.current, path, counts);
 
-        return Native.on((evt) => {
-            const event = evt as { type?: string; data?: { path?: string; counts?: Record<string, number> } };
-            if (event.type !== "fs.counts" || typeof event.data?.path !== "string" || !event.data.counts) return;
+                    setTabs((current) => {
+                        if (!current.some((tab) => tab.listing?.path === path))
+                            return current;
 
-            const {path, counts} = event.data;
-
-            rememberMeasurement(measuredCounts.current, path, counts);
-
-            setTabs((current) => {
-                if (!current.some((tab) => tab.listing?.path === path))
-                    return current;
-
-                return current.map((tab) => tab.listing?.path === path
-                    ? {...tab, listing: {...tab.listing, counts: {...tab.listing.counts, ...counts}}}
-                    : tab);
-            });
+                        return current.map((tab) => tab.listing?.path === path
+                            ? {...tab, listing: {...tab.listing, counts: {...tab.listing.counts, ...counts}}}
+                            : tab);
+                    });
+                }
+            }, () => undefined);
         });
     }, []);
 

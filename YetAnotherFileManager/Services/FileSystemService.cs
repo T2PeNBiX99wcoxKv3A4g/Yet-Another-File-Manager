@@ -1605,7 +1605,7 @@ internal partial class FileSystemService : INativeMessageHandler
         if (!uncheckedArchives.IsEmpty)
             ArchiveEncryptionService.Request(directory.FullName, [.. uncheckedArchives]);
 
-        RequestMeasurements(directory.FullName, entries, measure);
+        RequestMeasurements(directory.FullName, entries, measure, sizes, counts);
         _ = HistoryService.Instance.RecordRecentAsync(directory.FullName);
 
         return new(directory.FullName, directory.Parent?.FullName, entries, sizes, view, resolvedTags, tagColors,
@@ -1695,8 +1695,13 @@ internal partial class FileSystemService : INativeMessageHandler
             resolvedTags, tagColors, allTags, counts));
     }
 
-    /// <summary>Queues the child folders whose size or item count is stale.</summary>
-    private static void RequestMeasurements(string directory, List<FileEntry> entries, bool sizes)
+    /// <summary>
+    ///     Queues the child folders whose size or item count is still missing. An answer the index
+    ///     already holds is skipped, so a listing measures what it does not know instead of walking
+    ///     the same first children again on every visit.
+    /// </summary>
+    private static void RequestMeasurements(string directory, List<FileEntry> entries, bool sizes,
+        Dictionary<string, long> measuredSizes, Dictionary<string, long> measuredCounts)
     {
         var settings = SettingsService.Instance.Current;
         var columns = settings.DefaultView?.Columns;
@@ -1708,6 +1713,8 @@ internal partial class FileSystemService : INativeMessageHandler
 
         var children = entries
             .Where(entry => entry.IsDirectory)
+            .Where(entry => (sizes && !measuredSizes.ContainsKey(entry.Name))
+                            || (counts && !measuredCounts.ContainsKey(entry.Name)))
             .Select(entry => entry.Name)
             .ToList();
 

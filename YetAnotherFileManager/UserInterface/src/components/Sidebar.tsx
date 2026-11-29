@@ -329,9 +329,8 @@ function SharedItems({onNavigate}: { onNavigate: (path: string, newTab?: boolean
 
     // The overview's panel refreshes from the same event, so the rail follows a pairing at once.
     useEffect(() => Native.on((evt) => {
-        const event = evt as { type?: string; data?: { peers?: SharePeerInfo[] } };
-        if (event.type === "share.peers" && event.data?.peers)
-            setPeers(event.data.peers);
+        if ((evt as { type?: string }).type === "share.peers")
+            void getSharePeers().then(setPeers, () => undefined);
     }), []);
 
     const items = (peers ?? []).flatMap((peer) => peer.paired

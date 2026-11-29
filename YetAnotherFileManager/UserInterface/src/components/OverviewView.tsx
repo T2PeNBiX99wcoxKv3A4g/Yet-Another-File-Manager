@@ -57,7 +57,7 @@ import {type ArchiveExtractMode, FileMenu, type FileMenuTarget} from "./FileMenu
 import {baseName, driveLetter, driveName, formatBytes, isRemoteUrl, plural, samePath, usageTone} from "../utils/format";
 import {buildPanels, DefaultPanels, type Panel, PanelGlyph, type PanelKind, type ViewMode} from "../panels";
 import {IconPicker} from "./IconPicker";
-import {pairShareDevice, refreshSharePeers, shareLocation, type SharePeerInfo} from "../api/share";
+import {getSharePeers, pairShareDevice, refreshSharePeers, shareLocation, type SharePeerInfo} from "../api/share";
 
 interface OverviewViewProps {
     places: Place[];
@@ -1467,9 +1467,8 @@ export function OverviewView({
         void refreshSharePeers().then(setSharePeers, () => undefined);
 
         return Native.on((evt) => {
-            const event = evt as { type?: string; data?: { peers?: SharePeerInfo[] } };
-            if (event.type === "share.peers" && event.data?.peers)
-                setSharePeers(event.data.peers);
+            if ((evt as { type?: string }).type === "share.peers")
+                void getSharePeers().then(setSharePeers, () => undefined);
         });
     }, []);
 

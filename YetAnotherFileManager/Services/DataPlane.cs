@@ -1,10 +1,13 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 using Photino.NET;
 using PhotinoNetUtils.Hosting;
 using PhotinoNetUtils.Hosting.Listing;
 using Serilog;
+using YetAnotherFileManager.Messaging;
 
 namespace YetAnotherFileManager.Services;
 
@@ -38,6 +41,8 @@ internal static class DataPlane
             {
                 "list" => await ListAsync(values, request),
                 "gallery" => await GalleryAsync(values),
+                "measure" => Measure(values),
+                "encrypted" => Encrypted(values),
                 "history" => History(),
                 "recycle" => await RecycleAsync(values),
                 "thumb" => await ThumbnailAsync(values),
@@ -88,6 +93,32 @@ internal static class DataPlane
             Log.Debug(ex, "Could not list {Path} for the data plane", path);
             return AppSchemeHandler.Error(404, "Not Found");
         }
+    }
+
+    /// <summary>The sizes and counts a <c>fs.measure</c> ping announced, fetched by the page.</summary>
+    private static PhotinoResourceResponse Measure(QueryValues query)
+    {
+        var path = query["path"];
+
+        if (path.Length == 0)
+            return AppSchemeHandler.Error(400, "Bad Request");
+
+        var (sizes, counts) = FolderMeasureService.Instance.Latest(path);
+
+        return Json(query, new MeasuredFolderPayload(sizes, counts),
+            AppJsonContext.Default.MeasuredFolderPayload);
+    }
+
+    /// <summary>The lock answers a <c>fs.archive.encrypted</c> ping announced, fetched by the page.</summary>
+    private static PhotinoResourceResponse Encrypted(QueryValues query)
+    {
+        var path = query["path"];
+
+        if (path.Length == 0)
+            return AppSchemeHandler.Error(400, "Bad Request");
+
+        return Json(query, new EncryptedFolderPayload(ArchiveEncryptionService.Encrypted(path)),
+            AppJsonContext.Default.EncryptedFolderPayload);
     }
 
     /// <summary>The picture wall's pages; a scan spans folders, so its names are complete paths.</summary>
@@ -253,6 +284,14 @@ internal static class DataPlane
                 Headers = $"Content-Type: {contentType}\r\n{headers}",
                 Body = new MemoryStream(bytes)
             };
+
+    private static PhotinoResourceResponse Json<T>(QueryValues query, T value, JsonTypeInfo<T> type)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(value, type);
+
+        return Text(query, Encoding.UTF8.GetString(bytes), "application/json; charset=utf-8", bytes,
+            "Cache-Control: no-cache");
+    }
 
     private static PhotinoResourceResponse Block(DataBlock block)
     {

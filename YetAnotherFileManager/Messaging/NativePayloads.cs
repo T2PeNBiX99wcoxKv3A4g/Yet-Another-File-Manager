@@ -157,17 +157,26 @@ internal sealed record RecycleListRequest(bool IncludeOrphans, string? Confirm =
 /// <summary>Payload for <c>fs.icon.set</c>: the icon recorded for one entry of a folder.</summary>
 internal sealed record IconOverrideRequest(string Directory, string Name, string? Source);
 
-/// <summary>Body for <c>fs.sizes</c>: folder sizes measured since the listing was sent.</summary>
-internal sealed record FsSizesPayload(string Path, Dictionary<string, long> Sizes);
-
-/// <summary>Body for <c>fs.counts</c>: child counts measured since the listing was sent.</summary>
-internal sealed record FsCountsPayload(string Path, Dictionary<string, long> Counts);
+/// <summary>
+///     Ping for <c>fs.measure</c>: sizes and counts were just measured for this folder. The body is
+///     only the path; the page asks the data plane for the numbers, so a burst of results never
+///     travels through the window's message channel.
+/// </summary>
+internal sealed record FsMeasurePayload(string Path);
 
 /// <summary>
-///     Body for <c>fs.archive.encrypted</c>: the archives of a folder that need a password, checked
-///     after the listing was painted.
+///     Ping for <c>fs.archive.encrypted</c>: the lock answers of this folder are ready. The page
+///     fetches them, so the folder is not laid out in the message.
 /// </summary>
-internal sealed record ArchiveEncryptionPayload(string Path, Dictionary<string, bool> Encrypted);
+internal sealed record ArchiveEncryptedPayload(string Path);
+
+/// <summary>Body of the data plane's <c>measure</c> route: what was measured for one folder.</summary>
+internal sealed record MeasuredFolderPayload(
+    Dictionary<string, long> Sizes,
+    Dictionary<string, long> Counts);
+
+/// <summary>Body of the data plane's <c>encrypted</c> route: which archives of a folder need a password.</summary>
+internal sealed record EncryptedFolderPayload(Dictionary<string, bool> Encrypted);
 
 /**
  * Body for messages that carry a single path, such as the shell menu's working file.
