@@ -238,10 +238,15 @@ internal sealed record FsFrequentPayload(IReadOnlyList<FrequentEntry> Entries);
 internal sealed record PlacesRequest(List<string> Paths);
 
 /// <summary>
-///     Payload for <c>app.tabs.set</c>: the locations of the tabs that are open, and which one has
-///     the focus. The host keeps them so the next launch can put the same tabs back.
+///     Payload for <c>app.tabs.set</c>: the locations of the tabs that are open, which one has the
+///     focus, which of them are pinned and the groups they form. The host keeps them so the next
+///     launch can put the same tabs back.
 /// </summary>
-internal sealed record OpenTabsRequest(List<string> Tabs, int Active);
+internal sealed record OpenTabsRequest(
+    List<string> Tabs,
+    int Active,
+    List<int>? Pinned = null,
+    List<TabGroupState>? Groups = null);
 
 /// <summary>Payload for <c>app.places.rename</c>: which pinned folder, and its new name.</summary>
 internal sealed record PlaceRenameRequest(string Path, string? Name);

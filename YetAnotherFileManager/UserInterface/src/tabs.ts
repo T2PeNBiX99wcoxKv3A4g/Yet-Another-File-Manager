@@ -17,6 +17,19 @@ export interface TabInfo {
     split?: boolean;
     /** The second folder of a split tab, drawn after the separator. */
     partner?: { title: string; place?: Place };
+    /** Pinned to the front of the strip; it reopens at every launch. */
+    pinned?: boolean;
+    /** The group this tab belongs to, if any. */
+    groupId?: string;
+}
+
+/** A group of tabs as the title bar draws it. */
+export interface TabGroupInfo {
+    id: string;
+    name: string;
+    color: string;
+    collapsed: boolean;
+    count: number;
 }
 
 /** Titles for the pages that are not a folder. */

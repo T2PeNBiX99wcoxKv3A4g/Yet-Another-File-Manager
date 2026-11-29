@@ -162,6 +162,8 @@ namespace YetAnotherFileManager.Messaging;
 [JsonSerializable(typeof(ArchiveEncryptedPayload))]
 [JsonSerializable(typeof(MeasuredFolderPayload))]
 [JsonSerializable(typeof(EncryptedFolderPayload))]
+[JsonSerializable(typeof(TabGroupState))]
+[JsonSerializable(typeof(List<TabGroupState>))]
 [JsonSerializable(typeof(Dictionary<string, bool>))]
 [JsonSerializable(typeof(Dictionary<string, long>))]
 [JsonSerializable(typeof(TagsRequest))]

@@ -1069,10 +1069,33 @@ internal partial class FileSystemService : INativeMessageHandler
         // A cap keeps a misbehaving window from growing settings.toml without bound.
         var tabs = request.Tabs.Where(tab => tab.Length > 0).Take(64).ToList();
 
+        var pinned = request.Pinned?
+            .Where(index => index >= 0 && index < tabs.Count)
+            .Distinct()
+            .Order()
+            .Take(64)
+            .ToList() ?? [];
+
+        var groups = request.Groups?
+            .Where(group => group.Id.Length > 0 && group.Name.Length > 0 && group.Color.Length > 0)
+            .Take(32)
+            .Select(group => group with
+            {
+                Tabs = group.Tabs
+                    .Where(index => index >= 0 && index < tabs.Count)
+                    .Distinct()
+                    .Order()
+                    .ToList()
+            })
+            .Where(group => group.Tabs.Count > 0)
+            .ToList() ?? [];
+
         await SettingsService.Instance.UpdateSilentlyAsync(settings => settings with
         {
             OpenTabs = tabs,
-            ActiveTab = Math.Clamp(request.Active, 0, Math.Max(tabs.Count - 1, 0))
+            ActiveTab = Math.Clamp(request.Active, 0, Math.Max(tabs.Count - 1, 0)),
+            PinnedTabs = pinned,
+            TabGroups = groups
         });
 
         return true;

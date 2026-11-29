@@ -599,6 +599,24 @@
         "null"
       ],
       "description": "Collect the heap once the window is hidden to the tray."
+    },
+    "pinnedTabs": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "integer"
+      },
+      "description": "Pinned tabs, by their place in the saved open tabs; they reopen even when restoring tabs is off."
+    },
+    "tabGroups": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {},
+      "description": "Groups of the saved open tabs: name, colour, collapse state and member places."
     }
   },
   "additionalProperties": false

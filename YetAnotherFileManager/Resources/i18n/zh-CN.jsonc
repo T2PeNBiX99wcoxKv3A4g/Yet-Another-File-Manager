@@ -1047,5 +1047,19 @@
   "error.invalidsettings": "无法读取设置，请重新打开设置页面。",
   "error.updatecheckfailed": "无法检查更新。",
   "error.unsupported": "当前运行的版本不支持此操作。",
-  "error.invalidjson": "应用发送了主机无法读取的消息。"
+  "error.invalidjson": "应用发送了主机无法读取的消息。",
+  "close_group": "关闭分组",
+  "collapse_group": "收起分组",
+  "expand_group": "展开分组",
+  "new_group": "新建分组",
+  "pin_tab": "固定标签页",
+  "unpin_tab": "取消固定标签页",
+  "remove_from_group": "移出分组",
+  "rename_group": "重命名分组",
+  "ungroup": "取消分组",
+  "purple": "紫色",
+  "pink": "粉色",
+  "red": "红色",
+  "orange": "橙色",
+  "yellow": "黄色"
 }

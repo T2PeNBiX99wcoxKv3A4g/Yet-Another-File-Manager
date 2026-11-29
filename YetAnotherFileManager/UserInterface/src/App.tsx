@@ -48,7 +48,7 @@ import {clearTasks, finishWaitingTask, listTasks, startWaitingTask, type TaskInf
 import {FileList} from "./components/FileList";
 import {GitStatusButton} from "./components/GitPanel";
 import {BackgroundTasksButton} from "./components/BackgroundTasksButton";
-import {ContextMenu} from "./components/ContextMenu";
+import {ContextMenu, type ContextMenuItem} from "./components/ContextMenu";
 import {folderName, LocationGlyph} from "./components/LocationGlyph";
 import {type PreviewInfo, PreviewPane} from "./components/PreviewPane";
 import {FileTray, isPathDrag, type TrayItem} from "./components/FileTray";
@@ -56,6 +56,7 @@ import {type ArchiveExtractMode, FileMenu} from "./components/FileMenu";
 import {CompressDialog} from "./components/CompressDialog";
 import {Wallpaper} from "./components/Wallpaper";
 import {ProtectedDeleteDialog} from "./components/ProtectedDeleteDialog";
+import {TextPromptDialog} from "./components/TextPromptDialog";
 import {MessageDialog} from "./components/MessageDialog";
 import {PropertiesDialog} from "./components/PropertiesDialog";
 import {TransferConflictDialog} from "./components/TransferConflictDialog";
@@ -81,12 +82,20 @@ import {
     ArrowLeftIcon,
     ArrowRightIcon,
     ArrowUpIcon,
+    ChevronRightIcon,
+    ClockIcon,
+    CopyIcon,
+    CrossIcon,
     GearIcon,
     GlobeIcon,
     ImageIcon,
     LockIcon,
     MenuIcon,
     OverviewIcon,
+    PackageIcon,
+    PaletteIcon,
+    PencilIcon,
+    PinIcon,
     PlusIcon,
     SearchIcon,
     TrashIcon,
@@ -183,6 +192,10 @@ interface Tab {
     splitWith?: string;
     /** Removed from the tab bar; it only exists as the second pane of another tab. */
     hidden?: boolean;
+    /** Kept across launches even when restoring tabs is off. */
+    pinned?: boolean;
+    /** The group this tab belongs to, if any. */
+    group?: string;
 }
 
 let nextTabId = 0;
@@ -198,6 +211,30 @@ function acknowledgeStartup(path: string) {
 
 /** How many closed tabs Ctrl+Shift+T can walk back through. */
 const ClosedTabLimit = 20;
+
+/** Colours a tab group can take, in the order new groups pick them. */
+const GroupColors = ["#4f8cff", "#a855f7", "#ec4899", "#ef4444", "#f59e0b", "#22c55e", "#14b8a6", "#94a3b8"];
+
+/** The names of {@link GroupColors}, as translation keys. */
+const GroupColorNames: LocalizationKey[] = [
+    "blue", "purple", "pink", "red", "orange", "yellow", "green", "teal",
+];
+
+/** One named, coloured group of tabs in the tab bar. */
+interface TabGroup {
+    id: string;
+    name: string;
+    color: string;
+    collapsed: boolean;
+}
+
+/** Which tab or group a right click on the tab bar opened, and where. */
+type TabMenuTarget = { x: number; y: number } & ({ tab: string } | { group: string });
+
+/** The small name prompt a group needs, either to be created or renamed. */
+type TabPrompt =
+    | { kind: "new-group"; tab: string }
+    | { kind: "rename-group"; group: string; value: string };
 
 /**
  * How many remaining entries one backfill request asks for. Pages are cut from the walk the
@@ -383,6 +420,11 @@ export default function App() {
     const t = useTranslation();
     const [tabs, setTabs] = useState<Tab[]>(() => [createTab()]);
     const [activeId, setActiveId] = useState(() => tabs[0].id);
+    const [groups, setGroups] = useState<TabGroup[]>([]);
+    /** The tab or group whose context menu is open, if any. */
+    const [tabMenu, setTabMenu] = useState<TabMenuTarget | null>(null);
+    /** The name prompt for a new or renamed group. */
+    const [tabPrompt, setTabPrompt] = useState<TabPrompt | null>(null);
     const [sharePair, setSharePair] = useState<{ requestId: string; deviceName: string; code: string } | null>(null);
     const [splitRatio, setSplitRatio] = useState(() => {
         const saved = readStoredNumber("yafm.split.ratio", 0.5);
@@ -1354,6 +1396,231 @@ export default function App() {
         if (kindOf(tab) === "files") void load(tab.id, folderOf(tab));
     }, [load]);
 
+    /** Adds a copy of a tab next to it; the copy keeps the history and the page it shows. */
+    const duplicateTab = useCallback((id: string) => {
+        const source = stateRef.current.tabs.find((tab) => tab.id === id);
+        if (!source) return;
+
+        const copy: Tab = {
+            ...createTab(locationOf(source)),
+            history: [...source.history],
+            index: source.index,
+            fresh: false,
+            view: source.view,
+            pinned: source.pinned,
+            group: source.group,
+        };
+
+        setTabs((current) => {
+            const at = current.findIndex((tab) => tab.id === id);
+            return at < 0 ? [...current, copy] : [...current.slice(0, at + 1), copy, ...current.slice(at + 1)];
+        });
+        setActiveId(copy.id);
+
+        if (kindOf(copy) === "files") void load(copy.id, folderOf(copy), true);
+    }, [load]);
+
+    /** Pins a tab to the front, or unpins it. A pinned tab reopens at every launch. */
+    const togglePinTab = useCallback((id: string) => {
+        setTabs((current) => {
+            const target = current.find((tab) => tab.id === id);
+            if (!target) return current;
+
+            if (target.pinned)
+                return current.map((tab) => tab.id === id ? {...tab, pinned: false} : tab);
+
+            // A pinned tab lives before the rest, after the pins that came before it.
+            const pinned: Tab = {...target, pinned: true, group: undefined};
+            const rest = current.filter((tab) => tab.id !== id);
+            const last = rest.reduce((member, tab, index) => tab.pinned ? index : member, -1);
+            const next = [...rest];
+            next.splice(last + 1, 0, pinned);
+            return next;
+        });
+    }, []);
+
+    const addGroup = (name: string): TabGroup => {
+        const group: TabGroup = {
+            id: `group-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+            name: name.trim() || t("group"),
+            color: GroupColors[groups.length % GroupColors.length],
+            collapsed: false,
+        };
+
+        setGroups((current) => [...current, group]);
+        return group;
+    };
+
+    /** Puts a tab after the members of a group, or takes it back out. A pinned tab is unpinned. */
+    const moveTabToGroup = (id: string, groupId: string | null) => {
+        setTabs((current) => {
+            const source = current.find((tab) => tab.id === id);
+            if (!source) return current;
+
+            const moved: Tab = {...source, group: groupId ?? undefined, pinned: groupId ? false : source.pinned};
+            const next = current.filter((tab) => tab.id !== id);
+
+            if (groupId) {
+                const last = next.reduce((member, tab, index) => tab.group === groupId ? index : member, -1);
+                next.splice(last + 1, 0, moved);
+            } else {
+                next.splice(current.findIndex((tab) => tab.id === id), 0, moved);
+            }
+
+            return next;
+        });
+    };
+
+    const renameGroup = (groupId: string, name: string) =>
+        setGroups((current) => current.map((group) =>
+            group.id === groupId ? {...group, name: name.trim() || group.name} : group));
+
+    const recolorGroup = (groupId: string, color: string) =>
+        setGroups((current) => current.map((group) =>
+            group.id === groupId ? {...group, color} : group));
+
+    /** Collapses a group; a member cannot stay on screen while its tab is hidden. */
+    const toggleGroup = (groupId: string) => {
+        const group = groups.find((item) => item.id === groupId);
+        if (!group) return;
+
+        const collapsed = !group.collapsed;
+        setGroups((current) => current.map((item) =>
+            item.id === groupId ? {...item, collapsed} : item));
+
+        if (!collapsed) return;
+
+        const {tabs: current, activeId: currentActive} = stateRef.current;
+        if (current.find((tab) => tab.id === currentActive)?.group !== groupId) return;
+
+        const outside = current.find((tab) => !tab.hidden && tab.group !== groupId);
+        if (outside) setActiveId(outside.id);
+    };
+
+    const ungroup = (groupId: string) => {
+        setGroups((current) => current.filter((group) => group.id !== groupId));
+        setTabs((current) => current.map((tab) => tab.group === groupId ? {...tab, group: undefined} : tab));
+    };
+
+    const closeGroup = (groupId: string) => {
+        for (const tab of stateRef.current.tabs.filter((item) => item.group === groupId && !item.hidden))
+            closeTab(tab.id);
+    };
+
+    /** Finishes the group name prompt: creates the group, or renames the one that asked. */
+    const confirmTabPrompt = (value: string) => {
+        const request = tabPrompt;
+        setTabPrompt(null);
+        if (!request) return;
+
+        if (request.kind === "rename-group")
+            renameGroup(request.group, value);
+        else
+            moveTabToGroup(request.tab, addGroup(value).id);
+    };
+
+    const tabLocationName = (location: string): string => {
+        const view = viewKind(location);
+        return view ? t(viewTitles[view]) : quickName(quickAccess, location, baseName(location) || location);
+    };
+
+    const tabMenuItems = (id: string): ContextMenuItem[] => {
+        const tab = tabs.find((item) => item.id === id);
+        if (!tab) return [];
+
+        const history = tab.history
+            .map((location, index) => ({location, index}))
+            .reverse()
+            .map(({location, index}) => ({
+                label: tabLocationName(location),
+                checked: index === tab.index,
+                onSelect: () => void goTo(tab.id, location, index),
+            }));
+
+        const groupItems: ContextMenuItem[] = [
+            {
+                label: t("new_group"),
+                icon: <PlusIcon size={14}/>,
+                onSelect: () => setTabPrompt({kind: "new-group", tab: tab.id}),
+            },
+            ...groups.map((group) => ({
+                label: group.name,
+                icon: <GroupDot style={{background: group.color}}/>,
+                checked: tab.group === group.id,
+                onSelect: () => moveTabToGroup(tab.id, group.id),
+            })),
+        ];
+
+        if (tab.group)
+            groupItems.push({
+                label: t("remove_from_group"),
+                icon: <CrossIcon size={14}/>,
+                separatorBefore: true,
+                onSelect: () => moveTabToGroup(tab.id, null),
+            });
+
+        return [
+            {label: t("duplicate"), icon: <CopyIcon size={14}/>, onSelect: () => duplicateTab(tab.id)},
+            {
+                label: tab.pinned ? t("unpin_tab") : t("pin_tab"),
+                icon: <PinIcon size={14}/>,
+                onSelect: () => togglePinTab(tab.id)
+            },
+            {
+                label: t("history"),
+                icon: <ClockIcon size={16}/>,
+                separatorBefore: true,
+                disabled: history.length <= 1,
+                children: history,
+                onSelect: () => undefined,
+            },
+            {label: t("group"), icon: <PackageIcon size={16}/>, children: groupItems, onSelect: () => undefined},
+            {
+                label: t("close_tab"),
+                icon: <CrossIcon size={14}/>,
+                separatorBefore: true,
+                danger: true,
+                onSelect: () => closeTab(tab.id),
+            },
+        ];
+    };
+
+    const groupMenuItems = (id: string): ContextMenuItem[] => {
+        const group = groups.find((item) => item.id === id);
+        if (!group) return [];
+
+        return [
+            {
+                label: t("rename_group"),
+                icon: <PencilIcon size={14}/>,
+                onSelect: () => setTabPrompt({kind: "rename-group", group: group.id, value: group.name}),
+            },
+            {
+                label: group.collapsed ? t("expand_group") : t("collapse_group"),
+                icon: <ChevronRightIcon size={12}/>,
+                onSelect: () => toggleGroup(group.id),
+            },
+            {
+                label: t("color"),
+                icon: <PaletteIcon size={16}/>,
+                children: GroupColors.map((color, index) => ({
+                    label: t(GroupColorNames[index]),
+                    icon: <GroupDot style={{background: color}}/>,
+                    checked: group.color === color,
+                    onSelect: () => recolorGroup(group.id, color),
+                })),
+                onSelect: () => undefined,
+            },
+            {
+                label: t("ungroup"),
+                icon: <CrossIcon size={14}/>,
+                separatorBefore: true,
+                onSelect: () => ungroup(group.id),
+            },
+            {label: t("close_group"), icon: <TrashIcon size={14}/>, danger: true, onSelect: () => closeGroup(group.id)},
+        ];
+    };
+
     const navigate = useCallback((target?: string, newTab = false) => {
         if (newTab) {
             openFiles(target);
@@ -2061,17 +2328,52 @@ export default function App() {
 
     /** Puts back the tabs that were open when the window was closed, the first time settings arrive. */
     const restoreOpenTabs = useCallback((saved: AppSettings): boolean => {
-        const locations = (saved.openTabs ?? [])
+        const all = (saved.openTabs ?? [])
             .map(parseLocation)
             .filter((location): location is string => location !== null);
 
-        if (locations.length === 0) return false;
+        if (all.length === 0) return false;
 
-        // These stand for the last session, so a path from the host must not take one of them over.
-        const opened = locations.map((location) => ({...createTab(location), fresh: false}));
-        const index = Math.min(Math.max(saved.activeTab ?? 0, 0), opened.length - 1);
+        // A pinned tab always comes back; the rest only when restoring tabs is on. These stand for
+        // the last session, so a path from the host must not take one of them over.
+        const pinned = new Set(saved.pinnedTabs ?? []);
+        const kept = all.map((_, index) => saved.restoreTabs || pinned.has(index));
+        if (!kept.some(Boolean)) return false;
+
+        const sources = all.map((_, index) => index).filter((index) => kept[index]);
+        const opened = sources.map((source) => ({
+            ...createTab(all[source]),
+            fresh: false,
+            pinned: pinned.has(source),
+        }));
+
+        // The saved groups point into the old list; translate them to the tabs that came back.
+        const place = new Map(sources.map((source, target) => [source, target]));
+        const restored: TabGroup[] = [];
+
+        for (const group of saved.tabGroups ?? []) {
+            const members = group.tabs
+                .map((source) => place.get(source))
+                .filter((target): target is number => target !== undefined && !opened[target].pinned);
+            if (members.length === 0) continue;
+
+            restored.push({id: group.id, name: group.name, color: group.color, collapsed: group.collapsed});
+            for (const target of members)
+                opened[target] = {...opened[target], group: group.id};
+        }
 
         setTabs(opened);
+        setGroups(restored);
+
+        let index = Math.min(Math.max(place.get(saved.activeTab ?? 0) ?? 0, 0), opened.length - 1);
+        const activeGroup = opened[index].group;
+        if (activeGroup && restored.some((group) => group.id === activeGroup && group.collapsed)) {
+            const outside = opened.findIndex((tab) => !tab.group
+                || !restored.some((group) => group.id === tab.group && group.collapsed));
+
+            if (outside >= 0) index = outside;
+        }
+
         setActiveId(opened[index].id);
 
         // The folder on screen is read first; the other restored tabs follow once it is painted. Ten
@@ -2137,7 +2439,7 @@ export default function App() {
 
             if (!restored.current) {
                 restored.current = true;
-                flushStartup(settings.restoreTabs && restoreOpenTabs(settings));
+                flushStartup(restoreOpenTabs(settings));
             }
         }, () => {
             // Without settings the tabs are unknown, but a startup path must not be lost.
@@ -2155,18 +2457,32 @@ export default function App() {
         void listDrives().then(setDrives, () => setDrives([]));
     }, []);
 
-    // The host keeps the tab locations, so the next launch can put the same tabs back.
+    // The host keeps the tab locations, so the next launch can put the same tabs back. Pinned tabs
+    // and their groups are kept even when restoring tabs is off; that is the setting they ignore.
     const visibleTabs = tabs.filter((tab) => !tab.hidden);
     const openLocations = visibleTabs.map(locationOf);
-    const openLocationsKey = openLocations.join("\n");
     const activeIndex = Math.max(visibleTabs.findIndex((tab) => tab.id === activeId), 0);
+    const pinnedPlaces = visibleTabs.map((tab, index) => tab.pinned ? index : -1).filter((index) => index >= 0);
+    const groupPlaces = groups.map((group) => ({
+        id: group.id,
+        name: group.name,
+        color: group.color,
+        collapsed: group.collapsed,
+        tabs: visibleTabs.map((tab, index) => tab.group === group.id ? index : -1).filter((index) => index >= 0),
+    })).filter((group) => group.tabs.length > 0);
+    const openTabsKey = JSON.stringify([openLocations, activeIndex, pinnedPlaces, groupPlaces]);
 
     useEffect(() => {
-        if (!settings?.restoreTabs) return;
+        if (!settings) return;
 
-        const timer = setTimeout(() => void saveOpenTabs(openLocations, activeIndex), 700);
+        // With restoring off and nothing pinned there is nothing worth writing.
+        const saved = (settings.pinnedTabs?.length ?? 0) > 0 || (settings.tabGroups?.length ?? 0) > 0;
+        if (!settings.restoreTabs && !saved && pinnedPlaces.length === 0 && groupPlaces.length === 0)
+            return;
+
+        const timer = setTimeout(() => void saveOpenTabs(openLocations, activeIndex, pinnedPlaces, groupPlaces), 700);
         return () => clearTimeout(timer);
-    }, [openLocationsKey, activeIndex, settings?.restoreTabs]);
+    }, [openTabsKey, settings?.restoreTabs]);
 
     useEffect(() => {
         // The first tab is the overview; a path the host sends at startup takes it over instead of
@@ -3168,10 +3484,17 @@ export default function App() {
                 <TitleBar
                     activeId={active.id}
                     closedTabs={closedTabList}
+                    groups={groups.map((group) => ({
+                        ...group,
+                        count: visibleTabs.filter((tab) => tab.group === group.id).length,
+                    }))}
                     onClose={closeTab}
+                    onGroupContextMenu={(id, x, y) => setTabMenu({x, y, group: id})}
                     onNewTab={() => openFiles()}
                     onRestoreClosed={reopenClosed}
                     onReorder={moveTab}
+                    onTabContextMenu={(id, x, y) => setTabMenu({x, y, tab: id})}
+                    onToggleGroup={toggleGroup}
                     onTransferToTab={transferTo}
                     onSelect={setActiveId}
                     onViewChange={changeView}
@@ -3211,6 +3534,8 @@ export default function App() {
                             place: tabKind === "files" ? quickPlace(quickAccess, folder) : undefined,
                             archive: tabKind === "files" && isArchiveLocation(folder),
                             split: Boolean(partner),
+                            pinned: tab.pinned,
+                            groupId: tab.group,
                             title: tabKind === "files"
                                 ? quickName(quickAccess, folder, baseName(folder) || t("files"))
                                 : t(viewTitles[tabKind]),
@@ -3719,6 +4044,34 @@ export default function App() {
                     />
                 )}
 
+                {tabMenu && "tab" in tabMenu && (
+                    <ContextMenu
+                        items={tabMenuItems(tabMenu.tab)}
+                        onClose={() => setTabMenu(null)}
+                        x={tabMenu.x}
+                        y={tabMenu.y}
+                    />
+                )}
+
+                {tabMenu && "group" in tabMenu && (
+                    <ContextMenu
+                        items={groupMenuItems(tabMenu.group)}
+                        onClose={() => setTabMenu(null)}
+                        x={tabMenu.x}
+                        y={tabMenu.y}
+                    />
+                )}
+
+                {tabPrompt && (
+                    <TextPromptDialog
+                        confirmLabel={t("ok")}
+                        initial={tabPrompt.kind === "rename-group" ? tabPrompt.value : t("group")}
+                        onCancel={() => setTabPrompt(null)}
+                        onConfirm={confirmTabPrompt}
+                        title={tabPrompt.kind === "rename-group" ? t("rename_group") : t("new_group")}
+                    />
+                )}
+
                 {extractMenu && (
                     <ContextMenu
                         items={[
@@ -3846,6 +4199,16 @@ const Body = styled.div`
             background: transparent;
         }
     }
+`;
+
+/** A colour swatch for a tab group, used by the menus that create and recolour groups. */
+const GroupDot = styled.span`
+    display: block;
+    width: 9px;
+    height: 9px;
+    flex-shrink: 0;
+    border-radius: 50%;
+    background: var(--text-muted);
 `;
 
 const Main = styled.main`

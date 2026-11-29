@@ -13,6 +13,17 @@ type DifferingSettingsKeys = Exclude<keyof AppSettings, keyof AppSettingsGenerat
     | Exclude<keyof AppSettingsGenerated, keyof AppSettings>;
 export const settingsKeysMatch: DifferingSettingsKeys extends never ? true : never = true;
 
+/** One group of tabs as it is kept between launches. */
+export interface TabGroupState {
+    id: string;
+    name: string;
+    /** A colour from the tab-group palette. */
+    color: string;
+    collapsed: boolean;
+    /** The places in {@link AppSettings.openTabs} whose tabs belong to the group. */
+    tabs: number[];
+}
+
 export interface AppSettings {
     systemIcons: boolean;
     customFolderIcons: boolean;
@@ -60,6 +71,10 @@ export interface AppSettings {
     openTabs: string[] | null;
     /** Which of them had the focus. */
     activeTab: number | null;
+    /** Pinned tabs, by their place in {@link openTabs}; they reopen even when restoreTabs is off. */
+    pinnedTabs: number[] | null;
+    /** Groups of the saved tabs, with the places in {@link openTabs} that belong to each. */
+    tabGroups: TabGroupState[] | null;
     /** The view directories use when they have no settings of their own. */
     defaultView: ViewDefaults | null;
     /** Show ordinary hidden files; the title bar toggles this while the app runs. */
@@ -307,10 +322,11 @@ export async function saveSettings(settings: AppSettings): Promise<AppSettings> 
     return {...settings, ...kept};
 }
 /** Remembers the tabs that are open; the host puts them back on the next launch. */
-export async function saveOpenTabs(tabs: string[], active: number): Promise<void> {
+export async function saveOpenTabs(tabs: string[], active: number, pinned: number[],
+                                    groups: TabGroupState[]): Promise<void> {
     if (!Native.available) return;
 
-    await Native.request("app.tabs.set", {tabs, active});
+    await Native.request("app.tabs.set", {tabs, active, pinned, groups});
 }
 
 /**

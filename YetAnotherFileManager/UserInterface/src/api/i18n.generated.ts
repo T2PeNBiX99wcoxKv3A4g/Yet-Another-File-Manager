@@ -154,9 +154,11 @@ declare module "@photino-net-utils/bridge"
         "clipboard": true;
         "close": true;
         "closes_the_tab_that_is_open": true;
+        "close_group": true;
         "close_search_esc": true;
         "close_split_view": true;
         "close_tab": true;
+        "collapse_group": true;
         "collapse_sidebar": true;
         "collects_the_heap_once_the_window_is_hidden_to_the_tray": true;
         "color": true;
@@ -306,6 +308,7 @@ declare module "@photino-net-utils/bridge"
         "every_timestamp_in_the_interface_uses_this_format_follow_the_system_force_24_hour_or_12_hour_time_or_define_your_own_pattern": true;
         "execute": true;
         "exit": true;
+        "expand_group": true;
         "expand_sidebar": true;
         "extension": true;
         "extension_and_the_icon_to_draw_for_it": true;
@@ -509,6 +512,7 @@ declare module "@photino-net-utils/bridge"
         "new_file": true;
         "new_folder": true;
         "new_folder_or_file": true;
+        "new_group": true;
         "new_protected_rule": true;
         "new_tab": true;
         "new_tag": true;
@@ -604,6 +608,7 @@ declare module "@photino-net-utils/bridge"
         "open_yafm_links_with_this_app": true;
         "operation_history": true;
         "options": true;
+        "orange": true;
         "orbit": true;
         "original_location": true;
         "orphans": true;
@@ -645,10 +650,12 @@ declare module "@photino-net-utils/bridge"
         "permissions": true;
         "picker_window_size": true;
         "picture": true;
+        "pink": true;
         "pin_any_file_here": true;
         "pin_any_folder_here": true;
         "pin_a_directory_here": true;
         "pin_a_folder_here": true;
+        "pin_tab": true;
         "pin_to_global_start_menu": true;
         "pin_to_the_sidebar": true;
         "pin_to_user_start_menu": true;
@@ -683,6 +690,7 @@ declare module "@photino-net-utils/bridge"
         "protected_operating_system_files": true;
         "protected_path": true;
         "purging_orphaned_recycle_bin_records": true;
+        "purple": true;
         "put_every_panel_back_the_way_the_app_ships_it": true;
         "python_environments_package_builds_and_cache_folders_always_use_the_central_index_so_sidecar_files_cannot_get_bundled_into_packages": true;
         "python_file": true;
@@ -701,6 +709,7 @@ declare module "@photino-net-utils/bridge"
         "recently_closed_tabs": true;
         "recent_items": true;
         "recycle_bin": true;
+        "red": true;
         "redo": true;
         "refresh": true;
         "register": true;
@@ -718,6 +727,7 @@ declare module "@photino-net-utils/bridge"
         "remove_banner": true;
         "remove_everything_from_the_tray": true;
         "remove_from_favorites": true;
+        "remove_from_group": true;
         "remove_from_quick_access": true;
         "remove_panel": true;
         "remove_preset": true;
@@ -730,6 +740,7 @@ declare module "@photino-net-utils/bridge"
         "rename_anyway": true;
         "rename_anyway_seconds_s": true;
         "rename_folder": true;
+        "rename_group": true;
         "rename_volume": true;
         "reopen_closed_tab": true;
         "reopen_the_tabs_that_were_open": true;
@@ -1007,7 +1018,9 @@ declare module "@photino-net-utils/bridge"
         "type_size": true;
         "undo": true;
         "undoes_the_last_file_operation_in_this_session": true;
+        "ungroup": true;
         "unpin_from_the_sidebar": true;
+        "unpin_tab": true;
         "unregister": true;
         "updates": true;
         "update_available": true;
@@ -1049,6 +1062,7 @@ declare module "@photino-net-utils/bridge"
         "write_the_selected_tray_entries_to_the_system_clipboard": true;
         "xml_file": true;
         "yaml_file": true;
+        "yellow": true;
         "your_home_folder_which_often_shares_a_partition_with_the_system": true;
         "you_are_on_the_latest_version": true;
         "zipx_archive": true;

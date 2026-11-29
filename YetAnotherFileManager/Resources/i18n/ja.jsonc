@@ -1047,5 +1047,19 @@
   "error.invalidsettings": "設定を読み込めませんでした。設定を開き直してください。",
   "error.updatecheckfailed": "更新を確認できませんでした。",
   "error.unsupported": "実行中のバージョンではこの操作をサポートしていません。",
-  "error.invalidjson": "アプリからホストが読み取れないメッセージが送信されました。"
+  "error.invalidjson": "アプリからホストが読み取れないメッセージが送信されました。",
+  "close_group": "グループを閉じる",
+  "collapse_group": "グループを折りたたむ",
+  "expand_group": "グループを展開",
+  "new_group": "新しいグループ",
+  "pin_tab": "タブをピン留め",
+  "unpin_tab": "タブのピン留めを解除",
+  "remove_from_group": "グループから外す",
+  "rename_group": "グループ名を変更",
+  "ungroup": "グループを解除",
+  "purple": "紫",
+  "pink": "ピンク",
+  "red": "赤",
+  "orange": "オレンジ",
+  "yellow": "黄"
 }

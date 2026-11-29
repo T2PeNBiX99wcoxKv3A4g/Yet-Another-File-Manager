@@ -154,4 +154,8 @@ export interface AppSettingsGenerated {
     memoryTrimIntervalSeconds: number | null;
     /** Collect the heap once the window is hidden to the tray. */
     memoryTrimOnTray: boolean | null;
+    /** Pinned tabs, by their place in the saved open tabs; they reopen even when restoring tabs is off. */
+    pinnedTabs: number[] | null;
+    /** Groups of the saved open tabs: name, colour, collapse state and member places. */
+    tabGroups: unknown[] | null;
 }

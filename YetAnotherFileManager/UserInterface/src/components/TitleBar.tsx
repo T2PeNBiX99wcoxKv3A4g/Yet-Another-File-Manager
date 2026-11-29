@@ -1,7 +1,7 @@
 import {useCallback, useEffect, useRef, useState} from "react";
 import styled from "styled-components";
 import {useWindowControls, useWindowDrag, useTranslation} from "@photino-net-utils/bridge";
-import type {TabInfo} from "../tabs";
+import type {TabGroupInfo, TabInfo} from "../tabs";
 import {ClosedTabsPanel} from "./ClosedTabsPanel";
 import type {DirectoryView, ResolvedView} from "../api/files";
 import {prettyShortcuts, type ShortcutMap} from "../shortcuts";
@@ -69,6 +69,14 @@ interface TitleBarProps {
     closedTabs: string[];
     /** Brings back one entry of {@link closedTabs}, by its place in that list. */
     onRestoreClosed: (index: number) => void;
+    /** The groups the strip draws around their tabs. */
+    groups?: TabGroupInfo[];
+    /** Collapses or expands a group. */
+    onToggleGroup?: (id: string) => void;
+    /** Opens the tab context menu at a point. */
+    onTabContextMenu?: (id: string, x: number, y: number) => void;
+    /** Opens the group context menu at a point. */
+    onGroupContextMenu?: (id: string, x: number, y: number) => void;
 }
 
 /** The dropdown panels of the title bar; one at a time is open. */
@@ -106,6 +114,10 @@ export function TitleBar({
                              onToggleDetails,
                              shortcuts,
                              currentFolder,
+                             groups = [],
+                             onToggleGroup,
+                             onTabContextMenu,
+                             onGroupContextMenu,
                          }: TitleBarProps) {
     const t = useTranslation();
     const controls = useWindowControls();
@@ -154,6 +166,25 @@ export function TitleBar({
         setDropTab(null);
     };
 
+    // A group's chip sits before its first tab; a collapsed group hides the tabs behind it.
+    const shown: Array<{ kind: "group"; group: TabGroupInfo } | { kind: "tab"; tab: TabInfo }> = [];
+    const placed = new Set<string>();
+
+    for (const tab of tabs) {
+        const group = tab.groupId ? groups.find((item) => item.id === tab.groupId) : undefined;
+
+        if (group) {
+            if (!placed.has(group.id)) {
+                placed.add(group.id);
+                shown.push({kind: "group", group});
+            }
+
+            if (group.collapsed) continue;
+        }
+
+        shown.push({kind: "tab", tab});
+    }
+
     return (
         <Bar>
             <Mark><AppIcon size={19}/></Mark>
@@ -175,12 +206,39 @@ export function TitleBar({
                     }}
                     ref={scroller}
                 >
-                    {tabs.map((tab) => (
+                    {shown.map((entry) => {
+                        if (entry.kind === "group")
+                            return (
+                                <GroupChip
+                                    $collapsed={entry.group.collapsed}
+                                    key={`group-${entry.group.id}`}
+                                    onClick={() => onToggleGroup?.(entry.group.id)}
+                                    onContextMenu={(event) => {
+                                        event.preventDefault();
+                                        event.stopPropagation();
+                                        onGroupContextMenu?.(entry.group.id, event.clientX, event.clientY);
+                                    }}
+                                    title={entry.group.collapsed ? t("expand_group") : t("collapse_group")}
+                                    type="button"
+                                >
+                                    <GroupDot style={{background: entry.group.color}}/>
+                                    <GroupName>{entry.group.name}</GroupName>
+                                    <GroupCount>{entry.group.count}</GroupCount>
+                                    <GroupArrow $collapsed={entry.group.collapsed}>
+                                        <ChevronRightSmallSvg/>
+                                    </GroupArrow>
+                                </GroupChip>
+                            );
+
+                        const tab = entry.tab;
+
+                        return (
                         <Tab
                             key={tab.id}
                             $active={tab.id === activeId}
                             $dragging={dragging === tab.id}
                             $dropTarget={dropTab === tab.id}
+                            $pinned={Boolean(tab.pinned)}
                             $split={Boolean(tab.split)}
                             draggable
                             onDragEnter={(event) => {
@@ -227,19 +285,24 @@ export function TitleBar({
                                 cancelTabHover();
                             }}
                             onClick={() => onSelect(tab.id)}
+                            onContextMenu={(event) => {
+                                event.preventDefault();
+                                onTabContextMenu?.(tab.id, event.clientX, event.clientY);
+                            }}
                             ref={tab.id === activeId ? activeTab : undefined}
                             title={tab.path || tab.title}
                             type="button"
                         >
                             <TabGlyph tab={tab}/>
-                            <TabName>{tab.title}</TabName>
-                            {tab.partner && (
+                            {!tab.pinned && <TabName>{tab.title}</TabName>}
+                            {!tab.pinned && tab.partner && (
                                 <>
                                     <TabDivider>|</TabDivider>
                                     <FilesTabGlyph place={tab.partner.place}/>
                                     <TabName>{tab.partner.title}</TabName>
                                 </>
                             )}
+                            {!tab.pinned && (
                             <TabClose
                                 data-shortcut={prettyShortcuts(shortcuts.closeTab)}
                                 onClick={(event) => {
@@ -250,10 +313,11 @@ export function TitleBar({
                             >
                                 <CloseSmallSvg/>
                             </TabClose>
+                            )}
                         </Tab>
-                    ))}
+                        );
+                    })}
                 </Scroller>
-
                 {overflow.right && (
                     <ScrollButton onClick={() => scrollBy(180)} title={t("scroll_tabs_right")} type="button">
                         <ChevronRightSmallSvg/>
@@ -453,6 +517,62 @@ const Scroller = styled.div`
     }
 `;
 
+/** The name and colour of a tab group, drawn before the tabs it holds. */
+const GroupChip = styled.button<{ $collapsed: boolean }>`
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    flex: 0 0 auto;
+    margin-bottom: 3px;
+    padding: 0 8px;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    background: ${({$collapsed}) => $collapsed ? "rgba(var(--accent-rgb), 0.10)" : "var(--bg-card)"};
+    color: ${({$collapsed}) => $collapsed ? "var(--text-primary)" : "var(--text-secondary)"};
+    font: inherit;
+    font-size: 11px;
+    cursor: pointer;
+
+    &:hover {
+        color: var(--text-primary);
+        border-color: var(--border-color-hover);
+    }
+`;
+
+const GroupDot = styled.span`
+    width: 8px;
+    height: 8px;
+    flex-shrink: 0;
+    border-radius: 50%;
+`;
+
+const GroupName = styled.span`
+    max-width: 92px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+`;
+
+const GroupCount = styled.span`
+    font-family: var(--font-mono);
+    font-size: 9px;
+    color: var(--text-muted);
+`;
+
+const GroupArrow = styled.span<{ $collapsed: boolean }>`
+    display: grid;
+    place-items: center;
+    transform: rotate(${({$collapsed}) => $collapsed ? "0deg" : "90deg"});
+    transition: transform 120ms ease;
+
+    svg {
+        width: 9px;
+        height: 9px;
+        stroke-width: 1.4;
+    }
+`;
+
 const ScrollButton = styled.button`
     display: grid;
     place-items: center;
@@ -480,14 +600,15 @@ const ScrollButton = styled.button`
     }
 `;
 
-const Tab = styled.button<{ $active: boolean; $dragging: boolean; $split: boolean; $dropTarget: boolean }>`
+const Tab = styled.button<{ $active: boolean; $dragging: boolean; $pinned: boolean; $split: boolean; $dropTarget: boolean }>`
     display: flex;
     align-items: center;
     gap: 7px;
-    width: ${({$split}) => $split ? "300px" : "176px"};
+    width: ${({$pinned, $split}) => $pinned ? "40px" : $split ? "300px" : "176px"};
     height: 32px;
     flex: 0 0 auto;
-    padding: 0 6px 0 10px;
+    justify-content: ${({$pinned}) => $pinned ? "center" : "flex-start"};
+    padding: ${({$pinned}) => $pinned ? "0" : "0 6px 0 10px"};
     border: 1px solid ${({$dropTarget, $active}) => $dropTarget
             ? "var(--accent-primary)"
             : $active ? "var(--border-color)" : "transparent"};

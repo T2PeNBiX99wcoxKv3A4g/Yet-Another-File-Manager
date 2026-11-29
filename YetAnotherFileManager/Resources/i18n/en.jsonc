@@ -1047,5 +1047,19 @@
   "error.invalidsettings": "The settings could not be read - open the settings again.",
   "error.updatecheckfailed": "Could not check for updates.",
   "error.unsupported": "This action is not supported by the running version.",
-  "error.invalidjson": "The app sent a message the host could not read."
+  "error.invalidjson": "The app sent a message the host could not read.",
+  "close_group": "Close group",
+  "collapse_group": "Collapse group",
+  "expand_group": "Expand group",
+  "new_group": "New group",
+  "pin_tab": "Pin tab",
+  "unpin_tab": "Unpin tab",
+  "remove_from_group": "Remove from group",
+  "rename_group": "Rename group",
+  "ungroup": "Ungroup tabs",
+  "purple": "Purple",
+  "pink": "Pink",
+  "red": "Red",
+  "orange": "Orange",
+  "yellow": "Yellow"
 }

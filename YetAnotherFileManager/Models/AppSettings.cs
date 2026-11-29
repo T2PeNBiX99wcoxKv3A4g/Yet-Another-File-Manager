@@ -160,7 +160,11 @@ public sealed record AppSettings(
     [property: Setting(Comment = "Seconds between background memory checks.")]
     int? MemoryTrimIntervalSeconds = null,
     [property: Setting(Comment = "Collect the heap once the window is hidden to the tray.")]
-    bool? MemoryTrimOnTray = null)
+    bool? MemoryTrimOnTray = null,
+    [property: Setting(Comment = "Pinned tabs, by their place in the saved open tabs; they reopen even when restoring tabs is off.")]
+    List<int>? PinnedTabs = null,
+    [property: Setting(Comment = "Groups of the saved open tabs: name, colour, collapse state and member places.")]
+    List<TabGroupState>? TabGroups = null)
 {
     /// <summary>
     ///     The key bindings a fresh install starts with. The interface reads them from
