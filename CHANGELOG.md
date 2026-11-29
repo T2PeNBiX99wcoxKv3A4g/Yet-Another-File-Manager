@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.65.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.64.2..v0.65.0) - 2026-11-29
+
+### ⛰️  Features
+
+- *(list)* Cover the whole folder with the scrollbar - ([0a9df6f](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/0a9df6f517c45fa7010db2ea8ada0b5d24fd0e76))
+
+### 🐛 Bug Fixes
+
+- *(index)* Read a query-only index inside a deferred transaction - ([f6ad0ba](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/f6ad0ba99897ac1ba8b5b630ac6e3c9b2dfd017d))
+
+### 🚜 Refactor
+
+- *(messaging)* Ping the window instead of pushing its data - ([a3a5ae1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/a3a5ae18aac25197a3c4934786b40ef07f52ec89))
+
+### ⚙️ Miscellaneous Tasks
+
+- *(libs)* Update the shared library and bridge to 0.52.0 - ([6302a47](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/6302a4739046a91b979c35373dbe96901f92c6e8))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([a3ec34a](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/a3ec34ab376bf0761c0ad49ab4743e9310bd0496))
+
+
 ## [0.64.2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.64.1..v0.64.2) - 2026-11-29
 
 ### 🐛 Bug Fixes
