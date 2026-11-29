@@ -1572,21 +1572,10 @@ export default function App() {
             group.id === groupId ? {...group, color} : group));
 
     /** Collapses a group; a member cannot stay on screen while its tab is hidden. */
+    /** Collapses or expands a group; a collapsed group keeps its active tab in sight. */
     const toggleGroup = (groupId: string) => {
-        const group = groups.find((item) => item.id === groupId);
-        if (!group) return;
-
-        const collapsed = !group.collapsed;
         setGroups((current) => current.map((item) =>
-            item.id === groupId ? {...item, collapsed} : item));
-
-        if (!collapsed) return;
-
-        const {tabs: current, activeId: currentActive} = stateRef.current;
-        if (current.find((tab) => tab.id === currentActive)?.group !== groupId) return;
-
-        const outside = current.find((tab) => !tab.hidden && tab.group !== groupId);
-        if (outside) setActiveId(outside.id);
+            item.id === groupId ? {...item, collapsed: !item.collapsed} : item));
     };
 
     const ungroup = (groupId: string) => {
@@ -1784,7 +1773,7 @@ export default function App() {
         savedGroups.forEach((saved, index) => {
             groupItems.push({
                 label: `${saved.name} (${saved.tabs.length})`,
-                icon: <GroupDot style={{background: saved.color}}/>,
+                icon: <GroupRing $color={saved.color}/>,
                 onSelect: () => restoreSavedGroup(index),
                 ...(index === 0 ? {group: t("saved_groups")} : {}),
             });
@@ -4496,6 +4485,17 @@ const GroupDot = styled.span`
     flex-shrink: 0;
     border-radius: 50%;
     background: var(--text-muted);
+`;
+
+/** A closed group: an empty ring in its colour, to tell it from a group that is still open. */
+const GroupRing = styled.span<{ $color: string }>`
+    display: block;
+    width: 9px;
+    height: 9px;
+    flex-shrink: 0;
+    border: 1.5px solid ${({$color}) => $color};
+    border-radius: 50%;
+    background: transparent;
 `;
 
 const Main = styled.main`

@@ -232,24 +232,140 @@ export function TitleBar({
             setGroupPopup(null);
     }, [groups, groupPopup]);
 
-    // A group's chip sits before its first tab; a collapsed group hides the tabs behind it.
-    const shown: Array<{ kind: "group"; group: TabGroupInfo } | { kind: "tab"; tab: TabInfo }> = [];
-    const placed = new Set<string>();
+    // A group is drawn as one block: its chip, then the tabs it holds. A collapsed group keeps the
+    // tab in view, so picking a tab from its hover list shows that one tab instead of hiding it.
+    const groupOf = (tab: TabInfo) => tab.groupId ? groups.find((item) => item.id === tab.groupId) : undefined;
+    const blocks: Array<{ kind: "group"; group: TabGroupInfo; tabs: TabInfo[] } | { kind: "tab"; tab: TabInfo }> = [];
+    const placed = new Map<string, { kind: "group"; group: TabGroupInfo; tabs: TabInfo[] }>();
 
     for (const tab of tabs) {
-        const group = tab.groupId ? groups.find((item) => item.id === tab.groupId) : undefined;
+        const group = groupOf(tab);
 
-        if (group) {
-            if (!placed.has(group.id)) {
-                placed.add(group.id);
-                shown.push({kind: "group", group});
-            }
-
-            if (group.collapsed) continue;
+        if (!group) {
+            blocks.push({kind: "tab", tab});
+            continue;
         }
 
-        shown.push({kind: "tab", tab});
+        let block = placed.get(group.id);
+
+        if (!block) {
+            block = {kind: "group", group, tabs: []};
+            placed.set(group.id, block);
+            blocks.push(block);
+        }
+
+        if (!group.collapsed || tab.id === activeId) block.tabs.push(tab);
     }
+
+    const renderTab = (tab: TabInfo) => (
+        <Tab
+            key={tab.id}
+            $active={tab.id === activeId}
+            $dragging={dragging === tab.id}
+            $dropTarget={dropTab === tab.id}
+            $dropAfter={dropSide === "after"}
+            $pinned={Boolean(tab.pinned)}
+            $selected={selectedTabs?.has(tab.id) ?? false}
+            $split={Boolean(tab.split)}
+            draggable
+            onDragEnter={(event) => {
+                if (!isPathDrag(event.dataTransfer) || !canDropOnTab(tab)) return;
+                event.preventDefault();
+                if (tabHover.current?.id === tab.id) return;
+                cancelTabHover();
+                setDropTab(tab.id);
+                const timer = window.setTimeout(() => {
+                    onSelect(tab.id);
+                    tabHover.current = null;
+                }, 500);
+                tabHover.current = {id: tab.id, timer};
+            }}
+            onDragLeave={(event) => {
+                const related = event.relatedTarget;
+                if (related instanceof Node && event.currentTarget.contains(related)) return;
+                if (tabHover.current?.id === tab.id || dropTab === tab.id) cancelTabHover();
+            }}
+            onDragEnd={() => {
+                setDragging(null);
+                cancelTabHover();
+            }}
+            onDragOver={(event) => {
+                if (draggingGroup || dragging) {
+                    if (tab.id !== dragging && tab.groupId !== draggingGroup) {
+                        const rect = event.currentTarget.getBoundingClientRect();
+                        const side = event.clientX > rect.left + rect.width / 2 ? "after" : "before";
+
+                        if (dropTab !== tab.id || dropSide !== side) {
+                            setDropTab(tab.id);
+                            setDropSide(side);
+                        }
+                    }
+
+                    event.preventDefault();
+                    return;
+                }
+
+                if (isPathDrag(event.dataTransfer) && canDropOnTab(tab)) {
+                    event.preventDefault();
+                    event.dataTransfer.dropEffect = event.ctrlKey ? "copy" : "move";
+                }
+            }}
+            onDragStart={() => setDragging(tab.id)}
+            onDrop={(event) => {
+                event.preventDefault();
+                const rect = event.currentTarget.getBoundingClientRect();
+                const after = event.clientX > rect.left + rect.width / 2;
+
+                if (draggingGroup) {
+                    onReorderGroup?.(draggingGroup, tab.id, after);
+                    setDraggingGroup(null);
+                } else if (dragging) {
+                    onReorder(dragging, tab.id, after);
+                } else if (canDropOnTab(tab) && isPathDrag(event.dataTransfer)) {
+                    const {paths, move} = readDraggedPaths(event);
+                    if (paths.length > 0) {
+                        onSelect(tab.id);
+                        onTransferToTab(paths, tab.path, event.ctrlKey ? false : move);
+                    }
+                }
+                setDragging(null);
+                cancelTabHover();
+            }}
+            onClick={(event) => {
+                if (onTabSelect) onTabSelect(tab.id, event);
+                else onSelect(tab.id);
+            }}
+            onContextMenu={(event) => {
+                event.preventDefault();
+                onTabContextMenu?.(tab.id, event.clientX, event.clientY);
+            }}
+            ref={tab.id === activeId ? activeTab : undefined}
+            title={tab.path || tab.title}
+            type="button"
+        >
+            <TabGlyph tab={tab}/>
+            {!tab.pinned && <TabName>{tab.title}</TabName>}
+            {!tab.pinned && tab.partner && (
+                <>
+                    <TabDivider>|</TabDivider>
+                    <FilesTabGlyph place={tab.partner.place}/>
+                    <TabName>{tab.partner.title}</TabName>
+                </>
+            )}
+            {!tab.pinned && (
+                <TabClose
+                    data-shortcut={prettyShortcuts(shortcuts.closeTab)}
+                    onClick={(event) => {
+                        event.stopPropagation();
+                        onClose(tab.id);
+                    }}
+                    title={t("close_tab")}
+                >
+                    <CloseSmallSvg/>
+                </TabClose>
+            )}
+        </Tab>
+    );
 
     return (
         <Bar>
@@ -272,180 +388,72 @@ export function TitleBar({
                     }}
                     ref={scroller}
                 >
-                    {shown.map((entry) => {
+                    {blocks.map((entry) => {
                         if (entry.kind === "group")
                             return (
-                                <GroupChip
-                                    $collapsed={entry.group.collapsed}
-                                    draggable
-                                    key={`group-${entry.group.id}`}
-                                    onClick={() => {
-                                        hideGroupPopup();
-                                        onToggleGroup?.(entry.group.id);
-                                    }}
-                                    onContextMenu={(event) => {
-                                        event.preventDefault();
-                                        event.stopPropagation();
-                                        hideGroupPopup();
-                                        onGroupContextMenu?.(entry.group.id, event.clientX, event.clientY);
-                                    }}
-                                    onDragEnd={() => setDraggingGroup(null)}
-                                    onDragOver={(event) => {
-                                        if ((draggingGroup && draggingGroup !== entry.group.id) || dragging)
+                                <GroupBlock $color={entry.group.color} key={`group-${entry.group.id}`}>
+                                    <GroupChip
+                                        $collapsed={entry.group.collapsed}
+                                        draggable
+                                        onClick={() => {
+                                            hideGroupPopup();
+                                            onToggleGroup?.(entry.group.id);
+                                        }}
+                                        onContextMenu={(event) => {
                                             event.preventDefault();
-                                    }}
-                                    onDragStart={(event) => {
-                                        setDraggingGroup(entry.group.id);
-                                        event.dataTransfer.effectAllowed = "move";
-                                    }}
-                                    onDrop={(event) => {
-                                        const members = tabs.filter((tab) => tab.groupId === entry.group.id);
-                                        const rect = event.currentTarget.getBoundingClientRect();
-                                        const after = event.clientX > rect.left + rect.width / 2;
-                                        const anchor = after ? members[members.length - 1] : members[0];
+                                            event.stopPropagation();
+                                            hideGroupPopup();
+                                            onGroupContextMenu?.(entry.group.id, event.clientX, event.clientY);
+                                        }}
+                                        onDragEnd={() => setDraggingGroup(null)}
+                                        onDragOver={(event) => {
+                                            if ((draggingGroup && draggingGroup !== entry.group.id) || dragging)
+                                                event.preventDefault();
+                                        }}
+                                        onDragStart={(event) => {
+                                            setDraggingGroup(entry.group.id);
+                                            event.dataTransfer.effectAllowed = "move";
+                                        }}
+                                        onDrop={(event) => {
+                                            const members = tabs.filter((tab) => tab.groupId === entry.group.id);
+                                            const rect = event.currentTarget.getBoundingClientRect();
+                                            const after = event.clientX > rect.left + rect.width / 2;
+                                            const anchor = after ? members[members.length - 1] : members[0];
 
-                                        if (draggingGroup) {
-                                            if (draggingGroup === entry.group.id) return;
+                                            if (draggingGroup) {
+                                                if (draggingGroup === entry.group.id) return;
 
+                                                event.preventDefault();
+                                                if (anchor) onReorderGroup?.(draggingGroup, anchor.id, after);
+                                                setDraggingGroup(null);
+                                                return;
+                                            }
+
+                                            if (!dragging || members.some((tab) => tab.id === dragging)) return;
+
+                                            // A tab dropped on a chip lands just before or after the group,
+                                            // as if the chip were a tab of its own.
                                             event.preventDefault();
-                                            if (anchor) onReorderGroup?.(draggingGroup, anchor.id, after);
-                                            setDraggingGroup(null);
-                                            return;
-                                        }
-
-                                        if (!dragging || members.some((tab) => tab.id === dragging)) return;
-
-                                        // A tab dropped on a chip lands just before or after the group,
-                                        // as if the chip were a tab of its own.
-                                        event.preventDefault();
-                                        if (anchor) onReorder(dragging, anchor.id, after);
-                                        setDragging(null);
-                                    }}
-                                    onPointerEnter={(event) => showGroupPopup(entry.group, event.currentTarget)}
-                                    onPointerLeave={closeGroupPopupLater}
-                                    title={entry.group.collapsed ? t("expand_group") : t("collapse_group")}
-                                    type="button"
-                                >
-                                    <GroupDot style={{background: entry.group.color}}/>
-                                    <GroupName>{entry.group.name}</GroupName>
-                                    <GroupCount>{entry.group.count}</GroupCount>
-                                    <GroupArrow $collapsed={entry.group.collapsed}>
-                                        <ChevronRightSmallSvg/>
-                                    </GroupArrow>
-                                </GroupChip>
+                                            if (anchor) onReorder(dragging, anchor.id, after);
+                                            setDragging(null);
+                                        }}
+                                        onPointerEnter={(event) => showGroupPopup(entry.group, event.currentTarget)}
+                                        onPointerLeave={closeGroupPopupLater}
+                                        title={entry.group.collapsed ? t("expand_group") : t("collapse_group")}
+                                        type="button"
+                                    >
+                                        <GroupDot style={{background: entry.group.color}}/>
+                                        <GroupName>{entry.group.name}</GroupName>
+                                        <GroupCount>{entry.group.count}</GroupCount>
+                                        <GroupArrow $collapsed={entry.group.collapsed}>
+                                            <ChevronRightSmallSvg/>
+                                        </GroupArrow>
+                                    </GroupChip>
+                                    {entry.tabs.map(renderTab)}
+                                </GroupBlock>
                             );
 
-                        const tab = entry.tab;
-
-                        return (
-                        <Tab
-                            key={tab.id}
-                            $active={tab.id === activeId}
-                            $dragging={dragging === tab.id}
-                            $dropTarget={dropTab === tab.id}
-                            $dropAfter={dropSide === "after"}
-                            $pinned={Boolean(tab.pinned)}
-                            $selected={selectedTabs?.has(tab.id) ?? false}
-                            $split={Boolean(tab.split)}
-                            draggable
-                            onDragEnter={(event) => {
-                                if (!isPathDrag(event.dataTransfer) || !canDropOnTab(tab)) return;
-                                event.preventDefault();
-                                if (tabHover.current?.id === tab.id) return;
-                                cancelTabHover();
-                                setDropTab(tab.id);
-                                const timer = window.setTimeout(() => {
-                                    onSelect(tab.id);
-                                    tabHover.current = null;
-                                }, 500);
-                                tabHover.current = {id: tab.id, timer};
-                            }}
-                            onDragLeave={(event) => {
-                                const related = event.relatedTarget;
-                                if (related instanceof Node && event.currentTarget.contains(related)) return;
-                                if (tabHover.current?.id === tab.id || dropTab === tab.id) cancelTabHover();
-                            }}
-                            onDragEnd={() => {
-                                setDragging(null);
-                                cancelTabHover();
-                            }}
-                            onDragOver={(event) => {
-                                if (draggingGroup || dragging) {
-                                    if (tab.id !== dragging && tab.groupId !== draggingGroup) {
-                                        const rect = event.currentTarget.getBoundingClientRect();
-                                        const side = event.clientX > rect.left + rect.width / 2 ? "after" : "before";
-
-                                        if (dropTab !== tab.id || dropSide !== side) {
-                                            setDropTab(tab.id);
-                                            setDropSide(side);
-                                        }
-                                    }
-
-                                    event.preventDefault();
-                                    return;
-                                }
-
-                                if (isPathDrag(event.dataTransfer) && canDropOnTab(tab)) {
-                                    event.preventDefault();
-                                    event.dataTransfer.dropEffect = event.ctrlKey ? "copy" : "move";
-                                }
-                            }}
-                            onDragStart={() => setDragging(tab.id)}
-                            onDrop={(event) => {
-                                event.preventDefault();
-                                const rect = event.currentTarget.getBoundingClientRect();
-                                const after = event.clientX > rect.left + rect.width / 2;
-
-                                if (draggingGroup) {
-                                    onReorderGroup?.(draggingGroup, tab.id, after);
-                                    setDraggingGroup(null);
-                                } else if (dragging) {
-                                    onReorder(dragging, tab.id, after);
-                                } else if (canDropOnTab(tab) && isPathDrag(event.dataTransfer)) {
-                                    const {paths, move} = readDraggedPaths(event);
-                                    if (paths.length > 0) {
-                                        onSelect(tab.id);
-                                        onTransferToTab(paths, tab.path, event.ctrlKey ? false : move);
-                                    }
-                                }
-                                setDragging(null);
-                                cancelTabHover();
-                            }}
-                            onClick={(event) => {
-                                if (onTabSelect) onTabSelect(tab.id, event);
-                                else onSelect(tab.id);
-                            }}
-                            onContextMenu={(event) => {
-                                event.preventDefault();
-                                onTabContextMenu?.(tab.id, event.clientX, event.clientY);
-                            }}
-                            ref={tab.id === activeId ? activeTab : undefined}
-                            title={tab.path || tab.title}
-                            type="button"
-                        >
-                            <TabGlyph tab={tab}/>
-                            {!tab.pinned && <TabName>{tab.title}</TabName>}
-                            {!tab.pinned && tab.partner && (
-                                <>
-                                    <TabDivider>|</TabDivider>
-                                    <FilesTabGlyph place={tab.partner.place}/>
-                                    <TabName>{tab.partner.title}</TabName>
-                                </>
-                            )}
-                            {!tab.pinned && (
-                            <TabClose
-                                data-shortcut={prettyShortcuts(shortcuts.closeTab)}
-                                onClick={(event) => {
-                                    event.stopPropagation();
-                                    onClose(tab.id);
-                                }}
-                                title={t("close_tab")}
-                            >
-                                <CloseSmallSvg/>
-                            </TabClose>
-                            )}
-                        </Tab>
-                        );
+                        return renderTab(entry.tab);
                     })}
                 </Scroller>
                 {overflow.right && (
@@ -694,6 +702,28 @@ const Scroller = styled.div`
 
     &::-webkit-scrollbar {
         display: none;
+    }
+`;
+
+/** A group's chip and its tabs, tied together by a line in the group's own colour. */
+const GroupBlock = styled.div<{ $color: string }>`
+    position: relative;
+    display: flex;
+    align-items: flex-end;
+    gap: 4px;
+    flex: 0 0 auto;
+
+    &::after {
+        content: "";
+        position: absolute;
+        z-index: 1;
+        right: 2px;
+        bottom: 0;
+        left: 2px;
+        height: 2px;
+        border-radius: 1px;
+        background: ${({$color}) => $color};
+        pointer-events: none;
     }
 `;
 
