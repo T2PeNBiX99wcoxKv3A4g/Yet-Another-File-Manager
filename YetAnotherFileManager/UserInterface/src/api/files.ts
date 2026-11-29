@@ -269,8 +269,8 @@ export async function listDirectory(path?: string, sizes = true, includeLinks = 
 
 /** One more page of a folder, appended to what a listing already has. */
 export async function listPage(path: string, from: number, sort: string, descending: boolean,
-                               signal?: AbortSignal): Promise<{ entries: FileEntry[]; total: number }> {
-    const page = await fetchListing(path, {from, count: PageSize, sort, descending, signal});
+                               signal?: AbortSignal, count = PageSize): Promise<{ entries: FileEntry[]; total: number }> {
+    const page = await fetchListing(path, {from, count, sort, descending, signal});
     return {entries: page.entries, total: page.total};
 }
 

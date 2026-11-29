@@ -100,6 +100,8 @@ interface FileListProps {
     onRefresh?: () => void;
     /** Asks for the next page when the end of what is loaded comes into view. */
     onLoadMore?: () => void;
+    /** Fetches the pages a scrollbar drag skipped past, so the bar can land on any row. */
+    onLoadRest?: () => void;
     /** Selects every entry of the folder, fetching the pages that are not loaded yet. */
     onEnsureComplete?: () => void;
     /** Bumped after that backfill, so the select-all covers the rows that just arrived. */
@@ -256,6 +258,7 @@ export function FileList({
                              pendingRenameToken = 0,
                              selectMatchesToken = 0,
                              onLoadMore,
+                             onLoadRest,
                              onEnsureComplete,
                              selectAllToken = 0,
                          }: FileListProps) {
@@ -682,17 +685,40 @@ export function FileList({
     }, [selectMatchesToken]);
 
     // A list row keeps one height, so the scrollbar can represent all rows while only the rows
-    // around the viewport exist in the DOM.
+    // around the viewport exist in the DOM. A folder that arrives in pages knows its total from the
+    // first reply, so the bar covers the whole folder instead of the pages that happen to be here:
+    // the thumb keeps its size while more pages arrive, and a drag lands on the row it points at.
     const rowHeight = Math.max(40, view.iconSize + 20);
-    const windowStart = Math.max(0, Math.floor(listWindow.top / rowHeight) - 4);
-    const windowEnd = Math.min(rows.length, windowStart + Math.ceil(listWindow.height / rowHeight) + 10);
-    const windowRows = useMemo(() => rows.slice(windowStart, windowEnd), [rows, windowStart, windowEnd]);
+    const paged = (onLoadMore !== undefined || onLoadRest !== undefined) && !searching;
+    const virtualRows = paged ? Math.max(rows.length, listing?.total ?? 0) : rows.length;
 
-    // The end of what is loaded has come into view: ask the owner for the next page.
+    const windowStart = Math.min(Math.max(0, Math.floor(listWindow.top / rowHeight) - 4), virtualRows);
+    const windowEnd = Math.min(virtualRows, windowStart + Math.ceil(listWindow.height / rowHeight) + 10);
+    const loadedEnd = Math.min(windowEnd, rows.length);
+    const windowRows = useMemo(
+        () => rows.slice(Math.min(windowStart, rows.length), loadedEnd),
+        [rows, windowStart, loadedEnd],
+    );
+
+    // Unloaded rows inside the window stand in at their real height, so the bar stays where it is
+    // and the list never jumps when a page arrives.
+    const pendingRows = Math.max(0, windowEnd - Math.max(windowStart, rows.length));
+
+    // The end of what is loaded has come into view: ask the owner for the next page. A drag past
+    // the loaded rows asks for everything at once, since scrolling page by page to that row would
+    // leave the viewport empty for far too long.
     useEffect(() => {
-        if (onLoadMore && rows.length > 0 && windowEnd >= rows.length)
-            onLoadMore();
-    }, [onLoadMore, rows.length, windowEnd]);
+        if (rows.length === 0 || virtualRows <= rows.length) return;
+
+        if (windowStart >= rows.length) {
+            if (onLoadRest) onLoadRest();
+            else onLoadMore?.();
+            return;
+        }
+
+        if (windowEnd >= rows.length)
+            onLoadMore?.();
+    }, [onLoadMore, onLoadRest, rows.length, virtualRows, windowStart, windowEnd]);
 
     useEffect(() => {
         const node = body.current;
@@ -2140,8 +2166,11 @@ export function FileList({
                                         />
                                     );
                                 })}
-                                {windowEnd < rows.length &&
-                                    <div style={{height: (rows.length - windowEnd) * rowHeight}}/>}
+                                {pendingRows > 0 && Array.from({length: pendingRows}, (_, index) => (
+                                    <PendingRow height={rowHeight} key={`pending-${index}`}/>
+                                ))}
+                                {windowEnd < virtualRows &&
+                                    <div style={{height: (virtualRows - windowEnd) * rowHeight}}/>}
                             </>
                         )}
 
@@ -2754,6 +2783,19 @@ function PlaceholderRows({template, columns}: { template: string; columns: numbe
                 </Skeleton>
             ))}
         </>
+    );
+}
+
+/**
+ * Stands in for a row of a page the folder has not sent yet, at the exact height the real row will
+ * take; the spacer above and below it therefore keep the scrollbar where the drag put it.
+ */
+function PendingRow({height}: { height: number }) {
+    return (
+        <PendingRowBox style={{height}}>
+            <Bone style={{flexShrink: 0, height: 18, width: 18}}/>
+            <Bone style={{width: "34%"}}/>
+        </PendingRowBox>
     );
 }
 
@@ -3634,6 +3676,14 @@ const Skeleton = styled.div`
     gap: 16px;
     align-items: center;
     padding: 9px 12px;
+`;
+
+/** The row stand-in for a page that has not arrived; its height is set inline to the row height. */
+const PendingRowBox = styled.div`
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 0 12px;
 `;
 
 const Bone = styled.span`

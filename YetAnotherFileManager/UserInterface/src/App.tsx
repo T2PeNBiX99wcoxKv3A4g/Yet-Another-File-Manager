@@ -198,6 +198,19 @@ function acknowledgeStartup(path: string) {
 const ClosedTabLimit = 20;
 
 /**
+ * How many remaining entries one backfill request asks for. Pages are cut from the walk the
+ * folder already keeps in memory, so a bigger slice saves round trips without touching the disk.
+ */
+const BulkPageSize = 4_000;
+
+/**
+ * A folder up to this many entries fills in the background for the grid: its sections cannot be
+ * laid out until the entries are here, so the scrollbar would otherwise cover only the first page.
+ * A bigger folder keeps its pages on demand.
+ */
+const GridEagerLimit = 20_000;
+
+/**
  * The code pages an archive can be read with. 0 lets the archive's own metadata decide; the rest
  * force a legacy code page for the file names, which is what Japanese ZIPs usually need.
  */
@@ -998,7 +1011,8 @@ export default function App() {
 
             while (from < total) {
                 const page = await listPage(listing.path, from, listing.view?.sort ?? "name",
-                    listing.view?.sortDescending ?? false);
+                    listing.view?.sortDescending ?? false, undefined,
+                    Math.min(BulkPageSize, Math.max(total - from, 1)));
 
                 if (page.entries.length === 0) break;
 
@@ -1053,6 +1067,19 @@ export default function App() {
 
         void loadAll(findTabId);
     }, [find.open, find.query, findTabId, findTabKind, findTabLoaded, findTabTotal, loadAll]);
+
+    // The grid lays its sections out from the entries it has, so a folder that only sent its first
+    // page leaves the scrollbar covering that page. Filling the rest in the background, the way the
+    // gallery wall does, makes the bar cover the folder and a drag land where it points. The list
+    // does not need this: it draws the whole folder's height from the total it already knows.
+    useEffect(() => {
+        if (view.mode !== "grid") return;
+        if (findTabKind !== "files" || findTabLoaded >= findTabTotal) return;
+        if (findTabTotal > GridEagerLimit || isShareLocation(focusedTab.listing?.path ?? "")) return;
+
+        const timer = window.setTimeout(() => void loadAll(findTabId), 300);
+        return () => window.clearTimeout(timer);
+    }, [view.mode, findTabId, findTabKind, findTabLoaded, findTabTotal, loadAll, focusedTab.listing?.path]);
 
     /** Goes to a location: a folder is listed, a yafm:// page is simply shown. */
     const openLocation = useCallback((id: string, target: string) => {
@@ -2755,6 +2782,7 @@ export default function App() {
                     if (folder) refreshFolderTabs(folder);
                 }}
                 onLoadMore={() => void loadMore(tab.id)}
+                onLoadRest={() => void loadAll(tab.id)}
                 onEnsureComplete={() => void ensureComplete(tab.id)}
                 selectAllToken={tab.id === focusedTab.id ? selectAllToken : 0}
                 onRename={renameInListings}
