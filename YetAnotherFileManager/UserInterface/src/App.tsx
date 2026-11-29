@@ -1656,8 +1656,31 @@ export default function App() {
         setSavedGroups((current) => current.filter((_, item) => item !== index));
         setActiveId(opened[0].id);
 
-        for (const tab of opened)
-            if (kindOf(tab) === "files") void load(tab.id, folderOf(tab), true);
+        for (const tab of opened) {
+            if (kindOf(tab) !== "files") continue;
+
+            const folder = folderOf(tab);
+            void load(tab.id, folder, true);
+            // A restored group opens these places for the user, so the history keeps them too.
+            if (!viewKind(folder))
+                void recordVisit(folder).then(() => setHistoryVersion((version) => version + 1));
+        }
+    };
+
+    /** Files the picked tabs into a closed group, then closes them. */
+    const addTabsToSavedGroup = (index: number, ids: string[]) => {
+        const saved = savedGroups[index];
+        if (!saved || ids.length === 0) return;
+
+        const chosen = new Set(ids);
+        const locations = stateRef.current.tabs
+            .filter((tab) => chosen.has(tab.id) && !tab.hidden)
+            .map(locationOf);
+        if (locations.length === 0) return;
+
+        setSavedGroups((current) => current.map((group, at) =>
+            at === index ? {...group, tabs: [...group.tabs, ...locations]} : group));
+        closeTabs(ids);
     };
 
     /** Adds a fresh tab (the overview) to a group and shows it; a collapsed group opens for it. */
@@ -1721,11 +1744,6 @@ export default function App() {
             moveTabsToGroup(request.tabs, addGroup(value).id);
     };
 
-    const tabLocationName = (location: string): string => {
-        const view = viewKind(location);
-        return view ? t(viewTitles[view]) : quickName(quickAccess, location, baseName(location) || location);
-    };
-
     /** The menu of a tab, acting on the whole selection when the clicked tab is part of it. */
     const tabMenuItems = (id: string): ContextMenuItem[] => {
         const visible = tabs.filter((tab) => !tab.hidden);
@@ -1737,15 +1755,6 @@ export default function App() {
         const multiple = ids.length > 1;
         const allPinned = ids.every((item) => visible.find((entry) => entry.id === item)?.pinned);
         const grouped = ids.filter((item) => visible.find((entry) => entry.id === item)?.group);
-
-        const history = tab.history
-            .map((location, index) => ({location, index}))
-            .reverse()
-            .map(({location, index}) => ({
-                label: tabLocationName(location),
-                checked: index === tab.index,
-                onSelect: () => void goTo(tab.id, location, index),
-            }));
 
         const groupItems: ContextMenuItem[] = [
             {
@@ -1769,12 +1778,12 @@ export default function App() {
                 onSelect: () => moveTabsToGroup(ids, null),
             });
 
-        // Groups that were saved and closed wait here until they are opened again.
+        // Groups that were saved and closed receive the picked tabs and close them.
         savedGroups.forEach((saved, index) => {
             groupItems.push({
                 label: `${saved.name} (${saved.tabs.length})`,
                 icon: <GroupRing $color={saved.color}/>,
-                onSelect: () => restoreSavedGroup(index),
+                onSelect: () => addTabsToSavedGroup(index, ids),
                 ...(index === 0 ? {group: t("saved_groups")} : {}),
             });
         });
@@ -1791,16 +1800,6 @@ export default function App() {
             icon: <PinIcon size={14}/>,
             onSelect: () => pinTabs(ids, !allPinned),
         });
-
-        if (!multiple)
-            items.push({
-                label: t("history"),
-                icon: <ClockIcon size={16}/>,
-                separatorBefore: true,
-                disabled: history.length <= 1,
-                children: history,
-                onSelect: () => undefined,
-            });
 
         items.push({label: t("group"), icon: <PackageIcon size={16}/>, children: groupItems, onSelect: () => undefined});
         items.push({
@@ -3762,6 +3761,13 @@ export default function App() {
                     onReorderGroup={reorderGroup}
                     onReorderGroupToEnd={moveGroupToEnd}
                     onReorderToEnd={moveTabToEnd}
+                    savedGroups={savedGroups.map((group) => ({
+                        name: group.name,
+                        color: group.color,
+                        count: group.tabs.length,
+                    }))}
+                    onRestoreSavedGroup={restoreSavedGroup}
+                    onOpenHistory={() => openView("history")}
                     onRestoreClosed={reopenClosed}
                     onTabContextMenu={openTabMenu}
                     onTabSelect={selectTab}

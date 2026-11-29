@@ -1071,5 +1071,10 @@
   "duplicate_group": "复制分组",
   "save_group": "保存并关闭分组",
   "delete_group": "删除分组",
-  "saved_groups": "已关闭的分组"
+  "saved_groups": "已关闭的分组",
+  "all_tabs": "所有标签页",
+  "open_tabs": "打开的标签页",
+  "no_closed_groups": "没有已关闭的分组",
+  "today": "今天",
+  "yesterday": "昨天"
 }

@@ -1071,5 +1071,10 @@
   "duplicate_group": "グループを複製",
   "save_group": "グループを保存して閉じる",
   "delete_group": "グループを削除",
-  "saved_groups": "閉じたグループ"
+  "saved_groups": "閉じたグループ",
+  "all_tabs": "すべてのタブ",
+  "open_tabs": "開いているタブ",
+  "no_closed_groups": "閉じたグループはありません",
+  "today": "今日",
+  "yesterday": "昨日"
 }

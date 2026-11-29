@@ -1,9 +1,9 @@
-import {useCallback, useEffect, useState} from "react";
+import {Fragment, useCallback, useEffect, useState} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {useTranslation} from "@photino-net-utils/bridge";
 import {clearVisits, type VisitEntry, listVisits} from "../api/files";
-import {formatDate, plural} from "../utils/format";
+import {formatClock, plural} from "../utils/format";
 import {ToolbarButton, ToolbarSeparator} from "../ui/toolbar";
 import {ConfirmDialog} from "./ConfirmDialog";
 import {EraserIcon, FileIcon, FolderIcon, RefreshIcon} from "./Icons";
@@ -49,6 +49,29 @@ export function HistoryView({onOpen, toolbarSlot, onStatusChange}: HistoryViewPr
         setEntries([]);
     };
 
+    // The list is newest first, so the days come out in order without another sort.
+    const days: Array<{ key: string; at: number; items: VisitEntry[] }> = [];
+    for (const entry of entries) {
+        const date = new Date(entry.at);
+        const key = `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+        const last = days[days.length - 1];
+
+        if (last?.key === key) last.items.push(entry);
+        else days.push({key, at: entry.at, items: [entry]});
+    }
+
+    const dayLabel = (at: number): string => {
+        const date = new Date(at);
+        const now = new Date();
+        const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+        const sameDay = (left: Date, right: Date) => left.getFullYear() === right.getFullYear()
+            && left.getMonth() === right.getMonth() && left.getDate() === right.getDate();
+
+        if (sameDay(date, now)) return t("today");
+        if (sameDay(date, yesterday)) return t("yesterday");
+        return date.toLocaleDateString();
+    };
+
     return (
         <Page>
             {toolbarSlot && createPortal(
@@ -69,18 +92,23 @@ export function HistoryView({onOpen, toolbarSlot, onStatusChange}: HistoryViewPr
                 ? <Empty>{t("no_history_yet")}</Empty>
                 : (
                     <List>
-                        {entries.map((entry, index) => (
-                            <Row
-                                key={`${entry.path}-${entry.at}-${index}`}
-                                onClick={(event) => onOpen(entry.path, event.ctrlKey || event.metaKey)}
-                                title={entry.path}
-                                type="button"
-                            >
-                                <Glyph>{entry.isDirectory ? <FolderIcon size={16}/> : <FileIcon size={16}/>}</Glyph>
-                                <Name>{entry.name}</Name>
-                                <Where>{entry.path}</Where>
-                                <When>{formatDate(entry.at)}</When>
-                            </Row>
+                        {days.map((day) => (
+                            <Fragment key={day.key}>
+                                <DayHeader>{dayLabel(day.at)}</DayHeader>
+                                {day.items.map((entry, index) => (
+                                    <Row
+                                        key={`${entry.path}-${entry.at}-${index}`}
+                                        onClick={(event) => onOpen(entry.path, event.ctrlKey || event.metaKey)}
+                                        title={entry.path}
+                                        type="button"
+                                    >
+                                        <Glyph>{entry.isDirectory ? <FolderIcon size={16}/> : <FileIcon size={16}/>}</Glyph>
+                                        <Name>{entry.name}</Name>
+                                        <Where>{entry.path}</Where>
+                                        <When>{formatClock(entry.at)}</When>
+                                    </Row>
+                                ))}
+                            </Fragment>
                         ))}
                     </List>
                 )}
@@ -112,6 +140,21 @@ const List = styled.div`
     min-height: 0;
     overflow-y: auto;
     padding: 6px 10px 22px;
+`;
+
+/** A day's heading, so the list reads like a browser's history. */
+const DayHeader = styled.h2`
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    margin: 6px 0 2px;
+    padding: 6px 10px 5px;
+    background: rgba(var(--bg-rgb), 0.94);
+    color: var(--text-muted);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
 `;
 
 const Row = styled.button`

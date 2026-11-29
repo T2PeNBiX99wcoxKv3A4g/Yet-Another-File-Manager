@@ -42,6 +42,7 @@ declare module "@photino-net-utils/bridge"
         "aes_256": true;
         "all": true;
         "all_files": true;
+        "all_tabs": true;
         "also_in_use_by_actions_pressing_it_runs_each_of_them": true;
         "always_applies_to_every_folder": true;
         "amber": true;
@@ -546,6 +547,7 @@ declare module "@photino-net-utils/bridge"
         "no_access": true;
         "no_action_selected": true;
         "no_banner": true;
+        "no_closed_groups": true;
         "no_commits_yet": true;
         "no_drives_are_available": true;
         "no_entries_match_the_search": true;
@@ -604,6 +606,7 @@ declare module "@photino-net-utils/bridge"
         "open_original_location": true;
         "open_release_page": true;
         "open_source_attribution": true;
+        "open_tabs": true;
         "open_terminal": true;
         "open_the_file_tray_while_dragging": true;
         "open_this_path": true;
@@ -1011,6 +1014,7 @@ declare module "@photino-net-utils/bridge"
         "tide": true;
         "time_format": true;
         "titles": true;
+        "today": true;
         "toggles_ordinary_hidden_files_for_this_session": true;
         "toggles_ordinary_hidden_files_for_this_session_alt_also_works_system_files_still_follow_explorer": true;
         "tokens_yyyy_year_mm_month_dd_day_hh_24_hour_mm_minute_ss_second_hh_12_hour_and_a_am_pm_other_characters_are_copied": true;
@@ -1073,6 +1077,7 @@ declare module "@photino-net-utils/bridge"
         "xml_file": true;
         "yaml_file": true;
         "yellow": true;
+        "yesterday": true;
         "your_home_folder_which_often_shares_a_partition_with_the_system": true;
         "you_are_on_the_latest_version": true;
         "zipx_archive": true;

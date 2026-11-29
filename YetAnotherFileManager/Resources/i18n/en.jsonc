@@ -1071,5 +1071,10 @@
   "duplicate_group": "Duplicate group",
   "save_group": "Save and close group",
   "delete_group": "Delete group",
-  "saved_groups": "Closed groups"
+  "saved_groups": "Closed groups",
+  "all_tabs": "All tabs",
+  "open_tabs": "Open tabs",
+  "no_closed_groups": "No closed groups",
+  "today": "Today",
+  "yesterday": "Yesterday"
 }

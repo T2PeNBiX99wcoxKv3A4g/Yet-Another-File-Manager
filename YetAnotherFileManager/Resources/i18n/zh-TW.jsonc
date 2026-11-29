@@ -1071,5 +1071,10 @@
   "duplicate_group": "複製群組",
   "save_group": "儲存並關閉群組",
   "delete_group": "刪除群組",
-  "saved_groups": "關閉的群組"
+  "saved_groups": "關閉的群組",
+  "all_tabs": "所有分頁",
+  "open_tabs": "開啟的分頁",
+  "no_closed_groups": "沒有關閉的群組",
+  "today": "今天",
+  "yesterday": "昨天"
 }

@@ -11,6 +11,7 @@ import {useWindowControls, useWindowDrag, useTranslation} from "@photino-net-uti
 import type {TabGroupInfo, TabInfo} from "../tabs";
 import {menuInStyle} from "../ui/motion";
 import {ClosedTabsPanel} from "./ClosedTabsPanel";
+import {TabsPanel, type SavedGroupInfo} from "./TabsPanel";
 import type {DirectoryView, ResolvedView} from "../api/files";
 import {prettyShortcuts, type ShortcutMap} from "../shortcuts";
 import {isPathDrag, readDraggedPaths} from "./FileTray";
@@ -95,10 +96,16 @@ interface TitleBarProps {
     onReorderToEnd?: (id: string) => void;
     /** Moves a whole group to the end of the strip, dropped past the last tab. */
     onReorderGroupToEnd?: (groupId: string) => void;
+    /** The groups that were saved and closed, for the tab list panel. */
+    savedGroups?: SavedGroupInfo[];
+    /** Brings back a saved group, by its place in {@link savedGroups}. */
+    onRestoreSavedGroup?: (index: number) => void;
+    /** Opens the history page from the tab list panel. */
+    onOpenHistory?: () => void;
 }
 
 /** The dropdown panels of the title bar; one at a time is open. */
-export type TitleBarPanel = "history" | "share" | "closedTabs" | "view";
+export type TitleBarPanel = "history" | "share" | "closedTabs" | "view" | "tabs";
 
 export function TitleBar({
                              tabs,
@@ -141,6 +148,9 @@ export function TitleBar({
                              onReorderGroup,
                              onReorderToEnd,
                              onReorderGroupToEnd,
+                             savedGroups = [],
+                             onRestoreSavedGroup,
+                             onOpenHistory,
                          }: TitleBarProps) {
     const t = useTranslation();
     const controls = useWindowControls();
@@ -555,6 +565,16 @@ export function TitleBar({
                     <PackageIcon size={14}/>
                     {trayCount > 0 && <CountBadge>{trayCount > 9 ? "9+" : trayCount}</CountBadge>}
                 </TrayButton>
+                <TabsPanel
+                    tabs={tabs}
+                    groups={groups}
+                    savedGroups={savedGroups}
+                    onSelect={(id) => onSelect(id)}
+                    onRestoreGroup={(index) => onRestoreSavedGroup?.(index)}
+                    onOpenHistory={() => onOpenHistory?.()}
+                    open={panel === "tabs"}
+                    onOpenChange={(open) => onPanelChange(open ? "tabs" : null)}
+                />
                 <ClosedTabsPanel
                     onRestore={onRestoreClosed}
                     tabs={closedTabs}
