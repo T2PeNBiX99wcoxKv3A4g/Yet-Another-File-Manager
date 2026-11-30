@@ -217,6 +217,47 @@ internal partial class WindowManager
     }
 
     /// <summary>
+    ///     Freezes the page for a moment so WebView2 gives back renderer memory, then resumes it.
+    ///     Windows only: the other platforms have no way to freeze a visible page without a reload.
+    /// </summary>
+    public bool ReleasePageMemory()
+    {
+        if (!OperatingSystem.IsWindows() || _mainWindow is not { } window)
+            return false;
+
+        var suspended = false;
+
+        RunOnMainWindow(() =>
+        {
+            WebViewEvents.Hold();
+            _mainWindowReady = false;
+
+            Try.Run(() => suspended = window.SetPageSuspended(true) == PhotinoPageState.Done)
+                .OnFailure(ex => Log.Debug(ex, "Could not suspend the page for a memory trim"));
+
+            if (suspended)
+                return;
+
+            _mainWindowReady = true;
+            AskInterfaceToReportIn();
+        });
+
+        if (!suspended)
+            return false;
+
+        _ = Task.Delay(TimeSpan.FromSeconds(2)).ContinueWith(_ => RunOnMainWindow(() =>
+        {
+            Try.Run(() => window.SetPageSuspended(false))
+                .OnFailure(ex => Log.Debug(ex, "Could not resume the page after a memory trim"));
+
+            _mainWindowReady = true;
+            AskInterfaceToReportIn();
+        }), TaskScheduler.Default);
+
+        return true;
+    }
+
+    /// <summary>
     ///     A resumed page has to report in before anything is pushed: a frozen one (Windows) answers
     ///     at once, a dropped one (Linux) when it has loaded again.
     /// </summary>

@@ -380,6 +380,10 @@ internal partial class FileSystemService : INativeMessageHandler
             case "app.memory.trim":
                 return context.Reply("app.memory.result", await Task.Run(AppMemory.Trim));
 
+            case "app.memory.webview":
+                return context.Reply("app.memory.webview.result",
+                    new OkPayload(WindowManager.Instance.ReleasePageMemory()));
+
             case "app.scheme":
                 return context.Reply("app.scheme.result", await Task.Run(UrlScheme.Status));
 

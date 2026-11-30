@@ -48,6 +48,14 @@ export async function trimMemory(): Promise<MemoryUsage> {
     return await Native.request<MemoryUsage>("app.memory.trim");
 }
 
+/** Freezes the page for a moment so the webview gives back renderer memory. Windows only. */
+export async function releaseWebViewMemory(): Promise<boolean> {
+    if (!Native.available) return false;
+
+    const data = await Native.request<{ ok: boolean }>("app.memory.webview");
+    return data.ok === true;
+}
+
 /** Opens the folder Windows writes the app's crash dumps to, beside the logs. */
 export async function openCrashDumpsFolder(): Promise<void> {
     if (!Native.available) return;

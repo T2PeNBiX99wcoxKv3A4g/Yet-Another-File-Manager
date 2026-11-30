@@ -1076,5 +1076,13 @@
   "open_tabs": "Open tabs",
   "no_closed_groups": "No closed groups",
   "today": "Today",
-  "yesterday": "Yesterday"
+  "yesterday": "Yesterday",
+  "units": "Units",
+  "minutes": "minutes",
+  "hours": "hours",
+  "days": "days",
+  "weeks": "weeks",
+  "release_webview_memory": "Release WebView memory",
+  "release_now": "Release now",
+  "the_page_freezes_for_a_moment_while_the_browser_gives_back_its_cached_memory": "The page freezes for a moment while the browser gives back cached memory. Windows only."
 }

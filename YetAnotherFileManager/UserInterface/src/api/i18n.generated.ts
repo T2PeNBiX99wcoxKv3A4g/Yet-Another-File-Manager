@@ -242,6 +242,7 @@ declare module "@photino-net-utils/bridge"
         "dark": true;
         "database": true;
         "date_deleted": true;
+        "days": true;
         "default": true;
         "default_2": true;
         "default_apps": true;
@@ -418,6 +419,7 @@ declare module "@photino-net-utils/bridge"
         "hold_this_while_clicking_a_folder": true;
         "home": true;
         "home_folder": true;
+        "hours": true;
         "how_many_recently_opened_folders_the_overview_lists_0_hides_the_section": true;
         "how_the_app_joins_your_login_session_and_whether_it_opens_quietly_in_the_tray": true;
         "html_file": true;
@@ -488,6 +490,7 @@ declare module "@photino-net-utils/bridge"
         "metadata_only": true;
         "method": true;
         "minimize": true;
+        "minutes": true;
         "modified": true;
         "monospace": true;
         "more_actions": true;
@@ -731,6 +734,8 @@ declare module "@photino-net-utils/bridge"
         "relative": true;
         "relative_links_keep_working_when_the_link_and_its_target_move_together_absolute_links_always_store_the_full_target_path": true;
         "relative_times": true;
+        "release_now": true;
+        "release_webview_memory": true;
         "reload_interface": true;
         "remember_the_last_conflict_choice": true;
         "remove": true;
@@ -976,6 +981,7 @@ declare module "@photino-net-utils/bridge"
         "the_mode_every_folder_starts_with_a_folder_can_still_remember_its_own_list_or_grid_mode_from_the_title_bar": true;
         "the_next_conflict_dialog_starts_with_the_answer_you_used_last_time": true;
         "the_next_folder_in_this_tab_the_mouse_forward_button_and_the_browser_forward_key_always_work": true;
+        "the_page_freezes_for_a_moment_while_the_browser_gives_back_its_cached_memory": true;
         "the_path_does_not_name_a_file_inside_an_archive": true;
         "the_path_is_not_inside_an_archive": true;
         "the_path_no_longer_exists": true;
@@ -1032,6 +1038,7 @@ declare module "@photino-net-utils/bridge"
         "undo": true;
         "undoes_the_last_file_operation_in_this_session": true;
         "ungroup": true;
+        "units": true;
         "unpin_from_the_sidebar": true;
         "unpin_tab": true;
         "unpin_tabs": true;
@@ -1061,6 +1068,7 @@ declare module "@photino-net-utils/bridge"
         "wallpaper": true;
         "web": true;
         "web_server_port": true;
+        "weeks": true;
         "western_cp1252": true;
         "what_the_conflict_dialog_starts_with_choose_nothing_to_force_a_decision": true;
         "what_the_listings_include": true;

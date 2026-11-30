@@ -1076,5 +1076,13 @@
   "open_tabs": "開啟的分頁",
   "no_closed_groups": "沒有關閉的群組",
   "today": "今天",
-  "yesterday": "昨天"
+  "yesterday": "昨天",
+  "units": "單位",
+  "minutes": "分鐘",
+  "hours": "小時",
+  "days": "天",
+  "weeks": "週",
+  "release_webview_memory": "釋放 WebView 記憶體",
+  "release_now": "立即釋放",
+  "the_page_freezes_for_a_moment_while_the_browser_gives_back_its_cached_memory": "頁面會短暫凍結，讓瀏覽器交還快取的記憶體（僅 Windows）。"
 }

@@ -51,6 +51,7 @@ import {
     openLogsFolder,
     openReleasePage,
     openUrl,
+    releaseWebViewMemory,
     type SchemeStatus,
     setScheme,
     setStartup as setStartupEntry,
@@ -113,6 +114,7 @@ import {
 } from "../shortcuts";
 import {BuiltinIcon} from "../icons/fileTypes";
 import {ThemePresets} from "../themePresets";
+import {DurationInput} from "./DurationInput";
 import {GlobalTag} from "./GlobalTag";
 import {ViewColumns} from "./FileList";
 import {BuiltInBackgrounds, BuiltInVideos} from "../backgrounds/concepts";
@@ -366,6 +368,7 @@ export function SettingsView({
     const [newIcon, setNewIcon] = useState<string>("file");
     const [pickingIcon, setPickingIcon] = useState(false);
     const [memory, setMemory] = useState<MemoryUsage | null>(null);
+    const [webviewBusy, setWebviewBusy] = useState(false);
     const [scheme, setSchemeState] = useState<SchemeStatus>(EmptyScheme);
     const [schemeBusy, setSchemeBusy] = useState(false);
     const [schemeError, setSchemeError] = useState<string | null>(null);
@@ -2062,16 +2065,11 @@ export function SettingsView({
                                 <Note>{t("older_timestamps_use_the_format_above_instead_of_a_relative_one")}</Note>
                             </RowText>
                             <RowEnd>
-                                <RangeInput
+                                <DurationInput
                                     disabled={!(settings?.relativeTime ?? configDefaults().relativeTime)}
-                                    max={1440}
-                                    min={1}
-                                    onChange={(event) => void update({relativeTimeWindowMinutes: Number(event.target.value)})}
-                                    step={1}
-                                    type="range"
-                                    value={settings?.relativeTimeWindowMinutes ?? configDefaults().relativeTimeWindowMinutes}
+                                    minutes={settings?.relativeTimeWindowMinutes ?? configDefaults().relativeTimeWindowMinutes}
+                                    onChange={(minutes) => void update({relativeTimeWindowMinutes: minutes})}
                                 />
-                                <Value>{settings?.relativeTimeWindowMinutes ?? configDefaults().relativeTimeWindowMinutes} min</Value>
                             </RowEnd>
                         </Row>
                     </Rows>
@@ -2197,10 +2195,13 @@ export function SettingsView({
                                         title={`${t(preset.name)} · ${preset.accent} / ${preset.secondary}`}
                                         type="button"
                                     >
-                                        <PresetDots>
-                                            <i style={{background: preset.accent}}/>
-                                            <i style={{background: preset.secondary}}/>
-                                        </PresetDots>
+                                        <PresetPreview $accent={preset.accent} $secondary={preset.secondary}>
+                                            <PresetBar/>
+                                            <PresetSide/>
+                                            <PresetButton style={{background: preset.accent}}/>
+                                            <PresetAccent style={{background: preset.secondary}}/>
+                                            <PresetText/>
+                                        </PresetPreview>
                                         <PresetName>{t(preset.name)}</PresetName>
                                     </Preset>
                                 ))}
@@ -2214,10 +2215,13 @@ export function SettingsView({
                                             title={`${preset.name} · ${preset.accent} / ${preset.secondary}`}
                                             type="button"
                                         >
-                                            <PresetDots>
-                                                <i style={{background: preset.accent}}/>
-                                                <i style={{background: preset.secondary}}/>
-                                            </PresetDots>
+                                            <PresetPreview $accent={preset.accent} $secondary={preset.secondary}>
+                                                <PresetBar/>
+                                                <PresetSide/>
+                                                <PresetButton style={{background: preset.accent}}/>
+                                                <PresetAccent style={{background: preset.secondary}}/>
+                                                <PresetText/>
+                                            </PresetPreview>
                                             <PresetName>{preset.name}</PresetName>
                                         </Preset>
                                         <PresetRemove
@@ -2233,10 +2237,14 @@ export function SettingsView({
                                 {draftPreset
                                     ? (
                                         <PresetDraft>
-                                            <PresetDots>
-                                                <i style={{background: draftPreset.accent}}/>
-                                                <i style={{background: draftPreset.secondary}}/>
-                                            </PresetDots>
+                                            <PresetPreview $accent={draftPreset.accent} $secondary={draftPreset.secondary}
+                                                           style={{width: 68, height: 42, flexShrink: 0}}>
+                                                <PresetBar/>
+                                                <PresetSide/>
+                                                <PresetButton style={{background: draftPreset.accent}}/>
+                                                <PresetAccent style={{background: draftPreset.secondary}}/>
+                                                <PresetText/>
+                                            </PresetPreview>
                                             <PresetInput
                                                 autoFocus
                                                 maxLength={24}
@@ -3210,6 +3218,27 @@ export function SettingsView({
                                 </ActionButton>
                             </RowEnd>
                         </Row>
+
+                        {isWindows && (
+                            <Row>
+                                <RowText>
+                                    <Label>{t("release_webview_memory")}</Label>
+                                    <Note>{t("the_page_freezes_for_a_moment_while_the_browser_gives_back_its_cached_memory")}</Note>
+                                </RowText>
+                                <RowEnd>
+                                    <ActionButton
+                                        disabled={webviewBusy}
+                                        onClick={() => {
+                                            setWebviewBusy(true);
+                                            void releaseWebViewMemory().finally(() => setWebviewBusy(false));
+                                        }}
+                                        type="button"
+                                    >
+                                        <PackageIcon size={13}/>{t("release_now")}
+                                    </ActionButton>
+                                </RowEnd>
+                            </Row>
+                        )}
 
                         <Row>
                             <RowText>
@@ -4205,9 +4234,10 @@ const PresetGrid = styled.div`
 
 const Preset = styled.button<{ $on: boolean }>`
     display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 7px 10px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding: 6px;
     border: 1px solid ${({$on}) => $on ? "rgba(var(--accent-rgb), 0.55)" : "var(--border-color)"};
     border-radius: var(--radius-md);
     background: ${({$on}) => $on ? "rgba(var(--accent-rgb), 0.12)" : "var(--bg-input)"};
@@ -4229,8 +4259,68 @@ const Preset = styled.button<{ $on: boolean }>`
     }
 `;
 
+/** A tiny window: the bar, rail, button and highlight show where the pair lands. */
+const PresetPreview = styled.span<{ $accent: string; $secondary: string }>`
+    position: relative;
+    display: block;
+    height: 52px;
+    overflow: hidden;
+    border: 1px solid ${({$accent}) => `${$accent}66`};
+    border-radius: 6px;
+    background: ${({$accent}) => `${$accent}14`};
+    color: ${({$accent}) => $accent};
+`;
+
+const PresetBar = styled.i`
+    position: absolute;
+    inset: 0 0 auto;
+    height: 7px;
+    background: currentColor;
+    opacity: 0.85;
+`;
+
+const PresetSide = styled.i`
+    position: absolute;
+    top: 7px;
+    bottom: 0;
+    left: 0;
+    width: 14px;
+    background: currentColor;
+    opacity: 0.22;
+`;
+
+const PresetButton = styled.i`
+    position: absolute;
+    top: 17px;
+    left: 24px;
+    width: 36px;
+    height: 8px;
+    border-radius: 2px;
+`;
+
+const PresetAccent = styled.i`
+    position: absolute;
+    top: 30px;
+    left: 24px;
+    width: 46px;
+    height: 4px;
+    border-radius: 2px;
+`;
+
+const PresetText = styled.i`
+    position: absolute;
+    bottom: 9px;
+    left: 24px;
+    width: 58px;
+    height: 3px;
+    border-radius: 2px;
+    background: var(--text-muted);
+    opacity: 0.3;
+`;
+
 const PresetName = styled.span`
     overflow: hidden;
+    text-align: center;
     text-overflow: ellipsis;
     white-space: nowrap;
 `;
@@ -4326,23 +4416,6 @@ const PresetInput = styled.input`
         border-color: var(--border-color-focus);
     }
 `;
-
-const PresetDots = styled.span`
-    display: inline-flex;
-    flex-shrink: 0;
-
-    i {
-        width: 12px;
-        height: 12px;
-        border-radius: 50%;
-        box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
-    }
-
-    i + i {
-        margin-left: -4px;
-    }
-`;
-
 
 /** A quiet link at the very bottom of the page, opening the open-source notices. */
 const AttributionLink = styled.button`
