@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.68.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.68.0..v0.68.1) - 2026-11-30
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([7a41113](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/7a4111320c3d1fe3fdf0f9ddda55bb71509e2518))
+
+### Build
+
+- Take the shared library 0.52.1 - ([45f4c58](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/45f4c587eeb9758c19ac6ec84bd2eb646ad555dd))
+
+
 ## [0.68.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.67.0..v0.68.0) - 2026-11-30
 
 ### ⛰️  Features
