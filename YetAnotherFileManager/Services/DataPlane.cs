@@ -1,8 +1,7 @@
+using System.Formats.Cbor;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
-using System.Text.Json.Serialization.Metadata;
 using Photino.NET;
 using PhotinoNetUtils.Hosting;
 using PhotinoNetUtils.Hosting.Listing;
@@ -44,6 +43,7 @@ internal static class DataPlane
                 "measure" => Measure(values),
                 "encrypted" => Encrypted(values),
                 "history" => History(),
+                "visits" => await VisitsAsync(),
                 "recycle" => await RecycleAsync(values),
                 "thumb" => await ThumbnailAsync(values),
                 "pdf" => await PdfAsync(values),
@@ -95,6 +95,28 @@ internal static class DataPlane
         }
     }
 
+    /// <summary>The visited places, newest first, as compact CBOR instead of JSON.</summary>
+    private static async Task<PhotinoResourceResponse> VisitsAsync()
+    {
+        var entries = await HistoryService.Instance.VisitsAsync();
+
+        var writer = new CborWriter();
+        writer.WriteStartArray(entries.Count);
+
+        foreach (var entry in entries)
+        {
+            writer.WriteStartArray(4);
+            writer.WriteTextString(entry.Path);
+            writer.WriteTextString(entry.Name);
+            writer.WriteBoolean(entry.IsDirectory);
+            writer.WriteInt64(entry.At);
+            writer.WriteEndArray();
+        }
+
+        writer.WriteEndArray();
+        return Cbor(writer.Encode());
+    }
+
     /// <summary>The sizes and counts a <c>fs.measure</c> ping announced, fetched by the page.</summary>
     private static PhotinoResourceResponse Measure(QueryValues query)
     {
@@ -105,8 +127,15 @@ internal static class DataPlane
 
         var (sizes, counts) = FolderMeasureService.Instance.Latest(path);
 
-        return Json(query, new MeasuredFolderPayload(sizes, counts),
-            AppJsonContext.Default.MeasuredFolderPayload);
+        var writer = new CborWriter();
+        writer.WriteStartMap(2);
+        writer.WriteTextString("sizes");
+        WriteNumberMap(writer, sizes);
+        writer.WriteTextString("counts");
+        WriteNumberMap(writer, counts);
+        writer.WriteEndMap();
+
+        return Cbor(writer.Encode());
     }
 
     /// <summary>The lock answers a <c>fs.archive.encrypted</c> ping announced, fetched by the page.</summary>
@@ -117,8 +146,32 @@ internal static class DataPlane
         if (path.Length == 0)
             return AppSchemeHandler.Error(400, "Bad Request");
 
-        return Json(query, new EncryptedFolderPayload(ArchiveEncryptionService.Encrypted(path)),
-            AppJsonContext.Default.EncryptedFolderPayload);
+        var encrypted = ArchiveEncryptionService.Encrypted(path);
+
+        var writer = new CborWriter();
+        writer.WriteStartMap(encrypted.Count);
+
+        foreach (var (name, value) in encrypted)
+        {
+            writer.WriteTextString(name);
+            writer.WriteBoolean(value);
+        }
+
+        writer.WriteEndMap();
+        return Cbor(writer.Encode());
+    }
+
+    private static void WriteNumberMap(CborWriter writer, Dictionary<string, long> values)
+    {
+        writer.WriteStartMap(values.Count);
+
+        foreach (var (name, value) in values)
+        {
+            writer.WriteTextString(name);
+            writer.WriteInt64(value);
+        }
+
+        writer.WriteEndMap();
     }
 
     /// <summary>The picture wall's pages; a scan spans folders, so its names are complete paths.</summary>
@@ -285,13 +338,13 @@ internal static class DataPlane
                 Body = new MemoryStream(bytes)
             };
 
-    private static PhotinoResourceResponse Json<T>(QueryValues query, T value, JsonTypeInfo<T> type)
-    {
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(value, type);
-
-        return Text(query, Encoding.UTF8.GetString(bytes), "application/json; charset=utf-8", bytes,
-            "Cache-Control: no-cache");
-    }
+    /// <summary>A CBOR body, the compact form the data routes answer with.</summary>
+    private static PhotinoResourceResponse Cbor(byte[] bytes) =>
+        new()
+        {
+            Headers = "Content-Type: application/cbor\r\nCache-Control: no-cache",
+            Body = new MemoryStream(bytes)
+        };
 
     private static PhotinoResourceResponse Block(DataBlock block)
     {

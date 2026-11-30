@@ -2,7 +2,7 @@ import {useCallback, useEffect, useState} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {useTranslation} from "@photino-net-utils/bridge";
-import {clearVisits, type VisitEntry, listVisits} from "../api/files";
+import {clearVisits, type VisitEntry, listVisits} from "../api/visits";
 import {formatClock, plural} from "../utils/format";
 import {ToolbarButton, ToolbarSeparator} from "../ui/toolbar";
 import {ConfirmDialog} from "./ConfirmDialog";

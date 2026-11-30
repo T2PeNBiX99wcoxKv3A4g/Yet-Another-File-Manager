@@ -539,21 +539,6 @@ export async function listRecent(): Promise<RecentEntry[]> {
     return data.entries;
 }
 
-/** Every place opened in a tab, newest first; it survives restarts. */
-export async function listVisits(): Promise<VisitEntry[]> {
-    if (!Native.available) return [];
-
-    const data = await Native.request<{ entries: VisitEntry[] }>("fs.visits");
-    return data.entries;
-}
-
-/** Forgets the visit history. */
-export async function clearVisits(): Promise<void> {
-    if (!Native.available) return;
-
-    await Native.request("fs.visits.clear");
-}
-
 /** The folders opened most often, most-used first. */
 export async function listFrequent(): Promise<FrequentEntry[]> {
     if (!Native.available) return [];

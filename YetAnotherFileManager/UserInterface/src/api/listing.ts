@@ -1,5 +1,6 @@
 import type {FileEntry, GalleryEntry} from "./files";
 import {dataBase} from "./icons";
+import {readCborBody} from "./cbor";
 
 /**
  * One page of a folder listing, decoded from the binary block the local server sends.
@@ -217,7 +218,7 @@ export async function fetchMeasurements(path: string): Promise<{
     if (!response.ok)
         throw new Error(`The measurement failed (${response.status}).`);
 
-    const data = await response.json() as { sizes?: Record<string, number>; counts?: Record<string, number> };
+    const data = await readCborBody(response) as { sizes?: Record<string, number>; counts?: Record<string, number> };
 
     return {sizes: data.sizes ?? {}, counts: data.counts ?? {}};
 }
@@ -234,7 +235,7 @@ export async function fetchEncrypted(path: string): Promise<Record<string, boole
     if (!response.ok)
         throw new Error(`The encryption check failed (${response.status}).`);
 
-    const data = await response.json() as { encrypted?: Record<string, boolean> };
+    const data = await readCborBody(response) as { encrypted?: Record<string, boolean> };
 
     return data.encrypted ?? {};
 }

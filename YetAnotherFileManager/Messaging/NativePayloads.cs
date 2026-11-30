@@ -170,14 +170,6 @@ internal sealed record FsMeasurePayload(string Path);
 /// </summary>
 internal sealed record ArchiveEncryptedPayload(string Path);
 
-/// <summary>Body of the data plane's <c>measure</c> route: what was measured for one folder.</summary>
-internal sealed record MeasuredFolderPayload(
-    Dictionary<string, long> Sizes,
-    Dictionary<string, long> Counts);
-
-/// <summary>Body of the data plane's <c>encrypted</c> route: which archives of a folder need a password.</summary>
-internal sealed record EncryptedFolderPayload(Dictionary<string, bool> Encrypted);
-
 /**
  * Body for messages that carry a single path, such as the shell menu's working file.
  */
@@ -762,7 +754,9 @@ internal sealed record ShareCertificateImportRequest(string? Path, string? Passw
 /// <summary>Payload for <c>share.access.password</c>; null or empty clears the password.</summary>
 internal sealed record ShareAccessPasswordRequest(string? Password);
 
-/// <summary>Body for <c>share.access.password</c> and <c>share.access.status</c>.</summary>
+/// <summary>
+///     Body for <c>share.access.password</c> and <c>share.access.status</c>.
+/// </summary>
 internal sealed record ShareAccessPasswordPayload(bool HasPassword);
 
 /// <summary>Asks for the payloads the host queued behind a ping, after the given sequence.</summary>
