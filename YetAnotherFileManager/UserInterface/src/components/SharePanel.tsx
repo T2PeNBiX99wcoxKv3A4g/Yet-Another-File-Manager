@@ -8,7 +8,7 @@ import {samePath} from "../utils/format";
 import {panelInStyle} from "../ui/motion";
 import {AppIcon, CrossIcon, GlobeIcon, PlusIcon, ServerIcon, ShareIcon} from "./Icons";
 import {CountBadge} from "./CountBadge";
-import {useTranslation} from "@photino-net-utils/bridge";
+import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 /** The title bar's share panel: the folders this device offers and how each one is reachable. */
 export function SharePanel({currentFolder, open, onOpenChange, shortcut = ""}: {

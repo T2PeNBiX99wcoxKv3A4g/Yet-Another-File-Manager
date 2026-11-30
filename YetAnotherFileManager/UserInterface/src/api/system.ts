@@ -1,4 +1,4 @@
-import {Native} from "@photino-net-utils/bridge";
+import {Native} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 // The build and update clients come from the shared bridge; the messages this app adds itself
 // (memory, the yafm:// registration and the startup modes) stay here.
@@ -19,7 +19,7 @@ export {
     type UpdateCheck,
     type UpdatePhase,
     type UpdateProgress,
-} from "@photino-net-utils/bridge";
+} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 export interface MemoryUsage {
     /** Bytes the managed heap holds right now. */

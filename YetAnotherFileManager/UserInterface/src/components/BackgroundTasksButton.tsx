@@ -5,7 +5,7 @@ import {type BackgroundTasks, listBackgroundTasks} from "../api/files";
 import {CrossIcon, StatusIcon} from "./Icons";
 import {elevatedPanel} from "../ui/panel";
 import {panelInStyle} from "../ui/motion";
-import {useTranslation} from "@photino-net-utils/bridge";
+import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 /** How often the footer asks what the background queues are doing. */
 const PollMilliseconds = 1500;

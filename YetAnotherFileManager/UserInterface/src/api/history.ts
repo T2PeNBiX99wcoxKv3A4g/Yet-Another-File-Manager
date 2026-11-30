@@ -1,4 +1,4 @@
-import {Native} from "@photino-net-utils/bridge";
+import {Native} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {data as dataPlane} from "./data";
 
 /** One entry of the session's undo history. */

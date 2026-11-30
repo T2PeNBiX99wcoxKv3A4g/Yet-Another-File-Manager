@@ -6,7 +6,7 @@ import {CheckIcon, CrossIcon, StatusIcon} from "./Icons";
 import {CountBadge} from "./CountBadge";
 import {elevatedPanel} from "../ui/panel";
 import {fadeInStyle, panelInStyle} from "../ui/motion";
-import {useTranslation} from "@photino-net-utils/bridge";
+import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 interface StatusCenterProps {
     tasks: TaskInfo[];

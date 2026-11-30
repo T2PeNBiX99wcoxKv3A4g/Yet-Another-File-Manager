@@ -1,4 +1,4 @@
-import type {LocalizationKey} from "@photino-net-utils/bridge";
+import type {LocalizationKey} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 /** Two colours a preset applies at once, like a Windows accent palette does with one. */
 export interface ThemePreset {

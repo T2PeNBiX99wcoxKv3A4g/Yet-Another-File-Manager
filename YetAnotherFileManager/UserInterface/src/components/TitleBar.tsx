@@ -7,7 +7,7 @@ import {
 } from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
-import {useWindowControls, useWindowDrag, useTranslation} from "@photino-net-utils/bridge";
+import {useWindowControls, useWindowDrag, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import type {TabGroupInfo, TabInfo} from "../tabs";
 import {menuInStyle} from "../ui/motion";
 import {ClosedTabsPanel} from "./ClosedTabsPanel";

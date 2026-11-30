@@ -5,7 +5,7 @@ import {useArchiveEntryPath, useIcon, useMediaUrl, usePdfPreview, useThumbnail} 
 import {readStoredNumber, writeStoredNumber} from "../storage";
 import {FileIcon, FolderIcon, PlayIcon} from "./Icons";
 import {Timestamp} from "./Timestamp";
-import {useTranslation} from "@photino-net-utils/bridge";
+import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 export interface PreviewInfo {
     name: string;

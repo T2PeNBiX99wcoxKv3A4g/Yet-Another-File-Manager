@@ -37,7 +37,7 @@ import RestoreSvg from "./icons/restore.svg?react";
 import {ConfirmDialog} from "./ConfirmDialog";
 import {ContextMenu, type ContextMenuItem} from "./ContextMenu";
 import {type PreviewInfo} from "./PreviewPane";
-import {type LocalizationKey, Native, useTranslation} from "@photino-net-utils/bridge";
+import {type LocalizationKey, Native, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 type SortColumn = "name" | "original" | "deleted" | "size" | "type";
 

@@ -10,7 +10,7 @@ import "@fontsource/inter/latin-700.css";
 import "@fontsource/jetbrains-mono/latin-400.css";
 import "@fontsource/jetbrains-mono/latin-500.css";
 import App from "./App";
-import {LocalizationProvider, systemPrefersDark} from "@photino-net-utils/bridge";
+import {LocalizationProvider, systemPrefersDark} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {getPickerRequest} from "./api/picker";
 import {getSettingDefaults} from "./api/settings";
 import {applyShortcutDefaults} from "./shortcuts";

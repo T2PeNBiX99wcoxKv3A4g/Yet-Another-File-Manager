@@ -1,5 +1,5 @@
 import {useEffect, useState} from "react";
-import {Native} from "@photino-net-utils/bridge";
+import {Native} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 /** One path the properties dialog was opened for. */
 export interface PathPropertiesInfo {

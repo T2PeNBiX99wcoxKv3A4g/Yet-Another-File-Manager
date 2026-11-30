@@ -1,4 +1,4 @@
-import type {Translate} from "@photino-net-utils/bridge";
+import type {Translate} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 /**
  * Picks the singular or plural English key, so a sentence reads naturally in English instead of

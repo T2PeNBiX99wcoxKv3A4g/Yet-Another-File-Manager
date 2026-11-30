@@ -1,6 +1,6 @@
 import {useEffect, useRef, useState} from "react";
 import styled from "styled-components";
-import {Native, ResizeHandles, useTheme, useWindowDrag, useTranslation} from "@photino-net-utils/bridge";
+import {Native, ResizeHandles, useTheme, useWindowDrag, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {type AppSettings, getSettings} from "./api/settings";
 import {defaultViewSettings, type DirectoryView, type ResolvedView} from "./api/files";
 import {type ProtectedPrompt, setProtectedAsker} from "./api/safety";

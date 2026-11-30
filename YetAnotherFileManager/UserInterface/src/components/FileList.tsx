@@ -51,7 +51,7 @@ import {isPathDrag, readDraggedPaths, writeDraggedPaths} from "./FileTray";
 import {showMessage} from "../api/dialogs";
 import {downloadSharedFile, isShareLocation} from "../api/share";
 import {setSelectionMenu} from "../ui/selectionMenu";
-import {type LocalizationKey, type Translate, useTranslation} from "@photino-net-utils/bridge";
+import {type LocalizationKey, type Translate, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 /** The strip is a glance, not a gallery; thousands of thumbnails would stall the window. */
 const PreviewLimit = 60;

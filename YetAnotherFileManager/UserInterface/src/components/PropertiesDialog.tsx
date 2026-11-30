@@ -1,7 +1,7 @@
 import {type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
-import {type Translate, useTranslation} from "@photino-net-utils/bridge";
+import {type Translate, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {clearIconCache, useIcon, useIconFile} from "../api/icons";
 import {setEntryIcon} from "../api/settings";
 import {

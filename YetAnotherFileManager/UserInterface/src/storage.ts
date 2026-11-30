@@ -1,4 +1,4 @@
-import {Native} from "@photino-net-utils/bridge";
+import {Native} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 /**
  * The interface's own state: panel widths, split ratios, the tray position, column widths and sort

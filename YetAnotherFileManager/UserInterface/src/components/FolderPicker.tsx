@@ -1,7 +1,7 @@
 import {useCallback, useEffect, useMemo, useState} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
-import {Native, type ResolvedTheme, useTranslation} from "@photino-net-utils/bridge";
+import {Native, type ResolvedTheme, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {
     defaultDirectoryView,
     defaultViewSettings,

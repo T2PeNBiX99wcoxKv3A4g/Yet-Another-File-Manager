@@ -5,7 +5,7 @@ import {GlobalTag} from "./GlobalTag";
 import {elevatedPanel} from "../ui/panel";
 import {ViewColumns, ResetColumnWidthsEvent} from "./FileList";
 import {EyeIcon, GridIcon, ListIcon, PanelIcon, SplitIcon} from "./Icons";
-import {useTranslation} from "@photino-net-utils/bridge";
+import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 interface ViewMenuProps {
     view: ResolvedView;

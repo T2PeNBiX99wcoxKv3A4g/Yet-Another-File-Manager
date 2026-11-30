@@ -1,4 +1,4 @@
-import type {ResolvedTheme} from "@photino-net-utils/bridge";
+import type {ResolvedTheme} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import styled from "styled-components";
 import {useMediaUrl} from "../api/icons";
 import {type AppSettings, configDefaults} from "../api/settings";

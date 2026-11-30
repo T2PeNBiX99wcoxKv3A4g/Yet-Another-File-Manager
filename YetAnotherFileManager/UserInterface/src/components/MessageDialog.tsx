@@ -3,7 +3,7 @@ import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {setMessageAsker} from "../api/dialogs";
 import {fadeInStyle, popInStyle} from "../ui/motion";
-import {useTranslation} from "@photino-net-utils/bridge";
+import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 /** The window's themed replacement for `window.alert`; one message at a time. */
 export function MessageDialog() {

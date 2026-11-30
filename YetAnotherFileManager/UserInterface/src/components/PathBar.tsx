@@ -22,7 +22,7 @@ import {ContextMenu} from "./ContextMenu";
 import {elevatedPanel} from "../ui/panel";
 import {samePath} from "../utils/format";
 import {isViewLocation} from "../views";
-import {useTranslation} from "@photino-net-utils/bridge";
+import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 interface PathBarProps {
     path: string;

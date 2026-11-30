@@ -1,4 +1,4 @@
-import {Native} from "@photino-net-utils/bridge";
+import {Native} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 /**
  * The host announces a change with a ping that carries no data. The payload waits in the host's

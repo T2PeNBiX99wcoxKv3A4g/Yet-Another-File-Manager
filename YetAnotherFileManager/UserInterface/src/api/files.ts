@@ -1,4 +1,4 @@
-import {Native} from "@photino-net-utils/bridge";
+import {Native} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {askProtected, type GuardedChange} from "./safety";
 import {fetchListing} from "./listing";
 import {configDefaults} from "./settings";

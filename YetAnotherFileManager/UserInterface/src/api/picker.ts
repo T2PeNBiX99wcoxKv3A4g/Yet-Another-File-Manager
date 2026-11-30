@@ -1,4 +1,4 @@
-import {Native} from "@photino-net-utils/bridge";
+import {Native} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 /**
  * The dialog a picker window is, as the host holds it. A browser names every one of its upload

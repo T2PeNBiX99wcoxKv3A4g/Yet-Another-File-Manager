@@ -1,7 +1,7 @@
 import {useCallback, useEffect, useState} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
-import {Native, useTranslation} from "@photino-net-utils/bridge";
+import {Native, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {clearVisits, type VisitEntry, listVisits} from "../api/visits";
 import {inspectPaths} from "../api/operations";
 import {showMessage} from "../api/dialogs";

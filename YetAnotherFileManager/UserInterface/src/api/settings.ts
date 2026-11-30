@@ -1,4 +1,4 @@
-import {type ThemeMode, Native, loadSettingsDefaults} from "@photino-net-utils/bridge";
+import {type ThemeMode, Native, loadSettingsDefaults} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {normalizeThemeMode} from "../theme";
 import type {ViewDefaults} from "./files";
 import type {AppSettingsGenerated} from "./settings.generated";

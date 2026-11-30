@@ -5,7 +5,7 @@ import type {CompressOptions} from "../api/operations";
 import {requestFolder} from "../folder-picker";
 import {fadeInStyle, popInStyle} from "../ui/motion";
 import {SelectMenu} from "./SelectMenu";
-import {type LocalizationKey, useTranslation} from "@photino-net-utils/bridge";
+import {type LocalizationKey, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 const Formats: { value: CompressOptions["format"]; label: string; extension: string; level: boolean }[] = [
     {value: "zip", label: "zip_archive", extension: ".zip", level: true},

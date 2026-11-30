@@ -4,7 +4,7 @@ import styled from "styled-components";
 import {popInStyle} from "../ui/motion";
 import {CheckIcon, CrossIcon} from "./Icons";
 import {ColorPicker} from "./ColorPicker";
-import {useTranslation} from "@photino-net-utils/bridge";
+import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 /** The color a tag gets until the user picks one. */
 export const DefaultTagColor = "#64748b";

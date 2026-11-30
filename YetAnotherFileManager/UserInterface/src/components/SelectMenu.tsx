@@ -3,7 +3,7 @@ import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {menuInStyle} from "../ui/motion";
 import {CheckIcon, ChevronRightIcon} from "./Icons";
-import {useTranslation} from "@photino-net-utils/bridge";
+import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 export interface SelectOption {
     value: string;

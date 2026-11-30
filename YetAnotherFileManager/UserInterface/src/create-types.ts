@@ -1,4 +1,4 @@
-import type {LocalizationKey} from "@photino-net-utils/bridge";
+import type {LocalizationKey} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 /** The file types the New menu can create, in the order Explorer-like menus usually list them. */
 export const CreateFileTypes: { extension: string; label: LocalizationKey }[] = [

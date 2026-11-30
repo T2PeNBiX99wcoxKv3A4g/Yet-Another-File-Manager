@@ -19,7 +19,7 @@ import {useSelectionMenu} from "../ui/selectionMenu";
 import {type PreviewInfo} from "./PreviewPane";
 import {type FindView, matchesName, NoFind} from "../find";
 import type {PageFind} from "../ui/textSearch";
-import {useTranslation} from "@photino-net-utils/bridge";
+import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 /** How many pictures one request carries; the rest are prefetched before the bottom is reached. */
 const PageSize = 300;

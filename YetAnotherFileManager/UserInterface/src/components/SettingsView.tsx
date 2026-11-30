@@ -9,7 +9,7 @@ import {
     type Translate,
     useTheme,
     useTranslation,
-} from "@photino-net-utils/bridge";
+} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import styled, {css} from "styled-components";
 import {
     defaultViewSettings,

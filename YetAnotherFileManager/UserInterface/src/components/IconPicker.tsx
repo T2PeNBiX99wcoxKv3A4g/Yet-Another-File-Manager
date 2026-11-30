@@ -5,7 +5,7 @@ import {requestFile} from "../folder-picker";
 import {PanelIcons} from "../panels";
 import {menuInStyle} from "../ui/motion";
 import {CrossIcon, PlusIcon} from "./Icons";
-import {useTranslation} from "@photino-net-utils/bridge";
+import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 interface IconPickerProps {
     value?: string | null;

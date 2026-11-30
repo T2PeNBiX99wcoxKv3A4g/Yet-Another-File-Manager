@@ -3,7 +3,7 @@ import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {fadeInStyle, popInStyle} from "../ui/motion";
 import {ServerIcon} from "./Icons";
-import {useTranslation} from "@photino-net-utils/bridge";
+import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 /** The confirmation another device's pairing request produces. The code must match both screens. */
 export function SharePairDialog({deviceName, code, onAccept, onReject}: {

@@ -1,5 +1,5 @@
-import {Native} from "@photino-net-utils/bridge";
-import type {LocalizationKey} from "@photino-net-utils/bridge";
+import {Native} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
+import type {LocalizationKey} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 /** One part of the interface the user can give its own font family. */
 export interface FontRole {

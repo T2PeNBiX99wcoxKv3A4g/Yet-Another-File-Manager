@@ -29,7 +29,7 @@ import {onPing} from "../api/notifications";
 import {type PageFind, useTextSearch} from "../ui/textSearch";
 import {requestFile, requestFolder} from "../folder-picker";
 import {useMediaUrl} from "../api/icons";
-import {type LocalizationKey, Native, type ResolvedTheme, useTranslation} from "@photino-net-utils/bridge";
+import {type LocalizationKey, Native, type ResolvedTheme, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {FileList} from "./FileList";
 import {
     ArrowUpIcon,

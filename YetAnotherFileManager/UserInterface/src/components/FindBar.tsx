@@ -3,7 +3,7 @@ import styled from "styled-components";
 import type {FindMode} from "../find";
 import {slideDownStyle} from "../ui/motion";
 import {CheckIcon, ChevronRightIcon, CrossIcon, EyeIcon, EyeOffIcon, SearchIcon} from "./Icons";
-import {useTranslation} from "@photino-net-utils/bridge";
+import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 interface FindBarProps {
     query: string;

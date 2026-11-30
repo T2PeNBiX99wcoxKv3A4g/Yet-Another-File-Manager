@@ -8,7 +8,7 @@ import {CheckIcon, CrossIcon, GitBranchIcon} from "./Icons";
 import {Timestamp} from "./Timestamp";
 import {elevatedPanel} from "../ui/panel";
 import {panelInStyle} from "../ui/motion";
-import {useTranslation} from "@photino-net-utils/bridge";
+import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 /** How many commits one page of the panel asks for. */
 const PageSize = 50;

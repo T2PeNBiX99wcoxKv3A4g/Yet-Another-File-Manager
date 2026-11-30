@@ -1,4 +1,4 @@
-import {useTranslation} from "@photino-net-utils/bridge";
+import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {viewTitles} from "../tabs";
 import {viewKind} from "../views";
 import {isArchiveLocation} from "../utils/format";

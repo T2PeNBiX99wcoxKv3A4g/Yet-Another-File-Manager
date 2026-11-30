@@ -1,4 +1,4 @@
-import type {ResolvedTheme, ThemeMode} from "@photino-net-utils/bridge";
+import type {ResolvedTheme, ThemeMode} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 /** The blue theme the app ships with. Custom colours override these two tokens. */
 export const DefaultAccentColor = "#3b82f6";

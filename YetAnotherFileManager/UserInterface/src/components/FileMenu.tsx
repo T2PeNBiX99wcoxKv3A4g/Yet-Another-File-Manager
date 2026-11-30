@@ -26,7 +26,7 @@ import {prettyShortcuts, type ShortcutMap} from "../shortcuts";
 import {CreateFileTypes} from "../create-types";
 import {baseName, isArchiveLocation, isArchivePath, normalizePath} from "../utils/format";
 import {setLinkSource, useLinkSource} from "../ui/linkSource";
-import {useTranslation} from "@photino-net-utils/bridge";
+import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {ContextMenu, type ContextMenuItem} from "./ContextMenu";
 import {
     AppIcon,

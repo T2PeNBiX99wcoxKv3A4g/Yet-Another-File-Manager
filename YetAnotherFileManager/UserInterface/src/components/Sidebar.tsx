@@ -1,5 +1,5 @@
 import {type KeyboardEvent, type RefObject, useEffect, useState} from "react";
-import {type LocalizationKey, Native, useTranslation} from "@photino-net-utils/bridge";
+import {type LocalizationKey, Native, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import styled from "styled-components";
 import {
     type DirectoryListing,

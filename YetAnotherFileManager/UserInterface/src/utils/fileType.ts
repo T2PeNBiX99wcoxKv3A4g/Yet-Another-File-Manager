@@ -1,4 +1,4 @@
-import type {LocalizationKey, Translate} from "@photino-net-utils/bridge";
+import type {LocalizationKey, Translate} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {iconForName} from "../icons/fileTypes";
 
 /** The kind names the Type column uses, keyed by the built-in icon family of the name. */

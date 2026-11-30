@@ -1,6 +1,6 @@
 import {type FormEvent, useEffect, useMemo, useRef, useState} from "react";
 import styled, {createGlobalStyle} from "styled-components";
-import {useTheme} from "@photino-net-utils/bridge";
+import {useTheme} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {applyTheme} from "./theme";
 import {formatBytes} from "./utils/format";
 import {shareProof} from "./share-crypto";
