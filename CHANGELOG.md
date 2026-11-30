@@ -1,5 +1,42 @@
 # Changelog
 
+## [0.66.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.65.0..v0.66.0) - 2026-11-30
+
+### ⛰️  Features
+
+- *(history)* Give the dates a rail of their own - ([b80cd68](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/b80cd68c18c5c4622008813c5552cc76844ad5cf))
+- *(history)* Filter by day and open the page in a new tab with Ctrl - ([680b76d](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/680b76d5c53108373110fe123d62317dd58cec19))
+- *(history)* Put the day in a column of its own - ([a7d3718](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/a7d371887680e11b164545ad5db40a1f6cea8504))
+- *(tabs)* A tab list panel, closed groups that take tabs, and a lasting history - ([7b947bd](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/7b947bdf6c30a3118d0242a466d8865372d065e7))
+- *(tabs)* Keep the picked tab of a collapsed group in view - ([63e260e](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/63e260eb7b6ee14664193467bccfe196c390a888))
+- *(tabs)* Whole-group actions and a shorter path to a new tab - ([d653b2b](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/d653b2bc75ee4c8cbb5b49ec5ac8b32226c303e0))
+- *(tabs)* Multi-select, movable groups and a persistent history page - ([2bee4ec](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/2bee4eccf8eb6a2d6da883644bd74a841537e639))
+- *(tabs)* Pin, group, duplicate and the tab's own history - ([1d91e85](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/1d91e85933a5da7456a3e72faabbe284fb583d2d))
+- *(tabs)* Keep each tab's scroll position - ([a680b9b](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/a680b9ba05c6423fb6cce08a79cb92c1d78539e4))
+
+### 🐛 Bug Fixes
+
+- *(tabs)* Keep each tab's path under its group name in the panel - ([8c8bb04](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/8c8bb04b97ab84ec5e93d5dd79cacf219c35558b))
+
+### 🚜 Refactor
+
+- *(messaging)* Ping the window and let the page pull the payload - ([d64bc10](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/d64bc102e70e362e0f95dc1d792d511f3eeb701f))
+
+### ⚡ Performance
+
+- *(data)* Answer the remaining JSON data routes with CBOR - ([9ed9e9b](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/9ed9e9bc412770cd78391c2a7e4694cd6840dcc9))
+- Suspend the hidden page after a minute instead of five - ([9b59d55](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/9b59d5529ffdaee1da2fd2004fa5e30e9cac82e0))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([1911f48](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/1911f48cec23d30b8c1d26c0dea230c6558ece5b))
+
+### Build
+
+- Update the native library from the v0.1.1 release - ([183124e](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/183124e86a5aa7711bf4fbbce9137a193d38b23e))
+- Copy the current Photino libraries into Libs - ([dc55018](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/dc55018994ffb158df236852f57d11279fab879c))
+
+
 ## [0.65.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.64.2..v0.65.0) - 2026-11-29
 
 ### ⛰️  Features
