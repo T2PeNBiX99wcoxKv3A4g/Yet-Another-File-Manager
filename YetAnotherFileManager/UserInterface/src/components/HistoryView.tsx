@@ -26,8 +26,8 @@ export function HistoryView({onOpen, toolbarSlot, onStatusChange}: HistoryViewPr
     const [entries, setEntries] = useState<VisitEntry[]>([]);
     const [loading, setLoading] = useState(true);
     const [confirm, setConfirm] = useState(false);
-    /** The day the list is narrowed to; null shows every day. */
-    const [dayFilter, setDayFilter] = useState<string | null>(null);
+    /** The day whose entries fill the right side; null picks the newest day. */
+    const [selectedDay, setSelectedDay] = useState<string | null>(null);
 
     const load = useCallback(() => {
         setLoading(true);
@@ -52,8 +52,9 @@ export function HistoryView({onOpen, toolbarSlot, onStatusChange}: HistoryViewPr
         else days.push({key, at: entry.at, items: [entry]});
     }
 
-    const shownDays = dayFilter ? days.filter((day) => day.key === dayFilter) : days;
-    const shownCount = shownDays.reduce((count, day) => count + day.items.length, 0);
+    // A refresh can drop the chosen day; the newest one then takes over.
+    const shownDay = days.find((day) => day.key === selectedDay) ?? days[0];
+    const shownCount = shownDay?.items.length ?? 0;
 
     const dayLabel = (at: number): string => {
         const date = new Date(at);
@@ -73,7 +74,7 @@ export function HistoryView({onOpen, toolbarSlot, onStatusChange}: HistoryViewPr
 
     const clear = async () => {
         setConfirm(false);
-        setDayFilter(null);
+        setSelectedDay(null);
         await clearVisits();
         setEntries([]);
     };
@@ -97,41 +98,38 @@ export function HistoryView({onOpen, toolbarSlot, onStatusChange}: HistoryViewPr
             {!loading && entries.length === 0
                 ? <Empty>{t("no_history_yet")}</Empty>
                 : (
-                    <List>
-                        <Filters>
-                            <FilterChip $active={!dayFilter} onClick={() => setDayFilter(null)} type="button">
-                                {t("all")}
-                            </FilterChip>
-                        </Filters>
-
-                        {shownDays.map((day) => (
-                            <Day key={day.key}>
-                                <DayFilter
-                                    $active={dayFilter === day.key}
-                                    onClick={() => setDayFilter((current) => current === day.key ? null : day.key)}
+                    <Content>
+                        <DateRail>
+                            {days.map((day) => (
+                                <DateButton
+                                    key={day.key}
+                                    $active={shownDay?.key === day.key}
+                                    onClick={() => setSelectedDay(day.key)}
                                     title={dayLabel(day.at)}
                                     type="button"
                                 >
-                                    {dayLabel(day.at)}
-                                </DayFilter>
-                                <DayRows>
-                                    {day.items.map((entry, index) => (
-                                        <Row
-                                            key={`${entry.path}-${entry.at}-${index}`}
-                                            onClick={(event) => onOpen(entry.path, event.ctrlKey || event.metaKey)}
-                                            title={entry.path}
-                                            type="button"
-                                        >
-                                            <Glyph>{entry.isDirectory ? <FolderIcon size={16}/> : <FileIcon size={16}/>}</Glyph>
-                                            <Name>{entry.name}</Name>
-                                            <Where>{entry.path}</Where>
-                                            <When>{formatClock(entry.at)}</When>
-                                        </Row>
-                                    ))}
-                                </DayRows>
-                            </Day>
-                        ))}
-                    </List>
+                                    <span>{dayLabel(day.at)}</span>
+                                    <Count>{day.items.length}</Count>
+                                </DateButton>
+                            ))}
+                        </DateRail>
+
+                        <Entries>
+                            {shownDay?.items.map((entry, index) => (
+                                <Row
+                                    key={`${entry.path}-${entry.at}-${index}`}
+                                    onClick={(event) => onOpen(entry.path, event.ctrlKey || event.metaKey)}
+                                    title={entry.path}
+                                    type="button"
+                                >
+                                    <Glyph>{entry.isDirectory ? <FolderIcon size={16}/> : <FileIcon size={16}/>}</Glyph>
+                                    <Name>{entry.name}</Name>
+                                    <Where>{entry.path}</Where>
+                                    <When>{formatClock(entry.at)}</When>
+                                </Row>
+                            ))}
+                        </Entries>
+                    </Content>
                 )}
 
             <ConfirmDialog
@@ -154,69 +152,39 @@ const Page = styled.div`
     min-height: 0;
 `;
 
-const List = styled.div`
+/** The date rail on the left and the chosen day's entries on the right. */
+const Content = styled.div`
     display: flex;
     flex: 1;
-    flex-direction: column;
     min-height: 0;
-    overflow-y: auto;
-    padding: 6px 10px 22px;
 `;
 
-/** One day of visits: its date on the left, the places it holds on the right. */
-const Day = styled.section`
-    display: grid;
-    grid-template-columns: 104px minmax(0, 1fr);
-    align-items: start;
-    padding: 8px 0;
-    border-top: 1px solid rgba(var(--border-rgb, 148, 163, 184), 0.14);
-
-    &:first-of-type {
-        padding-top: 2px;
-        border-top: 0;
-    }
-`;
-
-/** The reset control above the date column, so a narrowed list can be widened again. */
-const Filters = styled.div`
+const DateRail = styled.div`
     display: flex;
-    justify-content: flex-end;
-    width: 104px;
-    padding: 6px 10px 2px 4px;
+    flex-direction: column;
+    gap: 2px;
+    width: 168px;
+    flex-shrink: 0;
+    overflow-y: auto;
+    padding: 8px 6px 18px;
+    border-right: 1px solid var(--border-color);
 `;
 
-const FilterChip = styled.button<{ $active: boolean }>`
-    padding: 3px 9px;
-    border: 1px solid ${({$active}) => $active ? "rgba(var(--accent-rgb), 0.55)" : "var(--border-color)"};
-    border-radius: 999px;
-    background: ${({$active}) => $active ? "rgba(var(--accent-rgb), 0.16)" : "transparent"};
-    color: ${({$active}) => $active ? "var(--accent-primary)" : "var(--text-muted)"};
-    font: inherit;
-    font-size: 10px;
-    font-weight: 600;
-    cursor: pointer;
-
-    &:hover {
-        border-color: var(--border-color-hover);
-        color: var(--text-primary);
-    }
-`;
-
-/** The day's name; clicking it narrows the list to that day and clicking it again widens it. */
-const DayFilter = styled.button<{ $active: boolean }>`
-    position: sticky;
-    top: 0;
-    padding: 7px 10px;
+const DateButton = styled.button<{ $active: boolean }>`
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    padding: 8px 10px;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: ${({$active}) => $active ? "rgba(var(--accent-rgb), 0.16)" : "transparent"};
-    color: ${({$active}) => $active ? "var(--accent-primary)" : "var(--text-muted)"};
+    color: ${({$active}) => $active ? "var(--accent-primary)" : "var(--text-secondary)"};
     font: inherit;
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.06em;
-    text-align: right;
-    white-space: nowrap;
+    font-size: 12px;
+    font-weight: ${({$active}) => $active ? 600 : 400};
+    text-align: left;
     cursor: pointer;
 
     &:hover {
@@ -225,10 +193,21 @@ const DayFilter = styled.button<{ $active: boolean }>`
     }
 `;
 
-const DayRows = styled.div`
+const Count = styled.span`
+    flex-shrink: 0;
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: 9px;
+`;
+
+const Entries = styled.div`
     display: flex;
+    flex: 1;
     flex-direction: column;
     min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 8px 10px 22px;
 `;
 
 const Row = styled.button`
