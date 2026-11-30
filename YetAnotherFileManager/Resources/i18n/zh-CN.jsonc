@@ -1077,12 +1077,12 @@
   "no_closed_groups": "没有已关闭的分组",
   "today": "今天",
   "yesterday": "昨天",
-  "units": "单位",
   "minutes": "分钟",
   "hours": "小时",
   "days": "天",
   "weeks": "周",
   "release_webview_memory": "释放 WebView 内存",
   "release_now": "立即释放",
-  "the_page_freezes_for_a_moment_while_the_browser_gives_back_its_cached_memory": "页面会短暂冻结，让浏览器交还缓存的内存（仅 Windows）。"
+  "the_page_freezes_for_a_moment_while_the_browser_gives_back_its_cached_memory": "页面会短暂冻结，让浏览器交还缓存的内存（仅 Windows）。",
+  "years": "年"
 }

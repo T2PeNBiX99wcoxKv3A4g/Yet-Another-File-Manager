@@ -2,6 +2,7 @@ import {useEffect, useState} from "react";
 import styled from "styled-components";
 import {useTranslation} from "@photino-net-utils/bridge";
 import type {LocalizationKey} from "@photino-net-utils/bridge";
+import {SelectMenu} from "./SelectMenu";
 
 /** The units the relative-time window can be typed in; the store keeps minutes. */
 const Units: { id: string; label: LocalizationKey; minutes: number }[] = [
@@ -9,6 +10,7 @@ const Units: { id: string; label: LocalizationKey; minutes: number }[] = [
     {id: "hours", label: "hours", minutes: 60},
     {id: "days", label: "days", minutes: 1_440},
     {id: "weeks", label: "weeks", minutes: 10_080},
+    {id: "years", label: "years", minutes: 525_600},
 ];
 
 const MaxMinutes = 5_256_000;
@@ -50,6 +52,16 @@ export function DurationInput({minutes, disabled, onChange}: DurationInputProps)
         onChange(total);
     };
 
+    const changeUnit = (id: string) => {
+        const next = Units.find((item) => item.id === id) ?? Units[0];
+        const total = Math.max(1, (Number.parseInt(amount, 10) || 1) * unit.minutes);
+        const converted = String(Math.max(1, Math.round(total / next.minutes)));
+
+        setUnit(next);
+        setAmount(converted);
+        apply(next, converted);
+    };
+
     return (
         <Wrap>
             <Amount
@@ -66,24 +78,13 @@ export function DurationInput({minutes, disabled, onChange}: DurationInputProps)
                 type="number"
                 value={amount}
             />
-            <Unit
-                aria-label={t("units")}
+            <SelectMenu
                 disabled={disabled}
-                onChange={(event) => {
-                    const next = Units.find((item) => item.id === event.target.value) ?? Units[0];
-                    const total = Math.max(1, (Number.parseInt(amount, 10) || 1) * unit.minutes);
-                    const converted = String(Math.max(1, Math.round(total / next.minutes)));
-
-                    setUnit(next);
-                    setAmount(converted);
-                    apply(next, converted);
-                }}
+                onChange={changeUnit}
+                options={Units.map((item) => ({value: item.id, label: t(item.label)}))}
                 value={unit.id}
-            >
-                {Units.map((item) => (
-                    <option key={item.id} value={item.id}>{t(item.label)}</option>
-                ))}
-            </Unit>
+                width={92}
+            />
         </Wrap>
     );
 }
@@ -117,22 +118,6 @@ const Amount = styled.input`
     font: inherit;
     font-size: 12px;
     outline: none;
-
-    &:focus {
-        border-color: var(--border-color-focus);
-    }
-`;
-
-const Unit = styled.select`
-    padding: 6px 8px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    background: var(--bg-input);
-    color: var(--text-primary);
-    font: inherit;
-    font-size: 12px;
-    outline: none;
-    cursor: pointer;
 
     &:focus {
         border-color: var(--border-color-focus);

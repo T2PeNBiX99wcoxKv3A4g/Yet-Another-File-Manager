@@ -1038,7 +1038,6 @@ declare module "@photino-net-utils/bridge"
         "undo": true;
         "undoes_the_last_file_operation_in_this_session": true;
         "ungroup": true;
-        "units": true;
         "unpin_from_the_sidebar": true;
         "unpin_tab": true;
         "unpin_tabs": true;
@@ -1084,6 +1083,7 @@ declare module "@photino-net-utils/bridge"
         "write_the_selected_tray_entries_to_the_system_clipboard": true;
         "xml_file": true;
         "yaml_file": true;
+        "years": true;
         "yellow": true;
         "yesterday": true;
         "your_home_folder_which_often_shares_a_partition_with_the_system": true;

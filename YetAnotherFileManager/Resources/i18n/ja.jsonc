@@ -1077,12 +1077,12 @@
   "no_closed_groups": "閉じたグループはありません",
   "today": "今日",
   "yesterday": "昨日",
-  "units": "単位",
   "minutes": "分",
   "hours": "時間",
   "days": "日",
   "weeks": "週間",
   "release_webview_memory": "WebView のメモリを解放",
   "release_now": "今すぐ解放",
-  "the_page_freezes_for_a_moment_while_the_browser_gives_back_its_cached_memory": "ブラウザがキャッシュしたメモリを返す間、ページが少しの間停止します（Windows のみ）。"
+  "the_page_freezes_for_a_moment_while_the_browser_gives_back_its_cached_memory": "ブラウザがキャッシュしたメモリを返す間、ページが少しの間停止します（Windows のみ）。",
+  "years": "年"
 }
