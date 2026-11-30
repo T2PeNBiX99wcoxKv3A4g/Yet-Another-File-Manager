@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.67.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.66.0..v0.67.0) - 2026-11-30
+
+### ⛰️  Features
+
+- *(tabs)* Colour on creation, group-aware new tabs and a live history page - ([4e60029](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/4e60029f56f67fdb649c62b13432f6ac359bad4d))
+
+### 🚜 Refactor
+
+- *(recycle)* Drop the refresh button now that the bin is watched - ([b70e78b](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/b70e78b6daf6123b2096f7ca680f877f9bce07c1))
+
+### ⚡ Performance
+
+- *(history)* Refresh on the host's visit ping instead of a timer - ([50ab02d](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/50ab02d7f4db204d316e86e6a6437501cffe4f99))
+- *(recycle)* Watch the bin, cache the listing, and draw only the visible rows - ([21fa216](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/21fa21692d59d9678cf01fcac9312a1cb0c5ce4f))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([55f5a91](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/55f5a9168274c7bf2cfdd86aa48223acde82ebbe))
+
+
 ## [0.66.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.65.0..v0.66.0) - 2026-11-30
 
 ### ⛰️  Features
