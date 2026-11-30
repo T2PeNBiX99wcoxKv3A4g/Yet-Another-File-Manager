@@ -91,15 +91,13 @@
     </ItemGroup>
 
     <ItemGroup>
-        <Analyzer Include="Libs\PhotinoNETUtils.Generators.dll" />
         <AdditionalFiles Include="Resources\i18n\*.jsonc" />
     </ItemGroup>
 
     <PropertyGroup>
-        <!-- One executable per platform under Libs/CodeGen/<rid>; the host RID picks the right one.
-             Framework-dependent single-file: a Windows machine can cross-publish the Linux build. -->
-        <SettingsCodeGenPath>$(MSBuildProjectDirectory)\Libs\CodeGen\$(NETCoreSdkRuntimeIdentifier)\PhotinoNETUtils.CodeGen</SettingsCodeGenPath>
-        <SettingsCodeGenPath Condition="$([MSBuild]::IsOSPlatform('Windows'))">$(SettingsCodeGenPath).exe</SettingsCodeGenPath>
+        <!-- The TypeScript generator travels in PhotinoNETUtils, under tools/; the package path
+             property is filled in by restore, so no version is written here. -->
+        <SettingsCodeGenPath>$(PkgPhotinoNETUtils)\tools\net11.0\any\PhotinoNETUtils.CodeGen.dll</SettingsCodeGenPath>
         <SettingsTypeScriptPath>$(MSBuildProjectDirectory)\UserInterface\src\api\settings.generated.ts</SettingsTypeScriptPath>
         <SettingsSchemaPath>$(MSBuildProjectDirectory)\UserInterface\src\api\settings.schema.json</SettingsSchemaPath>
         <LocalizationKeysPath>$(MSBuildProjectDirectory)\UserInterface\src\api\i18n.generated.ts</LocalizationKeysPath>
@@ -112,7 +110,7 @@
             Condition="Exists('$(SettingsCodeGenPath)')"
             Inputs="$(TranslationFile);$(SettingsCodeGenPath)"
             Outputs="$(LocalizationKeysPath)">
-        <Exec Command="&quot;$(SettingsCodeGenPath)&quot; --i18n &quot;$(TranslationFile)&quot; --i18n-out &quot;$(LocalizationKeysPath)&quot;"/>
+        <Exec Command="dotnet &quot;$(SettingsCodeGenPath)&quot; --i18n &quot;$(TranslationFile)&quot; --i18n-out &quot;$(LocalizationKeysPath)&quot;"/>
     </Target>
 
     <!-- The settings come from the compiled model: the compiler has already resolved #if, partial
@@ -122,20 +120,14 @@
             Condition="Exists('$(SettingsCodeGenPath)')"
             Inputs="@(IntermediateAssembly);$(SettingsCodeGenPath)"
             Outputs="$(SettingsTypeScriptPath);$(SettingsSchemaPath)">
-        <Exec Command="&quot;$(SettingsCodeGenPath)&quot; --assembly &quot;@(IntermediateAssembly)&quot; --out &quot;$(SettingsTypeScriptPath)&quot; --schema &quot;$(SettingsSchemaPath)&quot;"/>
+        <Exec Command="dotnet &quot;$(SettingsCodeGenPath)&quot; --assembly &quot;@(IntermediateAssembly)&quot; --out &quot;$(SettingsTypeScriptPath)&quot; --schema &quot;$(SettingsSchemaPath)&quot;"/>
     </Target>
 
     <ItemGroup>
-        <!-- The Photino fork, shipped as a binary beside the shared library: it carries the fixes this
-             app needs, and the package it would replace has none of them. -->
-        <Reference Include="Photino.NET">
-            <HintPath>Libs\Photino.NET.dll</HintPath>
-            <Private>true</Private>
-        </Reference>
-        <Reference Include="PhotinoNETUtils">
-            <HintPath>Libs\PhotinoNETUtils.dll</HintPath>
-            <Private>true</Private>
-        </Reference>
+        <!-- This fork's managed packages: they carry the fixes this app needs, and the nuget.org
+             package of the same name is a different build. -->
+        <PackageReference Include="Photino.NET.Rs" Version="4.2.0" />
+        <PackageReference Include="PhotinoNETUtils" Version="0.54.1" GeneratePathProperty="true" />
     </ItemGroup>
 
     <ItemGroup>
@@ -209,19 +201,9 @@
         <Copy SourceFiles="Native\7z\x64\7z.dll" DestinationFolder="$(PublishDir)x64" />
     </Target>
 
-    <!-- The native half travels inside the assembly: PhotinoNativeLoader extracts it and answers
-         the Photino.Native imports, so a single-file build needs no loose library beside it. -->
-    <ItemGroup>
-        <EmbeddedResource Include="Libs\Photino.Native.dll"
-                          LogicalName="YetAnotherFileManager.Native.Photino.Native.dll"
-                          Condition="'$(RuntimeIdentifier)' == 'win-x64' Or ('$(RuntimeIdentifier)' == '' And $([MSBuild]::IsOSPlatform('Windows')))"/>
-        <EmbeddedResource Include="Libs\Photino.Native.so"
-                          LogicalName="YetAnotherFileManager.Native.Photino.Native.so"
-                          Condition="'$(RuntimeIdentifier)' == 'linux-x64' Or ('$(RuntimeIdentifier)' == '' And $([MSBuild]::IsOSPlatform('Linux')))"/>
-        <EmbeddedResource Include="Libs\Photino.Native.dylib"
-                          LogicalName="YetAnotherFileManager.Native.Photino.Native.dylib"
-                          Condition="'$(RuntimeIdentifier)' == 'osx-x64' Or '$(RuntimeIdentifier)' == 'osx-arm64' Or ('$(RuntimeIdentifier)' == '' And $([MSBuild]::IsOSPlatform('OSX')))"/>
-    </ItemGroup>
+    <!-- Photino.Native.Rs carries runtimes/<rid>/native/, and NuGet submits those as native publish
+         items, so IncludeNativeLibrariesForSelfExtract packs them without an embedded copy. The
+         resolver in Interop/EmbeddedNative finds no resource and leaves the host to load it. -->
 
     <!-- Linux has no 7z.dll to load, so it runs the console tool that 7-Zip publishes for it. -->
     <Target Name="CopySevenZipToolOnPublish" AfterTargets="Publish" Condition="'$(RuntimeIdentifier)' == 'linux-x64'">
