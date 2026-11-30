@@ -13,6 +13,7 @@ import {
     type RecentEntry
 } from "../api/files";
 import {type AppSettings, type FavoriteEntry, getSettings} from "../api/settings";
+import {onPing} from "../api/notifications";
 import {getSharePeers, shareLocation, type SharePeerInfo} from "../api/share";
 import type {TabKind} from "../tabs";
 import {buildPanels, type Panel, PanelGlyph, type PanelKind} from "../panels";
@@ -437,10 +438,9 @@ function FolderItems({path, onNavigate}: { path: string; onNavigate: (path: stri
     useEffect(() => {
         if (!path || !Native.available) return;
 
-        return Native.on((evt) => {
-            const event = evt as { type?: string; data?: { path?: string } };
-            if (event.type !== "fs.changed" || typeof event.data?.path !== "string") return;
-            if (!samePath(event.data.path, path)) return;
+        return onPing<{ path?: string }>("fs.changed", (data) => {
+            if (typeof data?.path !== "string") return;
+            if (!samePath(data.path, path)) return;
 
             void listDirectory(path, false).then(setListing, () => undefined);
         });

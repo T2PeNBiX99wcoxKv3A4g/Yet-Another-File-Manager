@@ -1,5 +1,6 @@
 import {useEffect, useState} from "react";
 import {Native, useTranslation} from "@photino-net-utils/bridge";
+import {onPing} from "../api/notifications";
 import {ConfirmDialog} from "./ConfirmDialog";
 
 interface ElevationAsk {
@@ -17,10 +18,7 @@ export function ElevationDialog() {
     const t = useTranslation();
     const [ask, setAsk] = useState<ElevationAsk | null>(null);
 
-    useEffect(() => Native.on((message) => {
-        const event = message as { type?: string; data?: ElevationAsk };
-        if (event.type === "fs.elevation.ask" && event.data) setAsk(event.data);
-    }), []);
+    useEffect(() => onPing<ElevationAsk>("fs.elevation.ask", (ask) => setAsk(ask)), []);
 
     const answer = (allow: boolean) => {
         const current = ask;

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json;
 using Photino.NET;
 using PhotinoNetUtils.Extensions;
 using PhotinoNetUtils.Hosting;
@@ -23,6 +24,17 @@ internal partial class WindowManager
 {
     /// <summary>Paths that arrived before the interface was listening for navigation.</summary>
     private readonly List<(string Path, bool Startup)> _pendingPaths = [];
+
+    /// <summary>
+    ///     The payloads announced by a ping, kept by event type until the page asks for them. A ping
+    ///     itself never carries data, so a busy folder cannot put its rows on the window's channel.
+    /// </summary>
+    private readonly Dictionary<string, List<PingPageItem>> _pingJournal = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _pingSequence = new(StringComparer.Ordinal);
+    private readonly Lock _pingGate = new();
+
+    /// <summary>How many payloads one event type keeps for a page that fell behind.</summary>
+    private const int PingJournalCapacity = 512;
 
     /// <summary>Launch paths, re-sent on every ready until the interface acknowledges them.</summary>
     private readonly List<string> _startupPaths = [];
@@ -320,7 +332,76 @@ internal partial class WindowManager
     ///     Sends an event to the interface. The library holds it until the page reports ready and
     ///     logs a failure: a view may be gone, and that is not this service's problem.
     /// </summary>
-    public void Notify(string type, object? data) => WebViewEvents.Notify(type, data);
+    /// <remarks>
+    ///     The message is a ping: any payload is queued and the page fetches it with
+    ///     <c>app.ping.pending</c>. An empty <see cref="OkPayload" /> says the page should reload the
+    ///     state it already knows how to ask for, so it queues nothing.
+    /// </remarks>
+    public void Notify(string type, object? data)
+    {
+        // The update service's progress and changelog are read by the shared bridge hooks straight
+        // from the event, and there is no request that could return them again; everything else
+        // travels as a ping with its payload waiting in the journal.
+        if (type is "update.progress" or "update.changelog")
+        {
+            WebViewEvents.Notify(type, data);
+            return;
+        }
+
+        RecordPing(type, data);
+        WebViewEvents.Notify(type);
+    }
+
+    /// <summary>Queues the payload behind a ping, so only the ping itself travels through the window.</summary>
+    private void RecordPing(string type, object? data)
+    {
+        if (data is null or OkPayload)
+            return;
+
+        var json = Try.Run(() =>
+        {
+            using var message = JsonDocument.Parse(NativeBridge.SerializeEvent(type, data));
+            return message.RootElement.TryGetProperty("data", out var payload) ? payload.GetRawText() : null;
+        }).GetOrNull();
+
+        if (json is null)
+            return;
+
+        lock (_pingGate)
+        {
+            var sequence = _pingSequence.GetValueOrDefault(type) + 1;
+            _pingSequence[type] = sequence;
+
+            if (!_pingJournal.TryGetValue(type, out var entries))
+                _pingJournal[type] = entries = [];
+
+            entries.Add(new(sequence, json));
+            if (entries.Count > PingJournalCapacity)
+                entries.RemoveRange(0, entries.Count - PingJournalCapacity);
+        }
+    }
+
+    /// <summary>The payloads queued after the page's cursor, so every listener can catch up.</summary>
+    [NativeMessage("app.ping.pending")]
+    private NativeResponse PendingPings(NativeContext context)
+    {
+        var request = context.Payload<PingPageRequest>();
+        var type = request?.Type ?? "";
+        var since = request?.Since ?? 0;
+
+        List<PingPageItem> items;
+        long version;
+
+        lock (_pingGate)
+        {
+            version = _pingSequence.GetValueOrDefault(type);
+            items = _pingJournal.TryGetValue(type, out var entries)
+                ? entries.Where(entry => entry.Seq > since).ToList()
+                : [];
+        }
+
+        return context.Reply("app.ping.pending.result", new PingPagePayload(version, items));
+    }
 
     public void CreateMainWindow(
         string title = Constants.WindowTitle,
@@ -574,12 +655,23 @@ internal partial class WindowManager
     private void SendNavigation(string path, bool startup)
     {
         Log.Information("Navigating to {Path} (startup: {Startup})", path, startup);
-        var json = NativeBridge.SerializeEvent("app.navigate", new NavigatePayload(path, startup));
 
-        // Sending to a web view that is still loading aborts the process; the page asks for its
-        // listing itself when it mounts, so nothing is lost by waiting.
-        Try.Run(() => _mainWindow?.SendWebMessage(json))
-            .OnFailure(ex => Log.Warning(ex, "Failed to send navigation"));
+        // The path waits in the ping journal; the page asks for it with app.ping.pending. Sending
+        // to a web view that is still loading aborts the process, so the ping is held until ready.
+        Notify("app.navigate", new NavigatePayload(path, startup));
+    }
+
+    /// <summary>Pings one window and queues the payload for it; the picker has its own event stream.</summary>
+    private void SendPing(PhotinoWindow window, string type, object? data)
+    {
+        RecordPing(type, data);
+
+        var json = Try.Run(() => NativeBridge.SerializeEvent(type)).GetOrNull();
+        if (json is null)
+            return;
+
+        Try.Run(() => window.Invoke(() => window.SendWebMessage(json)))
+            .OnFailure(ex => Log.Debug(ex, "Could not send the {Type} ping", type));
     }
 
     /// <summary>
@@ -699,8 +791,7 @@ internal partial class WindowManager
                     if (!session.Ready || session.Completed)
                         return;
 
-                    Try.Run(() => window.Invoke(() => window.SendWebMessage(
-                            NativeBridge.SerializeEvent("picker.navigation", new NavigationPayload(direction)))))
+                    Try.Run(() => SendPing(window, "picker.navigation", new NavigationPayload(direction)))
                         .OnFailure(ex => Log.Debug(ex, "Could not send the picker navigation"));
                 });
             }

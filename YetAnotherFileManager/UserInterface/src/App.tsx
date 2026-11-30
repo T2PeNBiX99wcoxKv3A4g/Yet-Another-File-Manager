@@ -37,6 +37,7 @@ import {
     type ViewDefaults,
 } from "./api/files";
 import {fetchEncrypted, fetchMeasurements} from "./api/listing";
+import {onPing} from "./api/notifications";
 import {
     type AppSettings,
     configDefaults,
@@ -2772,9 +2773,8 @@ export default function App() {
 
         if (!Native.available) return;
 
-        return Native.on((evt) => {
-            const event = evt as { type?: string; data?: UpdateCheck };
-            if (event.type === "update.checked" && event.data) setUpdate(event.data);
+        return onPing("update.checked", () => {
+            void getUpdateStatus().then(setUpdate, () => setUpdate(null));
         });
     }, []);
 
@@ -2782,33 +2782,26 @@ export default function App() {
     useEffect(() => {
         if (!Native.available) return;
 
-        return Native.on((evt) => {
-            const event = evt as {
-                type?: string;
-                data?: { requestId?: string; deviceName?: string; code?: string; ok?: boolean; error?: string };
-            };
-
-            switch (event.type) {
-                case "share.pair.request":
-                    if (event.data?.requestId && event.data.code)
-                        setSharePair({
-                            requestId: event.data.requestId,
-                            deviceName: event.data.deviceName ?? "",
-                            code: event.data.code,
-                        });
-                    break;
-
-                case "share.pair.code":
-                    if (event.data?.code)
-                        void showMessage(t("pairing_code_code", {code: event.data.code}));
-                    break;
-
-                case "share.pair.result":
-                    if (event.data?.ok === false)
-                        void showMessage(event.data.error ?? t("pairing_failed"));
-                    break;
-            }
+        const offRequest = onPing<{ requestId?: string; deviceName?: string; code?: string }>("share.pair.request", (data) => {
+            if (data.requestId && data.code)
+                setSharePair({requestId: data.requestId, deviceName: data.deviceName ?? "", code: data.code});
         });
+
+        const offCode = onPing<{ code?: string }>("share.pair.code", (data) => {
+            if (data.code)
+                void showMessage(t("pairing_code_code", {code: data.code}));
+        });
+
+        const offResult = onPing<{ ok?: boolean; error?: string }>("share.pair.result", (data) => {
+            if (data.ok === false)
+                void showMessage(data.error ?? t("pairing_failed"));
+        });
+
+        return () => {
+            offRequest();
+            offCode();
+            offResult();
+        };
     }, [t]);
 
     // Free space changes while the app runs; keep the bars honest without asking for a refresh.
@@ -2831,11 +2824,10 @@ export default function App() {
     useEffect(() => {
         if (!Native.available) return;
 
-        return Native.on((evt) => {
-            const event = evt as { type?: string; data?: { path?: unknown } };
-            if (event.type !== "fs.archive.encrypted" || typeof event.data?.path !== "string") return;
+        return onPing<{ path?: unknown }>("fs.archive.encrypted", (data) => {
+            if (typeof data?.path !== "string") return;
 
-            const path = event.data.path;
+            const path = data.path;
 
             void fetchEncrypted(path).then((encrypted) => {
                 if (Object.keys(encrypted).length === 0) return;
@@ -2874,20 +2866,28 @@ export default function App() {
         if (!Native.available) return;
 
         const unsubscribe = Native.on((evt) => {
-            const event = evt as { type?: string; data?: { path?: unknown; startup?: unknown } };
+            if ((evt as { type?: string }).type !== "app.resume") return;
 
-            if (event.type === "app.resume") {
-                // The host holds pushes until this answers: a frozen page replies at once, a dropped
-                // one after it has mounted again.
-                window.setTimeout(() => Native.send({type: "app.ready"}), 200);
-                return;
-            }
+            // The host holds pushes until this answers: a frozen page replies at once, a dropped
+            // one after it has mounted again.
+            window.setTimeout(() => Native.send({type: "app.ready"}), 200);
+        });
 
-            if (event.type !== "app.navigate" || typeof event.data?.path !== "string") return;
+        Native.send({type: "app.ready"});
+        return unsubscribe;
+    }, []);
 
-            const target = event.data.path;
+    // A path from the command line or a second launch; the ping carries no path, so the host hands
+    // it over when asked.
+    useEffect(() => {
+        if (!Native.available) return;
+
+        return onPing<{ path?: unknown; startup?: unknown }>("app.navigate", (data) => {
+            if (typeof data?.path !== "string") return;
+
+            const target = data.path;
             const {tabs: current} = stateRef.current;
-            const isStartup = event.data.startup === true;
+            const isStartup = data.startup === true;
 
             // The settings decide whether there are tabs to restore; until then a startup path
             // waits here so it can be added after them rather than replacing one.
@@ -2913,9 +2913,6 @@ export default function App() {
 
             if (isStartup) acknowledgeStartup(target);
         });
-
-        Native.send({type: "app.ready"});
-        return unsubscribe;
     }, [openLocation, openFiles]);
 
     // Folder sizes and counts are measured in the background. The host only pings the folder; the
@@ -2924,11 +2921,10 @@ export default function App() {
     useEffect(() => {
         if (!Native.available) return;
 
-        return Native.on((evt) => {
-            const event = evt as { type?: string; data?: { path?: unknown } };
-            if (event.type !== "fs.measure" || typeof event.data?.path !== "string") return;
+        return onPing<{ path?: unknown }>("fs.measure", (data) => {
+            if (typeof data?.path !== "string") return;
 
-            const path = event.data.path;
+            const path = data.path;
 
             void fetchMeasurements(path).then(({sizes, counts}) => {
                 if (Object.keys(sizes).length > 0) {
@@ -3205,11 +3201,8 @@ export default function App() {
     useEffect(() => {
         if (!Native.available) return;
 
-        return Native.on((evt) => {
-            const event = evt as { type?: string; data?: { direction?: string } };
-            if (event.type !== "app.navigation") return;
-
-            switch (event.data?.direction) {
+        return onPing<{ direction?: string }>("app.navigation", (data) => {
+            switch (data?.direction) {
                 case "back":
                     goBack();
                     break;
@@ -3265,11 +3258,10 @@ export default function App() {
     useEffect(() => {
         if (!Native.available) return;
 
-        return Native.on((evt) => {
-            const event = evt as { type?: string; data?: { path?: string } };
-            if (event.type !== "fs.changed" || typeof event.data?.path !== "string") return;
+        return onPing<{ path?: string }>("fs.changed", (data) => {
+            if (typeof data?.path !== "string") return;
 
-            const changed = event.data.path;
+            const changed = data.path;
             const targets = stateRef.current.tabs
                 .filter((tab) => kindOf(tab) === "files" && samePath(folderOf(tab), changed));
             // An archive tab shows a virtual path, so a change to the archive file itself is found

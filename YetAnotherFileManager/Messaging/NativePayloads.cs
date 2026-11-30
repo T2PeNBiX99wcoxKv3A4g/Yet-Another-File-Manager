@@ -764,3 +764,12 @@ internal sealed record ShareAccessPasswordRequest(string? Password);
 
 /// <summary>Body for <c>share.access.password</c> and <c>share.access.status</c>.</summary>
 internal sealed record ShareAccessPasswordPayload(bool HasPassword);
+
+/// <summary>Asks for the payloads the host queued behind a ping, after the given sequence.</summary>
+internal sealed record PingPageRequest(string? Type, long Since);
+
+/// <summary>One queued payload, with the sequence the page uses as its cursor.</summary>
+internal sealed record PingPageItem(long Seq, string Json);
+
+/// <summary>Body for <c>app.ping.pending</c>: the queue's newest sequence and the payloads after the asked one.</summary>
+internal sealed record PingPagePayload(long Version, IReadOnlyList<PingPageItem> Items);

@@ -25,6 +25,7 @@ import {
     renameDrive,
 } from "../api/files";
 import {type AppSettings, configDefaults, getSettings, saveSettings} from "../api/settings";
+import {onPing} from "../api/notifications";
 import {type PageFind, useTextSearch} from "../ui/textSearch";
 import {requestFile, requestFolder} from "../folder-picker";
 import {useMediaUrl} from "../api/icons";
@@ -3225,10 +3226,9 @@ function FolderBody({
     useEffect(() => {
         if (!Native.available) return;
 
-        return Native.on((evt) => {
-            const event = evt as { type?: string; data?: { path?: string } };
-            if (event.type !== "fs.changed" || typeof event.data?.path !== "string") return;
-            if (!samePath(event.data.path, path)) return;
+        return onPing<{ path?: string }>("fs.changed", (data) => {
+            if (typeof data?.path !== "string") return;
+            if (!samePath(data.path, path)) return;
 
             void listDirectory(path, false).then(setListing, () => undefined);
         });

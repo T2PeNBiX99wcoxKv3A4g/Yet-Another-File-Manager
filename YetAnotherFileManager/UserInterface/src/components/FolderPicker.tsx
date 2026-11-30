@@ -17,6 +17,7 @@ import {
     type ResolvedView,
 } from "../api/files";
 import {type AppSettings, configDefaults, getSettings} from "../api/settings";
+import {onPing} from "../api/notifications";
 import {defaultShortcuts} from "../shortcuts";
 import {newFile, newFolder, inspectPaths, type TransferConflict} from "../api/operations";
 import {showMessage} from "../api/dialogs";
@@ -440,11 +441,8 @@ export function FolderPicker({
         if (!Native.available)
             return;
 
-        return Native.on((evt) => {
-            const event = evt as { type?: string; data?: { direction?: string } };
-            if (event.type !== "picker.navigation") return;
-
-            switch (event.data?.direction) {
+        return onPing<{ direction?: string }>("picker.navigation", (data) => {
+            switch (data?.direction) {
                 case "back":
                     goBack();
                     break;
@@ -473,10 +471,9 @@ export function FolderPicker({
 
         let alive = true;
 
-        return Native.on((evt) => {
-            const event = evt as { type?: string; data?: { path?: string } };
-            if (event.type !== "fs.changed" || typeof event.data?.path !== "string") return;
-            if (normalizePath(event.data.path) !== normalizePath(currentFolder)) return;
+        return onPing<{ path?: string }>("fs.changed", (data) => {
+            if (typeof data?.path !== "string") return;
+            if (normalizePath(data.path) !== normalizePath(currentFolder)) return;
 
             void listDirectory(currentFolder, false).then((result) => {
                 if (!alive) return;
