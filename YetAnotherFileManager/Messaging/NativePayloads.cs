@@ -151,6 +151,9 @@ internal sealed record IconPayload(string? DataUrl);
 /// <summary>Payload for <c>fs.recycle.*</c> actions: the entry to act on.</summary>
 internal sealed record RecycleRequest(string Id, string? Confirm = null);
 
+/// <summary>Body for <c>fs.recycle.watch</c>: whether the host can announce bin changes.</summary>
+internal sealed record RecycleWatchPayload(bool Watching);
+
 /// <summary>Payload for <c>fs.recycle</c>: whether leftover metadata records are listed too.</summary>
 internal sealed record RecycleListRequest(bool IncludeOrphans, string? Confirm = null);
 

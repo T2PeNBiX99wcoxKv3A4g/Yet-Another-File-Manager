@@ -163,6 +163,7 @@ namespace YetAnotherFileManager.Messaging;
 [JsonSerializable(typeof(IconRequest))]
 [JsonSerializable(typeof(IconPayload))]
 [JsonSerializable(typeof(RecycleRequest))]
+[JsonSerializable(typeof(RecycleWatchPayload))]
 [JsonSerializable(typeof(RecycleListRequest))]
 [JsonSerializable(typeof(IconOverrideRequest))]
 [JsonSerializable(typeof(FsMeasurePayload))]

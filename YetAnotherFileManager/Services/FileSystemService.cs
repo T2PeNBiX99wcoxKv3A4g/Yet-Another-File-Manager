@@ -238,6 +238,10 @@ internal partial class FileSystemService : INativeMessageHandler
                 return context.Reply("fs.recycle.restore.result", new OkPayload(restored));
             }
 
+            case "fs.recycle.watch":
+                RecycleBin.StartWatching();
+                return context.Reply("fs.recycle.watch.result", new RecycleWatchPayload(RecycleBin.IsWatching));
+
             case "fs.recycle.empty":
             {
                 var request = context.Payload<RecycleListRequest>();

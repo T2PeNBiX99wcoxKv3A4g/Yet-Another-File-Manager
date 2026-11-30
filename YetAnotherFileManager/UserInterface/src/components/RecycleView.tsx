@@ -8,6 +8,7 @@ import {
     listRecycle,
     purgeOrphansAsAdmin,
     type RecycleEntry,
+    recycleWatching,
     restoreRecycleEntries,
     showRecycleProperties,
 } from "../api/files";
@@ -28,7 +29,6 @@ import {
     GearIcon,
     LockIcon,
     MenuIcon,
-    RefreshIcon,
     TrashIcon,
     TrashXIcon,
 } from "./Icons";
@@ -149,6 +149,27 @@ export function RecycleView({
         return () => {
             off();
             window.removeEventListener("focus", focus);
+        };
+    }, [refreshQuietly]);
+
+    // A host that cannot watch the bin falls back to a slow quiet poll; a watched one needs none.
+    useEffect(() => {
+        if (!Native.available) return;
+
+        let alive = true;
+        let timer: number | undefined;
+
+        void recycleWatching().then((watching) => {
+            if (!alive || watching) return;
+
+            timer = window.setInterval(() => void refreshQuietly(), 30_000);
+        }).catch(() => undefined);
+
+        return () => {
+            alive = false;
+
+            if (timer !== undefined)
+                window.clearInterval(timer);
         };
     }, [refreshQuietly]);
 
@@ -458,11 +479,6 @@ export function RecycleView({
             separatorBefore: true,
             onSelect: selectAll,
         },
-        {
-            label: t("refresh"),
-            icon: <RefreshIcon size={14}/>,
-            onSelect: () => void reload(),
-        },
     ];
 
     const previewEntry = selectedEntries.length > 0 ? selectedEntries[0] : null;
@@ -653,10 +669,6 @@ export function RecycleView({
                     >
                         <TrashXIcon size={16}/>
                     </DangerButton>
-
-                    <ToolbarButton onClick={() => void reload()} title={t("refresh")} type="button">
-                        <RefreshIcon size={16}/>
-                    </ToolbarButton>
 
                     {selectionMenu.available && (
                         <ToolbarButton

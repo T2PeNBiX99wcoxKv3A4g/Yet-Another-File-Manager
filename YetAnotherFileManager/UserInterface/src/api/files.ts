@@ -459,6 +459,14 @@ export async function listRecycle(includeOrphans = false): Promise<RecycleEntry[
     return data.entries;
 }
 
+/** Whether the host can announce changes to the bin; when it cannot, the page polls slowly. */
+export async function recycleWatching(): Promise<boolean> {
+    if (!Native.available) return false;
+
+    const data = await Native.request<{ watching: boolean }>("fs.recycle.watch");
+    return data.watching === true;
+}
+
 /** Puts one entry back where it came from. */
 export async function restoreRecycleEntry(id: string): Promise<boolean> {
     const data = await Native.request<{ ok: boolean }>("fs.recycle.restore", {id});
