@@ -1,7 +1,7 @@
 import {useCallback, useEffect, useState} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
-import {useTranslation} from "@photino-net-utils/bridge";
+import {Native, useTranslation} from "@photino-net-utils/bridge";
 import {clearVisits, type VisitEntry, listVisits} from "../api/visits";
 import {inspectPaths} from "../api/operations";
 import {showMessage} from "../api/dialogs";
@@ -40,15 +40,16 @@ export function HistoryView({onOpen, toolbarSlot, onStatusChange}: HistoryViewPr
         }, () => setLoading(false));
     }, []);
 
-    // The host records a visit while the page is open; keep the list current without a button.
+    // The host pings when it records a visit; there is no timer to keep the page current.
     useEffect(() => {
         load();
 
-        const timer = window.setInterval(() => {
-            if (!document.hidden) load(true);
-        }, 5_000);
+        if (!Native.available) return;
 
-        return () => window.clearInterval(timer);
+        return Native.on((event) => {
+            if ((event as { type?: string }).type === "history.changed")
+                load(true);
+        });
     }, [load]);
 
     // The list is newest first, so the days come out in order without another sort.

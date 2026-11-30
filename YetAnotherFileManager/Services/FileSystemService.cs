@@ -165,6 +165,8 @@ internal partial class FileSystemService : INativeMessageHandler
             case "fs.frequent.record":
                 await HistoryService.Instance.RecordFrequentAsync(context.Payload<PathPayload>()?.Path ?? "");
                 await HistoryService.Instance.RecordVisitAsync(context.Payload<PathPayload>()?.Path ?? "");
+                // The history page follows this ping instead of polling its database.
+                WindowManager.Instance.Notify("history.changed", new OkPayload());
                 return context.Reply("fs.frequent.record.result", new OkPayload());
 
             case "fs.visits":
@@ -173,6 +175,7 @@ internal partial class FileSystemService : INativeMessageHandler
 
             case "fs.visits.clear":
                 await HistoryService.Instance.ClearVisitsAsync();
+                WindowManager.Instance.Notify("history.changed", new OkPayload());
                 return context.Reply("fs.visits.clear.result", new OkPayload());
 
             case "fs.recent.clear":
