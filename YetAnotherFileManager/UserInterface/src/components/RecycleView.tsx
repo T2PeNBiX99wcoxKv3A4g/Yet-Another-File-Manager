@@ -17,7 +17,6 @@ import {setSelectionMenu, useSelectionMenu} from "../ui/selectionMenu";
 import {matchesName} from "../find";
 import {type PageFind, useTextSearch} from "../ui/textSearch";
 import {formatBytes, formatDate, plural} from "../utils/format";
-import {Timestamp} from "./Timestamp";
 import {readStoredJson, writeStoredJson} from "../storage";
 import {
     CheckIcon,
@@ -38,9 +37,12 @@ import RestoreSvg from "./icons/restore.svg?react";
 import {ConfirmDialog} from "./ConfirmDialog";
 import {ContextMenu, type ContextMenuItem} from "./ContextMenu";
 import {type PreviewInfo} from "./PreviewPane";
-import {type LocalizationKey, useTranslation} from "@photino-net-utils/bridge";
+import {type LocalizationKey, Native, useTranslation} from "@photino-net-utils/bridge";
 
 type SortColumn = "name" | "original" | "deleted" | "size" | "type";
+
+/** Every row is this tall, so the windowed list can place the slice without measuring it. */
+const RowHeight = 38;
 
 interface RecycleViewProps {
     /** Navigates to the folder that held the selected entry, when it still exists. */
@@ -102,7 +104,10 @@ export function RecycleView({
     });
     const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
     const [confirm, setConfirm] = useState<"delete" | "empty" | "purge" | null>(null);
+    const [scrollTop, setScrollTop] = useState(0);
+    const [viewHeight, setViewHeight] = useState(600);
     const root = useRef<HTMLDivElement | null>(null);
+    const bodyRef = useRef<HTMLDivElement | null>(null);
 
     const reload = useCallback(async () => {
         setLoading(true);
@@ -130,10 +135,34 @@ export function RecycleView({
         void reload();
     }, [reload]);
 
+    // The shell changes the bin outside the app; the host watches it and pings this page.
     useEffect(() => {
-        const timer = window.setInterval(() => void refreshQuietly(), 10_000);
-        return () => window.clearInterval(timer);
+        if (!Native.available) return;
+
+        const off = Native.on((event) => {
+            if ((event as { type?: string }).type === "recycle.changed")
+                void refreshQuietly();
+        });
+        const focus = () => void refreshQuietly();
+
+        window.addEventListener("focus", focus);
+        return () => {
+            off();
+            window.removeEventListener("focus", focus);
+        };
     }, [refreshQuietly]);
+
+    useEffect(() => {
+        const element = bodyRef.current;
+        if (!element) return;
+
+        const measure = () => setViewHeight(element.clientHeight);
+        measure();
+
+        const observer = new ResizeObserver(measure);
+        observer.observe(element);
+        return () => observer.disconnect();
+    }, []);
 
     useEffect(() => {
         if (!showOrphans) {
@@ -487,6 +516,78 @@ export function RecycleView({
         onStatusChange?.(status);
     }, [status, onStatusChange]);
 
+    // Only the rows near the viewport exist; a search needs every row in the DOM to highlight it.
+    const searching = Boolean(find?.open && find.query.trim().length > 0);
+    const windowed = !searching && rows.length > 80;
+    const visibleCount = Math.max(1, Math.ceil(Math.max(viewHeight, RowHeight * 8) / RowHeight));
+    const start = windowed
+        ? Math.min(Math.max(0, Math.floor(scrollTop / RowHeight) - 4), Math.max(0, rows.length - visibleCount))
+        : 0;
+    const shownRows = windowed
+        ? rows.slice(start, Math.min(rows.length, start + visibleCount + 8))
+        : rows;
+
+    const renderRow = (entry: RecycleEntry) => (
+        <Row
+            $checked={selected.has(entry.id)}
+            $orphan={entry.isOrphan}
+            data-search-block="true"
+            key={entry.id}
+            onClick={(event) => select(entry, event)}
+            onContextMenu={(event) => openMenu(event, entry)}
+            onDoubleClick={() => {
+                // A double click only reveals the details pane; restoring
+                // stays on the Restore button now.
+                setSelected(new Set([entry.id]));
+                setAnchor(entry.id);
+                onShowDetails?.();
+            }}
+            title={entry.owner ? `${entry.originalPath} · ${entry.owner}` : entry.originalPath}
+        >
+            <CheckBox $checked={selected.has(entry.id)}>
+                {selected.has(entry.id) && <CheckIcon size={9}/>}
+            </CheckBox>
+            <NameCell>
+                <EntryIcon entry={entry}/>
+                <span>{entry.name}</span>
+                {entry.isOrphan && <Tag>{t("metadata_only")}</Tag>}
+                {entry.owner && <Tag $other>{t("other_profile")}</Tag>}
+            </NameCell>
+            <Origin>{entry.originalPath}</Origin>
+            <Deleted>{formatDate(entry.deleted)}</Deleted>
+            <Size>{entry.isDirectory ? "—" : formatBytes(entry.size)}</Size>
+            <Type>{t(typeOf(entry) as LocalizationKey)}</Type>
+            <RowActions>
+                {entry.removable && !entry.isOrphan && (
+                    <RowButton
+                        onClick={(event) => {
+                            event.stopPropagation();
+                            void restoreRecycleEntries([entry.id]).then(reload);
+                        }}
+                        title={t("restore_to_its_original_folder")}
+                        type="button"
+                    >
+                        <RestoreSvg/>
+                    </RowButton>
+                )}
+                {entry.removable && (
+                    <RowButton
+                        $danger
+                        onClick={(event) => {
+                            event.stopPropagation();
+                            setSelected(new Set([entry.id]));
+                            setConfirm("delete");
+                        }}
+                        title={entry.isOrphan ? t("remove_the_leftover_record") : t("delete_permanently")}
+                        type="button"
+                    >
+                        <TrashIcon size={13}/>
+                    </RowButton>
+                )}
+            </RowActions>
+        </Row>
+    );
+
     return (
         <Page ref={root} onContextMenu={(event) => openMenu(event)}>
             {toolbarSlot && createPortal(
@@ -604,10 +705,12 @@ export function RecycleView({
                             <span/>
                         </Head>
                         <Body
+                            onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
                             onClick={(event) => {
                                 if (event.target === event.currentTarget)
                                     setSelected(new Set());
                             }}
+                            ref={bodyRef}
                         >
                             {!loading && noRows && (
                                 <Message>
@@ -616,66 +719,19 @@ export function RecycleView({
                                         : t("the_recycle_bin_is_empty")}
                                 </Message>
                             )}
-                            {rows.map((entry) => (
-                                <Row
-                                    $checked={selected.has(entry.id)}
-                                    $orphan={entry.isOrphan}
-                                    data-search-block="true"
-                                    key={entry.id}
-                                    onClick={(event) => select(entry, event)}
-                                    onContextMenu={(event) => openMenu(event, entry)}
-                                    onDoubleClick={() => {
-                                        // A double click only reveals the details pane; restoring
-                                        // stays on the Restore button now.
-                                        setSelected(new Set([entry.id]));
-                                        setAnchor(entry.id);
-                                        onShowDetails?.();
+                            {windowed ? (
+                                <VirtualSpace
+                                    onClick={(event) => {
+                                        if (event.target === event.currentTarget)
+                                            setSelected(new Set());
                                     }}
-                                    title={entry.owner ? `${entry.originalPath} · ${entry.owner}` : entry.originalPath}
+                                    style={{height: rows.length * RowHeight}}
                                 >
-                                    <CheckBox $checked={selected.has(entry.id)}>
-                                        {selected.has(entry.id) && <CheckIcon size={9}/>}
-                                    </CheckBox>
-                                    <NameCell>
-                                        <EntryIcon entry={entry}/>
-                                        <span>{entry.name}</span>
-                                        {entry.isOrphan && <Tag>{t("metadata_only")}</Tag>}
-                                        {entry.owner && <Tag $other>{t("other_profile")}</Tag>}
-                                    </NameCell>
-                                    <Origin>{entry.originalPath}</Origin>
-                                    <Deleted><Timestamp value={entry.deleted}/></Deleted>
-                                    <Size>{entry.isDirectory ? "—" : formatBytes(entry.size)}</Size>
-                                    <Type>{t(typeOf(entry) as LocalizationKey)}</Type>
-                                    <RowActions>
-                                        {entry.removable && !entry.isOrphan && (
-                                            <RowButton
-                                                onClick={(event) => {
-                                                    event.stopPropagation();
-                                                    void restoreRecycleEntries([entry.id]).then(reload);
-                                                }}
-                                                title={t("restore_to_its_original_folder")}
-                                                type="button"
-                                            >
-                                                <RestoreSvg/>
-                                            </RowButton>
-                                        )}
-                                        {entry.removable && (
-                                            <RowButton
-                                                $danger
-                                                onClick={(event) => {
-                                                    event.stopPropagation();
-                                                    setSelected(new Set([entry.id]));
-                                                    setConfirm("delete");
-                                                }}
-                                                title={entry.isOrphan ? t("remove_the_leftover_record") : t("delete_permanently")}
-                                                type="button"
-                                            >
-                                                <TrashIcon size={13}/>
-                                            </RowButton>
-                                        )}
-                                    </RowActions>
-                                </Row>
-                            ))}
+                                    <VirtualSlice style={{transform: `translateY(${start * RowHeight}px)`}}>
+                                        {shownRows.map(renderRow)}
+                                    </VirtualSlice>
+                                </VirtualSpace>
+                            ) : shownRows.map(renderRow)}
                         </Body>
                     </Table>
                 </SplitPane>
@@ -828,11 +884,26 @@ const Body = styled.div`
     padding: 8px 10px 22px;
 `;
 
+/** Reserves the full scroll height while only the visible slice is in the DOM. */
+const VirtualSpace = styled.div`
+    position: relative;
+`;
+
+const VirtualSlice = styled.div`
+    position: absolute;
+    top: 0;
+    right: 0;
+    left: 0;
+    display: flex;
+    flex-direction: column;
+`;
+
 const Row = styled.div<{ $orphan: boolean; $checked: boolean }>`
     display: grid;
     grid-template-columns: ${Columns};
     gap: 14px;
     align-items: center;
+    height: ${RowHeight}px;
     padding: 8px 12px;
     border: 1px solid ${({$checked}) => $checked ? "rgba(var(--accent-rgb), 0.38)" : "transparent"};
     border-radius: var(--radius-sm);
@@ -842,6 +913,7 @@ const Row = styled.div<{ $orphan: boolean; $checked: boolean }>`
     opacity: ${({$orphan}) => $orphan ? 0.72 : 1};
     cursor: default;
     user-select: none;
+    box-sizing: border-box;
 
     &:hover {
         border-color: var(--border-color);

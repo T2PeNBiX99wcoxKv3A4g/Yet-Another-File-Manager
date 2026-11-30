@@ -44,7 +44,7 @@ internal static class DataPlane
                 "encrypted" => Encrypted(values),
                 "history" => History(),
                 "visits" => await VisitsAsync(),
-                "recycle" => await RecycleAsync(values),
+                "recycle" => await RecycleAsync(values, request),
                 "thumb" => await ThumbnailAsync(values),
                 "pdf" => await PdfAsync(values),
                 "media" => Media(values, request),
@@ -217,9 +217,18 @@ internal static class DataPlane
     }
 
     /// <summary>The recycle bin, including the leftovers only an elevated run can see.</summary>
-    private static async Task<PhotinoResourceResponse> RecycleAsync(QueryValues query)
+    private static async Task<PhotinoResourceResponse> RecycleAsync(QueryValues query, QueryValues request)
     {
         var includeOrphans = query["orphans"] == "1";
+        var etag = RecycleBin.IsWatching ? $"\"r{RecycleBin.Version}\"" : null;
+
+        if (etag is not null && request["If-None-Match"].Contains(etag, StringComparison.Ordinal))
+            return new PhotinoResourceResponse
+            {
+                StatusCode = 304,
+                Headers = $"ETag: {etag}\r\nCache-Control: no-cache"
+            };
+
         var entries = await RecycleBin.ListAsync(includeOrphans, CancellationToken.None);
 
         var block = new DataBlock(RecycleKind)
@@ -249,7 +258,7 @@ internal static class DataPlane
                 entry.IsOrphan ? 1 : 0,
                 entry.Removable ? 1 : 0);
 
-        return Block(block);
+        return Block(block, etag is null ? null : $"ETag: {etag}");
     }
 
     /// <summary>A shell or decoder thumbnail; the web view caches it by its ETag.</summary>
@@ -346,14 +355,15 @@ internal static class DataPlane
             Body = new MemoryStream(bytes)
         };
 
-    private static PhotinoResourceResponse Block(DataBlock block)
+    private static PhotinoResourceResponse Block(DataBlock block, string? extraHeaders = null)
     {
         var body = block.Build();
 
         return new PhotinoResourceResponse
         {
             Headers = $"Content-Type: {DataBlock.ContentType}\r\nCache-Control: no-cache\r\n" +
-                      $"{DataBlock.TotalHeader}: {block.Count.ToString(CultureInfo.InvariantCulture)}",
+                      $"{DataBlock.TotalHeader}: {block.Count.ToString(CultureInfo.InvariantCulture)}" +
+                      (extraHeaders is null ? "" : $"\r\n{extraHeaders}"),
             Body = new MemoryStream(body)
         };
     }

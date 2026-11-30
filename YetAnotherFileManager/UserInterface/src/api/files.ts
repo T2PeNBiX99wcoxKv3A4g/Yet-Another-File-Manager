@@ -2,7 +2,8 @@ import {Native} from "@photino-net-utils/bridge";
 import {askProtected, type GuardedChange} from "./safety";
 import {fetchListing} from "./listing";
 import {configDefaults} from "./settings";
-import {data as dataPlane} from "./data";
+import {decodeBlock} from "./data";
+import {dataBase} from "./icons";
 import {isArchiveLocation} from "../utils/format";
 
 export interface FileEntry {
@@ -411,26 +412,51 @@ export async function listDrives(): Promise<Drive[]> {
     return data.drives;
 }
 
+const RecycleCache = new Map<string, { etag: string; entries: RecycleEntry[] }>();
+
 /** What is currently in the recycle bin, newest first. */
 export async function listRecycle(includeOrphans = false): Promise<RecycleEntry[]> {
-    try {
-        const page = await dataPlane.readBlock(`/recycle?orphans=${includeOrphans ? 1 : 0}`);
-        return page.rows.map((row) => ({
-            id: String(row.id),
-            name: String(row.name),
-            originalPath: String(row.originalPath),
-            size: Number(row.size),
-            deleted: Number(row.deleted),
-            isDirectory: Number(row.isDirectory) !== 0,
-            isOrphan: Number(row.isOrphan) !== 0,
-            owner: typeof row.owner === "string" && row.owner.length > 0 ? row.owner : null,
-            removable: Number(row.removable) !== 0,
-            contentPath: String(row.contentPath),
-        }));
-    } catch {
-        const data = await Native.request<{ entries: RecycleEntry[] }>("fs.recycle", {includeOrphans});
-        return data.entries;
+    const key = includeOrphans ? "orphans" : "current";
+    const cached = RecycleCache.get(key);
+    const base = await dataBase();
+
+    if (base) {
+        try {
+            const response = await fetch(`${base}/recycle?orphans=${includeOrphans ? 1 : 0}`, {
+                cache: "no-cache",
+                headers: cached?.etag ? {"If-None-Match": cached.etag} : undefined,
+            });
+
+            // The host answers 304 while the bin's version is unchanged; reusing the array keeps
+            // React from re-rendering a page the ping did not actually change.
+            if (response.status === 304 && cached)
+                return cached.entries;
+
+            if (response.ok) {
+                const page = decodeBlock(await response.arrayBuffer());
+                const entries = page.rows.map((row) => ({
+                    id: String(row.id),
+                    name: String(row.name),
+                    originalPath: String(row.originalPath),
+                    size: Number(row.size),
+                    deleted: Number(row.deleted),
+                    isDirectory: Number(row.isDirectory) !== 0,
+                    isOrphan: Number(row.isOrphan) !== 0,
+                    owner: typeof row.owner === "string" && row.owner.length > 0 ? row.owner : null,
+                    removable: Number(row.removable) !== 0,
+                    contentPath: String(row.contentPath),
+                }));
+
+                RecycleCache.set(key, {etag: response.headers.get("etag") ?? "", entries});
+                return entries;
+            }
+        } catch {
+            // The bridge below still answers when the data plane is not reachable.
+        }
     }
+
+    const data = await Native.request<{ entries: RecycleEntry[] }>("fs.recycle", {includeOrphans});
+    return data.entries;
 }
 
 /** Puts one entry back where it came from. */

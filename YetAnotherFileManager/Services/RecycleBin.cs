@@ -44,22 +44,212 @@ internal static class RecycleBin
     private static string? CurrentSid =>
         Try.Run(() => WindowsIdentity.GetCurrent().User?.Value).GetOrNull();
 
-    public static IReadOnlyList<RecycleEntry> List(bool includeOrphans = false) =>
+    public static IReadOnlyList<RecycleEntry> List(bool includeOrphans = false,
+        CancellationToken cancellationToken = default) =>
     [
-        .. (OperatingSystem.IsWindows() ? ListWindows(includeOrphans) : ListUnix(includeOrphans))
-        .OrderByDescending(entry => entry.Deleted)
+        .. (OperatingSystem.IsWindows()
+                ? ListWindows(includeOrphans, cancellationToken)
+                : ListUnix(includeOrphans, cancellationToken))
+            .OrderByDescending(entry => entry.Deleted)
     ];
 
-    /// <summary>Async wrapper: the walk is filesystem-bound and must not block the UI thread.</summary>
+    private static readonly Lock ListingGate = new();
+    private static readonly Dictionary<bool, (long Version, IReadOnlyList<RecycleEntry> Entries)> ListingCache = [];
+    private static long _version;
+    private static bool _watching;
+
+    /// <summary>Changes whenever the bin contents are believed to differ.</summary>
+    public static long Version => Interlocked.Read(ref _version);
+
+    /// <summary>True while a file watcher can announce external changes.</summary>
+    public static bool IsWatching => _watching;
+
+    /// <summary>Drops the cached listing; the watcher and our own operations call this.</summary>
+    public static void Invalidate()
+    {
+        Interlocked.Increment(ref _version);
+
+        lock (ListingGate)
+            ListingCache.Clear();
+    }
+
+    /// <summary>
+    ///     Async wrapper: the walk is filesystem-bound and must not block the UI thread. While the
+    ///     watcher is running, an unchanged bin answers from the cache instead of walking it again.
+    /// </summary>
     public static Task<IReadOnlyList<RecycleEntry>> ListAsync(bool includeOrphans = false,
-        CancellationToken cancellationToken = default) => Task.Run(() => List(includeOrphans), cancellationToken);
+        CancellationToken cancellationToken = default)
+    {
+        if (_watching)
+            EnsureWatching();
+
+        lock (ListingGate)
+            if (_watching && ListingCache.TryGetValue(includeOrphans, out var cached) && cached.Version == _version)
+                return Task.FromResult(cached.Entries);
+
+        return Task.Run(() =>
+        {
+            var version = _version;
+            var entries = List(includeOrphans, cancellationToken);
+
+            if (_watching)
+                lock (ListingGate)
+                    if (version == _version)
+                        ListingCache[includeOrphans] = (version, entries);
+
+            return entries;
+        }, cancellationToken);
+    }
+
+    /// <summary>
+    ///     Watches every recycle bin the app can see, so an external delete or restore pings the
+    ///     window instead of leaving the list to a timer.
+    /// </summary>
+    public static void StartWatching()
+    {
+        lock (WatchGate)
+        {
+            if (_watching)
+                return;
+
+            try
+            {
+                WatchBins();
+            }
+            catch (Exception ex)
+            {
+                Log.Debug(ex, "Could not watch the recycle bin");
+            }
+
+            _watching = Watchers.Count > 0;
+        }
+    }
+
+    private static readonly Lock WatchGate = new();
+    private static readonly List<FileSystemWatcher> Watchers = [];
+    private static readonly HashSet<string> WatchedRoots = new(StringComparer.OrdinalIgnoreCase);
+    private static Timer? _watchDebounce;
+    private static long _watchedAt;
+
+    /// <summary>Adds watchers for volumes that appeared after the first setup.</summary>
+    private static void EnsureWatching()
+    {
+        lock (WatchGate)
+        {
+            var now = Environment.TickCount64;
+            if (now < _watchedAt + 30_000)
+                return;
+
+            _watchedAt = now;
+
+            try
+            {
+                WatchBins();
+            }
+            catch (Exception ex)
+            {
+                Log.Debug(ex, "Could not refresh the recycle bin watchers");
+            }
+        }
+    }
+
+    private static void WatchBins()
+    {
+        foreach (var root in WatchRoots().Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (!Directory.Exists(root) || !WatchedRoots.Add(root))
+                continue;
+
+            try
+            {
+                var watcher = new FileSystemWatcher(root)
+                {
+                    Filter = "*",
+                    IncludeSubdirectories = true,
+                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName |
+                                   NotifyFilters.LastWrite | NotifyFilters.Size
+                };
+
+                watcher.Created += OnWatchEvent;
+                watcher.Changed += OnWatchEvent;
+                watcher.Deleted += OnWatchEvent;
+                watcher.Renamed += OnWatchRenamed;
+                watcher.Error += (_, _) => ScheduleWatchChange();
+                watcher.EnableRaisingEvents = true;
+                Watchers.Add(watcher);
+            }
+            catch (Exception ex)
+            {
+                WatchedRoots.Remove(root);
+                Log.Debug(ex, "Could not watch {Root}", root);
+            }
+        }
+    }
+
+    private static IEnumerable<string> WatchRoots()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            foreach (var drive in Drives())
+            {
+                var bin = Path.Combine(drive, "$Recycle.Bin");
+                if (Directory.Exists(bin))
+                    yield return bin;
+            }
+
+            yield break;
+        }
+
+        foreach (var root in TrashRoots())
+            if (Directory.Exists(root))
+                yield return root;
+    }
+
+    private static void OnWatchEvent(object sender, FileSystemEventArgs args)
+    {
+        // Only the record and its top-level content change the list; files inside a recycled folder
+        // do not.
+        if (OperatingSystem.IsWindows())
+        {
+            var name = Path.GetFileName(args.FullPath);
+
+            if (!name.StartsWith("$I", StringComparison.Ordinal) && !name.StartsWith("$R", StringComparison.Ordinal))
+                return;
+        }
+
+        ScheduleWatchChange();
+    }
+
+    private static void OnWatchRenamed(object sender, RenamedEventArgs args) => OnWatchEvent(sender, args);
+
+    private static void ScheduleWatchChange()
+    {
+        lock (WatchGate)
+        {
+            _watchDebounce ??= new Timer(_ => PublishWatchChange(), null, Timeout.Infinite, Timeout.Infinite);
+            _watchDebounce.Change(300, Timeout.Infinite);
+        }
+    }
+
+    private static void PublishWatchChange()
+    {
+        Invalidate();
+        Try.Run(() => WindowManager.Instance.Notify("recycle.changed", null))
+            .OnFailure(ex => Log.Debug(ex, "Could not announce a recycle bin change"));
+    }
 
     /// <summary>
     ///     Puts one entry back at its original path. Returns false when the stored content is gone
     ///     or the original folder no longer exists.
     /// </summary>
-    public static bool Restore(string id) =>
-        OperatingSystem.IsWindows() ? RestoreWindows(id) : RestoreUnix(id);
+    public static bool Restore(string id)
+    {
+        var restored = OperatingSystem.IsWindows() ? RestoreWindows(id) : RestoreUnix(id);
+        if (restored)
+            Invalidate();
+
+        return restored;
+    }
 
     public static Task<bool> RestoreAsync(string id, CancellationToken cancellationToken = default) =>
         Task.Run(() => Restore(id), cancellationToken);
@@ -265,24 +455,30 @@ internal static class RecycleBin
     public static int Empty(bool includeOrphans = false) => Empty(includeOrphans, null);
 
     public static int Empty(bool includeOrphans, Action<int, int>? progress) =>
-        Try.Run(() =>
-        {
-            var entries = List(includeOrphans).Where(entry => entry.Removable).ToList();
-            var failed = 0;
-            var done = 0;
-
-            foreach (var entry in entries)
-            {
-                if (!Delete(entry.Id))
-                    failed++;
-
-                progress?.Invoke(++done, entries.Count);
-            }
-
-            return failed;
-        })
+        Try.Run(() => EmptyEntries(List(includeOrphans).Where(entry => entry.Removable).ToList(), progress))
             .OnFailure(ex => Log.Warning(ex, "Could not empty the recycle bin"))
             .GetOrElse(_ => 0);
+
+    /// <summary>Empties the rows the caller already listed, so a large bin is not scanned twice.</summary>
+    public static Task<int> EmptyAsync(IReadOnlyList<RecycleEntry> entries, Action<int, int>? progress,
+        CancellationToken cancellationToken = default) =>
+        Task.Run(() => EmptyEntries(entries.Where(entry => entry.Removable).ToList(), progress), cancellationToken);
+
+    private static int EmptyEntries(IReadOnlyList<RecycleEntry> entries, Action<int, int>? progress)
+    {
+        var failed = 0;
+        var done = 0;
+
+        foreach (var entry in entries)
+        {
+            if (!Delete(entry.Id))
+                failed++;
+
+            progress?.Invoke(++done, entries.Count);
+        }
+
+        return failed;
+    }
 
     public static Task<int> EmptyAsync(bool includeOrphans = false, CancellationToken cancellationToken = default) =>
         Task.Run(() => Empty(includeOrphans), cancellationToken);
@@ -292,8 +488,9 @@ internal static class RecycleBin
         Task.Run(() => Empty(includeOrphans, progress), cancellationToken);
 
     /// <summary>Deletes one entry's content and its metadata, permanently.</summary>
-    public static bool Delete(string id) =>
-        Try.Run(() =>
+    public static bool Delete(string id)
+    {
+        var deleted = Try.Run(() =>
         {
             if (OperatingSystem.IsWindows())
                 DeleteWindows(id);
@@ -302,6 +499,12 @@ internal static class RecycleBin
 
             return true;
         }).OnFailure(ex => Log.Warning(ex, "Could not delete recycle bin entry {Id}", id)).GetOrElse(_ => false);
+
+        if (deleted)
+            Invalidate();
+
+        return deleted;
+    }
 
     public static Task<bool> DeleteAsync(string id, CancellationToken cancellationToken = default) =>
         Task.Run(() => Delete(id), cancellationToken);
@@ -363,14 +566,45 @@ internal static class RecycleBin
         CancellationToken cancellationToken = default) => Task.Run(() => PurgeOrphanMetadata(entries), cancellationToken);
 
     [SupportedOSPlatform("windows")]
-    private static IEnumerable<RecycleEntry> ListWindows(bool includeOrphans)
+    private static IEnumerable<RecycleEntry> ListWindows(bool includeOrphans, CancellationToken cancellationToken)
     {
         if (CurrentSid is not { Length: > 0 } sid)
-            return [];
+            yield break;
 
-        return Drives()
-            .Where(root => Try.Run(() => new DriveInfo(root).IsReady).GetOrNull())
-            .SelectMany(root => ListWindowsDrive(root, sid, includeOrphans));
+        foreach (var root in Drives())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (!IsReady(root))
+                continue;
+
+            foreach (var entry in ListWindowsDrive(root, sid, includeOrphans, cancellationToken))
+                yield return entry;
+        }
+    }
+
+    private static readonly Dictionary<string, (bool Ready, long At)> ReadyCache = [];
+    private static readonly Lock ReadyGate = new();
+    private static readonly TimeSpan ReadyFor = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    ///     Whether a volume answers. Probing a sleeping network share stalls, so the answer is reused
+    ///     briefly; a listing asks once per volume instead of on every drive.
+    /// </summary>
+    private static bool IsReady(string root)
+    {
+        var now = Environment.TickCount64;
+
+        lock (ReadyGate)
+            if (ReadyCache.TryGetValue(root, out var cached) && now < cached.At + (long)ReadyFor.TotalMilliseconds)
+                return cached.Ready;
+
+        var ready = Try.Run(() => new DriveInfo(root).IsReady).GetOrElse(_ => false);
+
+        lock (ReadyGate)
+            ReadyCache[root] = (ready, now);
+
+        return ready;
     }
 
     private static readonly TimeSpan DrivesFor = TimeSpan.FromSeconds(15);
@@ -403,7 +637,8 @@ internal static class RecycleBin
     ///     this account normally cannot write there.
     /// </summary>
     [SupportedOSPlatform("windows")]
-    private static IReadOnlyList<RecycleEntry> ListWindowsDrive(string root, string sid, bool includeOrphans) =>
+    private static IReadOnlyList<RecycleEntry> ListWindowsDrive(string root, string sid, bool includeOrphans,
+        CancellationToken cancellationToken) =>
         Try.Run(() =>
         {
             var bin = new DirectoryInfo(Path.Combine(root, "$Recycle.Bin"));
@@ -421,9 +656,16 @@ internal static class RecycleBin
                 .ToList();
 
             var entries = new ConcurrentBag<RecycleEntry>();
-
-            Parallel.ForEach(records, info =>
+            var options = new ParallelOptions
             {
+                CancellationToken = cancellationToken,
+                MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 2, 8)
+            };
+
+            Parallel.ForEach(records, options, info =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
                 var entry = Try.Run(() => ReadWindowsRecord(info.FullName, includeOrphans, sid)).GetOrNull();
                 if (entry is not null)
                     entries.Add(entry);
@@ -811,8 +1053,16 @@ internal static class RecycleBin
 
     // ---- freedesktop.org trash ----
 
-    private static IEnumerable<RecycleEntry> ListUnix(bool includeOrphans) =>
-        TrashRoots().Distinct(StringComparer.Ordinal).SelectMany(root => ListTrashRoot(root, includeOrphans));
+    private static IEnumerable<RecycleEntry> ListUnix(bool includeOrphans, CancellationToken cancellationToken)
+    {
+        foreach (var root in TrashRoots().Distinct(StringComparer.Ordinal))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            foreach (var entry in ListTrashRoot(root, includeOrphans))
+                yield return entry;
+        }
+    }
 
     /// <summary>
     ///     The home trash, plus the per-volume trash of every mounted filesystem. Volumes use

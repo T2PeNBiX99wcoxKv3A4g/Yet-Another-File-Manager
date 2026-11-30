@@ -259,7 +259,7 @@ internal partial class FileSystemService : INativeMessageHandler
                         return context.Reply("fs.recycle.empty.result", blocked);
                     }
 
-                    var failed = await RecycleBin.EmptyAsync(includeOrphans,
+                    var failed = await RecycleBin.EmptyAsync(removable,
                         (done, _) => TaskCenter.Instance.Progress(taskId, done, 0));
 
                     if (failed == 0)
@@ -283,8 +283,15 @@ internal partial class FileSystemService : INativeMessageHandler
             {
                 var request = context.Payload<RecycleRequest>();
                 var id = request?.Id ?? "";
-                var entries = await RecycleBin.ListAsync(true);
+                var entries = await RecycleBin.ListAsync(false);
                 var originalPaths = entries.Where(entry => entry.Id == id).Select(entry => entry.OriginalPath).ToList();
+
+                // A leftover record is only in the all-profiles listing; the ordinary case avoids it.
+                if (originalPaths.Count == 0)
+                {
+                    entries = await RecycleBin.ListAsync(true);
+                    originalPaths = entries.Where(entry => entry.Id == id).Select(entry => entry.OriginalPath).ToList();
+                }
 
                 if (GuardDelete(request?.Confirm, DeleteGuard.KeyForRecycle([id]), originalPaths) is { } blocked)
                     return context.Reply("fs.recycle.delete.result", blocked);
@@ -322,7 +329,12 @@ internal partial class FileSystemService : INativeMessageHandler
             {
                 var request = context.Payload<RecycleBatchRequest>();
                 var ids = request?.Ids ?? [];
-                var entries = await RecycleBin.ListAsync(true);
+                var entries = await RecycleBin.ListAsync(false);
+                var known = entries.Select(entry => entry.Id).ToHashSet(StringComparer.Ordinal);
+
+                if (ids.Any(id => !known.Contains(id)))
+                    entries = await RecycleBin.ListAsync(true);
+
                 var originalPaths = entries.Where(entry => ids.Contains(entry.Id)).Select(entry => entry.OriginalPath)
                     .ToList();
 

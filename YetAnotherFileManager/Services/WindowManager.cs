@@ -195,6 +195,9 @@ internal partial class WindowManager
     {
         _mainWindowReady = true;
 
+        // The recycle bin changes outside the app; the watcher lets its page refresh on a ping.
+        _ = Task.Run(RecycleBin.StartWatching);
+
         if (!_readyLogged)
         {
             _readyLogged = true;
