@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.68.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.67.0..v0.68.0) - 2026-11-30
+
+### ⛰️  Features
+
+- *(settings)* Use the themed unit menu and add a year - ([d231034](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/d231034906ef81d3dd4f29af4cf970995abc34b2))
+- *(settings)* Type the relative window, preview presets, and release the webview - ([38e3a8f](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/38e3a8ff4fa4dff0ea117deeeb8a415a2eb7451e))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([8fb7fd6](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/8fb7fd649467383dbd6d45166ed33ec4e9ad9e96))
+
+
 ## [0.67.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.66.0..v0.67.0) - 2026-11-30
 
 ### ⛰️  Features
