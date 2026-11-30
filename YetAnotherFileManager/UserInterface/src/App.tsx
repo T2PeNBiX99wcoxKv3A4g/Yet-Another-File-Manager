@@ -1290,10 +1290,24 @@ export default function App() {
         }
     }, [beginLoad, includeLinks, patch, reportFocus, resetFind, showCached, withMeasurements]);
 
-    const openFiles = useCallback((path?: string, activate = true) => {
-        const tab = createTab(path ?? viewLocation("home"));
+    const openFiles = useCallback((path?: string, activate = true, inheritGroup = true) => {
+        const {tabs: current, activeId: currentActive} = stateRef.current;
+        const source = inheritGroup
+            ? current.find((tab) => tab.id === currentActive && !tab.hidden)
+            : undefined;
+        const group = source?.group;
+        const tab: Tab = {...createTab(path ?? viewLocation("home")), group};
 
-        setTabs((current) => [...current, tab]);
+        setTabs((tabs) => {
+            if (!group || !tabs.some((item) => item.group === group))
+                return [...tabs, tab];
+
+            // A tab opened from a grouped tab belongs beside the group's other tabs.
+            const last = tabs.reduce((member, item, index) => item.group === group ? index : member, -1);
+            const next = [...tabs];
+            next.splice(last + 1, 0, tab);
+            return next;
+        });
         if (activate) setActiveId(tab.id);
         if (path && !viewKind(path)) void load(tab.id, path);
 
@@ -1527,11 +1541,11 @@ export default function App() {
         });
     }, []);
 
-    const addGroup = (name: string): TabGroup => {
+    const addGroup = (name: string, color?: string): TabGroup => {
         const group: TabGroup = {
             id: newGroupId(),
             name: name.trim() || t("group"),
-            color: GroupColors[groups.length % GroupColors.length],
+            color: color ?? GroupColors[groups.length % GroupColors.length],
             collapsed: false,
         };
 
@@ -1734,7 +1748,7 @@ export default function App() {
     };
 
     /** Finishes the group name prompt: creates the group, or renames the one that asked. */
-    const confirmTabPrompt = (value: string) => {
+    const confirmTabPrompt = (value: string, color?: string) => {
         const request = tabPrompt;
         setTabPrompt(null);
         if (!request) return;
@@ -1742,7 +1756,7 @@ export default function App() {
         if (request.kind === "rename-group")
             renameGroup(request.group, value);
         else
-            moveTabsToGroup(request.tabs, addGroup(value).id);
+            moveTabsToGroup(request.tabs, addGroup(value, color).id);
     };
 
     /** The menu of a tab, acting on the whole selection when the clicked tab is part of it. */
@@ -2673,7 +2687,7 @@ export default function App() {
             openLocation(current[0].id, fresh[0]);
             acknowledgeStartup(fresh[0]);
             for (const path of fresh.slice(1)) {
-                openFiles(path);
+                openFiles(path, true, false);
                 acknowledgeStartup(path);
             }
             return;
@@ -2681,7 +2695,7 @@ export default function App() {
 
         // The restored tabs set their own focus, so the last path gets it once that has settled.
         const last = fresh.map((path) => {
-            const id = openFiles(path);
+            const id = openFiles(path, true, false);
             acknowledgeStartup(path);
             return id;
         }).at(-1);
@@ -2909,7 +2923,7 @@ export default function App() {
                 // focused page instead of opening a tab that cannot load a folder.
                 openLocation(focusedTabIdOf(stateRef.current), target);
             else
-                openFiles(target);
+                openFiles(target, true, false);
 
             if (isStartup) acknowledgeStartup(target);
         });
@@ -4338,8 +4352,14 @@ export default function App() {
 
                 {tabPrompt && (
                     <TextPromptDialog
+                        colors={tabPrompt.kind === "new-group"
+                            ? GroupColors.map((color, index) => ({value: color, label: t(GroupColorNames[index])}))
+                            : undefined}
                         confirmLabel={t("ok")}
                         initial={tabPrompt.kind === "rename-group" ? tabPrompt.value : t("group")}
+                        initialColor={tabPrompt.kind === "new-group"
+                            ? GroupColors[groups.length % GroupColors.length]
+                            : undefined}
                         onCancel={() => setTabPrompt(null)}
                         onConfirm={confirmTabPrompt}
                         title={tabPrompt.kind === "rename-group" ? t("rename_group") : t("new_group")}

@@ -13,8 +13,8 @@ import {
     GearIcon,
     HomeIcon,
     ImageIcon,
-    ListIcon,
     PinIcon,
+    TabsIcon,
     TrashIcon,
 } from "./Icons";
 
@@ -73,13 +73,13 @@ export function TabsPanel({tabs, groups, savedGroups, onSelect, onRestoreGroup, 
                 title={t("all_tabs")}
                 type="button"
             >
-                <ListIcon size={15}/>
+                <TabsIcon size={15}/>
             </Button>
 
             {open && (
                 <Panel>
                     <Head>
-                        <Title><ListIcon size={12}/>{t("all_tabs")}</Title>
+                        <Title><TabsIcon size={12}/>{t("all_tabs")}</Title>
                         <Close onClick={() => setOpen(false)} title={t("close")} type="button">
                             <CrossIcon size={10}/>
                         </Close>
@@ -140,7 +140,7 @@ export function TabsPanel({tabs, groups, savedGroups, onSelect, onRestoreGroup, 
                     <Footer onClick={(event) => {
                         setOpen(false);
                         onOpenHistory(event.ctrlKey || event.metaKey);
-                    }} title={`${t("history")} (Ctrl+click)`} type="button">
+                    }} title={t("history")} type="button">
                         <ClockIcon size={14}/>
                         {t("history")}
                     </Footer>

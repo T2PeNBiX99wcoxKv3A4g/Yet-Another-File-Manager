@@ -3,10 +3,13 @@ import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {useTranslation} from "@photino-net-utils/bridge";
 import {clearVisits, type VisitEntry, listVisits} from "../api/visits";
+import {inspectPaths} from "../api/operations";
+import {showMessage} from "../api/dialogs";
 import {formatClock, plural} from "../utils/format";
+import {viewKind} from "../views";
 import {ToolbarButton, ToolbarSeparator} from "../ui/toolbar";
 import {ConfirmDialog} from "./ConfirmDialog";
-import {EraserIcon, FileIcon, FolderIcon, RefreshIcon} from "./Icons";
+import {EraserIcon, FileIcon, FolderIcon} from "./Icons";
 
 interface HistoryViewProps {
     /** Opens a visited place; Ctrl opens it in a new tab. */
@@ -29,16 +32,23 @@ export function HistoryView({onOpen, toolbarSlot, onStatusChange}: HistoryViewPr
     /** The day whose entries fill the right side; null picks the newest day. */
     const [selectedDay, setSelectedDay] = useState<string | null>(null);
 
-    const load = useCallback(() => {
-        setLoading(true);
+    const load = useCallback((quiet = false) => {
+        if (!quiet) setLoading(true);
         void listVisits().then((list) => {
             setEntries(list);
             setLoading(false);
         }, () => setLoading(false));
     }, []);
 
+    // The host records a visit while the page is open; keep the list current without a button.
     useEffect(() => {
         load();
+
+        const timer = window.setInterval(() => {
+            if (!document.hidden) load(true);
+        }, 5_000);
+
+        return () => window.clearInterval(timer);
     }, [load]);
 
     // The list is newest first, so the days come out in order without another sort.
@@ -79,14 +89,28 @@ export function HistoryView({onOpen, toolbarSlot, onStatusChange}: HistoryViewPr
         setEntries([]);
     };
 
+    /** Opens a visit, but not one whose folder has been deleted since it was recorded. */
+    const openEntry = async (entry: VisitEntry, newTab: boolean) => {
+        if (!viewKind(entry.path)) {
+            try {
+                const [info] = await inspectPaths([entry.path]);
+                if (!info?.exists) {
+                    void showMessage(t("the_path_no_longer_exists"));
+                    return;
+                }
+            } catch {
+                // If the host cannot answer, the navigation reports its own error.
+            }
+        }
+
+        onOpen(entry.path, newTab);
+    };
+
     return (
         <Page>
             {toolbarSlot && createPortal(
                 <>
                     <ToolbarSeparator/>
-                    <ToolbarButton onClick={load} title={t("refresh")} type="button">
-                        <RefreshIcon size={16}/>
-                    </ToolbarButton>
                     <ToolbarButton disabled={entries.length === 0} onClick={() => setConfirm(true)}
                                    title={t("clear_history")} type="button">
                         <EraserIcon size={16}/>
@@ -118,7 +142,7 @@ export function HistoryView({onOpen, toolbarSlot, onStatusChange}: HistoryViewPr
                             {shownDay?.items.map((entry, index) => (
                                 <Row
                                     key={`${entry.path}-${entry.at}-${index}`}
-                                    onClick={(event) => onOpen(entry.path, event.ctrlKey || event.metaKey)}
+                                    onClick={(event) => void openEntry(entry, event.ctrlKey || event.metaKey)}
                                     title={entry.path}
                                     type="button"
                                 >
