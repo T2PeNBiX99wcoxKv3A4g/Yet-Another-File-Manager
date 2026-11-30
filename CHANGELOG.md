@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.69.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.68.4..v0.69.0) - 2026-11-30
+
+### ⛰️  Features
+
+- Keep devtools and browser shortcuts out of release builds - ([94e7f6d](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/94e7f6dac9ac550ba05d0ec53f4e92e7e28585f2))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([66ac83d](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/66ac83dfa85a48f07f6e26c1a8844a5b64213a35))
+
+### Build
+
+- *(site)* Import the renamed site package - ([442c7f6](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/442c7f60913fdfa03d28cf4a8b045cf20d4370e4))
+
+
 ## [0.68.4](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.68.3..v0.68.4) - 2026-11-30
 
 ### Action
