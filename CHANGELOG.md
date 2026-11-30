@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.68.3](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.68.2..v0.68.3) - 2026-11-30
+
+### ⚙️ Miscellaneous Tasks
+
+- Grant the workflows read access to GitHub Packages - ([66d00d3](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/66d00d38f2c41d2db94e9d2f38dd5911403358d1))
+- Authenticate the feed for the release build - ([ca87696](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/ca87696a4e1b4aaf69a18dd140a6b57a20e585d6))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([9382826](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/93828266926d42961464cfe37ebab30ae2042774))
+
+### Build
+
+- Take Photino from the packages instead of Libs - ([b2e2aa6](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/b2e2aa63c2746b79d23d69a4889b80e31c17da50))
+
+
 ## [0.68.2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.68.1..v0.68.2) - 2026-11-30
 
 ### Action
