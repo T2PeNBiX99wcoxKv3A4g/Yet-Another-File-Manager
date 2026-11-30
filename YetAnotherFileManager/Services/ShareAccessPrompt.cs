@@ -77,6 +77,10 @@ internal partial class ShareAccessPrompt
             .SetTopMost(true)
             .SetNotificationsEnabled(false)
             .SetContextMenuEnabled(false)
+            // A release is an app, not a browser: no developer tools and no browser shortcuts
+            // (F5, Ctrl+R, F12). A debug build keeps both.
+            .SetDevToolsEnabled(Constants.IsDebugMode)
+            .SetBrowserAcceleratorKeysEnabled(Constants.IsDebugMode)
             .SetLogVerbosity(0)
             .Center()
             .RegisterWindowClosingHandler((_, _) =>
