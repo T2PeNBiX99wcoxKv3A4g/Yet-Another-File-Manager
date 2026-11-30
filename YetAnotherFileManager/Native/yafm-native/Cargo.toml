@@ -30,7 +30,7 @@ image = { version = "0.25", default-features = false, features = [
     "png",
     "tga",
 ] }
-sevenz-rust2 = { version = "0.25", default-features = false, features = ["compress", "aes256", "util"] }
+sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress", "aes256", "util"] }
 base64 = "0.23"
 # The XZ method inside a ZIP, which 7-Zip writes and Windows cannot, plus the other methods and
 # the encryption the managed writer cannot produce.
