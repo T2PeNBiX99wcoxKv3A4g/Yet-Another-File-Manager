@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.68.4](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.68.3..v0.68.4) - 2026-11-30
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([90335d4](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/90335d4799cf8a4b564345edd6091211829d9b21))
+
+
 ## [0.68.3](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.68.2..v0.68.3) - 2026-11-30
 
 ### ⚙️ Miscellaneous Tasks
