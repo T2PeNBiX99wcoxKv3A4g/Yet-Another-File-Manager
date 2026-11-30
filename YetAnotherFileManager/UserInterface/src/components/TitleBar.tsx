@@ -100,8 +100,8 @@ interface TitleBarProps {
     savedGroups?: SavedGroupInfo[];
     /** Brings back a saved group, by its place in {@link savedGroups}. */
     onRestoreSavedGroup?: (index: number) => void;
-    /** Opens the history page from the tab list panel. */
-    onOpenHistory?: () => void;
+    /** Opens the history page from the tab list panel; Ctrl opens it in a new tab. */
+    onOpenHistory?: (newTab: boolean) => void;
 }
 
 /** The dropdown panels of the title bar; one at a time is open. */
@@ -571,7 +571,7 @@ export function TitleBar({
                     savedGroups={savedGroups}
                     onSelect={(id) => onSelect(id)}
                     onRestoreGroup={(index) => onRestoreSavedGroup?.(index)}
-                    onOpenHistory={() => onOpenHistory?.()}
+                    onOpenHistory={(newTab) => onOpenHistory?.(newTab)}
                     open={panel === "tabs"}
                     onOpenChange={(open) => onPanelChange(open ? "tabs" : null)}
                 />

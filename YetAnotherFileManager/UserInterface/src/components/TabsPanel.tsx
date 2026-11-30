@@ -34,8 +34,8 @@ interface TabsPanelProps {
     onSelect: (id: string) => void;
     /** Brings back a closed group, by its place in {@link savedGroups}. */
     onRestoreGroup: (index: number) => void;
-    /** Opens the history page. */
-    onOpenHistory: () => void;
+    /** Opens the history page; Ctrl opens it in a new tab. */
+    onOpenHistory: (newTab: boolean) => void;
     open: boolean;
     onOpenChange: (open: boolean) => void;
 }
@@ -137,10 +137,10 @@ export function TabsPanel({tabs, groups, savedGroups, onSelect, onRestoreGroup, 
                             ))}
                     </Body>
 
-                    <Footer onClick={() => {
+                    <Footer onClick={(event) => {
                         setOpen(false);
-                        onOpenHistory();
-                    }} type="button">
+                        onOpenHistory(event.ctrlKey || event.metaKey);
+                    }} title={`${t("history")} (Ctrl+click)`} type="button">
                         <ClockIcon size={14}/>
                         {t("history")}
                     </Footer>

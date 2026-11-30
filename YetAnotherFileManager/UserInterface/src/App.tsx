@@ -3767,7 +3767,7 @@ export default function App() {
                         count: group.tabs.length,
                     }))}
                     onRestoreSavedGroup={restoreSavedGroup}
-                    onOpenHistory={() => openView("history")}
+                    onOpenHistory={(newTab) => openView("history", newTab)}
                     onRestoreClosed={reopenClosed}
                     onTabContextMenu={openTabMenu}
                     onTabSelect={selectTab}

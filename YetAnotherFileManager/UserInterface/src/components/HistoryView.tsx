@@ -26,6 +26,8 @@ export function HistoryView({onOpen, toolbarSlot, onStatusChange}: HistoryViewPr
     const [entries, setEntries] = useState<VisitEntry[]>([]);
     const [loading, setLoading] = useState(true);
     const [confirm, setConfirm] = useState(false);
+    /** The day the list is narrowed to; null shows every day. */
+    const [dayFilter, setDayFilter] = useState<string | null>(null);
 
     const load = useCallback(() => {
         setLoading(true);
@@ -39,16 +41,6 @@ export function HistoryView({onOpen, toolbarSlot, onStatusChange}: HistoryViewPr
         load();
     }, [load]);
 
-    useEffect(() => {
-        onStatusChange?.(loading ? t("scanning") : plural(t, entries.length, "k_1_item", "count_items"));
-    }, [loading, entries.length, onStatusChange, t]);
-
-    const clear = async () => {
-        setConfirm(false);
-        await clearVisits();
-        setEntries([]);
-    };
-
     // The list is newest first, so the days come out in order without another sort.
     const days: Array<{ key: string; at: number; items: VisitEntry[] }> = [];
     for (const entry of entries) {
@@ -60,6 +52,9 @@ export function HistoryView({onOpen, toolbarSlot, onStatusChange}: HistoryViewPr
         else days.push({key, at: entry.at, items: [entry]});
     }
 
+    const shownDays = dayFilter ? days.filter((day) => day.key === dayFilter) : days;
+    const shownCount = shownDays.reduce((count, day) => count + day.items.length, 0);
+
     const dayLabel = (at: number): string => {
         const date = new Date(at);
         const now = new Date();
@@ -70,6 +65,17 @@ export function HistoryView({onOpen, toolbarSlot, onStatusChange}: HistoryViewPr
         if (sameDay(date, now)) return t("today");
         if (sameDay(date, yesterday)) return t("yesterday");
         return date.toLocaleDateString();
+    };
+
+    useEffect(() => {
+        onStatusChange?.(loading ? t("scanning") : plural(t, shownCount, "k_1_item", "count_items"));
+    }, [loading, shownCount, onStatusChange, t]);
+
+    const clear = async () => {
+        setConfirm(false);
+        setDayFilter(null);
+        await clearVisits();
+        setEntries([]);
     };
 
     return (
@@ -92,9 +98,22 @@ export function HistoryView({onOpen, toolbarSlot, onStatusChange}: HistoryViewPr
                 ? <Empty>{t("no_history_yet")}</Empty>
                 : (
                     <List>
-                        {days.map((day) => (
+                        <Filters>
+                            <FilterChip $active={!dayFilter} onClick={() => setDayFilter(null)} type="button">
+                                {t("all")}
+                            </FilterChip>
+                        </Filters>
+
+                        {shownDays.map((day) => (
                             <Day key={day.key}>
-                                <DayLabel>{dayLabel(day.at)}</DayLabel>
+                                <DayFilter
+                                    $active={dayFilter === day.key}
+                                    onClick={() => setDayFilter((current) => current === day.key ? null : day.key)}
+                                    title={dayLabel(day.at)}
+                                    type="button"
+                                >
+                                    {dayLabel(day.at)}
+                                </DayFilter>
                                 <DayRows>
                                     {day.items.map((entry, index) => (
                                         <Row
@@ -158,17 +177,52 @@ const Day = styled.section`
     }
 `;
 
-/** The day's name, kept in view while its entries scroll past. */
-const DayLabel = styled.div`
+/** The reset control above the date column, so a narrowed list can be widened again. */
+const Filters = styled.div`
+    display: flex;
+    justify-content: flex-end;
+    width: 104px;
+    padding: 6px 10px 2px 4px;
+`;
+
+const FilterChip = styled.button<{ $active: boolean }>`
+    padding: 3px 9px;
+    border: 1px solid ${({$active}) => $active ? "rgba(var(--accent-rgb), 0.55)" : "var(--border-color)"};
+    border-radius: 999px;
+    background: ${({$active}) => $active ? "rgba(var(--accent-rgb), 0.16)" : "transparent"};
+    color: ${({$active}) => $active ? "var(--accent-primary)" : "var(--text-muted)"};
+    font: inherit;
+    font-size: 10px;
+    font-weight: 600;
+    cursor: pointer;
+
+    &:hover {
+        border-color: var(--border-color-hover);
+        color: var(--text-primary);
+    }
+`;
+
+/** The day's name; clicking it narrows the list to that day and clicking it again widens it. */
+const DayFilter = styled.button<{ $active: boolean }>`
     position: sticky;
     top: 0;
-    padding: 8px 10px 8px 4px;
-    color: var(--text-muted);
+    padding: 7px 10px;
+    border: 0;
+    border-radius: 6px;
+    background: ${({$active}) => $active ? "rgba(var(--accent-rgb), 0.16)" : "transparent"};
+    color: ${({$active}) => $active ? "var(--accent-primary)" : "var(--text-muted)"};
+    font: inherit;
     font-size: 11px;
     font-weight: 600;
     letter-spacing: 0.06em;
     text-align: right;
     white-space: nowrap;
+    cursor: pointer;
+
+    &:hover {
+        background: rgba(var(--accent-rgb), 0.08);
+        color: var(--text-primary);
+    }
 `;
 
 const DayRows = styled.div`
