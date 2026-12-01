@@ -75,13 +75,13 @@
         <PackageReference Include="Microsoft.Extensions.FileProviders.Embedded" Version="11.0.0" />
         <PackageReference Include="Tomlyn" Version="2.11.1" />
         <PackageReference Include="Docnet.Core" Version="2.6.0" />
-        <PackageReference Include="Serilog" Version="4.4.0" />
+        <PackageReference Include="Serilog" Version="4.4.1" />
         <PackageReference Include="Serilog.Sinks.Console" Version="6.1.1" />
         <PackageReference Include="Serilog.Sinks.File" Version="7.0.0" />
         <PackageReference Include="SevenZipExtractor" Version="1.0.19" />
         <PackageReference Include="Squid-Box.SevenZipSharp" Version="1.6.2.24" />
-        <PackageReference Include="SharpCompress" Version="0.50.11"/>
-    <PackageReference Include="ZstdSharp.Port" Version="0.8.8"/>
+        <PackageReference Include="SharpCompress" Version="0.50.12"/>
+    <PackageReference Include="ZstdSharp.Port" Version="0.9.1"/>
         <!-- Enumerates the installed font families for the settings page (Windows only). -->
         <PackageReference Include="System.Drawing.Common" Version="11.0.0" />
     </ItemGroup>
@@ -126,8 +126,12 @@
     <ItemGroup>
         <!-- This fork's managed packages: they carry the fixes this app needs, and the nuget.org
              package of the same name is a different build. -->
-        <PackageReference Include="Photino.NET.Rs" Version="4.2.0" />
-        <PackageReference Include="Photino.NET.Utils" Version="0.54.2" GeneratePathProperty="true" />
+        <!-- Photino.NET.Rs 4.4.0 still names Photino.Native.Rs 0.4.2, whose window record is 440 bytes;
+             the managed 4.4.0 layout and its ABI check expect 456. The newer native release has to be
+             selected explicitly until the managed package names it. -->
+        <PackageReference Include="Photino.Native.Rs" Version="0.5.2" />
+        <PackageReference Include="Photino.NET.Rs" Version="4.4.0" />
+        <PackageReference Include="Photino.NET.Utils" Version="0.54.5" GeneratePathProperty="true" />
     </ItemGroup>
 
     <ItemGroup>

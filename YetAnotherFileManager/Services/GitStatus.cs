@@ -18,7 +18,7 @@ namespace YetAnotherFileManager.Services;
 ///     shares the answer for a few seconds; the watcher drops it when a folder changes.
 /// </remarks>
 [Singleton]
-internal sealed partial class GitStatus
+internal partial class GitStatus
 {
     /// <summary>How long one repository's status is reused, since every folder in it asks.</summary>
     private static readonly TimeSpan Lifetime = TimeSpan.FromSeconds(3);
@@ -377,7 +377,7 @@ internal sealed partial class GitStatus
 
     private static string? FindRoot(string directory)
     {
-        var current = Try.Run(() => new DirectoryInfo(directory)).GetOrElse(_ => null);
+        var current = Try.Run(() => new DirectoryInfo(directory)).GetOrNull();
 
         while (current is not null)
         {

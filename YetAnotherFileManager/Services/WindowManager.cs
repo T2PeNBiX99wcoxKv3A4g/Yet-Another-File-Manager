@@ -518,18 +518,22 @@ internal partial class WindowManager
         if (IconPath is { Length: > 0 } icon)
             window.SetIconFile(icon);
 
-        // The interface draws its own title bar. On Windows the native frame stays and WindowFrame
-        // hides its non-client area, because a chromeless popup is a window no shell — or tiling
-        // window manager — will arrange. Elsewhere chromeless is still the simplest way.
-        if (!OperatingSystem.IsWindows())
+        // The interface draws its own title bar. On Windows the platform frame stays and only the
+        // non-client area goes away, because a chromeless popup is a window no shell — or tiling
+        // window manager — will arrange. On Linux the window is chromeless and transparent, since GTK
+        // has no frame and the interface paints its own rounded corners.
+        if (OperatingSystem.IsWindows())
+            window.SetChromeless(true, keepFrame: true);
+        else
             window.SetChromeless(true);
+
+        if (OperatingSystem.IsLinux())
+            window.SetTransparent(true);
 
         window.RegisterWindowCreatedHandler((_, _) =>
         {
             if (OperatingSystem.IsWindows())
             {
-                WindowFrame.RemoveTitleBar(window.WindowHandle);
-
                 // Photino registers for notifications by writing a Start Menu shortcut named after
                 // the executable; the installer writes one named after the app, so the copy is
                 // renamed or removed here and only one entry stays.
@@ -539,7 +543,11 @@ internal partial class WindowManager
             else if (OperatingSystem.IsLinux())
             {
                 LinuxWindow.UseClientSideFrame(window.WindowHandle);
-                DrawsWindowCorners = LinuxWindow.EnableTransparency(window.WindowHandle);
+
+                // The native layer applied the RGBA visual while it created the window; WebKit still
+                // paints its own background behind the page.
+                DrawsWindowCorners = LinuxGtk.CanBeTransparent
+                                     && LinuxGtk.MakeWebViewTransparent(window.WindowHandle);
 
                 // WebKitGTK drops the mouse's side buttons before the page sees them; the picker
                 // and the main window each get their own event name.
@@ -822,19 +830,20 @@ internal partial class WindowManager
             window.SetIconFile(icon);
 
         // The picker draws its own title bar, like the main window.
-        if (!OperatingSystem.IsWindows())
+        if (OperatingSystem.IsWindows())
+            window.SetChromeless(true, keepFrame: true);
+        else
             window.SetChromeless(true);
+
+        if (OperatingSystem.IsLinux())
+            window.SetTransparent(true);
 
         window.RegisterWindowCreatedHandler((_, _) =>
         {
-            if (OperatingSystem.IsWindows())
-            {
-                WindowFrame.RemoveTitleBar(window.WindowHandle);
-            }
-            else if (OperatingSystem.IsLinux())
+            if (OperatingSystem.IsLinux())
             {
                 LinuxWindow.UseClientSideFrame(window.WindowHandle);
-                LinuxWindow.EnableTransparency(window.WindowHandle);
+                LinuxGtk.MakeWebViewTransparent(window.WindowHandle);
 
                 LinuxMouseButtons.Attach(window.Title, direction =>
                 {

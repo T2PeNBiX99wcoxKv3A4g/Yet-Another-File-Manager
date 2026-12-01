@@ -200,6 +200,10 @@ internal static class ArchiveAssociations
             // The "Open with" list is built from SupportedTypes, so the old entry has to leave too.
             Try.Run(() =>
             {
+                // The caller returns early on Linux; the analyzer cannot see that from inside the lambda.
+                if (!OperatingSystem.IsWindows())
+                    return;
+
                 using var types = Registry.CurrentUser.OpenSubKey(
                     @"Software\Classes\Applications\YetAnotherFileManager.exe\SupportedTypes", true);
                 types?.DeleteValue(extension, false);
