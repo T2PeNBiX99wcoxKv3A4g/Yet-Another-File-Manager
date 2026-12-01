@@ -14,7 +14,7 @@ export default defineSite(() => ({
     icon: "./icon.svg",
     repository: "https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager",
     defaultLanguage: "en-US",
-    appearance: "dark",
+    appearance: "system",
     search: true,
     credits: {url: "https://github.com/aleksey-hoffman/sigma-file-manager"},
 
