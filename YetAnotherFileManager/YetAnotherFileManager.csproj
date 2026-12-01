@@ -49,7 +49,9 @@
 
     <ItemGroup>
         <!-- The toast types live in the Windows projection; it ships beside the app without
-             changing the target framework, as the shared library's README describes. -->
+             changing the target framework, as the shared library's README describes. The pack is a
+             DotnetPlatform package, which NuGet refuses as a PackageReference, and PackageDownload
+             takes one exact version; the hint paths need that same version. -->
         <PackageDownload Include="Microsoft.Windows.SDK.NET.Ref" Version="[10.0.28000.87]" Condition="$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win')) Or ('$(RuntimeIdentifier)' == '' And $([System.String]::Copy('$(NETCoreSdkPortableRuntimeIdentifier)').StartsWith('win')))" />
         <Reference Include="Microsoft.Windows.SDK.NET" Condition="$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win')) Or ('$(RuntimeIdentifier)' == '' And $([System.String]::Copy('$(NETCoreSdkPortableRuntimeIdentifier)').StartsWith('win')))">
             <HintPath>$(NuGetPackageRoot)microsoft.windows.sdk.net.ref\10.0.28000.87\lib\net9.0\Microsoft.Windows.SDK.NET.dll</HintPath>
