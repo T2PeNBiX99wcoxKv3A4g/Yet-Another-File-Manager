@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.69.2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.69.1..v0.69.2) - 2026-12-01
+
+### ⚙️ Miscellaneous Tasks
+
+- Note why the Windows SDK reference pack keeps its version - ([6895002](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/689500268afcfcc9dfe37661d0faa005465537d7))
+- Let NuGet float the package versions - ([6ee7fec](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/6ee7fec193d01abe37bbcbd1ee671985650d1346))
+- Update packages and move to the new window APIs - ([4fa03a2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/4fa03a226a489f4c1a545605492dcf675a09212a))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([288c113](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/288c1134a898fd17a91687d6dc3420ad403918a4))
+
+### Build
+
+- *(site)* Follow the reader's light or dark setting - ([186718d](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/186718d72a27e3537737d88d0877f7221f884ed8))
+- *(site)* Name the changelog page in each language - ([a76816b](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/a76816be6653c3dc821d8fa29c68941be6c56e95))
+- *(site)* Translate the licence line in the footer - ([8a3e9b3](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/8a3e9b32316a119db7a83f0af0144a742ebf0365))
+- *(site)* Follow Pressroom 0.2 and one footer - ([e729103](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/e729103ad12e2346f6b06d0c14a7d1bcfd4d4eab))
+
+
 ## [0.69.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.69.0..v0.69.1) - 2026-12-01
 
 ### Action
