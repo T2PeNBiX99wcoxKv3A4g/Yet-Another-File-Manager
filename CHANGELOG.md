@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.69.3](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.69.2..v0.69.3) - 2026-12-01
+
+### 🐛 Bug Fixes
+
+- *(linux)* Apply the window transparency after GTK realised the window - ([0387d19](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/0387d19d5aa5a39cd0d071fd8d6c368d66369555))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([ef6b116](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/ef6b116cd909e6bab2e3c9714e5b49d9db8fc8a2))
+
+
 ## [0.69.2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.69.1..v0.69.2) - 2026-12-01
 
 ### ⚙️ Miscellaneous Tasks
