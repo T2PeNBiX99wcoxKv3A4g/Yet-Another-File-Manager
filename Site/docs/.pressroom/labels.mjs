@@ -15,6 +15,7 @@ export const labels = {
             reference: "Reference",
             history: "History"
         },
+        titles: {Changelog: "Changelog"},
         footer: {
             message: "Released under the MIT License.",
             copyright: "Copyright © 2026-present yukiyosanako / ゆきよさなこ"
@@ -132,6 +133,7 @@ export const labels = {
             reference: "リファレンス",
             history: "更新履歴"
         },
+        titles: {Changelog: "変更履歴"},
         footer: {
             message: "MIT ライセンスで公開しています。",
             copyright: "Copyright © 2026-present yukiyosanako / ゆきよさなこ"
@@ -249,6 +251,7 @@ export const labels = {
             reference: "参考",
             history: "更新记录"
         },
+        titles: {Changelog: "更新日志"},
         footer: {
             message: "以 MIT 授权发布。",
             copyright: "Copyright © 2026-present yukiyosanako / ゆきよさなこ"
@@ -366,6 +369,7 @@ export const labels = {
             reference: "參考",
             history: "更新紀錄"
         },
+        titles: {Changelog: "更新紀錄"},
         footer: {
             message: "以 MIT 授權發布。",
             copyright: "Copyright © 2026-present yukiyosanako / ゆきよさなこ"
