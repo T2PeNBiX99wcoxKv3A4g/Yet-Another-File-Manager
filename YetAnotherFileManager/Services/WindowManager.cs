@@ -527,9 +527,6 @@ internal partial class WindowManager
         else
             window.SetChromeless(true);
 
-        if (OperatingSystem.IsLinux())
-            window.SetTransparent(true);
-
         window.RegisterWindowCreatedHandler((_, _) =>
         {
             if (OperatingSystem.IsWindows())
@@ -544,10 +541,11 @@ internal partial class WindowManager
             {
                 LinuxWindow.UseClientSideFrame(window.WindowHandle);
 
-                // The native layer applied the RGBA visual while it created the window; WebKit still
-                // paints its own background behind the page.
-                DrawsWindowCorners = LinuxGtk.CanBeTransparent
-                                     && LinuxGtk.MakeWebViewTransparent(window.WindowHandle);
+                // GTK only accepts the RGBA visual while the window is being realised, so the check
+                // and the visual have to run after the native window exists.
+#pragma warning disable CS0618 // Replaced by Photino's creation-time transparency, which is too early here.
+                DrawsWindowCorners = LinuxWindow.EnableTransparency(window.WindowHandle);
+#pragma warning restore CS0618
 
                 // WebKitGTK drops the mouse's side buttons before the page sees them; the picker
                 // and the main window each get their own event name.
@@ -835,15 +833,14 @@ internal partial class WindowManager
         else
             window.SetChromeless(true);
 
-        if (OperatingSystem.IsLinux())
-            window.SetTransparent(true);
-
         window.RegisterWindowCreatedHandler((_, _) =>
         {
             if (OperatingSystem.IsLinux())
             {
                 LinuxWindow.UseClientSideFrame(window.WindowHandle);
-                LinuxGtk.MakeWebViewTransparent(window.WindowHandle);
+#pragma warning disable CS0618 // Replaced by Photino's creation-time transparency, which is too early here.
+                LinuxWindow.EnableTransparency(window.WindowHandle);
+#pragma warning restore CS0618
 
                 LinuxMouseButtons.Attach(window.Title, direction =>
                 {
