@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.69.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.69.0..v0.69.1) - 2026-12-01
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([cddaecd](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/cddaecd9bc377a71398184c8a249f3b0f9258a5c))
+
+### Build
+
+- *(site)* Rebuild the site with Pressroom - ([5ea7e49](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/5ea7e4999f250d729c3e1ce2a7a2971db44323c7))
+
+
 ## [0.69.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.68.4..v0.69.0) - 2026-11-30
 
 ### ⛰️  Features
