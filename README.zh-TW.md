@@ -4,7 +4,7 @@
   <p><strong>把所有東西放進一個視窗的檔案管理員。</strong></p>
   <p>
     <a href="https://t2penbix99wcoxkv3a4g.github.io/Yet-Another-File-Manager/">網站</a> ·
-    <a href="https://t2penbix99wcoxkv3a4g.github.io/Yet-Another-File-Manager/#/docs/Getting-Started">文件</a>
+    <a href="https://t2penbix99wcoxkv3a4g.github.io/Yet-Another-File-Manager/en-US/docs/Getting-Started/">文件</a>
   </p>
   <p>
     <a href="README.md">English</a> ·

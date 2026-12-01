@@ -4,7 +4,7 @@
   <p><strong>A file manager that keeps everything in one window.</strong></p>
   <p>
     <a href="https://t2penbix99wcoxkv3a4g.github.io/Yet-Another-File-Manager/">Website</a> ·
-    <a href="https://t2penbix99wcoxkv3a4g.github.io/Yet-Another-File-Manager/#/docs/Getting-Started">Documentation</a>
+    <a href="https://t2penbix99wcoxkv3a4g.github.io/Yet-Another-File-Manager/en-US/docs/Getting-Started/">Documentation</a>
   </p>
   <p>
     <a href="README.ja.md">日本語</a> ·

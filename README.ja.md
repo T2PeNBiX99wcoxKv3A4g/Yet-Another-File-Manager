@@ -4,7 +4,7 @@
   <p><strong>すべてを 1 つのウィンドウにまとめるファイルマネージャー。</strong></p>
   <p>
     <a href="https://t2penbix99wcoxkv3a4g.github.io/Yet-Another-File-Manager/">ウェブサイト</a> ·
-    <a href="https://t2penbix99wcoxkv3a4g.github.io/Yet-Another-File-Manager/#/docs/Getting-Started">ドキュメント</a>
+    <a href="https://t2penbix99wcoxkv3a4g.github.io/Yet-Another-File-Manager/en-US/docs/Getting-Started/">ドキュメント</a>
   </p>
   <p>
     <a href="README.md">English</a> ·

@@ -10,13 +10,11 @@ on:
       - "README.md"
       - "README.*.md"
       - "Site/**"
-      # The site's own copy of the shared package: the desktop build never uses it.
-      - "YetAnotherFileManager/Libs/photino-net-utils-site-*.tgz"
       - "Windhawk/**"
       - ".gitignore"
       - "LICENSE*"
       - ".github/workflows/dependabot-auto-merge.yml"
-      - ".github/workflows/site.yml"
+      - ".github/workflows/pages.yml"
 
 permissions:
   packages: read
