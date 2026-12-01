@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.69.4-b8aff29](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.69.3..v0.69.4-b8aff29) - 2026-12-01
+
+### ⚙️ Miscellaneous Tasks
+
+- Rebuild against Photino.NET 4.4.5 - ([b8aff29](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/b8aff2994e91ca7bbfd6ae24c84cd35eaf5ce387))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([80f5156](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/80f51561a64fd8033661c6d2d3d6f64332102768))
+
+
 ## [0.69.3](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.69.2..v0.69.3) - 2026-12-01
 
 ### 🐛 Bug Fixes
