@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.69.5](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.69.4..v0.69.5) - 2026-12-02
+
+### 🐛 Bug Fixes
+
+- *(windhawk)* Answer the modern dialog's name and folder like the real one - ([651c982](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/651c98212e3483deec323b0669792e49cfdaaab8))
+
+### ⚙️ Miscellaneous Tasks
+
+- Rebuild against Photino.NET 4.4.6 - ([c70d9c9](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/c70d9c9a767e81a72de2dd01505cc3955e3e64f4))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([ef60ff0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/ef60ff07e5892fd4b17c0f8cfb6025cfb3035352))
+
+### Build
+
+- *(site)* Fill the sitemap lastmod from each page's git date - ([54b77c9](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/54b77c9b332233380e033192913022682fbbf0e3))
+
+
 ## [0.69.4](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.69.3..v0.69.4) - 2026-12-01
 
 ### ⚙️ Miscellaneous Tasks
