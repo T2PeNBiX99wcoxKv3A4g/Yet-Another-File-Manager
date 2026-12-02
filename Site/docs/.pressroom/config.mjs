@@ -16,6 +16,8 @@ export default defineSite(() => ({
     defaultLanguage: "en-US",
     appearance: "system",
     search: true,
+    // The file's last commit is the page's last update, and what the sitemap puts in `<lastmod>`.
+    lastUpdated: true,
     credits: {url: "https://github.com/aleksey-hoffman/sigma-file-manager"},
 
     screenshots: {
