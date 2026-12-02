@@ -2,7 +2,7 @@
 // @id              yafm-picker
 // @name            Yet Another File Manager pickers
 // @description     Replaces the Windows Open, Save As and folder dialogs with the app's picker
-// @version         1.6.0
+// @version         1.6.1
 // @author          T2PeNBiX99wcoxKv3A4g
 // @github          https://github.com/T2PeNBiX99wcoxKv3A4g
 // @include         *
@@ -1977,11 +1977,11 @@ static HRESULT ComposeShow(ModernDialogState& state, HWND owner, IFileDialog* se
         if (typeIndex > 0)
             state.filterIndex = static_cast<UINT>(typeIndex);
 
-        if (state.save) {
-            // The caller asks where the file is going, not just which picker was opened.
-            state.name = FileNameOf(paths.front());
-            state.folder = FolderOf(paths.front());
-        }
+        // The name box and the folder report where the user ended, which is what the real dialog
+        // answers after it closes: the chosen name, and the folder holding it. A folder pick names
+        // the folder itself, and it is its own folder.
+        state.name = FileNameOf(paths.front());
+        state.folder = request.Folder ? paths.front() : FolderOf(paths.front());
 
         Wh_Log(L"modern %s: picked %s", state.save ? L"save" : L"open", paths.front().c_str());
 
@@ -2125,13 +2125,14 @@ class DialogFace : public TInterface {
         return S_OK;
     }
 
+    /// The name box always holds a string, the way the real dialog answers: an empty one when the
+    /// caller typed nothing. A null pointer is what a caller checks for a failure, not for "empty",
+    /// and some of them walk the string without looking.
     HRESULT STDMETHODCALLTYPE GetFileName(LPWSTR* name) override {
         if (!name)
             return E_POINTER;
 
         *name = nullptr;
-        if (state_->name.empty())
-            return S_FALSE;
 
         const size_t bytes = (state_->name.size() + 1) * sizeof(wchar_t);
         auto buffer = static_cast<LPWSTR>(CoTaskMemAlloc(bytes));
