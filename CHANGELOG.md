@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.69.7](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.69.6..v0.69.7) - 2026-12-03
+
+### 🐛 Bug Fixes
+
+- *(exit)* End the message loop when the main window closes - ([f12a91b](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/f12a91bd7fc9797bae95072aaa28d63c5eb1ac0a))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([a00a3d9](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/a00a3d91584667c40df32ac9048ef6073d740d9f))
+
+
 ## [0.69.6](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.69.5..v0.69.6) - 2026-12-02
 
 ### ⚙️ Miscellaneous Tasks
