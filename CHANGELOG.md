@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.73.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.72.0..v0.73.0) - 2026-12-04
+
+### ⛰️  Features
+
+- *(index)* Bound how stale a cached size can get - ([91da7a6](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/91da7a6f5a002b2dd921fcd7510cd4b995eea3a5))
+- *(index)* Remember when a measured folder last changed - ([68eddba](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/68eddba186329862f997303f24c9538e17f1f386))
+- *(settings)* Let the folder size lifetime be configured - ([b625c54](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/b625c549646a050cacf859d75f2bd94452ab96a8))
+
+### 🐛 Bug Fixes
+
+- *(index)* Keep the index in step with the folder it describes - ([354def2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/354def27604a230ebdcbd3190f03f94882b43f94))
+- *(index)* Mark the entry that changed, not only its folder - ([ac17f87](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/ac17f877272c69ec68da8f80754c7ddd2b3a17e6))
+- *(index)* Measure a folder again after its contents changed - ([2aad3b1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/2aad3b180c856f74366843bb0d4a5c17ae4524e4))
+- *(index)* Show a cached size for an entry renamed in case - ([0869ad3](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/0869ad3b25bb8e9cab4733c568c0cc152de625a3))
+
+### 🧪 Testing
+
+- *(index)* Cover the folder index schema, its upserts and renames - ([34ebe02](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/34ebe02d852f3639701aeefe2ea8548d5a19c19d))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([a39ab6a](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/a39ab6a044d54eee73fa7aaddbca06096dcdc311))
+
+
 ## [0.72.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.71.0..v0.72.0) - 2026-12-04
 
 ### ⛰️  Features
