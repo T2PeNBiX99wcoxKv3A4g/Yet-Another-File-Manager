@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.72.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.71.0..v0.72.0) - 2026-12-04
+
+### ⛰️  Features
+
+- *(files)* Rename an entry to a different case - ([fcb2f6d](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/fcb2f6da24c3641a3d387d65ca8bd2b0bd3710b7))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([603ea98](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/603ea98b4b1632ec84e7f598e97725e0ab9dbc06))
+
+
 ## [0.71.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.70.0..v0.71.0) - 2026-12-04
 
 ### ⛰️  Features
