@@ -191,12 +191,16 @@ internal static class FolderIndex
                 }, token: token);
         }, new Dictionary<string, string>());
 
-    /// <summary>Every piece a listing reads from this folder, over a single connection.</summary>
-    public static Task<DirectoryIndex.MetadataSnapshot?> ReadMetadataAsync(string directory) =>
+    /// <summary>
+    ///     Every piece a listing reads from this folder, over a single connection.
+    ///     <paramref name="agedBefore" /> is the moment before which a size counts as aged; zero asks
+    ///     for no age check at all.
+    /// </summary>
+    public static Task<DirectoryIndex.MetadataSnapshot?> ReadMetadataAsync(string directory, long agedBefore) =>
         ReadAsync(directory, async (connection, token) =>
         {
             await using var transaction = connection.BeginTransaction(deferred: true);
-            var metadata = await ReadMetadataOnConnectionAsync(connection, token, transaction);
+            var metadata = await ReadMetadataOnConnectionAsync(connection, agedBefore, token, transaction);
             await transaction.CommitAsync(token);
             return (DirectoryIndex.MetadataSnapshot?)metadata;
         }, null);
@@ -214,7 +218,10 @@ internal static class FolderIndex
             // A damaged table must not take the saved listing down with it.
             var entries = await Try.Run(() => ReadListingOnConnectionAsync(connection, token, transaction))
                 .GetOrNull();
-            var metadata = await Try.Run(() => ReadMetadataOnConnectionAsync(connection, token, transaction))
+
+            // Painting from the saved listing never asks whether a number aged: only a live listing
+            // has anything to compare an old size with.
+            var metadata = await Try.Run(() => ReadMetadataOnConnectionAsync(connection, 0, token, transaction))
                 .GetOrElse(_ => Task.FromResult(DirectoryIndex.MetadataSnapshot.Empty));
 
             await Try.Run(() => transaction.CommitAsync(token));
@@ -222,7 +229,7 @@ internal static class FolderIndex
         }, (null, DirectoryIndex.MetadataSnapshot.Empty));
 
     private static async Task<DirectoryIndex.MetadataSnapshot> ReadMetadataOnConnectionAsync(
-        SqliteConnection connection, CancellationToken token = default,
+        SqliteConnection connection, long agedBefore, CancellationToken token = default,
         SqliteTransaction? transaction = null)
     {
         var hasIconData = await HasIconDataAsync(connection, token, transaction);
@@ -252,7 +259,6 @@ internal static class FolderIndex
         var sizes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         var stamps = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         var aged = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var agedBefore = DirectoryIndex.AgedBefore();
 
         await using (var command = connection.CreateCommand())
         {

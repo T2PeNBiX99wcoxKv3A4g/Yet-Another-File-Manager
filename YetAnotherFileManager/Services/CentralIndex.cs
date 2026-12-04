@@ -262,7 +262,7 @@ internal partial class CentralIndex
     }
 
     /// <summary>Icons, sizes and view for one directory over a single connection.</summary>
-    public async Task<DirectoryIndex.MetadataSnapshot> ReadMetadataAsync(string directory)
+    public async Task<DirectoryIndex.MetadataSnapshot> ReadMetadataAsync(string directory, long agedBefore)
     {
         await _ready.Value;
 
@@ -286,7 +286,6 @@ internal partial class CentralIndex
             var sizes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
             var stamps = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
             var aged = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var agedBefore = DirectoryIndex.AgedBefore();
 
             await using (var command = connection.CreateCommand())
             {

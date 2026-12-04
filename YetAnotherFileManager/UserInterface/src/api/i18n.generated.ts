@@ -243,6 +243,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "database": true;
         "date_deleted": true;
         "days": true;
+        "days_before_a_cached_folder_size_is_measured_again_0_trusts_it_forever": true;
         "default": true;
         "default_2": true;
         "default_apps": true;
@@ -349,6 +350,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "folder_icons": true;
         "folder_index": true;
         "folder_link": true;
+        "folder_size_lifetime": true;
         "follow_system": true;
         "follow_the_operating_system_or_always_use_the_light_or_dark_palette": true;
         "follow_the_system_force_24_hour_or_12_hour_time_or_define_your_own_pattern": true;

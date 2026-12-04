@@ -36,6 +36,8 @@ export interface AppSettings {
     customFolderIcons: boolean;
     writeDirectoryIndex: boolean;
     directoryIndexBlacklist: string[];
+    /** Days a cached folder size is trusted before it is measured again; 0 trusts it forever. */
+    directoryIndexSizeDays: number;
     /** Extension (with the dot, lower case) to a built-in icon name or "file:<path>". */
     extensionIcons: Record<string, string>;
     /** Folders pinned to Quick access, or null for the well-known defaults. */

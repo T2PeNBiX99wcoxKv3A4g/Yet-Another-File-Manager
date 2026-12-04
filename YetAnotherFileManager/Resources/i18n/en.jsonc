@@ -527,6 +527,8 @@
   "folder_icons": "Folder icons",
   "a_single_folder_can_carry_an_icon_of_its_own": "A single folder can carry an icon of its own.",
   "folder_index": "Folder index",
+  "folder_size_lifetime": "Folder size lifetime",
+  "days_before_a_cached_folder_size_is_measured_again_0_trusts_it_forever": "Days before a cached folder size is measured again. 0 trusts it forever.",
   "the_hidden_cache_that_makes_a_folder_open_instantly_next_time": "The hidden cache that makes a folder open instantly next time.",
   "what_the_listings_include": "What the listings include.",
   "home_folder": "Home folder",

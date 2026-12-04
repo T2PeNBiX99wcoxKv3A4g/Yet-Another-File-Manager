@@ -160,4 +160,6 @@ export interface AppSettingsGenerated {
     tabGroups: unknown[] | null;
     /** Tab groups saved from the strip, kept so they can be restored later. */
     savedTabGroups: unknown[] | null;
+    /** Days a cached folder size is trusted before it is measured again; 0 trusts it forever. */
+    directoryIndexSizeDays: number | null;
 }

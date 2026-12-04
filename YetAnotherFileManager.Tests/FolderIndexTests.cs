@@ -36,7 +36,7 @@ public sealed class FolderIndexTests : IDisposable
     {
         await FolderIndex.SetSizesAsync(_directory, Sizes(("audio", 2048, 1_700_000_000_000)));
 
-        var metadata = await FolderIndex.ReadMetadataAsync(_directory);
+        var metadata = await FolderIndex.ReadMetadataAsync(_directory, 0);
 
         Assert.NotNull(metadata);
         Assert.Equal(2048, metadata.Sizes["audio"]);
@@ -61,14 +61,14 @@ public sealed class FolderIndexTests : IDisposable
     {
         await FolderIndex.SetSizesAsync(_directory, Sizes(("audio", 2048, 999)));
 
-        var fresh = await FolderIndex.ReadMetadataAsync(_directory);
+        var fresh = await FolderIndex.ReadMetadataAsync(_directory, DirectoryIndex.AgedBefore(7));
         Assert.NotNull(fresh);
         Assert.Empty(fresh.Aged);
 
         await ExecuteAsync("UPDATE sizes SET computed_at = " +
                            DateTimeOffset.UtcNow.AddDays(-8).ToUnixTimeMilliseconds());
 
-        var aged = await FolderIndex.ReadMetadataAsync(_directory);
+        var aged = await FolderIndex.ReadMetadataAsync(_directory, DirectoryIndex.AgedBefore(7));
 
         Assert.NotNull(aged);
         Assert.Contains("audio", aged.Aged);
@@ -111,7 +111,7 @@ public sealed class FolderIndexTests : IDisposable
         await ExecuteAsync("ALTER TABLE sizes DROP COLUMN stamp");
         await ExecuteAsync("PRAGMA user_version = 6");
 
-        var metadata = await FolderIndex.ReadMetadataAsync(_directory);
+        var metadata = await FolderIndex.ReadMetadataAsync(_directory, 0);
 
         Assert.NotNull(metadata);
         Assert.Equal(4096, metadata.Sizes["audio"]);
@@ -130,7 +130,7 @@ public sealed class FolderIndexTests : IDisposable
 
         await FolderIndex.RenameAsync(_directory, "Old", "new");
 
-        var metadata = await FolderIndex.ReadMetadataAsync(_directory);
+        var metadata = await FolderIndex.ReadMetadataAsync(_directory, 0);
 
         Assert.NotNull(metadata);
         Assert.Equal(77, metadata.Sizes["new"]);

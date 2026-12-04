@@ -527,6 +527,8 @@
   "folder_icons": "資料夾圖示",
   "a_single_folder_can_carry_an_icon_of_its_own": "單一資料夾可以擁有專屬圖示。",
   "folder_index": "資料夾索引",
+  "folder_size_lifetime": "資料夾大小有效期",
+  "days_before_a_cached_folder_size_is_measured_again_0_trusts_it_forever": "快取的大小經過幾天後重新計算；0 表示永久信任。",
   "the_hidden_cache_that_makes_a_folder_open_instantly_next_time": "讓資料夾下次能瞬間開啟的隱藏快取。",
   "what_the_listings_include": "清單包含的內容。",
   "home_folder": "主資料夾",

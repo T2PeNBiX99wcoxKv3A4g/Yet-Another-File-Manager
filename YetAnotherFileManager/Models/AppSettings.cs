@@ -166,7 +166,9 @@ public sealed record AppSettings(
     [property: Setting(Comment = "Groups of the saved open tabs: name, colour, collapse state and member places.")]
     List<TabGroupState>? TabGroups = null,
     [property: Setting(Comment = "Tab groups saved from the strip, kept so they can be restored later.")]
-    List<SavedTabGroup>? SavedTabGroups = null)
+    List<SavedTabGroup>? SavedTabGroups = null,
+    [property: Setting(Comment = "Days a cached folder size is trusted before it is measured again; 0 trusts it forever.")]
+    int? DirectoryIndexSizeDays = null)
 {
     /// <summary>
     ///     The key bindings a fresh install starts with. The interface reads them from
@@ -240,7 +242,8 @@ public sealed record AppSettings(
             MemoryAutoTrim = true,
             MemoryTrimThresholdMb = 256,
             MemoryTrimIntervalSeconds = 15,
-            MemoryTrimOnTray = false
+            MemoryTrimOnTray = false,
+            DirectoryIndexSizeDays = 7
         };
 
     // The accessors below are derived, so they are kept out of settings.toml entirely; only the
@@ -254,6 +257,12 @@ public sealed record AppSettings(
 
     [JsonIgnore]
     public bool ShouldWriteDirectoryIndex => WriteDirectoryIndex ?? true;
+
+    /// <summary>
+    ///     Zero turns the age check off, which trusts a cached size until something changes the folder.
+    /// </summary>
+    [JsonIgnore]
+    public int CachedSizeDays => Math.Clamp(DirectoryIndexSizeDays ?? 7, 0, 365);
 
     [JsonIgnore]
     public bool AutoTrimMemory => MemoryAutoTrim ?? true;

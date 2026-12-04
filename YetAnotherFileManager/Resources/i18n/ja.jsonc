@@ -527,6 +527,8 @@
   "folder_icons": "フォルダーアイコン",
   "a_single_folder_can_carry_an_icon_of_its_own": "1 つのフォルダーに専用のアイコンを設定できます。",
   "folder_index": "フォルダーインデックス",
+  "folder_size_lifetime": "フォルダーサイズの有効期間",
+  "days_before_a_cached_folder_size_is_measured_again_0_trusts_it_forever": "キャッシュしたサイズを再計算するまでの日数。0 は永久に信頼します。",
   "the_hidden_cache_that_makes_a_folder_open_instantly_next_time": "次回すぐに開けるようにする非表示のキャッシュ。",
   "what_the_listings_include": "一覧に含めるもの。",
   "home_folder": "ホームフォルダー",

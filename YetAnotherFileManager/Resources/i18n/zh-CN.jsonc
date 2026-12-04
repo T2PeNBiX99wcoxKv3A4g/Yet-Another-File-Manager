@@ -527,6 +527,8 @@
   "folder_icons": "文件夹图标",
   "a_single_folder_can_carry_an_icon_of_its_own": "单个文件夹可以拥有专属图标。",
   "folder_index": "文件夹索引",
+  "folder_size_lifetime": "文件夹大小有效期",
+  "days_before_a_cached_folder_size_is_measured_again_0_trusts_it_forever": "缓存的大小过几天后重新计算；0 表示永久信任。",
   "the_hidden_cache_that_makes_a_folder_open_instantly_next_time": "让文件夹下次能瞬间打开的隐藏缓存。",
   "what_the_listings_include": "列表包含的内容。",
   "home_folder": "主文件夹",

@@ -76,14 +76,17 @@ internal static class DirectoryIndex
     /// </summary>
     public static async Task<MetadataSnapshot> ReadMetadataAsync(string directory)
     {
-        if (ReadsOwnIndex(directory))
-            return await FolderIndex.ReadMetadataAsync(directory) ?? MetadataSnapshot.Empty;
+        // One clock for the whole read, so every row is judged against the same moment.
+        var agedBefore = AgedBefore(SettingsService.Instance.Current.CachedSizeDays);
 
-        var central = await CentralIndex.Instance.ReadMetadataAsync(directory);
+        if (ReadsOwnIndex(directory))
+            return await FolderIndex.ReadMetadataAsync(directory, agedBefore) ?? MetadataSnapshot.Empty;
+
+        var central = await CentralIndex.Instance.ReadMetadataAsync(directory, agedBefore);
 
         // Tags, tag colors and child counts always stay with the folder's own index when it exists.
         var local = File.Exists(FolderIndex.PathFor(directory))
-            ? await FolderIndex.ReadMetadataAsync(directory)
+            ? await FolderIndex.ReadMetadataAsync(directory, agedBefore)
             : null;
 
         return new(
@@ -462,18 +465,12 @@ internal static class DirectoryIndex
     }
 
     /// <summary>
-    ///     How long a cached size may stand before a listing measures it again. A folder whose
-    ///     contents grow without any directory entry changing is the one case no timestamp catches,
-    ///     and this is the only bound on how long that number can be wrong.
+    ///     The moment before which a cached size counts as aged, given how many days one may stand.
+    ///     Zero is never aged, which is how the check is turned off; every row of one read is judged
+    ///     against this same moment.
     /// </summary>
-    private const int SizeLifetimeDays = 7;
-
-    /// <summary>
-    ///     The moment before which a cached size counts as aged. Read once per listing, so every row
-    ///     of one read is judged against the same clock.
-    /// </summary>
-    internal static long AgedBefore() =>
-        DateTimeOffset.UtcNow.AddDays(-SizeLifetimeDays).ToUnixTimeMilliseconds();
+    internal static long AgedBefore(int days) =>
+        days > 0 ? DateTimeOffset.UtcNow.AddDays(-days).ToUnixTimeMilliseconds() : 0;
 
     /// <summary>Whether a size measured at this moment is old enough to be worth walking again.</summary>
     internal static bool IsAged(long computedAt, long before) => computedAt > 0 && computedAt < before;

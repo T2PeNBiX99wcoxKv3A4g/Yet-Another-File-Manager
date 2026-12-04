@@ -347,7 +347,7 @@ const SectionSettings: Partial<Record<string, (keyof AppSettings)[]>> = {
     gallery: ["galleryRoots"],
     icons: ["systemIcons", "customFolderIcons"],
     "extension-icons": ["extensionIcons"],
-    "folder-index": ["writeDirectoryIndex", "directoryIndexBlacklist"],
+    "folder-index": ["writeDirectoryIndex", "directoryIndexSizeDays", "directoryIndexBlacklist"],
 };
 
 export function SettingsView({
@@ -3513,6 +3513,23 @@ export function SettingsView({
                             >
                                 <Knob/>
                             </Toggle>
+                        </Row>
+                        <Row>
+                            <RowText>
+                                <Label>{t("folder_size_lifetime")}</Label>
+                                <Note>{t("days_before_a_cached_folder_size_is_measured_again_0_trusts_it_forever")}</Note>
+                            </RowText>
+                            <RowEnd>
+                                <Input
+                                    max={365}
+                                    min={0}
+                                    onChange={(event) => void update({
+                                        directoryIndexSizeDays: Math.min(Math.max(Number(event.target.value), 0), 365)
+                                    })}
+                                    type="number"
+                                    value={settings?.directoryIndexSizeDays ?? configDefaults().directoryIndexSizeDays}
+                                />
+                            </RowEnd>
                         </Row>
                         <Block>
                             <BlockHead>
