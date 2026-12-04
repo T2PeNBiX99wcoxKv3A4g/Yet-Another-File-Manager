@@ -271,6 +271,21 @@ internal static class DirectoryIndex
             ? FolderIndex.RenameTagAsync(directory, tag, next)
             : Task.FromResult(true);
 
+    /// <summary>
+    ///     Moves what the index remembers about an entry to its new name. A folder that has no index
+    ///     of its own is left alone: renaming an entry must not create one, and a folder that keeps
+    ///     its data centrally has nothing but its sizes and icons to follow.
+    /// </summary>
+    public static Task<bool> RenameAsync(string directory, string name, string next)
+    {
+        if (!HoldsOwnIndex(directory))
+            return CentralIndex.Instance.RenameAsync(directory, name, next);
+
+        return File.Exists(FolderIndex.PathFor(directory))
+            ? FolderIndex.RenameAsync(directory, name, next)
+            : Task.FromResult(false);
+    }
+
     /// <summary>Stores the complete listing, hidden and system entries included.</summary>
     public static Task<bool> SaveListingAsync(string directory, IReadOnlyList<FileEntry> entries) =>
         WriteAsync(directory,
@@ -393,11 +408,11 @@ internal static class DirectoryIndex
             ? Task.FromResult(false)
             : SetSizesAsync(directory, sizes);
 
-    /// <summary>Stores the item counts of several entries in one transaction.</summary>
+    /// <summary>Stores the item counts of several entries, which only the folder's own index keeps.</summary>
     public static Task<bool> SetCountsAsync(string directory, IReadOnlyDictionary<string, long> counts) =>
-        WriteAsync(directory,
-            () => FolderIndex.SetCountsAsync(directory, counts),
-            () => CentralIndex.Instance.SetCountsAsync(directory, counts));
+        HoldsOwnIndex(directory)
+            ? FolderIndex.SetCountsAsync(directory, counts)
+            : Task.FromResult(false);
 
     public static Task<bool> SetSizeAsync(string directory, string name, long bytes) =>
         WriteAsync(directory,

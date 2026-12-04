@@ -406,18 +406,28 @@ internal static partial class FileOperations
         });
 
         if (result.Ok)
-            return new(true, ParentsOf([source]));
+            return await RenamedAsync(directory, source, target);
 
         // An elevated copy of the app renames the entry after the user consents.
         if (result.Denied && !ElevatedOperation.IsHelper)
         {
             var elevated = await ElevatedOperation.RenameAsync(source, Path.GetFileName(target));
             if (elevated.Ok && (File.Exists(target) || Directory.Exists(target)))
-                return new(true, ParentsOf([source]));
+                return await RenamedAsync(directory, source, target);
         }
 
         Log.Warning("Could not rename {Path}: {Error}", source, result.Error);
         return new FileHistory.Step(false, ParentsOf([source]), result.Error);
+    }
+
+    /// <summary>
+    ///     The index follows the entry to its new name, or what the folder remembered about it (its
+    ///     size, its tags, its rating) would stay behind under a name nothing lists any more.
+    /// </summary>
+    private static async Task<FileHistory.Step> RenamedAsync(string directory, string source, string target)
+    {
+        await DirectoryIndex.RenameAsync(directory, Path.GetFileName(source), Path.GetFileName(target));
+        return new(true, ParentsOf([source]));
     }
 
     /// <summary>

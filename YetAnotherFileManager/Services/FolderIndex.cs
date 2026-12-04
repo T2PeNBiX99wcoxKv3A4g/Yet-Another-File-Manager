@@ -441,6 +441,18 @@ internal static class FolderIndex
                 mark.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                 await mark.ExecuteNonQueryAsync(token);
             }
+
+            // Sizes and counts are a cache of entries that are here now; the entries that left with
+            // a delete are not worth remembering, and a stale name would only ride along in every
+            // listing the interface asks for. Tags are the user's own words and stay untouched.
+            await using (var prune = connection.CreateCommand())
+            {
+                prune.Transaction = transaction;
+                prune.CommandText =
+                    "DELETE FROM sizes WHERE name NOT IN (SELECT name FROM listing); " +
+                    "DELETE FROM counts WHERE name NOT IN (SELECT name FROM listing)";
+                await prune.ExecuteNonQueryAsync(token);
+            }
         });
 
     /// <summary>Everything the folder has collected, for the move to the central database.</summary>
@@ -458,8 +470,31 @@ internal static class FolderIndex
             await ListingAsync(directory),
             await IconsAsync(directory),
             await SizesAsync(directory),
-            await ViewAsync(directory));
+            await ViewAsync(directory),
+            await StampsAsync(directory));
     }
+
+    /// <summary>
+    ///     When each entry's folder last changed, by entry name, so the move to the central database
+    ///     keeps the timestamps a listing compares with. Rows written before v7 are left out.
+    /// </summary>
+    public static Task<Dictionary<string, long>> StampsAsync(string directory) =>
+        ReadAsync(directory, async (connection, token) =>
+        {
+            if (!await HasStampAsync(connection, token))
+                return new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+
+            return await ReadOnConnectionAsync(connection, "SELECT name, stamp FROM sizes", async reader =>
+            {
+                var values = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+
+                while (await reader.ReadAsync(token))
+                    if (reader.GetInt64(1) != 0)
+                        values[reader.GetString(0)] = reader.GetInt64(1);
+
+                return values;
+            }, token: token);
+        }, new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase));
 
     /// <summary>How this directory is stored to be shown, or null when it inherits the default.</summary>
     public static Task<DirectoryView?> ViewAsync(string directory) =>
@@ -588,6 +623,46 @@ internal static class FolderIndex
 
             colors.Remove(key);
             await SetTagColorsAsync(connection, transaction, colors, token);
+        });
+
+    /// <summary>
+    ///     Moves everything the folder remembers about one entry to its new name: the cached size and
+    ///     count, an icon override, its tags, its rating and its comment. Without this a rename leaves
+    ///     the data under a name nothing lists any more, which is where the old rows came from.
+    /// </summary>
+    public static Task<bool> RenameAsync(string directory, string name, string next) =>
+        WriteAsync(directory, async (connection, transaction, token) =>
+        {
+            foreach (var table in new[] { "sizes", "counts", "icons", "tags" })
+            {
+                await using var command = connection.CreateCommand();
+                command.Transaction = transaction;
+                command.CommandText = $"UPDATE OR REPLACE {table} SET name = $next WHERE name = $name";
+                command.Parameters.AddWithValue("$name", name);
+                command.Parameters.AddWithValue("$next", next);
+                await command.ExecuteNonQueryAsync(token);
+            }
+
+            // The rating and the comment live under a key that carries the entry's name.
+            foreach (var prefix in new[] { "rating:", "comment:" })
+            {
+                await using var command = connection.CreateCommand();
+                command.Transaction = transaction;
+                command.CommandText = "UPDATE OR REPLACE meta SET key = $next WHERE key = $old";
+                command.Parameters.AddWithValue("$old", prefix + name);
+                command.Parameters.AddWithValue("$next", prefix + next);
+                await command.ExecuteNonQueryAsync(token);
+            }
+
+            // The saved listing still names the entry that just moved; the next listing writes it
+            // again under the new name, and until then it is better missing than wrong.
+            await using (var stale = connection.CreateCommand())
+            {
+                stale.Transaction = transaction;
+                stale.CommandText = "DELETE FROM listing WHERE name = $name";
+                stale.Parameters.AddWithValue("$name", name);
+                await stale.ExecuteNonQueryAsync(token);
+            }
         });
 
     /// <summary>Renames one tag in every entry and color in a folder's index.</summary>
@@ -1446,4 +1521,5 @@ internal sealed record IndexSnapshot(
     List<FileEntry>? Listing,
     Dictionary<string, string> Icons,
     Dictionary<string, long> Sizes,
-    DirectoryView? View);
+    DirectoryView? View,
+    Dictionary<string, long> Stamps);

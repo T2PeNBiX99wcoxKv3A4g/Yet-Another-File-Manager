@@ -388,17 +388,9 @@ internal partial class CentralIndex
     }
 
     /// <summary>Stores the sizes of several entries in one transaction, with the folder timestamps.</summary>
-    public Task<bool> SetSizesAsync(string directory, IReadOnlyDictionary<string, MeasuredValue> sizes) =>
-        SetValuesAsync(directory, "Sizes", "Bytes", sizes);
-
-    /// <summary>Stores the item counts of several entries in one transaction.</summary>
-    public Task<bool> SetCountsAsync(string directory, IReadOnlyDictionary<string, long> counts) =>
-        SetValuesAsync(directory, "Counts", "Count", counts);
-
-    private async Task<bool> SetValuesAsync(string directory, string table, string column,
-        IReadOnlyDictionary<string, MeasuredValue> values)
+    public async Task<bool> SetSizesAsync(string directory, IReadOnlyDictionary<string, MeasuredValue> sizes)
     {
-        if (values.Count == 0)
+        if (sizes.Count == 0)
             return true;
 
         await _ready.Value;
@@ -407,21 +399,22 @@ internal partial class CentralIndex
         {
             await using var command = connection.CreateCommand();
             command.Transaction = transaction;
-            command.CommandText = $"INSERT INTO {table} (DirectoryKey, Name, {column}, ComputedAt, Stamp) " +
-                                  "VALUES ($key, $name, $value, $now, $stamp) " +
-                                  $"ON CONFLICT(DirectoryKey, Name) DO UPDATE SET {column} = excluded.{column}, " +
-                                  "ComputedAt = excluded.ComputedAt, Stamp = excluded.Stamp";
+            command.CommandText =
+                "INSERT INTO Sizes (DirectoryKey, Name, Bytes, ComputedAt, Stamp) " +
+                "VALUES ($key, $name, $bytes, $now, $stamp) " +
+                "ON CONFLICT(DirectoryKey, Name) DO UPDATE SET Bytes = excluded.Bytes, " +
+                "ComputedAt = excluded.ComputedAt, Stamp = excluded.Stamp";
 
             command.Parameters.AddWithValue("$key", KeyFor(directory));
             var name = command.Parameters.Add("$name", SqliteType.Text);
-            var value = command.Parameters.Add("$value", SqliteType.Integer);
+            var bytes = command.Parameters.Add("$bytes", SqliteType.Integer);
             var stamp = command.Parameters.Add("$stamp", SqliteType.Integer);
             command.Parameters.AddWithValue("$now", Now());
 
-            foreach (var (entry, measured) in values)
+            foreach (var (entry, measured) in sizes)
             {
                 name.Value = entry;
-                value.Value = measured.Value;
+                bytes.Value = measured.Value;
                 stamp.Value = measured.Stamp;
                 await command.ExecuteNonQueryAsync();
             }
@@ -430,35 +423,35 @@ internal partial class CentralIndex
         });
     }
 
-    /// <summary>Stores the item counts of several entries; the count table has no timestamp.</summary>
-    private async Task<bool> SetValuesAsync(string directory, string table, string column,
-        IReadOnlyDictionary<string, long> values)
+    /// <summary>
+    ///     Moves the sizes and icons of one entry to its new name. Counts and tags never live in the
+    ///     central database, so a rename only has this to follow.
+    /// </summary>
+    public async Task<bool> RenameAsync(string directory, string name, string next)
     {
-        if (values.Count == 0)
-            return true;
-
         await _ready.Value;
 
         return await WriteAsync(directory, async (connection, transaction) =>
         {
-            await using var command = connection.CreateCommand();
-            command.Transaction = transaction;
-            command.CommandText = $"INSERT INTO {table} (DirectoryKey, Name, {column}, ComputedAt) " +
-                                  "VALUES ($key, $name, $value, $now) " +
-                                  $"ON CONFLICT(DirectoryKey, Name) DO UPDATE SET {column} = excluded.{column}, " +
-                                  "ComputedAt = excluded.ComputedAt";
-
-            command.Parameters.AddWithValue("$key", KeyFor(directory));
-            var name = command.Parameters.Add("$name", SqliteType.Text);
-            var value = command.Parameters.Add("$value", SqliteType.Integer);
-            command.Parameters.AddWithValue("$now", Now());
-
-            foreach (var (entry, number) in values)
+            foreach (var table in new[] { "Sizes", "Icons" })
             {
-                name.Value = entry;
-                value.Value = number;
+                await using var command = connection.CreateCommand();
+                command.Transaction = transaction;
+                command.CommandText =
+                    $"UPDATE OR REPLACE {table} SET Name = $next WHERE DirectoryKey = $key AND Name = $name";
+                command.Parameters.AddWithValue("$key", KeyFor(directory));
+                command.Parameters.AddWithValue("$name", name);
+                command.Parameters.AddWithValue("$next", next);
                 await command.ExecuteNonQueryAsync();
             }
+
+            // The saved listing still names the entry that just moved.
+            await using var stale = connection.CreateCommand();
+            stale.Transaction = transaction;
+            stale.CommandText = "DELETE FROM Listing WHERE DirectoryKey = $key AND Name = $name";
+            stale.Parameters.AddWithValue("$key", KeyFor(directory));
+            stale.Parameters.AddWithValue("$name", name);
+            await stale.ExecuteNonQueryAsync();
 
             return true;
         });
@@ -624,6 +617,18 @@ internal partial class CentralIndex
         mark.Parameters.AddWithValue("$key", key);
         mark.Parameters.AddWithValue("$now", Now());
         await mark.ExecuteNonQueryAsync();
+
+        // Sizes are a cache of entries that are here now; a row left behind by a delete would only
+        // ride along in every listing the interface asks for.
+        await using (var prune = connection.CreateCommand())
+        {
+            prune.Transaction = transaction;
+            prune.CommandText =
+                "DELETE FROM Sizes WHERE DirectoryKey = $key AND Name NOT IN " +
+                "(SELECT Name FROM Listing WHERE DirectoryKey = $key)";
+            prune.Parameters.AddWithValue("$key", key);
+            await prune.ExecuteNonQueryAsync();
+        }
     }
 
     private static async Task<bool> HasListingAsync(SqliteConnection connection, string directory)
@@ -656,7 +661,7 @@ internal partial class CentralIndex
                 await WriteListingAsync(connection, (SqliteTransaction)transaction, directory, listing);
 
             await MergeIconsAsync(connection, (SqliteTransaction)transaction, directory, data.Icons);
-            await MergeSizesAsync(connection, (SqliteTransaction)transaction, directory, data.Sizes);
+            await MergeSizesAsync(connection, (SqliteTransaction)transaction, directory, data.Sizes, data.Stamps);
 
             if (data.View is { } view)
                 await MergeViewAsync(connection, (SqliteTransaction)transaction, directory, view);
@@ -707,7 +712,7 @@ internal partial class CentralIndex
     }
 
     private static async Task MergeSizesAsync(SqliteConnection connection, SqliteTransaction transaction,
-        string directory, Dictionary<string, long> sizes)
+        string directory, Dictionary<string, long> sizes, Dictionary<string, long> stamps)
     {
         if (sizes.Count == 0)
             return;
@@ -715,17 +720,19 @@ internal partial class CentralIndex
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText =
-            "INSERT OR REPLACE INTO Sizes (DirectoryKey, Name, Bytes, ComputedAt) " +
-            "VALUES ($key, $name, $bytes, $now)";
+            "INSERT OR REPLACE INTO Sizes (DirectoryKey, Name, Bytes, ComputedAt, Stamp) " +
+            "VALUES ($key, $name, $bytes, $now, $stamp)";
         command.Parameters.AddWithValue("$key", KeyFor(directory));
         command.Parameters.AddWithValue("$now", Now());
         var name = command.Parameters.Add("$name", SqliteType.Text);
         var bytes = command.Parameters.Add("$bytes", SqliteType.Integer);
+        var stamp = command.Parameters.Add("$stamp", SqliteType.Integer);
 
         foreach (var (entry, value) in sizes)
         {
             name.Value = entry;
             bytes.Value = value;
+            stamp.Value = stamps.TryGetValue(entry, out var ticks) ? ticks : 0;
             await command.ExecuteNonQueryAsync();
         }
     }

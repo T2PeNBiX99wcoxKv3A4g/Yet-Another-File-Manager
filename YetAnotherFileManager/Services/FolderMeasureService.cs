@@ -236,22 +236,24 @@ internal partial class FolderMeasureService
                     if (depth <= 0)
                         continue;
 
-                    // A child that changed is walked again instead of trusting what the index still
-                    // remembers about it, which is what carries a change further up the tree.
-                    var size = WasChanged(child.FullName) ? 0 : cached.GetValueOrDefault(child.Name);
-
-                    if (size == 0)
+                    // A child the index already answers for is trusted, even when its size is zero:
+                    // an empty folder used to be walked again on every listing. Anything the index
+                    // does not know, or that changed, is walked now.
+                    if (!WasChanged(child.FullName) && cached.TryGetValue(child.Name, out var known))
                     {
-                        var nested = await MeasureAsync(child.FullName, depth - 1);
-
-                        if (nested is not null)
-                            Settle(child.FullName);
-
-                        size = nested?.Size ?? 0;
-
-                        if (size > 0)
-                            measured[child.Name] = new(size, nested?.Stamp ?? 0);
+                        total += known;
+                        continue;
                     }
+
+                    var nested = await MeasureAsync(child.FullName, depth - 1);
+
+                    if (nested is not null)
+                        Settle(child.FullName);
+
+                    var size = nested?.Size ?? 0;
+
+                    if (size > 0)
+                        measured[child.Name] = new(size, nested?.Stamp ?? 0);
 
                     total += size;
                     continue;
