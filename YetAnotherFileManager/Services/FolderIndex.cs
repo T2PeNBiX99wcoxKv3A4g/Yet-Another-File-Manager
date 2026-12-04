@@ -23,7 +23,7 @@ internal static class FolderIndex
 {
     public const string FileName = ".yafm-index.db";
 
-    private const int SchemaVersion = 6;
+    private const int SchemaVersion = 7;
 
     private static readonly ConcurrentDictionary<string, bool> Unusable = new(StringComparer.OrdinalIgnoreCase);
 
@@ -132,7 +132,15 @@ internal static class FolderIndex
 
         // v6: image data as bytes, instead of a base64 data URL inside a text column. The columns
         // are added by EnsureIconDataAsync, which also copes with a database whose stamp lagged.
-        ""
+        "",
+
+        // v7: when the measured folder last changed on disk, so opening it can tell that the size
+        // written with it is behind. A row from an older index carries zero, which means "unknown";
+        // the listing already remembers the same timestamp, so it fills the column in one go.
+        """
+        ALTER TABLE sizes ADD COLUMN stamp INTEGER NOT NULL DEFAULT 0;
+        UPDATE sizes SET stamp = COALESCE((SELECT modified FROM listing WHERE listing.name = sizes.name), 0);
+        """,
     ];
 
     public static string PathFor(string directory) => Path.Combine(directory, FileName);
@@ -218,6 +226,7 @@ internal static class FolderIndex
         SqliteTransaction? transaction = null)
     {
         var hasIconData = await HasIconDataAsync(connection, token, transaction);
+        var hasStamp = await HasStampAsync(connection, token, transaction);
 
         var icons = await ReadOnConnectionAsync(connection,
             hasIconData ? "SELECT name, source, mime, data FROM icons" : "SELECT name, source FROM icons",
@@ -247,6 +256,20 @@ internal static class FolderIndex
 
             return values;
         }, token: token, transaction: transaction);
+
+        var stamps = hasStamp
+            ? await ReadOnConnectionAsync(connection, "SELECT name, stamp FROM sizes", async reader =>
+            {
+                var values = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+
+                // Zero is a row written before the column existed, which says nothing either way.
+                while (await reader.ReadAsync(token))
+                    if (reader.GetInt64(1) != 0)
+                        values[reader.GetString(0)] = reader.GetInt64(1);
+
+                return values;
+            }, token: token, transaction: transaction)
+            : new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
 
         var view = await ReadOnConnectionAsync(connection, "SELECT value FROM settings WHERE key = 'view'",
             async reader => await reader.ReadAsync(token)
@@ -287,7 +310,7 @@ internal static class FolderIndex
             return values;
         }, token: token, transaction: transaction);
 
-        return new(icons, sizes, view, tags, tagColors ?? [], counts);
+        return new(icons, sizes, view, tags, tagColors ?? [], counts, stamps);
     }
 
     /// <summary>Cached sizes of the entries of a directory, by entry name.</summary>
@@ -830,9 +853,38 @@ internal static class FolderIndex
     /// <summary>Offloads the attribute check; it only touches the disk the first time.</summary>
     public static Task EnsureHiddenAsync(string directory) => Task.Run(() => EnsureHidden(directory));
 
-    /// <summary>Stores the sizes of several entries in one transaction.</summary>
-    public static Task<bool> SetSizesAsync(string directory, IReadOnlyDictionary<string, long> sizes) =>
-        SetValuesAsync(directory, "sizes", "bytes", sizes);
+    /// <summary>
+    ///     Stores the sizes of several entries in one transaction, each with the timestamp of the
+    ///     folder it measured, so a later listing can tell that the number is behind the disk.
+    /// </summary>
+    public static Task<bool> SetSizesAsync(string directory, IReadOnlyDictionary<string, MeasuredValue> sizes)
+    {
+        if (sizes.Count == 0)
+            return Task.FromResult(true);
+
+        return WriteAsync(directory, async (connection, transaction, token) =>
+        {
+            await using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText =
+                "INSERT INTO sizes (name, bytes, computed_at, stamp) VALUES ($name, $bytes, $now, $stamp) " +
+                "ON CONFLICT(name) DO UPDATE SET bytes = excluded.bytes, computed_at = excluded.computed_at, " +
+                "stamp = excluded.stamp WHERE bytes <> excluded.bytes OR stamp <> excluded.stamp";
+
+            var name = command.Parameters.Add("$name", SqliteType.Text);
+            var bytes = command.Parameters.Add("$bytes", SqliteType.Integer);
+            var stamp = command.Parameters.Add("$stamp", SqliteType.Integer);
+            command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+
+            foreach (var (entry, measured) in sizes)
+            {
+                name.Value = entry;
+                bytes.Value = measured.Value;
+                stamp.Value = measured.Stamp;
+                await command.ExecuteNonQueryAsync(token);
+            }
+        });
+    }
 
     /// <summary>Stores the item counts of several entries in one transaction.</summary>
     public static Task<bool> SetCountsAsync(string directory, IReadOnlyDictionary<string, long> counts) =>
@@ -1212,16 +1264,25 @@ internal static class FolderIndex
     ///     Whether the icon table already has the byte columns. A read never migrates: it accepts
     ///     both layouts, so an upgraded app cannot turn opening a folder into a write.
     /// </summary>
-    private static async Task<bool> HasIconDataAsync(SqliteConnection connection, CancellationToken token,
-        SqliteTransaction? transaction = null)
+    private static Task<bool> HasIconDataAsync(SqliteConnection connection, CancellationToken token,
+        SqliteTransaction? transaction = null) =>
+        HasColumnAsync(connection, "icons", "data", token, transaction);
+
+    /// <summary>Whether the sizes table already remembers when the measured folder last changed.</summary>
+    private static Task<bool> HasStampAsync(SqliteConnection connection, CancellationToken token,
+        SqliteTransaction? transaction = null) =>
+        HasColumnAsync(connection, "sizes", "stamp", token, transaction);
+
+    private static async Task<bool> HasColumnAsync(SqliteConnection connection, string table, string column,
+        CancellationToken token, SqliteTransaction? transaction = null)
     {
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "PRAGMA table_info(icons)";
+        command.CommandText = $"PRAGMA table_info({table})";
 
         await using var reader = await command.ExecuteReaderAsync(token);
         while (await reader.ReadAsync(token))
-            if (string.Equals(reader.GetString(1), "data", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(reader.GetString(1), column, StringComparison.OrdinalIgnoreCase))
                 return true;
 
         return false;

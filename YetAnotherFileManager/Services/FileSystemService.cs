@@ -1681,6 +1681,11 @@ internal partial class FileSystemService : INativeMessageHandler
         if (!uncheckedArchives.IsEmpty)
             ArchiveEncryptionService.Request(directory.FullName, [.. uncheckedArchives]);
 
+        // A folder whose own timestamp is not the one stored with its size changed while nothing was
+        // watching, which the walk above is the first chance to notice. Marking it puts it in the
+        // pool the watcher feeds, so the queue below picks it up.
+        NoticeStampChanges(directory.FullName, entries, stored.Stamps);
+
         RequestMeasurements(directory.FullName, entries, measure, sizes, counts);
         _ = HistoryService.Instance.RecordRecentAsync(directory.FullName);
 
@@ -1810,6 +1815,23 @@ internal partial class FileSystemService : INativeMessageHandler
             copy.TryAdd(name, value);
 
         return copy;
+    }
+
+    /// <summary>
+    ///     A child folder whose own timestamp differs from the one stored with its size changed while
+    ///     nothing was watching: while the app was closed, or in a folder that was never on screen.
+    ///     Opening its parent is the first chance to notice, and the mark makes that parent measure it
+    ///     again instead of painting the number it remembers forever.
+    /// </summary>
+    private static void NoticeStampChanges(string directory, List<FileEntry> entries,
+        Dictionary<string, long> stamps)
+    {
+        if (stamps.Count == 0)
+            return;
+
+        foreach (var entry in entries)
+            if (entry.IsDirectory && stamps.TryGetValue(entry.Name, out var stamp) && stamp != entry.Modified)
+                FolderMeasureService.Instance.MarkChanged(Path.Combine(directory, entry.Name));
     }
 
     /// <summary>

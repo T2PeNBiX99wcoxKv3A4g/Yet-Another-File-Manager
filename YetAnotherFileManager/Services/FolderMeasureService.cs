@@ -47,8 +47,8 @@ internal partial class FolderMeasureService
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, long>> _pendingCounts =
         new(StringComparer.OrdinalIgnoreCase);
 
-    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, long>> _pendingSizes =
-        new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, MeasuredValue>>
+        _pendingSizes = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly ConcurrentQueue<(string Parent, string Child, bool Counts)> _queue = new();
 
@@ -189,7 +189,7 @@ internal partial class FolderMeasureService
                 if (measured is not { } value)
                     continue;
 
-                Queue(_pendingSizes, item.Parent, item.Child, value.Size);
+                Queue(_pendingSizes, item.Parent, item.Child, new MeasuredValue(value.Size, value.Stamp));
 
                 if (item.Counts)
                     Queue(_pendingCounts, item.Parent, item.Child, value.Count);
@@ -205,14 +205,19 @@ internal partial class FolderMeasureService
     }
 
     /// <summary>
-    ///     Size and direct item count of one folder. An unreadable child simply contributes zero.
+    ///     Size and direct item count of one folder, with the moment the folder itself last changed so
+    ///     a listing can tell later that the number is behind. An unreadable child contributes zero.
     /// </summary>
-    private async Task<(long Size, long Count)?> MeasureAsync(string path, int depth)
+    private async Task<(long Size, long Count, long Stamp)?> MeasureAsync(string path, int depth)
     {
         var result = await Try.Run(async () =>
         {
             var directory = new DirectoryInfo(path);
-            var measured = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+
+            // Read before the walk, and in the same unit the listing uses for its own timestamps:
+            // this number describes the folder as it is now.
+            var stamp = new DateTimeOffset(directory.LastWriteTimeUtc).ToUnixTimeMilliseconds();
+            var measured = new Dictionary<string, MeasuredValue>(StringComparer.OrdinalIgnoreCase);
             var cached = depth > 0 ? await DirectoryIndex.SizesAsync(path) : [];
             long total = 0;
             long count = 0;
@@ -245,7 +250,7 @@ internal partial class FolderMeasureService
                         size = nested?.Size ?? 0;
 
                         if (size > 0)
-                            measured[child.Name] = size;
+                            measured[child.Name] = new(size, nested?.Stamp ?? 0);
                     }
 
                     total += size;
@@ -264,14 +269,14 @@ internal partial class FolderMeasureService
             if (measured.Count > 0)
                 await DirectoryIndex.SetNestedSizesAsync(path, measured);
 
-            return ((long Size, long Count)?)(total, count);
+            return ((long Size, long Count, long Stamp)?)(total, count, stamp);
         });
 
         return result.GetOrNull();
     }
 
-    private void Queue(ConcurrentDictionary<string, ConcurrentDictionary<string, long>> pending,
-        string parent, string child, long value)
+    private void Queue<T>(ConcurrentDictionary<string, ConcurrentDictionary<string, T>> pending,
+        string parent, string child, T value)
     {
         pending.GetOrAdd(parent, _ => new(StringComparer.OrdinalIgnoreCase))[child] = value;
 
@@ -330,7 +335,8 @@ internal partial class FolderMeasureService
             new Dictionary<string, long>(latest.Counts, StringComparer.OrdinalIgnoreCase));
     }
 
-    private void Remember(string parent, Dictionary<string, Dictionary<string, long>> sizes,
+    private void Remember(string parent,
+        Dictionary<string, Dictionary<string, MeasuredValue>> sizes,
         Dictionary<string, Dictionary<string, long>> counts)
     {
         var latest = _latest.GetOrAdd(parent, _ => new MeasuredValues());
@@ -338,7 +344,7 @@ internal partial class FolderMeasureService
 
         if (sizes.TryGetValue(parent, out var measuredSizes))
             foreach (var (name, value) in measuredSizes)
-                latest.Sizes[name] = value;
+                latest.Sizes[name] = value.Value;
 
         if (counts.TryGetValue(parent, out var measuredCounts))
             foreach (var (name, value) in measuredCounts)
@@ -360,7 +366,8 @@ internal partial class FolderMeasureService
     ///     folder with thirty children open thirty SQLite write transactions while a listing was
     ///     also trying to read the same index.
     /// </summary>
-    private static async Task PersistAsync(Dictionary<string, Dictionary<string, long>> sizes,
+    private static async Task PersistAsync(
+        Dictionary<string, Dictionary<string, MeasuredValue>> sizes,
         Dictionary<string, Dictionary<string, long>> counts)
     {
         try
@@ -377,10 +384,10 @@ internal partial class FolderMeasureService
         }
     }
 
-    private static Dictionary<string, Dictionary<string, long>> Take(
-        ConcurrentDictionary<string, ConcurrentDictionary<string, long>> pending)
+    private static Dictionary<string, Dictionary<string, T>> Take<T>(
+        ConcurrentDictionary<string, ConcurrentDictionary<string, T>> pending)
     {
-        var batch = new Dictionary<string, Dictionary<string, long>>(StringComparer.OrdinalIgnoreCase);
+        var batch = new Dictionary<string, Dictionary<string, T>>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var parent in pending.Keys.ToList())
             if (pending.TryRemove(parent, out var values) && !values.IsEmpty)

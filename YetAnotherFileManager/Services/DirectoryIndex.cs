@@ -92,7 +92,8 @@ internal static class DirectoryIndex
             central.View,
             local?.Tags ?? [],
             local?.TagColors ?? [],
-            local?.Counts ?? []);
+            local?.Counts ?? [],
+            central.Stamps);
     }
 
     /// <summary>Cached sizes of the entries of a directory, by entry name.</summary>
@@ -378,7 +379,7 @@ internal static class DirectoryIndex
     }
 
     /// <summary>Stores the sizes of several entries in one transaction.</summary>
-    public static Task<bool> SetSizesAsync(string directory, IReadOnlyDictionary<string, long> sizes) =>
+    public static Task<bool> SetSizesAsync(string directory, IReadOnlyDictionary<string, MeasuredValue> sizes) =>
         WriteAsync(directory,
             () => FolderIndex.SetSizesAsync(directory, sizes),
             () => CentralIndex.Instance.SetSizesAsync(directory, sizes));
@@ -387,7 +388,7 @@ internal static class DirectoryIndex
     ///     Stores the sizes of the folders inside a measured tree. A folder that has no index of its
     ///     own is left out: the measurement would otherwise create one database per folder it walked.
     /// </summary>
-    public static Task<bool> SetNestedSizesAsync(string directory, IReadOnlyDictionary<string, long> sizes) =>
+    public static Task<bool> SetNestedSizesAsync(string directory, IReadOnlyDictionary<string, MeasuredValue> sizes) =>
         HoldsOwnIndex(directory) && !File.Exists(FolderIndex.PathFor(directory))
             ? Task.FromResult(false)
             : SetSizesAsync(directory, sizes);
@@ -451,9 +452,10 @@ internal static class DirectoryIndex
         DirectoryView? View,
         Dictionary<string, List<string>> Tags,
         Dictionary<string, string> TagColors,
-        Dictionary<string, long> Counts)
+        Dictionary<string, long> Counts,
+        Dictionary<string, long> Stamps)
     {
-        public static MetadataSnapshot Empty => new([], [], null, [], [], []);
+        public static MetadataSnapshot Empty => new([], [], null, [], [], [], []);
     }
 
     /// <summary>A listing that is still waiting for the directory to stay quiet.</summary>
@@ -476,3 +478,10 @@ internal static class DirectoryIndex
         public void Cancel() => Try.Run(_cancel.Cancel);
     }
 }
+
+/// <summary>
+///     One measured number for an entry: what it holds, and when the folder itself last changed. A
+///     listing compares that timestamp with the folder's own, which is how a change made while
+///     nothing was watching is noticed.
+/// </summary>
+internal readonly record struct MeasuredValue(long Value, long Stamp);

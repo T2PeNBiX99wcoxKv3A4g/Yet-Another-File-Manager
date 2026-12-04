@@ -55,6 +55,7 @@ internal partial class CentralIndex
             Name         TEXT NOT NULL,
             Bytes        INTEGER NOT NULL,
             ComputedAt   INTEGER NOT NULL,
+            Stamp        INTEGER NOT NULL DEFAULT 0,
             CONSTRAINT PK_Sizes PRIMARY KEY (DirectoryKey, Name)
         );
 
@@ -103,6 +104,7 @@ internal partial class CentralIndex
 
             await AddListingColumnsAsync(connection);
             await AddIconColumnsAsync(connection);
+            await AddSizeColumnsAsync(connection);
         })).OnFailure(ex => Log.Warning(ex, "Could not initialize the directory index"));
     }
 
@@ -159,6 +161,32 @@ internal partial class CentralIndex
             alter.CommandText = $"ALTER TABLE Icons ADD COLUMN {name} {type}";
             await alter.ExecuteNonQueryAsync();
         }
+    }
+
+    /// <summary>Adds the timestamp a size written before it existed does not have.</summary>
+    private static async Task AddSizeColumnsAsync(SqliteConnection connection)
+    {
+        var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        await using (var command = connection.CreateCommand())
+        {
+            command.CommandText = "PRAGMA table_info(Sizes)";
+            await using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                existing.Add(reader.GetString(1));
+        }
+
+        if (existing.Contains("Stamp"))
+            return;
+
+        await using var alter = connection.CreateCommand();
+
+        // The listing row remembers the same timestamp, so the column can be filled in one pass
+        // instead of waiting for every folder to be measured again.
+        alter.CommandText = "ALTER TABLE Sizes ADD COLUMN Stamp INTEGER NOT NULL DEFAULT 0; " +
+                            "UPDATE Sizes SET Stamp = COALESCE((SELECT Modified FROM Listing " +
+                            "WHERE Listing.DirectoryKey = Sizes.DirectoryKey AND Listing.Name = Sizes.Name), 0)";
+        await alter.ExecuteNonQueryAsync();
     }
 
     /// <summary>Icons recorded for the entries of a directory, by entry name.</summary>
@@ -256,14 +284,22 @@ internal partial class CentralIndex
             }
 
             var sizes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            var stamps = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
             await using (var command = connection.CreateCommand())
             {
-                command.CommandText = "SELECT Name, Bytes FROM Sizes WHERE DirectoryKey = $key";
+                command.CommandText = "SELECT Name, Bytes, Stamp FROM Sizes WHERE DirectoryKey = $key";
                 command.Parameters.AddWithValue("$key", key);
 
                 await using var reader = await command.ExecuteReaderAsync();
                 while (await reader.ReadAsync())
-                    sizes[reader.GetString(0)] = reader.GetInt64(1);
+                {
+                    var name = reader.GetString(0);
+                    sizes[name] = reader.GetInt64(1);
+
+                    // Zero is a row written before the column existed, which says nothing either way.
+                    if (reader.GetInt64(2) != 0)
+                        stamps[name] = reader.GetInt64(2);
+                }
             }
 
             await using (var command = connection.CreateCommand())
@@ -276,7 +312,7 @@ internal partial class CentralIndex
                     ? Try.Run(() => JsonSerializer.Deserialize(json, AppJsonContext.Default.DirectoryView)).GetOrNull()
                     : null;
 
-                return new DirectoryIndex.MetadataSnapshot(icons, sizes, view, [], [], []);
+                return new DirectoryIndex.MetadataSnapshot(icons, sizes, view, [], [], [], stamps);
             }
         });
 
@@ -351,14 +387,50 @@ internal partial class CentralIndex
         });
     }
 
-    /// <summary>Stores the sizes of several entries in one transaction.</summary>
-    public Task<bool> SetSizesAsync(string directory, IReadOnlyDictionary<string, long> sizes) =>
+    /// <summary>Stores the sizes of several entries in one transaction, with the folder timestamps.</summary>
+    public Task<bool> SetSizesAsync(string directory, IReadOnlyDictionary<string, MeasuredValue> sizes) =>
         SetValuesAsync(directory, "Sizes", "Bytes", sizes);
 
     /// <summary>Stores the item counts of several entries in one transaction.</summary>
     public Task<bool> SetCountsAsync(string directory, IReadOnlyDictionary<string, long> counts) =>
         SetValuesAsync(directory, "Counts", "Count", counts);
 
+    private async Task<bool> SetValuesAsync(string directory, string table, string column,
+        IReadOnlyDictionary<string, MeasuredValue> values)
+    {
+        if (values.Count == 0)
+            return true;
+
+        await _ready.Value;
+
+        return await WriteAsync(directory, async (connection, transaction) =>
+        {
+            await using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = $"INSERT INTO {table} (DirectoryKey, Name, {column}, ComputedAt, Stamp) " +
+                                  "VALUES ($key, $name, $value, $now, $stamp) " +
+                                  $"ON CONFLICT(DirectoryKey, Name) DO UPDATE SET {column} = excluded.{column}, " +
+                                  "ComputedAt = excluded.ComputedAt, Stamp = excluded.Stamp";
+
+            command.Parameters.AddWithValue("$key", KeyFor(directory));
+            var name = command.Parameters.Add("$name", SqliteType.Text);
+            var value = command.Parameters.Add("$value", SqliteType.Integer);
+            var stamp = command.Parameters.Add("$stamp", SqliteType.Integer);
+            command.Parameters.AddWithValue("$now", Now());
+
+            foreach (var (entry, measured) in values)
+            {
+                name.Value = entry;
+                value.Value = measured.Value;
+                stamp.Value = measured.Stamp;
+                await command.ExecuteNonQueryAsync();
+            }
+
+            return true;
+        });
+    }
+
+    /// <summary>Stores the item counts of several entries; the count table has no timestamp.</summary>
     private async Task<bool> SetValuesAsync(string directory, string table, string column,
         IReadOnlyDictionary<string, long> values)
     {
@@ -393,9 +465,9 @@ internal partial class CentralIndex
     }
 
     public Task<bool> SetSizeAsync(string directory, string name, long bytes) =>
-        SetSizesAsync(directory, new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase)
+        SetSizesAsync(directory, new Dictionary<string, MeasuredValue>(StringComparer.OrdinalIgnoreCase)
         {
-            [name] = bytes
+            [name] = new(bytes, 0)
         });
 
     /// <summary>Stores an icon source for one entry; a null source removes the override.</summary>
