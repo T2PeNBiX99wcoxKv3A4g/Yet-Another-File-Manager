@@ -80,6 +80,8 @@ interface FileMenuProps {
     directory: string;
     /** The single entry the menu points at, when it is not a multi-selection. */
     target?: FileMenuTarget | null;
+    /** Every entry of the selection, so archives can be told from folders in a multi-selection. */
+    targets?: FileMenuTarget[];
     shortcuts: ShortcutMap;
     canPaste?: boolean;
     onClose: () => void;
@@ -108,8 +110,8 @@ interface FileMenuProps {
     onRemoveFavorite?: (paths: string[]) => void;
     /** Normalized favorite paths, so the menu can offer the opposite action. */
     favoritePaths?: string[];
-    /** Extracts one archive to the chosen place; "choose" asks for a folder first. */
-    onExtractArchive?: (path: string, mode: ArchiveExtractMode) => void;
+    /** Extracts the selected archives to the chosen place; "choose" asks for a folder first. */
+    onExtractArchive?: (paths: string[], mode: ArchiveExtractMode) => void;
     onOpenAsArchive?: (path: string) => void;
     /** Windows only: writes a shortcut into the current user's or the all-users Start menu. */
     onAddToStartMenu?: (path: string, scope: "user" | "machine", pin: boolean) => void;
@@ -130,6 +132,7 @@ export function FileMenu({
                              menu,
                              directory,
                              target,
+                             targets,
                              shortcuts,
                              canPaste = false,
                              onClose,
@@ -255,6 +258,13 @@ export function FileMenu({
     const favoriteTargets = menu.background ? (directory ? [directory] : []) : menu.paths;
     const allFavorites = favoriteTargets.length > 0
         && favoriteTargets.every((path) => favoriteSet.has(normalizePath(path)));
+
+    // Extraction works on every archive in the selection, not only on a lone file.
+    const extractPaths = (menu.background
+            ? []
+            : targets ?? (target ? [target] : menu.paths.map((path) => ({path, isDirectory: false}))))
+        .filter((entry) => !entry.isDirectory && isArchivePath(entry.path))
+        .map((entry) => entry.path);
 
     const selectedArchiveName = () => {
         if (!target) return "Archive";
@@ -655,7 +665,7 @@ export function FileMenu({
                 });
         }
 
-        if (!archiveView && single && target && !target.isDirectory && isArchivePath(target.path) && onExtractArchive) {
+        if (!archiveView && extractPaths.length > 0 && onExtractArchive) {
             items.push({
                 label: t("extract_archive"),
                 icon: <ArchiveIcon size={14}/>,
@@ -663,32 +673,32 @@ export function FileMenu({
                 children: [
                     {
                         label: t("extract_here"), icon: <ArchiveIcon size={14}/>,
-                        onSelect: () => onExtractArchive(target.path, "here"),
+                        onSelect: () => onExtractArchive(extractPaths, "here"),
                     },
                     {
                         label: t("extract_to_a_folder_named_after_the_archive"), icon: <ArchiveIcon size={14}/>,
-                        onSelect: () => onExtractArchive(target.path, "named"),
+                        onSelect: () => onExtractArchive(extractPaths, "named"),
                     },
                     {
                         label: t("auto_extract_to_the_current_folder"), icon: <ArchiveIcon size={14}/>,
-                        onSelect: () => onExtractArchive(target.path, "auto"),
+                        onSelect: () => onExtractArchive(extractPaths, "auto"),
                     },
                     {
                         label: t("extract_here_and_delete"), icon: <ArchiveIcon size={14}/>,
                         separatorBefore: true,
-                        onSelect: () => onExtractArchive(target.path, "here-delete"),
+                        onSelect: () => onExtractArchive(extractPaths, "here-delete"),
                     },
                     {
                         label: t("extract_to_a_folder_and_delete_archive"), icon: <ArchiveIcon size={14}/>,
-                        onSelect: () => onExtractArchive(target.path, "named-delete"),
+                        onSelect: () => onExtractArchive(extractPaths, "named-delete"),
                     },
                     {
                         label: t("auto_extract_and_delete_archive"), icon: <ArchiveIcon size={14}/>,
-                        onSelect: () => onExtractArchive(target.path, "auto-delete"),
+                        onSelect: () => onExtractArchive(extractPaths, "auto-delete"),
                     },
                     {
                         label: t("extract_to"), icon: <FolderIcon size={14}/>, separatorBefore: true,
-                        onSelect: () => onExtractArchive(target.path, "choose"),
+                        onSelect: () => onExtractArchive(extractPaths, "choose"),
                     },
                 ],
                 onSelect: () => undefined,

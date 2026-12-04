@@ -102,8 +102,8 @@ interface OverviewViewProps {
     onRemoveFavorite?: (paths: string[]) => void;
     /** Normalized favorite paths, so the menu can pick Add or Remove. */
     favoritePaths?: string[];
-    /** Extracts an archive selected in a folder panel. */
-    onExtractArchive?: (path: string, mode: ArchiveExtractMode) => void;
+    /** Extracts the archives selected in a folder panel. */
+    onExtractArchive?: (paths: string[], mode: ArchiveExtractMode) => void;
     onOpenAsArchive?: (path: string) => void;
     onAddToStartMenu?: (path: string, scope: "user" | "machine", pin: boolean) => void;
     /** Bumped when the app reloaded settings, so the favorites (and layout) stay in step. */

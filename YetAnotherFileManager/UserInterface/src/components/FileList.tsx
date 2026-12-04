@@ -124,8 +124,8 @@ interface FileListProps {
     onRemoveFavorite?: (paths: string[]) => void;
     /** Normalized favorite paths, so the menu can pick Add or Remove. */
     favoritePaths?: string[];
-    /** Extracts an archive selected in the list to the chosen place. */
-    onExtractArchive?: (path: string, mode: ArchiveExtractMode) => void;
+    /** Extracts the archives selected in the list to the chosen place. */
+    onExtractArchive?: (paths: string[], mode: ArchiveExtractMode) => void;
     onOpenAsArchive?: (path: string) => void;
     onAddToStartMenu?: (path: string, scope: "user" | "machine", pin: boolean) => void;
     /** Called after a paste, so the tray can drop entries the move consumed. */
@@ -1884,6 +1884,12 @@ export function FileList({
     const menuEntry = menuTargetPath ? rows.find((row) => row.entry.fullPath === menuTargetPath)?.entry : undefined;
     const menuTarget = menuEntry ? {path: menuEntry.fullPath, isDirectory: menuEntry.isDirectory} : null;
 
+    // The menu needs every selected entry's kind, so a batch extraction can skip folders.
+    const menuTargets = useMemo(() => {
+        const directories = new Map(rows.map((row) => [row.entry.fullPath, row.entry.isDirectory]));
+        return (menu?.paths ?? []).map((path) => ({path, isDirectory: directories.get(path) ?? false}));
+    }, [menu, rows]);
+
     const previewInfo = selectionInfo ?? directoryInfo;
     const previewInfoRef = useRef(onPreviewInfo);
     previewInfoRef.current = onPreviewInfo;
@@ -2030,6 +2036,7 @@ export function FileList({
                             }}
                             shortcuts={shortcuts}
                             target={menuTarget}
+                            targets={menuTargets}
                         />
                     )}
                     {compressDialogElement}
@@ -2304,6 +2311,7 @@ export function FileList({
                         }}
                         shortcuts={shortcuts}
                         target={menuTarget}
+                        targets={menuTargets}
                     />
                 )}
                 {compressDialogElement}

@@ -72,8 +72,8 @@ interface GalleryViewProps {
     onRemoveFavorite?: (paths: string[]) => void;
     /** Normalized favorite paths, so the menu can pick Add or Remove. */
     favoritePaths?: string[];
-    /** Extracts an archive selected in the gallery. */
-    onExtractArchive?: (path: string, mode: ArchiveExtractMode) => void;
+    /** Extracts the archives selected in the gallery. */
+    onExtractArchive?: (paths: string[], mode: ArchiveExtractMode) => void;
     onOpenAsArchive?: (path: string) => void;
     onAddToStartMenu?: (path: string, scope: "user" | "machine", pin: boolean) => void;
     /** Reports the selection to the window-level details pane. */

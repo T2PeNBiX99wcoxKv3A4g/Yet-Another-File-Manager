@@ -3441,7 +3441,7 @@ export default function App() {
                 onAddFavorite={(paths) => void addFavoritePaths(paths)}
                 onRemoveFavorite={(paths) => void removeFavoritePaths(paths)}
                 favoritePaths={favoritePaths}
-                onExtractArchive={(path, mode) => void extractArchiveTo(path, mode)}
+                onExtractArchive={(paths, mode) => void extractArchivesTo(paths, mode)}
                 onOpenAsArchive={(path) => void openAsArchive(path)}
                 onAddToStartMenu={(path, scope, pin) => void addToStartMenu(path, scope, pin)}
                 openOnSingleClick={settings?.openOnSingleClick ?? configDefaults().openOnSingleClick}
@@ -3489,7 +3489,7 @@ export default function App() {
     const archiveWritable = archived && isZipArchiveLocation(activeFolder);
     const archiveEncrypted = archived && active.listing?.archiveEncrypted === true;
 
-    /** Extracts one archive into a target folder, asking for a password when it is needed. */
+    /** Extracts one archive into a target folder; returns the error text when it failed. */
     const extractInto = async (archivePath: string, target: string, deleteAfter = false) => {
         const archive = archiveFile(archivePath);
         let result = await extractArchive(archive, target, archiveEncodingRef.current,
@@ -3506,14 +3506,72 @@ export default function App() {
             }
         }
 
-        if (!result.ok) {
-            void showMessage(`${t("could_not_extract_the_archive")}${result.error ? `\n${result.error}` : ""}`);
+        return result.ok ? null : result.error ?? "";
+    };
+
+    /** Where one archive goes for a mode that does not ask the user for a folder. */
+    const extractionTarget = async (archive: string, mode: "here" | "named" | "auto") => {
+        const parent = parentOf(archive);
+        if (!parent) return null;
+
+        let named = mode === "named";
+        if (mode === "auto") {
+            const entries = samePath(archive, activeFolder)
+                ? active.listing?.entries ?? []
+                : (await listDirectory(archive, false, false, archiveEncodingRef.current,
+                    archivePasswordFor(archive))).entries;
+            named = !(entries.length === 1 && entries[0].isDirectory);
+        }
+
+        const separator = parent.includes("\\") ? "\\" : "/";
+        return named ? `${parent.replace(/[\\/]+$/, "")}${separator}${archiveStem(archive)}` : parent;
+    };
+
+    /**
+     * Runs one extraction mode over every selected archive: into the folder that holds each one,
+     * into a folder named after it, automatically (no extra folder when the archive already wraps
+     * everything in one top-level folder), or into one folder the user picks for all of them.
+     */
+    const extractArchivesTo = async (paths: string[], mode: ArchiveExtractMode) => {
+        const deleteAfter = mode.endsWith("-delete");
+        const base = (deleteAfter ? mode.slice(0, -7) : mode) as "here" | "named" | "auto" | "choose";
+        const archives = paths.map(archiveFile);
+        const targets: { archive: string; target: string }[] = [];
+
+        if (base === "choose") {
+            const first = parentOf(archives[0]);
+            const target = first ? await requestFolder(first) : null;
+            if (!target) return;
+            for (const archive of archives) targets.push({archive, target});
+        } else {
+            for (const archive of archives) {
+                const target = await extractionTarget(archive, base);
+                if (target) targets.push({archive, target});
+            }
+        }
+
+        const failed: string[] = [];
+        for (const {archive, target} of targets) {
+            const error = await extractInto(archive, target, deleteAfter);
+            if (error === null) continue;
+            failed.push(error.length > 0 && targets.length > 1 ? `${baseName(archive)}: ${error}` : error);
+        }
+
+        clearIconCache();
+        for (const target of new Set([...targets.map((item) => item.target), activeFolder]))
+            refreshFolderTabs(target);
+
+        if (failed.length > 0) {
+            void showMessage(`${t("could_not_extract_the_archive")}\n${failed.join("\n")}`);
             return;
         }
 
-        refreshFolderTabs(target);
-        clearIconCache();
-        void load(active.id, target, true);
+        if (targets.length > 0) void load(active.id, targets[targets.length - 1].target, true);
+    };
+
+    /** Extracts one archive with the mode the toolbar and the menu share. */
+    const extractArchiveTo = async (path: string, mode: ArchiveExtractMode) => {
+        await extractArchivesTo([path], mode);
     };
 
     /** Adds the selected entry to one of the Start menus; pinning is best effort. */
@@ -3538,42 +3596,6 @@ export default function App() {
 
         rememberArchive(path);
         void load(active.id, path);
-    };
-
-    /**
-     * Runs the extraction modes the toolbar and the context menu share: into the folder that holds
-     * the archive, into a folder named after it, automatically (no extra folder when the archive
-     * already wraps everything in one top-level folder), or into a folder the user picks.
-     */
-    const extractArchiveTo = async (path: string, mode: ArchiveExtractMode) => {
-        const archive = archiveFile(path);
-        const parent = parentOf(archive);
-        if (!parent) return;
-
-        const deleteAfter = mode.endsWith("-delete");
-        const base = (deleteAfter ? mode.slice(0, -7) : mode) as "here" | "named" | "auto" | "choose";
-
-        if (base === "choose") {
-            const target = await requestFolder(parent);
-            if (target) await extractInto(archive, target);
-            return;
-        }
-
-        let named = base === "named";
-        if (base === "auto") {
-            const entries = samePath(archive, activeFolder)
-                ? active.listing?.entries ?? []
-                : (await listDirectory(archive, false, false, archiveEncodingRef.current,
-                    archivePasswordFor(archive))).entries;
-            named = !(entries.length === 1 && entries[0].isDirectory);
-        }
-
-        const separator = parent.includes("\\") ? "\\" : "/";
-        const target = named
-            ? `${parent.replace(/[\\/]+$/, "")}${separator}${archiveStem(archive)}`
-            : parent;
-
-        await extractInto(archive, target, deleteAfter);
     };
 
     /** The toolbar's three automatic modes for the archive the active tab shows. */
@@ -4114,7 +4136,7 @@ export default function App() {
                                     onAddFavorite={(paths) => void addFavoritePaths(paths)}
                                     onRemoveFavorite={(paths) => void removeFavoritePaths(paths)}
                                     favoritePaths={favoritePaths}
-                                    onExtractArchive={(path, mode) => void extractArchiveTo(path, mode)}
+                                    onExtractArchive={(paths, mode) => void extractArchivesTo(paths, mode)}
                 onOpenAsArchive={(path) => void openAsArchive(path)}
                 onAddToStartMenu={(path, scope, pin) => void addToStartMenu(path, scope, pin)}
                                     settingsVersion={settingsVersion}
@@ -4148,7 +4170,7 @@ export default function App() {
                                     onAddFavorite={(paths) => void addFavoritePaths(paths)}
                                     onRemoveFavorite={(paths) => void removeFavoritePaths(paths)}
                                     favoritePaths={favoritePaths}
-                                    onExtractArchive={(path, mode) => void extractArchiveTo(path, mode)}
+                                    onExtractArchive={(paths, mode) => void extractArchivesTo(paths, mode)}
                 onOpenAsArchive={(path) => void openAsArchive(path)}
                 onAddToStartMenu={(path, scope, pin) => void addToStartMenu(path, scope, pin)}
                                     shortcuts={shortcuts}
@@ -4261,7 +4283,7 @@ export default function App() {
                         onAddFavorite={(paths) => void addFavoritePaths(paths)}
                         onRemoveFavorite={(paths) => void removeFavoritePaths(paths)}
                         favoritePaths={favoritePaths}
-                        onExtractArchive={(path, mode) => void extractArchiveTo(path, mode)}
+                        onExtractArchive={(paths, mode) => void extractArchivesTo(paths, mode)}
                 onOpenAsArchive={(path) => void openAsArchive(path)}
                 onAddToStartMenu={(path, scope, pin) => void addToStartMenu(path, scope, pin)}
                         onArchiveCreated={(created) => {
