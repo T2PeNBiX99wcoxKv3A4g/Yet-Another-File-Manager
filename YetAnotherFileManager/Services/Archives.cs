@@ -1233,11 +1233,11 @@ internal static class Archives
 
                 characters++;
 
-                var script = ScriptOf(rune.Value);
+                var script = EncodingDetection.ScriptOf(rune.Value);
 
                 if (script != 0)
                     scripts[script] = scripts.GetValueOrDefault(script)
-                                      + (IsCoreLetter(rune.Value, script) ? 1 : 0.5);
+                                      + (EncodingDetection.IsCoreLetter(rune.Value, script) ? 1 : 0.5);
             }
 
             if (characters == 0)
@@ -1247,59 +1247,7 @@ internal static class Archives
             total += scripts.Count == 0 ? 0 : scripts.Values.Max() / characters;
         }
 
-        return new(Score(names), counted == 0 ? 0 : total / counted);
-    }
-
-    /// <summary>The script of a letter, as a small id; 0 for characters that are not letters.</summary>
-    private static int ScriptOf(int value) => value switch
-    {
-        >= 0x0041 and <= 0x005A => 1, // Basic Latin
-        >= 0x0061 and <= 0x007A => 1,
-        >= 0x00C0 and <= 0x024F and not (0x00D7 or 0x00F7) => 1, // Latin with diacritics
-        >= 0x0370 and <= 0x03FF => 2, // Greek
-        >= 0x1F00 and <= 0x1FFF => 2,
-        >= 0x0400 and <= 0x052F => 3, // Cyrillic
-        >= 0x0590 and <= 0x05FF => 4, // Hebrew
-        >= 0x0600 and <= 0x06FF => 5, // Arabic
-        >= 0x0E00 and <= 0x0E7F => 6, // Thai
-        >= 0x3040 and <= 0x30FF => 7, // Kana
-        >= 0x3400 and <= 0x9FFF => 8, // Han
-        >= 0xF900 and <= 0xFAFF => 8,
-        >= 0xAC00 and <= 0xD7AF => 9, // Hangul
-        _ => 0
-    };
-
-    /// <summary>
-    ///     Whether a letter sits in the everyday alphabet of its script. The rarer letters separate a
-    ///     right Cyrillic reading from the wrong one, which is full of Ђ, Ґ or ў.
-    /// </summary>
-    private static bool IsCoreLetter(int value, int script) => script switch
-    {
-        2 => value is >= 0x0391 and <= 0x03C9,
-        3 => value is >= 0x0410 and <= 0x044F or 0x0401 or 0x0451,
-        _ => true
-    };
-
-    /// <summary>How many characters in the names are clearly not text.</summary>
-    private static int Score(IEnumerable<string> names)
-    {
-        var score = 0;
-
-        foreach (var name in names)
-        foreach (var rune in name.EnumerateRunes())
-        {
-            var value = rune.Value;
-
-            score += value switch
-            {
-                0xFFFD or < 0x20 => 100,
-                >= 0x7F and <= 0x9F => 60,
-                >= 0xE000 and <= 0xF8FF => 20,
-                _ => 0
-            };
-        }
-
-        return score;
+        return new(EncodingDetection.Badness(names), counted == 0 ? 0 : total / counted);
     }
 
     /// <summary>Decompresses a compressed tar's outer stream with the native 7z library.</summary>

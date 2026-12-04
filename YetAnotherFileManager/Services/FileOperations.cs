@@ -29,8 +29,6 @@ internal static partial class FileOperations
 
     private const uint ShopFilepath = 0x00000002;
 
-    static FileOperations() => Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-
     /// <summary>
     ///     Pastes files when the clipboard has them; otherwise creates a text or image file from the
     ///     clipboard's text or bitmap. Files win, then images, then text. Answers with the entries
@@ -610,46 +608,15 @@ internal static partial class FileOperations
             if (!utf16 && Array.IndexOf(buffer, (byte)0) >= 0)
                 return new(null, false, "This looks like a binary file.");
 
-            var text = DecodeText(buffer);
-            return new(text, info.Length > MaxTextPreviewBytes, null);
+            var truncated = info.Length > MaxTextPreviewBytes;
+            var text = EncodingDetection.DecodeText(buffer, truncated);
+            return new(text, truncated, null);
         }
         catch (Exception ex)
         {
             Log.Warning(ex, "Could not preview the text of {Path}", path);
             return new(null, false, ex.Message);
         }
-    }
-
-    /// <summary>Decodes text with BOM first, then the legacy code pages common on Windows.</summary>
-    private static string DecodeText(byte[] buffer)
-    {
-        if (buffer.Length >= 3 && buffer[0] == 0xEF && buffer[1] == 0xBB && buffer[2] == 0xBF)
-            return Encoding.UTF8.GetString(buffer, 3, buffer.Length - 3);
-
-        if (buffer.Length >= 2 && buffer[0] == 0xFF && buffer[1] == 0xFE)
-            return Encoding.Unicode.GetString(buffer, 2, buffer.Length - 2);
-
-        if (buffer.Length >= 2 && buffer[0] == 0xFE && buffer[1] == 0xFF)
-            return Encoding.BigEndianUnicode.GetString(buffer, 2, buffer.Length - 2);
-
-        foreach (var codePage in new[]
-                 {
-                     65001, 932, 936, 950, 949, 1252, 1250, 1251, 1254, 1253, 1256, 1255, 1257, 874
-                 })
-        {
-            // A code page that cannot explain the bytes is simply not the right one.
-            var text = Try.Run(() =>
-            {
-                var encoding = Encoding.GetEncoding(codePage, EncoderFallback.ExceptionFallback,
-                    DecoderFallback.ExceptionFallback);
-                return encoding.GetString(buffer).TrimStart('\uFEFF');
-            }).GetOrNull();
-
-            if (text is not null)
-                return text;
-        }
-
-        return Encoding.UTF8.GetString(buffer);
     }
 
     private static async Task<FileHistory.Step> DeleteFileAsync(string path)
