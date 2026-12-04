@@ -1599,6 +1599,16 @@ internal partial class FileSystemService : INativeMessageHandler
         var tags = stored.Tags;
         var counts = stored.Counts;
 
+        // A finished measurement reaches this folder's index only after a short flush, so painting
+        // the values still in memory keeps a listing from showing the numbers it already replaced.
+        var (measuredSizes, measuredCounts) = FolderMeasureService.Instance.Latest(directory.FullName);
+
+        foreach (var (name, value) in measuredSizes)
+            sizes[name] = value;
+
+        foreach (var (name, value) in measuredCounts)
+            counts[name] = value;
+
         // Tags are stored by id; the catalogue resolves them to names and owns the colours.
         var (resolvedTags, tagColors, allTags) = ResolveTags(directory.FullName, tags, stored.TagColors);
 

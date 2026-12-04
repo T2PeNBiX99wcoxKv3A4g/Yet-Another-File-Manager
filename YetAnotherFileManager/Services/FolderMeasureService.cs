@@ -50,8 +50,10 @@ internal partial class FolderMeasureService
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, long>> _pendingSizes =
         new(StringComparer.OrdinalIgnoreCase);
 
-    private readonly ConcurrentQueue<(string Parent, string Child, bool Counts, int Generation)> _queue = new();
-    private readonly ConcurrentDictionary<string, int> _queued = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentQueue<(string Parent, string Child, bool Counts)> _queue = new();
+
+    /// <summary>Children already queued or being walked; listing the folder again queues nothing new.</summary>
+    private readonly ConcurrentDictionary<string, byte> _queued = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     ///     The newest results per folder. A ping only names the folder; the page reads the numbers
@@ -75,13 +77,6 @@ internal partial class FolderMeasureService
     private long _lastActive;
 
     private readonly SemaphoreSlim _signal = new(0);
-
-    /// <summary>
-    ///     One version per folder: a newer listing of the same folder cancels the measurement it
-    ///     superseded, but a listing of another folder leaves the first one running. A global
-    ///     version dropped every measurement whenever any surface listed anything.
-    /// </summary>
-    private readonly ConcurrentDictionary<string, int> _versions = new(StringComparer.OrdinalIgnoreCase);
 
     private bool _flushScheduled;
     private Timer? _flushTimer;
@@ -120,7 +115,6 @@ internal partial class FolderMeasureService
 
     public void Request(string directory, IReadOnlyCollection<string> children, bool counts)
     {
-        var generation = _versions.AddOrUpdate(directory, 1, (_, current) => current + 1);
         var limit = children.Count <= MeasureAll ? children.Count : Burst;
 
         var queued = children.Take(limit).ToArray();
@@ -129,9 +123,13 @@ internal partial class FolderMeasureService
         {
             var key = Path.Combine(directory, child);
 
-            // A newer request replaces the queued one; the old item is skipped when it is dequeued.
-            _queued[key] = generation;
-            _queue.Enqueue((directory, child, counts, generation));
+            // A folder that is on screen is listed again on every change and refresh. The walk
+            // already running for a child stays: cancelling it there left the larger children
+            // unmeasured until the user left the folder.
+            if (!_queued.TryAdd(key, 0))
+                continue;
+
+            _queue.Enqueue((directory, child, counts));
             _signal.Release();
         }
 
@@ -150,45 +148,32 @@ internal partial class FolderMeasureService
 
             var path = Path.Combine(item.Parent, item.Child);
 
-            // Another listing of this folder replaced the work; another folder's listing did not.
-            if (VersionOf(item.Parent) != item.Generation)
+            try
             {
-                if (_queued.TryGetValue(path, out var stale) && stale == item.Generation)
-                    _queued.TryRemove(path, out _);
+                var measured = await MeasureAsync(path, Levels);
 
-                continue;
+                if (measured is not { } value)
+                    continue;
+
+                Queue(_pendingSizes, item.Parent, item.Child, value.Size);
+
+                if (item.Counts)
+                    Queue(_pendingCounts, item.Parent, item.Child, value.Count);
             }
-
-            var measured = await MeasureAsync(path, item.Parent, item.Generation, Levels);
-
-            if (_queued.TryGetValue(path, out var queued) && queued == item.Generation)
+            finally
+            {
                 _queued.TryRemove(path, out _);
-
-            // The folder was listed again while this walk ran; its numbers are old news.
-            if (VersionOf(item.Parent) != item.Generation)
-                continue;
-
-            if (measured is not { } value)
-                continue;
-
-            Queue(_pendingSizes, item.Parent, item.Child, value.Size);
-
-            if (item.Counts)
-                Queue(_pendingCounts, item.Parent, item.Child, value.Count);
+            }
         }
     }
 
     /// <summary>
-    ///     Size and direct item count of one folder. The walk is cancelled when a newer listing
-    ///     superseded it; an unreadable child simply contributes zero.
+    ///     Size and direct item count of one folder. An unreadable child simply contributes zero.
     /// </summary>
-    private async Task<(long Size, long Count)?> MeasureAsync(string path, string owner, int generation, int depth)
+    private async Task<(long Size, long Count)?> MeasureAsync(string path, int depth)
     {
         var result = await Try.Run(async () =>
         {
-            if (VersionOf(owner) != generation)
-                return null;
-
             var directory = new DirectoryInfo(path);
             var measured = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
             var cached = depth > 0 ? await DirectoryIndex.SizesAsync(path) : [];
@@ -213,20 +198,11 @@ internal partial class FolderMeasureService
 
                     if (size == 0)
                     {
-                        var nested = await MeasureAsync(child.FullName, owner, generation, depth - 1);
-                        if (nested is null)
-                        {
-                            if (VersionOf(owner) != generation)
-                                return null;
+                        var nested = await MeasureAsync(child.FullName, depth - 1);
+                        size = nested?.Size ?? 0;
 
-                            size = 0;
-                        }
-                        else
-                        {
-                            size = nested.Value.Size;
-                            if (size > 0)
-                                measured[child.Name] = size;
-                        }
+                        if (size > 0)
+                            measured[child.Name] = size;
                     }
 
                     total += size;
@@ -250,8 +226,6 @@ internal partial class FolderMeasureService
 
         return result.GetOrNull();
     }
-
-    private int VersionOf(string directory) => _versions.TryGetValue(directory, out var version) ? version : 0;
 
     private void Queue(ConcurrentDictionary<string, ConcurrentDictionary<string, long>> pending,
         string parent, string child, long value)

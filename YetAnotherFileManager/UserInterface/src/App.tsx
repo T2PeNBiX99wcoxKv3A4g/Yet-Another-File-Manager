@@ -3305,8 +3305,9 @@ export default function App() {
 
             if (targets.length === 0) return;
 
-            // Only the entries are refreshed; sizes are measured when the folder is entered.
-            void listDirectory(changed, false, includeLinks)
+            // The entries refresh right away; asking for sizes here also queues the new folders for
+            // a background measurement instead of leaving them unsized until the folder is reopened.
+            void listDirectory(changed, true, includeLinks)
                 .then((listing) => {
                     // A refresh reads the index before a pending measurement write lands; keep the
                     // numbers the window already has so they do not blink away.
