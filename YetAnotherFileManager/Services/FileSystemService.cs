@@ -1813,9 +1813,10 @@ internal partial class FileSystemService : INativeMessageHandler
     }
 
     /// <summary>
-    ///     Queues the child folders whose size or item count is still missing. An answer the index
-    ///     already holds is skipped, so a listing measures what it does not know instead of walking
-    ///     the same first children again on every visit.
+    ///     Queues the child folders whose size or item count the index does not hold, and the ones
+    ///     that changed since their number was written. A child the index already answers for is
+    ///     skipped, so a listing measures what it does not know instead of walking the same first
+    ///     children again on every visit.
     /// </summary>
     private static void RequestMeasurements(string directory, List<FileEntry> entries, bool sizes,
         Dictionary<string, long> measuredSizes, Dictionary<string, long> measuredCounts)
@@ -1831,7 +1832,8 @@ internal partial class FileSystemService : INativeMessageHandler
         var children = entries
             .Where(entry => entry.IsDirectory)
             .Where(entry => (sizes && !measuredSizes.ContainsKey(entry.Name))
-                            || (counts && !measuredCounts.ContainsKey(entry.Name)))
+                            || (counts && !measuredCounts.ContainsKey(entry.Name))
+                            || FolderMeasureService.Instance.WasChanged(Path.Combine(directory, entry.Name)))
             .Select(entry => entry.Name)
             .ToList();
 

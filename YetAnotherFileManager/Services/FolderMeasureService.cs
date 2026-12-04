@@ -113,6 +113,40 @@ internal partial class FolderMeasureService
         _lastActive = Environment.TickCount64;
     }
 
+    /// <summary>
+    ///     Bound for the marks: a session may watch a whole tree, and a dropped mark only means an
+    ///     old number is shown, which is what the user had before this existed.
+    /// </summary>
+    private const int ChangedLimit = 4096;
+
+    /// <summary>
+    ///     Folders that hold something their cached size does not account for, together with every
+    ///     folder above them: a folder's size lives in its parent's index, so a change deep down
+    ///     leaves the whole path remembering an old number. A mark is memory only; a restart starts
+    ///     clean and shows the number the index still has, exactly as before.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, byte> _changed = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Marks a folder and its parents, so opening any of them measures it again.</summary>
+    public void MarkChanged(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return;
+
+        if (_changed.Count > ChangedLimit)
+            _changed.Clear();
+
+        for (var current = Path.TrimEndingDirectorySeparator(path); current.Length > 0;
+             current = Path.GetDirectoryName(current) ?? "")
+            _changed[current] = 0;
+    }
+
+    /// <summary>Whether this folder changed after what the index remembers about it was written.</summary>
+    public bool WasChanged(string path) => _changed.ContainsKey(path);
+
+    /// <summary>Drops the mark once a walk answered with the folder's current contents.</summary>
+    private void Settle(string path) => _changed.TryRemove(path, out _);
+
     public void Request(string directory, IReadOnlyCollection<string> children, bool counts)
     {
         var limit = children.Count <= MeasureAll ? children.Count : Burst;
@@ -159,6 +193,9 @@ internal partial class FolderMeasureService
 
                 if (item.Counts)
                     Queue(_pendingCounts, item.Parent, item.Child, value.Count);
+
+                // The numbers are on their way, so this folder is worth trusting again.
+                Settle(path);
             }
             finally
             {
@@ -194,11 +231,17 @@ internal partial class FolderMeasureService
                     if (depth <= 0)
                         continue;
 
-                    var size = cached.GetValueOrDefault(child.Name);
+                    // A child that changed is walked again instead of trusting what the index still
+                    // remembers about it, which is what carries a change further up the tree.
+                    var size = WasChanged(child.FullName) ? 0 : cached.GetValueOrDefault(child.Name);
 
                     if (size == 0)
                     {
                         var nested = await MeasureAsync(child.FullName, depth - 1);
+
+                        if (nested is not null)
+                            Settle(child.FullName);
+
                         size = nested?.Size ?? 0;
 
                         if (size > 0)

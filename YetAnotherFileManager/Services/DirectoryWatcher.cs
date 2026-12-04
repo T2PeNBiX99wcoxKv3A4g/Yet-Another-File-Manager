@@ -129,6 +129,10 @@ internal partial class DirectoryWatcher
 
     private void Notify(string path)
     {
+        // Nothing in that folder is what its cached size says any more, and neither is anything
+        // above it: each of those keeps the size of the folder below it.
+        FolderMeasureService.Instance.MarkChanged(path);
+
         // The paging route may still be serving the walk made before the change, so the folder is
         // dropped here as well as reported to the window.
         ListingSource.Invalidate(path);
