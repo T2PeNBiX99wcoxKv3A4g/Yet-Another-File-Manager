@@ -114,7 +114,11 @@ internal static class DirectoryIndex
         string directory) =>
         ReadsOwnIndex(directory)
             ? FolderIndex.CachedSizesAsync(directory)
-            : CentralIndex.Instance.CachedSizesAsync(directory);
+            // A folder whose index simply does not exist yet has nothing this process wrote, and
+            // opening the central database for every folder of a first walk costs more than the walk.
+            : HoldsOwnIndex(directory)
+                ? Task.FromResult(new Dictionary<string, (long Size, long Stamp, long ComputedAt)>())
+                : CentralIndex.Instance.CachedSizesAsync(directory);
 
     /// <summary>The last listing saved for this directory, or null when it was never cached.</summary>
     public static Task<List<FileEntry>?> ListingAsync(string directory) =>

@@ -56,7 +56,7 @@ internal partial class DirectoryWatcher
                 Add(path);
 
             if (union.Count > 0)
-                _audit ??= new(_ => Audit(), null, AuditInterval, AuditInterval);
+                _audit ??= new(_ => Audit(), null, AuditInterval, Timeout.InfiniteTimeSpan);
             else
             {
                 _audit?.Dispose();
@@ -77,6 +77,8 @@ internal partial class DirectoryWatcher
 
         _ = Task.Run(async () =>
         {
+            var started = Environment.TickCount64;
+
             try
             {
                 List<string> paths;
@@ -100,6 +102,14 @@ internal partial class DirectoryWatcher
             finally
             {
                 Interlocked.Exchange(ref _auditing, 0);
+
+                // A slow volume must not turn the check into a loop of its own: the next round
+                // waits until this one has had at least three times as long to rest.
+                var elapsed = Environment.TickCount64 - started;
+                var next = TimeSpan.FromMilliseconds(Math.Max(AuditInterval.TotalMilliseconds, elapsed * 4));
+
+                lock (_gate)
+                    _audit?.Change(next, Timeout.InfiniteTimeSpan);
             }
         });
     }
