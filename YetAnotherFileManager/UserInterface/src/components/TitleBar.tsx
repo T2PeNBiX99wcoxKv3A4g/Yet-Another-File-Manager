@@ -48,7 +48,8 @@ interface TitleBarProps {
     onSelect: (id: string) => void;
     onClose: (id: string) => void;
     onNewTab: () => void;
-    onReorder: (id: string, beforeId: string, after?: boolean) => void;
+    /** Moves a tab; a null group drops it out of the group it was dragged from. */
+    onReorder: (id: string, beforeId: string, after?: boolean, group?: string | null) => void;
     onTransferToTab: (paths: string[], target: string, move: boolean) => void;
     view: ResolvedView;
     onViewChange: (change: Partial<DirectoryView>) => void;
@@ -92,8 +93,8 @@ interface TitleBarProps {
     onTabSelect?: (id: string, event: ReactMouseEvent<HTMLButtonElement>) => void;
     /** Moves a whole group before a tab, when its chip is dragged. */
     onReorderGroup?: (groupId: string, beforeId: string, after?: boolean) => void;
-    /** Moves one tab to the end of the strip, dropped past the last tab. */
-    onReorderToEnd?: (id: string) => void;
+    /** Moves one tab to the end of the strip, dropped past the last tab; a null group leaves its group. */
+    onReorderToEnd?: (id: string, group?: string | null) => void;
     /** Moves a whole group to the end of the strip, dropped past the last tab. */
     onReorderGroupToEnd?: (groupId: string) => void;
     /** The groups that were saved and closed, for the tab list panel. */
@@ -245,6 +246,17 @@ export function TitleBar({
     // A group is drawn as one block: its chip, then the tabs it holds. A collapsed group keeps the
     // tab in view, so picking a tab from its hover list shows that one tab instead of hiding it.
     const groupOf = (tab: TabInfo) => tab.groupId ? groups.find((item) => item.id === tab.groupId) : undefined;
+
+    /** The group the dragged tab belongs to, if any. */
+    const draggedGroup = dragging ? tabs.find((tab) => tab.id === dragging)?.groupId ?? null : null;
+
+    /**
+     * Whether dropping the dragged tab at this place takes it out of its group: a spot inside its
+     * own group only changes the order, anything else takes the tab out of the group.
+     */
+    const leavesGroup = (targetGroup: string | null | undefined) =>
+        draggedGroup !== null && draggedGroup !== (targetGroup ?? null);
+
     const blocks: Array<{ kind: "group"; group: TabGroupInfo; tabs: TabInfo[] } | { kind: "tab"; tab: TabInfo }> = [];
     const placed = new Map<string, { kind: "group"; group: TabGroupInfo; tabs: TabInfo[] }>();
 
@@ -330,7 +342,7 @@ export function TitleBar({
                     onReorderGroup?.(draggingGroup, tab.id, after);
                     setDraggingGroup(null);
                 } else if (dragging) {
-                    onReorder(dragging, tab.id, after);
+                    onReorder(dragging, tab.id, after, leavesGroup(tab.groupId) ? null : undefined);
                 } else if (canDropOnTab(tab) && isPathDrag(event.dataTransfer)) {
                     const {paths, move} = readDraggedPaths(event);
                     if (paths.length > 0) {
@@ -444,7 +456,9 @@ export function TitleBar({
                                             // A tab dropped on a chip lands just before or after the group,
                                             // as if the chip were a tab of its own.
                                             event.preventDefault();
-                                            if (anchor) onReorder(dragging, anchor.id, after);
+                                            if (anchor)
+                                                onReorder(dragging, anchor.id, after,
+                                                    leavesGroup(entry.group.id) ? null : undefined);
                                             setDragging(null);
                                         }}
                                         onPointerEnter={(event) => showGroupPopup(entry.group, event.currentTarget)}
@@ -494,7 +508,7 @@ export function TitleBar({
                             onReorderGroupToEnd?.(draggingGroup);
                             setDraggingGroup(null);
                         } else if (dragging) {
-                            onReorderToEnd?.(dragging);
+                            onReorderToEnd?.(dragging, leavesGroup(null) ? null : undefined);
                             setDragging(null);
                         }
                     }}

@@ -1730,12 +1730,13 @@ export default function App() {
         });
     };
 
-    /** Moves one tab to the end of the strip. */
-    const moveTabToEnd = (id: string) => {
+    /** Moves one tab to the end of the strip; a null group leaves the group it was in. */
+    const moveTabToEnd = (id: string, groupId?: string | null) => {
         setTabs((current) => {
             const tab = current.find((item) => item.id === id);
             if (!tab) return current;
-            return [...current.filter((item) => item.id !== id), tab];
+            const moved = groupId === undefined ? tab : {...tab, group: groupId ?? undefined};
+            return [...current.filter((item) => item.id !== id), moved];
         });
     };
 
@@ -2580,13 +2581,18 @@ export default function App() {
         void load(id, folderOf(tab), true);
     }, [changeViewFor, load]);
 
-    /** Moves a tab next to another one, which is what dragging a tab does. */
-    const moveTab = useCallback((id: string, beforeId: string, after = false) => {
+    /**
+     * Moves a tab next to another one, which is what dragging a tab does. A null group takes the
+     * tab out of the group it was dragged from; omitting it keeps the membership as it is.
+     */
+    const moveTab = useCallback((id: string, beforeId: string, after = false, groupId?: string | null) => {
         setTabs((current) => {
             const from = current.findIndex((tab) => tab.id === id);
             if (from < 0 || id === beforeId) return current;
 
-            const moved = current[from];
+            const moved = groupId === undefined
+                ? current[from]
+                : {...current[from], group: groupId ?? undefined};
             const rest = current.filter((_, index) => index !== from);
             const target = rest.findIndex((tab) => tab.id === beforeId);
             if (target < 0) return current;
