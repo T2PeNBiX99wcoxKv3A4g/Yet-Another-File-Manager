@@ -1730,13 +1730,12 @@ export default function App() {
         });
     };
 
-    /** Moves one tab to the end of the strip; a null group leaves the group it was in. */
-    const moveTabToEnd = (id: string, groupId?: string | null) => {
+    /** Moves one tab to the end of the strip; there it is no longer part of a group. */
+    const moveTabToEnd = (id: string) => {
         setTabs((current) => {
             const tab = current.find((item) => item.id === id);
             if (!tab) return current;
-            const moved = groupId === undefined ? tab : {...tab, group: groupId ?? undefined};
-            return [...current.filter((item) => item.id !== id), moved];
+            return [...current.filter((item) => item.id !== id), {...tab, group: undefined}];
         });
     };
 
@@ -2582,8 +2581,8 @@ export default function App() {
     }, [changeViewFor, load]);
 
     /**
-     * Moves a tab next to another one, which is what dragging a tab does. A null group takes the
-     * tab out of the group it was dragged from; omitting it keeps the membership as it is.
+     * Moves a tab next to another one, which is what dragging a tab does. The group it lands in is
+     * the one under the pointer, or none when it was dropped outside every group.
      */
     const moveTab = useCallback((id: string, beforeId: string, after = false, groupId?: string | null) => {
         setTabs((current) => {
@@ -2592,7 +2591,12 @@ export default function App() {
 
             const moved = groupId === undefined
                 ? current[from]
-                : {...current[from], group: groupId ?? undefined};
+                : {
+                    ...current[from],
+                    group: groupId ?? undefined,
+                    // A tab that joins a group cannot stay pinned.
+                    pinned: groupId ? false : current[from].pinned,
+                };
             const rest = current.filter((_, index) => index !== from);
             const target = rest.findIndex((tab) => tab.id === beforeId);
             if (target < 0) return current;
