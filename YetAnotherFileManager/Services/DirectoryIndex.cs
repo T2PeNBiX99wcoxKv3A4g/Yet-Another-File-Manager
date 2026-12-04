@@ -104,6 +104,18 @@ internal static class DirectoryIndex
     public static Task<Dictionary<string, long>> SizesAsync(string directory) =>
         ReadsOwnIndex(directory) ? FolderIndex.SizesAsync(directory) : CentralIndex.Instance.SizesAsync(directory);
 
+    /// <summary>
+    ///     The cached size of each entry together with the moment that entry itself last changed and
+    ///     when the number was written. A walk trusts a cached number only while the entry still
+    ///     carries the stamp it was measured with; the audit uses the same rows to notice a change
+    ///     without walking anything.
+    /// </summary>
+    public static Task<Dictionary<string, (long Size, long Stamp, long ComputedAt)>> CachedSizesAsync(
+        string directory) =>
+        ReadsOwnIndex(directory)
+            ? FolderIndex.CachedSizesAsync(directory)
+            : CentralIndex.Instance.CachedSizesAsync(directory);
+
     /// <summary>The last listing saved for this directory, or null when it was never cached.</summary>
     public static Task<List<FileEntry>?> ListingAsync(string directory) =>
         ReadsOwnIndex(directory) ? FolderIndex.ListingAsync(directory) : CentralIndex.Instance.ListingAsync(directory);

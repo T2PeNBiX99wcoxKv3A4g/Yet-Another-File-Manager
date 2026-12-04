@@ -88,7 +88,7 @@ public sealed class FolderIndexTests : IDisposable
     }
 
     [Fact]
-    public async Task An_older_index_gains_the_timestamp_from_its_listing()
+    public async Task An_older_index_drops_the_sizes_the_old_walk_undercounted()
     {
         await FolderIndex.SaveListingAsync(_directory, [Entry("audio", 1_700_000_000_000)]);
         await FolderIndex.SetSizesAsync(_directory, Sizes(("audio", 4096, 1_700_000_000_000)));
@@ -97,24 +97,28 @@ public sealed class FolderIndexTests : IDisposable
         await ExecuteAsync("ALTER TABLE sizes DROP COLUMN stamp");
         await ExecuteAsync("PRAGMA user_version = 6");
 
-        // Any write migrates, and the listing row already remembers the same timestamp.
+        // Any write migrates. The stored numbers came from a walk that never counted a file below
+        // the second level, so they are dropped and the next listing measures the folders again.
         await FolderIndex.SetTagsAsync(_directory, "notes", ["red"]);
 
-        Assert.Equal(7L, await ScalarAsync("PRAGMA user_version"));
-        Assert.Equal(1_700_000_000_000, (await FolderIndex.StampsAsync(_directory))["audio"]);
+        Assert.Equal(8L, await ScalarAsync("PRAGMA user_version"));
+        Assert.Empty(await FolderIndex.SizesAsync(_directory));
+        Assert.Equal(["red"], (await FolderIndex.TagsAsync(_directory))["notes"]);
     }
 
     [Fact]
-    public async Task An_index_without_the_column_still_reads()
+    public async Task An_index_from_an_older_shape_answers_no_sizes()
     {
         await FolderIndex.SetSizesAsync(_directory, Sizes(("audio", 4096, 42)));
         await ExecuteAsync("ALTER TABLE sizes DROP COLUMN stamp");
         await ExecuteAsync("PRAGMA user_version = 6");
 
+        // The number came from a walk that never counted the files below the second level, so it
+        // is withheld until a write migrates the file and the folder is measured again.
         var metadata = await FolderIndex.ReadMetadataAsync(_directory, 0);
 
         Assert.NotNull(metadata);
-        Assert.Equal(4096, metadata.Sizes["audio"]);
+        Assert.Empty(metadata.Sizes);
         Assert.Empty(metadata.Stamps);
     }
 

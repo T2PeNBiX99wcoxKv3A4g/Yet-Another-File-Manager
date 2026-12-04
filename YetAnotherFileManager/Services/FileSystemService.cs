@@ -1852,10 +1852,7 @@ internal partial class FileSystemService : INativeMessageHandler
     private static void RequestMeasurements(string directory, List<FileEntry> entries, bool sizes,
         Dictionary<string, long> measuredSizes, Dictionary<string, long> measuredCounts)
     {
-        var settings = SettingsService.Instance.Current;
-        var columns = settings.DefaultView?.Columns;
-        var counts = settings.ShouldWriteDirectoryIndex
-                     && (columns is null || columns.Contains("items", StringComparer.OrdinalIgnoreCase));
+        var counts = FolderMeasureService.KeepsCounts;
 
         if (!sizes && !counts)
             return;

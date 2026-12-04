@@ -23,7 +23,7 @@ internal static class FolderIndex
 {
     public const string FileName = ".yafm-index.db";
 
-    private const int SchemaVersion = 7;
+    private const int SchemaVersion = 8;
 
     private static readonly ConcurrentDictionary<string, bool> Unusable = new(StringComparer.OrdinalIgnoreCase);
 
@@ -141,6 +141,13 @@ internal static class FolderIndex
         ALTER TABLE sizes ADD COLUMN stamp INTEGER NOT NULL DEFAULT 0;
         UPDATE sizes SET stamp = COALESCE((SELECT modified FROM listing WHERE listing.name = sizes.name), 0);
         """,
+
+        // v8: the walk that wrote the sizes of earlier indexes never looked below the second level,
+        // so a file deeper in the tree was left out of every number above it. Those numbers cannot
+        // be corrected without walking again, so they are dropped; counts do not depend on depth.
+        """
+        DELETE FROM sizes;
+        """,
     ];
 
     public static string PathFor(string directory) => Path.Combine(directory, FileName);
@@ -233,7 +240,10 @@ internal static class FolderIndex
         SqliteTransaction? transaction = null)
     {
         var hasIconData = await HasIconDataAsync(connection, token, transaction);
-        var hasStamp = await HasStampAsync(connection, token, transaction);
+
+        // Numbers an older shape wrote came from a walk that never counted the files below the
+        // second level, so they are not answered until a write has migrated and deleted them.
+        var current = await IsCurrentAsync(connection, token, transaction);
 
         var icons = await ReadOnConnectionAsync(connection,
             hasIconData ? "SELECT name, source, mime, data FROM icons" : "SELECT name, source FROM icons",
@@ -263,22 +273,23 @@ internal static class FolderIndex
         await using (var command = connection.CreateCommand())
         {
             command.Transaction = transaction;
-            command.CommandText = hasStamp
-                ? "SELECT name, bytes, stamp, computed_at FROM sizes"
-                : "SELECT name, bytes, 0, computed_at FROM sizes";
+            command.CommandText = "SELECT name, bytes, stamp, computed_at FROM sizes";
 
-            await using var reader = await command.ExecuteReaderAsync(token);
-            while (await reader.ReadAsync(token))
+            if (current)
             {
-                var name = reader.GetString(0);
-                sizes[name] = reader.GetInt64(1);
+                await using var reader = await command.ExecuteReaderAsync(token);
+                while (await reader.ReadAsync(token))
+                {
+                    var name = reader.GetString(0);
+                    sizes[name] = reader.GetInt64(1);
 
-                // Zero is a row written before the column existed, which says nothing either way.
-                if (reader.GetInt64(2) != 0)
-                    stamps[name] = reader.GetInt64(2);
+                    // Zero is a row written before the column existed, which says nothing either way.
+                    if (reader.GetInt64(2) != 0)
+                        stamps[name] = reader.GetInt64(2);
 
-                if (DirectoryIndex.IsAged(reader.GetInt64(3), agedBefore))
-                    aged.Add(name);
+                    if (DirectoryIndex.IsAged(reader.GetInt64(3), agedBefore))
+                        aged.Add(name);
+                }
             }
         }
 
@@ -327,16 +338,41 @@ internal static class FolderIndex
     /// <summary>Cached sizes of the entries of a directory, by entry name.</summary>
     public static Task<Dictionary<string, long>> SizesAsync(string directory) =>
         ReadAsync(directory, async (connection, token) =>
-            await ReadOnConnectionAsync(connection, "SELECT name, bytes FROM sizes", async reader =>
-            {
-                var sizes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            await IsCurrentAsync(connection, token)
+                ? await ReadOnConnectionAsync(connection, "SELECT name, bytes FROM sizes", async reader =>
+                {
+                    var sizes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
 
-                while (await reader.ReadAsync(token))
-                    sizes[reader.GetString(0)] = reader.GetInt64(1);
+                    while (await reader.ReadAsync(token))
+                        sizes[reader.GetString(0)] = reader.GetInt64(1);
 
-                return sizes;
-            }, token: token),
+                    return sizes;
+                }, token: token)
+                : new Dictionary<string, long>(),
             new Dictionary<string, long>());
+
+    /// <summary>
+    ///     The cached size of each entry with the moment that entry last changed and the moment the
+    ///     number was written; what a walk needs to tell a number it can trust from one it cannot.
+    /// </summary>
+    public static Task<Dictionary<string, (long Size, long Stamp, long ComputedAt)>> CachedSizesAsync(
+        string directory) =>
+        ReadAsync(directory, async (connection, token) =>
+            await IsCurrentAsync(connection, token)
+                ? await ReadOnConnectionAsync(connection,
+                    "SELECT name, bytes, stamp, computed_at FROM sizes",
+                    async reader =>
+                    {
+                        var sizes = new Dictionary<string, (long, long, long)>(StringComparer.OrdinalIgnoreCase);
+
+                        while (await reader.ReadAsync(token))
+                            sizes[reader.GetString(0)] =
+                                (reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3));
+
+                        return sizes;
+                    }, token: token)
+                : new Dictionary<string, (long Size, long Stamp, long ComputedAt)>(),
+            new Dictionary<string, (long Size, long Stamp, long ComputedAt)>());
 
     /// <summary>The last listing saved for this directory, or null when it was never cached.</summary>
     public static Task<List<FileEntry>?> ListingAsync(string directory) =>
@@ -492,7 +528,7 @@ internal static class FolderIndex
     public static Task<Dictionary<string, long>> StampsAsync(string directory) =>
         ReadAsync(directory, async (connection, token) =>
         {
-            if (!await HasStampAsync(connection, token))
+            if (!await IsCurrentAsync(connection, token))
                 return new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
 
             return await ReadOnConnectionAsync(connection, "SELECT name, stamp FROM sizes", async reader =>
@@ -1356,10 +1392,20 @@ internal static class FolderIndex
         SqliteTransaction? transaction = null) =>
         HasColumnAsync(connection, "icons", "data", token, transaction);
 
-    /// <summary>Whether the sizes table already remembers when the measured folder last changed.</summary>
-    private static Task<bool> HasStampAsync(SqliteConnection connection, CancellationToken token,
-        SqliteTransaction? transaction = null) =>
-        HasColumnAsync(connection, "sizes", "stamp", token, transaction);
+    /// <summary>
+    ///     Whether the index was written by the current shape. An older one still answers its tags and
+    ///     counts, but not the sizes: those came from a walk that never counted the files below the
+    ///     second level, and only a new walk can fix them.
+    /// </summary>
+    private static async Task<bool> IsCurrentAsync(SqliteConnection connection, CancellationToken token,
+        SqliteTransaction? transaction = null)
+    {
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "PRAGMA user_version";
+
+        return Convert.ToInt64(await command.ExecuteScalarAsync(token)) >= SchemaVersion;
+    }
 
     private static async Task<bool> HasColumnAsync(SqliteConnection connection, string table, string column,
         CancellationToken token, SqliteTransaction? transaction = null)

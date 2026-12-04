@@ -105,6 +105,7 @@ internal partial class CentralIndex
             await AddListingColumnsAsync(connection);
             await AddIconColumnsAsync(connection);
             await AddSizeColumnsAsync(connection);
+            await InvalidateSizesAsync(connection);
         })).OnFailure(ex => Log.Warning(ex, "Could not initialize the directory index"));
     }
 
@@ -189,6 +190,28 @@ internal partial class CentralIndex
         await alter.ExecuteNonQueryAsync();
     }
 
+    /// <summary>
+    ///     Drops the sizes written by the walk that never looked below the second level; a file
+    ///     deeper in the tree was left out of every number above it, and only a new walk can fix
+    ///     that. The marker keeps this from happening again on the next start.
+    /// </summary>
+    private static async Task InvalidateSizesAsync(SqliteConnection connection)
+    {
+        await using (var check = connection.CreateCommand())
+        {
+            check.CommandText = "SELECT Value FROM Settings WHERE DirectoryKey = '' AND Key = 'sizes-rebuilt'";
+
+            if (await check.ExecuteScalarAsync() is not null)
+                return;
+        }
+
+        await using var rebuild = connection.CreateCommand();
+        rebuild.CommandText = "DELETE FROM Sizes; " +
+                              "INSERT OR REPLACE INTO Settings (DirectoryKey, Key, Value) " +
+                              "VALUES ('', 'sizes-rebuilt', '1')";
+        await rebuild.ExecuteNonQueryAsync();
+    }
+
     /// <summary>Icons recorded for the entries of a directory, by entry name.</summary>
     public async Task<Dictionary<string, string>> IconsAsync(string directory)
     {
@@ -230,6 +253,33 @@ internal partial class CentralIndex
             var sizes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
             while (await reader.ReadAsync())
                 sizes[reader.GetString(0)] = reader.GetInt64(1);
+
+            return sizes;
+        });
+
+        return result.OnFailure(ex => Log.Debug(ex, "Could not read the sizes of {Directory}", directory))
+            .GetOrElse(_ => []);
+    }
+
+    /// <summary>
+    ///     The cached size of each entry with the moment that entry last changed and the moment the
+    ///     number was written; what a walk needs to tell a number it can trust from one it cannot.
+    /// </summary>
+    public async Task<Dictionary<string, (long Size, long Stamp, long ComputedAt)>> CachedSizesAsync(string directory)
+    {
+        await _ready.Value;
+
+        var result = await Try.Run(async () =>
+        {
+            await using var connection = await OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT Name, Bytes, Stamp, ComputedAt FROM Sizes WHERE DirectoryKey = $key";
+            command.Parameters.AddWithValue("$key", KeyFor(directory));
+
+            await using var reader = await command.ExecuteReaderAsync();
+            var sizes = new Dictionary<string, (long, long, long)>(StringComparer.OrdinalIgnoreCase);
+            while (await reader.ReadAsync())
+                sizes[reader.GetString(0)] = (reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3));
 
             return sizes;
         });

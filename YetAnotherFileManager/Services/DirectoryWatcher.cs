@@ -17,6 +17,16 @@ internal partial class DirectoryWatcher
     private readonly Dictionary<string, Timer> _timers = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, FileSystemWatcher> _watchers = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>
+    ///     A watcher only sees the folder it was pointed at, so a change made inside a folder shown
+    ///     in the list never reaches the list. The audit stats the children the index holds a number
+    ///     for and marks the ones whose own timestamp moved, which is a few checks instead of a walk.
+    /// </summary>
+    private static readonly TimeSpan AuditInterval = TimeSpan.FromSeconds(5);
+
+    private Timer? _audit;
+    private int _auditing;
+
     /// <summary>Replaces one surface's list; the watched set becomes the union of all surfaces.</summary>
     public void Watch(IReadOnlyList<string> paths, string? owner = null)
     {
@@ -44,7 +54,54 @@ internal partial class DirectoryWatcher
 
             foreach (var path in union.Where(path => !_watchers.ContainsKey(path)))
                 Add(path);
+
+            if (union.Count > 0)
+                _audit ??= new(_ => Audit(), null, AuditInterval, AuditInterval);
+            else
+            {
+                _audit?.Dispose();
+                _audit = null;
+            }
         }
+    }
+
+    /// <summary>
+    ///     Checks the folders on screen for children whose cached number no longer describes them and
+    ///     starts measuring those, so a size that changed on disk while the folder stayed open is
+    ///     updated within a few seconds instead of when the folder is visited next.
+    /// </summary>
+    private void Audit()
+    {
+        if (Interlocked.Exchange(ref _auditing, 1) == 1)
+            return;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                List<string> paths;
+
+                lock (_gate)
+                    paths = _owners.Values.SelectMany(list => list)
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+
+                // The files of a folder that changed are re-read for the same reason a watcher
+                // reports it: a panel showing that folder may have no measurement of its own to
+                // patch, and the entry list can change along with the number.
+                foreach (var path in paths)
+                    if (await FolderMeasureService.Instance.AuditAsync(path))
+                        Notify(path);
+            }
+            catch (Exception ex)
+            {
+                Log.Debug(ex, "Could not audit the folder sizes");
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _auditing, 0);
+            }
+        });
     }
 
     private void Add(string path)
