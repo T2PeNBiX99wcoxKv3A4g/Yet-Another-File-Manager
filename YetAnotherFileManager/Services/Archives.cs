@@ -102,9 +102,14 @@ internal static class Archives
         ".001"
     ];
 
-    /// <summary>Legacy code pages tried when the archive does not say how its names are encoded.</summary>
+    /// <summary>
+    ///     Legacy code pages tried when the archive does not say how its names are encoded. The order
+    ///     matters: a tie keeps the earlier page, and the first page whose names read as clean text of
+    ///     one script ends the search. The pages most archives use come first; CP866, the Russian DOS
+    ///     page, is where game mods usually land.
+    /// </summary>
     private static readonly int[] DetectCodePages =
-        [932, 936, 950, 949, 1252, 1250, 1251, 1254, 1253, 1256, 1255, 1257, 874, 437];
+        [1252, 437, 1250, 1251, 866, 932, 936, 950, 949, 1254, 1253, 1256, 1255, 1257, 874];
 
     private static readonly ConcurrentDictionary<string, (long Length, long Ticks, int CodePage)>
         Detected = new(StringComparer.OrdinalIgnoreCase);
@@ -1134,14 +1139,15 @@ internal static class Archives
         if (names.Count == 0)
             return 0;
 
-        var defaultScore = Score(names);
+        var best = Quality(names);
 
-        // Clean names mean the archive already declares its encoding, usually as UTF-8.
-        if (defaultScore == 0)
+        // Names that already read as real text of one script are the archive's own encoding, usually
+        // UTF-8. Only printable Latin/Greek/box soup is worth trying other pages on: that is what
+        // reading an eight-bit page with the wrong one looks like.
+        if (best.Bad == 0 && !LooksMisdecoded(names))
             return 0;
 
         var bestCodePage = 0;
-        var bestScore = defaultScore;
 
         foreach (var candidate in DetectCodePages)
         {
@@ -1149,21 +1155,130 @@ internal static class Archives
             var attempt = Try.Run(() =>
             {
                 using var archive = Open(archivePath, candidate, password);
-                return Score(Names(archive));
+                return Quality(Names(archive));
             });
 
-            if (!attempt.TryGet(out var score) || score >= bestScore)
+            if (!attempt.TryGet(out var quality) || !IsBetter(quality, best))
                 continue;
 
-            bestScore = score;
+            best = quality;
             bestCodePage = candidate;
 
-            if (score == 0)
+            if (quality.Settled)
                 break;
         }
 
         return bestCodePage;
     }
+
+    /// <summary>How good a reading of the names is; a lower bad count and a higher plausibility win.</summary>
+    private readonly record struct NameQuality(int Bad, double Plausibility)
+    {
+        /// <summary>Clean text of one script: no other page can describe the names better.</summary>
+        public bool Settled => Bad == 0 && Plausibility >= 0.98;
+    }
+
+    /// <summary>
+    ///     A candidate wins when it has fewer broken characters, or the same and clearly more of its
+    ///     non-ASCII characters read as letters of one script. The margin keeps a correct reading
+    ///     from flipping to a page that is only a hair more "text-like".
+    /// </summary>
+    private static bool IsBetter(NameQuality candidate, NameQuality current) =>
+        candidate.Bad < current.Bad
+        || (candidate.Bad == current.Bad && candidate.Plausibility > current.Plausibility + 0.05);
+
+    /// <summary>
+    ///     Whether the names read as bytes of an eight-bit page looked at through the wrong one:
+    ///     nothing but Latin with diacritics, Greek and symbol blocks, so a Cyrillic, CJK, Thai or
+    ///     other page may still describe them. Any real script means the reading is already right.
+    /// </summary>
+    private static bool LooksMisdecoded(IEnumerable<string> names)
+    {
+        foreach (var name in names)
+        foreach (var rune in name.EnumerateRunes())
+        {
+            var value = rune.Value;
+
+            if (value < 0x0250
+                || value is >= 0x0370 and <= 0x03FF
+                || value is >= 0x2000 and <= 0x2BFF)
+                continue;
+
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    ///     How much the names read like text: the share of each name's non-ASCII characters that are
+    ///     letters of its most common script. A name written in one code page and read with another
+    ///     stays printable, so only the share of real letters of one script shows the difference.
+    /// </summary>
+    private static NameQuality Quality(IReadOnlyList<string> names)
+    {
+        double total = 0;
+        var counted = 0;
+
+        foreach (var name in names)
+        {
+            var scripts = new Dictionary<int, double>(4);
+            var characters = 0;
+
+            foreach (var rune in name.EnumerateRunes())
+            {
+                // ASCII reads the same under every candidate, so it says nothing about the page.
+                if (rune.Value < 0x80)
+                    continue;
+
+                characters++;
+
+                var script = ScriptOf(rune.Value);
+
+                if (script != 0)
+                    scripts[script] = scripts.GetValueOrDefault(script)
+                                      + (IsCoreLetter(rune.Value, script) ? 1 : 0.5);
+            }
+
+            if (characters == 0)
+                continue;
+
+            counted++;
+            total += scripts.Count == 0 ? 0 : scripts.Values.Max() / characters;
+        }
+
+        return new(Score(names), counted == 0 ? 0 : total / counted);
+    }
+
+    /// <summary>The script of a letter, as a small id; 0 for characters that are not letters.</summary>
+    private static int ScriptOf(int value) => value switch
+    {
+        >= 0x0041 and <= 0x005A => 1, // Basic Latin
+        >= 0x0061 and <= 0x007A => 1,
+        >= 0x00C0 and <= 0x024F and not (0x00D7 or 0x00F7) => 1, // Latin with diacritics
+        >= 0x0370 and <= 0x03FF => 2, // Greek
+        >= 0x1F00 and <= 0x1FFF => 2,
+        >= 0x0400 and <= 0x052F => 3, // Cyrillic
+        >= 0x0590 and <= 0x05FF => 4, // Hebrew
+        >= 0x0600 and <= 0x06FF => 5, // Arabic
+        >= 0x0E00 and <= 0x0E7F => 6, // Thai
+        >= 0x3040 and <= 0x30FF => 7, // Kana
+        >= 0x3400 and <= 0x9FFF => 8, // Han
+        >= 0xF900 and <= 0xFAFF => 8,
+        >= 0xAC00 and <= 0xD7AF => 9, // Hangul
+        _ => 0
+    };
+
+    /// <summary>
+    ///     Whether a letter sits in the everyday alphabet of its script. The rarer letters separate a
+    ///     right Cyrillic reading from the wrong one, which is full of Ђ, Ґ or ў.
+    /// </summary>
+    private static bool IsCoreLetter(int value, int script) => script switch
+    {
+        2 => value is >= 0x0391 and <= 0x03C9,
+        3 => value is >= 0x0410 and <= 0x044F or 0x0401 or 0x0451,
+        _ => true
+    };
 
     /// <summary>How many characters in the names are clearly not text.</summary>
     private static int Score(IEnumerable<string> names)

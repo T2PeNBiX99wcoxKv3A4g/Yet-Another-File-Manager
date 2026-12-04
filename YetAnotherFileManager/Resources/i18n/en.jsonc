@@ -78,6 +78,7 @@
   "baltic_cp1257": "Baltic (CP1257)",
   "central_european_cp1250": "Central European (CP1250)",
   "cyrillic_cp1251": "Cyrillic (CP1251)",
+  "russian_dos_cp866": "Russian DOS (CP866)",
   "greek_cp1253": "Greek (CP1253)",
   "hebrew_cp1255": "Hebrew (CP1255)",
   "japanese_cp932": "Japanese (CP932)",

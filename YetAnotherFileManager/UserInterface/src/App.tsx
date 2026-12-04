@@ -287,6 +287,7 @@ const ArchiveEncodings: { value: string; label: LocalizationKey }[] = [
     {value: "1252", label: "western_cp1252"},
     {value: "1250", label: "central_european_cp1250"},
     {value: "1251", label: "cyrillic_cp1251"},
+    {value: "866", label: "russian_dos_cp866"},
     {value: "1254", label: "turkish_cp1254"},
     {value: "1253", label: "greek_cp1253"},
     {value: "1256", label: "arabic_cp1256"},

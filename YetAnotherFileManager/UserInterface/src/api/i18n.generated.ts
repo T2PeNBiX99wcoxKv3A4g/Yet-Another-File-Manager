@@ -784,6 +784,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "rules_are_full_path_globs_stays_inside_one_name_crosses_folders_and_matches_one_character_a_rule_without_a_folder_part_such_as_log_applies_to_that_name_at_any_depth_vars_vars_and_are_expanded_first": true;
         "rules_are_glob_like_covers_the_folder_and_everything_below_it_covers_the_folder_and_the_entries_directly_inside_it_and_a_plain_path_covers_only_the_folder_environment_variables_such_as_userprofile_are_expanded_first": true;
         "run_as_administrator": true;
+        "russian_dos_cp866": true;
         "safety": true;
         "same_time": true;
         "saturation": true;

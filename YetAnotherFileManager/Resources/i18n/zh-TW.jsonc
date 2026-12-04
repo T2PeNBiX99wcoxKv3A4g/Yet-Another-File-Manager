@@ -78,6 +78,7 @@
   "baltic_cp1257": "波羅的海語系 (CP1257)",
   "central_european_cp1250": "中歐語系 (CP1250)",
   "cyrillic_cp1251": "斯拉夫文 (CP1251)",
+  "russian_dos_cp866": "俄文 DOS (CP866)",
   "greek_cp1253": "希臘文 (CP1253)",
   "hebrew_cp1255": "希伯來文 (CP1255)",
   "japanese_cp932": "日文 (CP932)",
