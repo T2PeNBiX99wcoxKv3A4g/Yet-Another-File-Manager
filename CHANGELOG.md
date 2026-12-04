@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.74.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.73.1..v0.74.0) - 2026-12-04
+
+### ⛰️  Features
+
+- *(folders)* Count every level and keep sizes current while a folder is open - ([89251e6](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/89251e652a2baf6cb7afcd419ccf30f29ebd0ef5))
+- *(recycle)* List content whose $I record is gone - ([bde7025](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/bde702551ed24d0cd07e9da3008fe16f0e0aae3b))
+
+### 🐛 Bug Fixes
+
+- *(case)* Raise the elevation prompt from the case-sensitivity toggle - ([d420fe5](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/d420fe52f3342bf49be446ef59f39a830e93e4ef))
+- *(process)* Stop hiding a refused process start - ([9133fb9](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/9133fb9252f16dc86bec6948757ec2cc07c04322))
+
+### ⚡ Performance
+
+- *(folders)* Skip the index for folders that have none and pace the audit - ([1bcd005](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/1bcd00567baaa34170b7ef675a90b110d16e3287))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([3012c49](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/3012c49c06920a22f8b34ffb9615480ccefd69b5))
+
+
 ## [0.73.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.73.0..v0.73.1) - 2026-12-04
 
 ### 🐛 Bug Fixes
