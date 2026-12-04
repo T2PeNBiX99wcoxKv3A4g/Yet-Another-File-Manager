@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.71.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.70.0..v0.71.0) - 2026-12-04
+
+### ⛰️  Features
+
+- *(tabs)* Move a tab into a group by dropping it on the group - ([178e8f2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/178e8f29bce7bacb5b1aeeda01c00a185148d2fc))
+- *(tabs)* Drag a tab out of an expanded group - ([0a9d93d](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/0a9d93d4224f921ba9afe340035d7b5cace06e32))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([b42b601](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/b42b601c41868bca780ec280f8267f11dfb471f8))
+
+
 ## [0.70.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.69.8..v0.70.0) - 2026-12-04
 
 ### ⛰️  Features
