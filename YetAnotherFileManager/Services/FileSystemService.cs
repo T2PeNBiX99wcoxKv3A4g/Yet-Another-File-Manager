@@ -1283,7 +1283,7 @@ internal partial class FileSystemService : INativeMessageHandler
                     // path next to it runs in the app's folder and silently does nothing. Linux and
                     // macOS launchers ignore the value.
                     WorkingDirectory = Path.GetDirectoryName(path) ?? ""
-                });
+                })?.Dispose();
                 return true;
             })
             .OnFailure(ex => Serilog.Log.Warning(ex, "Could not open {Path}", path))

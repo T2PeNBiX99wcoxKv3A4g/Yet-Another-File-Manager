@@ -600,9 +600,10 @@ internal static partial class Program
             var start = new ProcessStartInfo("schtasks")
             {
                 UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
+                CreateNoWindow = true
+
+                // Process.Run refuses RedirectStandardOutput/Error; the exit code is all this
+                // helper reports, so the streams are left alone.
             };
 
             if (create)

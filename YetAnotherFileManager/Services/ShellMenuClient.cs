@@ -63,7 +63,7 @@ internal static class ShellMenuClient
             foreach (var path in paths)
                 rustInfo.ArgumentList.Add(path);
 
-            Try.Run(() => Process.Start(rustInfo))
+            Try.Run(() => Process.Start(rustInfo)?.Dispose())
                 .OnFailure(ex => Log.Warning(ex, "Could not start the native shell menu helper"));
 
             return;

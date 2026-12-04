@@ -1271,7 +1271,7 @@ internal static partial class FileOperations
         {
             UseShellExecute = true,
             Verb = "properties"
-        })).OnFailure(ex => Log.Warning(ex, "Could not show properties for {Path}", path));
+        })?.Dispose()).OnFailure(ex => Log.Warning(ex, "Could not show properties for {Path}", path));
     }
 
     [LibraryImport("shell32.dll", StringMarshalling = StringMarshalling.Utf16)]
@@ -1327,7 +1327,7 @@ internal static partial class FileOperations
             if (!OperatingSystem.IsWindows())
                 return;
 
-            // A terminal outlives the click, so nothing here keeps its handle.
+            // A terminal outlives the click, so only the handle this process started is released.
             var started = Try.Run(() => Process.Start(new ProcessStartInfo("wt.exe")
             {
                 UseShellExecute = false,
@@ -1336,7 +1336,7 @@ internal static partial class FileOperations
                     "-d",
                     directory
                 }
-            })).IsSuccess;
+            })?.Dispose()).IsSuccess;
 
             if (started)
                 return;
@@ -1347,7 +1347,7 @@ internal static partial class FileOperations
                 $"-NoExit -Command Set-Location -LiteralPath '{quoted}'")
             {
                 UseShellExecute = false
-            })).OnFailure(ex => Log.Warning(ex, "Could not open a terminal in {Directory}", directory));
+            })?.Dispose()).OnFailure(ex => Log.Warning(ex, "Could not open a terminal in {Directory}", directory));
         });
 
     /// <summary>Starts a terminal with the folder as its working directory; false when it is missing.</summary>
@@ -1377,7 +1377,7 @@ internal static partial class FileOperations
                 Try.Run(() => Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"")
                 {
                     UseShellExecute = false
-                })).OnFailure(ex => Log.Warning(ex, "Could not reveal {Path}", path));
+                })?.Dispose()).OnFailure(ex => Log.Warning(ex, "Could not reveal {Path}", path));
                 return;
             }
 

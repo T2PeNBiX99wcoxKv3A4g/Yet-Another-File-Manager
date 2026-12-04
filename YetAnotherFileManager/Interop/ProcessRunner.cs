@@ -6,11 +6,14 @@ namespace YetAnotherFileManager.Interop;
 ///     Runs a program that the shell has to start, such as an elevated copy of this app.
 /// </summary>
 /// <remarks>
-///     .NET 11's <c>Process.RunAsync</c> and <c>Process.StartAndForget</c> refuse
-///     <c>UseShellExecute</c>: the shell may hand the request to an already running program and
-///     never create a process, so neither a handle nor an exit code could be returned. The
-///     elevation verb needs the shell, so the process is started with <c>Process.Start</c>, which
-///     may answer null, and waited on here.
+///     The .NET 11 helpers and shell execution do not mix. <c>Process.Run</c>, <c>RunAsync</c>,
+///     <c>StartAndForget</c> and <c>RunAndCaptureText</c> refuse <c>UseShellExecute</c>: the shell may
+///     hand the request to a running program and create no process, so it could return neither a
+///     handle nor an exit code. <c>Process.Run</c> and <c>StartAndForget</c> also refuse the
+///     <c>RedirectStandard*</c> and <c>Standard*Encoding</c> properties, while
+///     <c>RunAndCaptureText</c> requires both streams to be redirected. The elevation verb needs the
+///     shell, so an elevated helper is started with <c>Process.Start</c>, which may answer null, and
+///     waited on here.
 /// </remarks>
 internal static class ProcessRunner
 {
