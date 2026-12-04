@@ -481,7 +481,9 @@ internal static class Archives
                 false,
                 false,
                 null))
-            .Concat(files)
+            // An archive may hold a zero-byte entry named like a folder it also holds children for;
+            // it is that folder, not a second entry with the same name.
+            .Concat(files.Where(file => file.Size > 0 || !folders.ContainsKey(file.Name)))
             .OrderByDescending(entry => entry.IsDirectory)
             .ThenBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -521,6 +523,7 @@ internal static class Archives
         }
 
         using var archive = Open(archivePath, ResolveCodePage(archivePath, codePage, password), password);
+        var folders = FolderEntries(archive.Entries);
 
         // Only solid archives and 7z can be walked sequentially; a ZIP is read entry by entry.
         if (archive.IsSolid || archive.Type == ArchiveType.SevenZip)
@@ -528,13 +531,45 @@ internal static class Archives
             using var reader = archive.ExtractAllEntries();
 
             while (reader.MoveToNextEntry())
-                WriteEntry(root, reader.Entry, reader.OpenEntryStream);
+                WriteEntry(root, reader.Entry, reader.OpenEntryStream, folders);
 
             return;
         }
 
         foreach (var entry in archive.Entries)
-            WriteEntry(root, entry, entry.OpenEntryStream);
+            WriteEntry(root, entry, entry.OpenEntryStream, folders);
+    }
+
+    /// <summary>
+    ///     Every folder path the entries imply, including folders that only exist as the prefix of
+    ///     another entry. An archive can also carry a zero-byte file entry with a folder's name
+    ///     (<c>gta3.img</c> beside <c>gta3.img/hjphill.txd</c>); 7-Zip and the other tools extract
+    ///     that as one folder, so the folder wins over the file of the same name.
+    /// </summary>
+    private static HashSet<string> FolderEntries(IEnumerable<IEntry> entries)
+    {
+        var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var entry in entries)
+        {
+            var key = NormalizeKey(entry.Key);
+            if (key.Length == 0)
+                continue;
+
+            // A directory entry names a folder itself; a file entry names the folders above it.
+            if (entry.IsDirectory)
+                folders.Add(key);
+
+            for (var slash = key.LastIndexOf('/'); slash > 0; slash = key.LastIndexOf('/'))
+            {
+                key = key[..slash];
+
+                if (!folders.Add(key))
+                    break;
+            }
+        }
+
+        return folders;
     }
 
     /// <summary>Extracts one virtual file to a private temporary folder and returns its real path.</summary>
@@ -635,7 +670,7 @@ internal static class Archives
         var entries = folders
             .Select(folder => new FileEntry(folder.Key, VirtualPath(archivePath, inner, folder.Key), true,
                 0, folder.Value, false, false, null))
-            .Concat(files)
+            .Concat(files.Where(file => file.Size > 0 || !folders.ContainsKey(file.Name)))
             .OrderByDescending(entry => entry.IsDirectory)
             .ThenBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -694,7 +729,7 @@ internal static class Archives
         var entries = folders
             .Select(folder => new FileEntry(folder.Key, VirtualPath(archivePath, inner, folder.Key), true,
                 0, folder.Value, false, false, null))
-            .Concat(files)
+            .Concat(files.Where(file => file.Size > 0 || !folders.ContainsKey(file.Name)))
             .OrderByDescending(entry => entry.IsDirectory)
             .ThenBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -1015,7 +1050,7 @@ internal static class Archives
             if (File.Exists(path)) File.Delete(path);
         });
 
-    private static void WriteEntry(string root, IEntry entry, Func<Stream> open)
+    private static void WriteEntry(string root, IEntry entry, Func<Stream> open, HashSet<string> folders)
     {
         var name = (entry.Key ?? "").Replace('/', Path.DirectorySeparatorChar)
             .TrimStart(Path.DirectorySeparatorChar);
@@ -1027,9 +1062,15 @@ internal static class Archives
         if (!destination.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
             return;
 
-        if (entry.IsDirectory)
+        // The entry is a zero-byte stand-in for a folder other entries live in: writing it as a file
+        // would make every one of those entries fail, so it is that folder instead.
+        var key = NormalizeKey(entry.Key);
+        if (entry.IsDirectory || (entry.Size == 0 && key.Length > 0 && folders.Contains(key)))
         {
-            Directory.CreateDirectory(destination);
+            // A real file already holds that name, so it stays a file.
+            if (!File.Exists(destination))
+                Directory.CreateDirectory(destination);
+
             return;
         }
 
