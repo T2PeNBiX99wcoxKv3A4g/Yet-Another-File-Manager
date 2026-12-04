@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.73.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.73.0..v0.73.1) - 2026-12-04
+
+### 🐛 Bug Fixes
+
+- *(preview)* Pick the text code page by script, not by order - ([aa10917](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/aa10917198232a20795e9977002a3e950d06f1bb))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([adc5c2d](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/adc5c2dffa67a266fd5020006fa54ff5a9b845ac))
+
+
 ## [0.73.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.72.0..v0.73.0) - 2026-12-04
 
 ### ⛰️  Features
