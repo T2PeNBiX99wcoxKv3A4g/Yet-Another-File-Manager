@@ -723,6 +723,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "recent": true;
         "recently_closed_tabs": true;
         "recent_items": true;
+        "record_missing": true;
         "recycle_bin": true;
         "red": true;
         "redo": true;

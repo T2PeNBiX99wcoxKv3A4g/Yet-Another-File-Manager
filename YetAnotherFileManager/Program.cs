@@ -829,7 +829,7 @@ internal static partial class Program
                     JsonSerializer.Serialize([.. entries], AppJsonContext.Default.ListRecycleEntry));
 
             if (args.Contains(Constants.OrphansDeleteArgument))
-                Log.Information("Removed {Count} leftover recycle bin records",
+                Log.Information("Removed {Count} leftover recycle bin entries",
                     await RecycleBin.PurgeOrphanMetadataAsync(entries));
         }
         finally

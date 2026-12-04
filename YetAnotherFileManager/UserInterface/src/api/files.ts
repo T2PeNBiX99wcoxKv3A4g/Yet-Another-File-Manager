@@ -184,8 +184,10 @@ export interface RecycleEntry {
     size: number;
     deleted: number;
     isDirectory: boolean;
-    /** Only the metadata record is left; the content is gone. */
+    /** The entry is incomplete: its content is gone, or its metadata record is. */
     isOrphan: boolean;
+    /** True when the stored content exists; false for a metadata-only leftover. */
+    hasContent: boolean;
     /** Set when the record belongs to another profile than the current user. */
     owner: string | null;
     /** False for another profile's record, which this account normally cannot delete. */
@@ -442,6 +444,7 @@ export async function listRecycle(includeOrphans = false): Promise<RecycleEntry[
                     deleted: Number(row.deleted),
                     isDirectory: Number(row.isDirectory) !== 0,
                     isOrphan: Number(row.isOrphan) !== 0,
+                    hasContent: Number(row.hasContent) !== 0,
                     owner: typeof row.owner === "string" && row.owner.length > 0 ? row.owner : null,
                     removable: Number(row.removable) !== 0,
                     contentPath: String(row.contentPath),

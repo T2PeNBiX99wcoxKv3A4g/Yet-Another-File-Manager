@@ -491,7 +491,7 @@ export function RecycleView({
             modified: previewEntry.deleted,
             fields: [
                 {label: t("type"), value: t(typeOf(previewEntry) as LocalizationKey)},
-                {label: t("original_location"), value: previewEntry.originalPath},
+                {label: t("original_location"), value: previewEntry.originalPath || "—"},
                 {label: t("date_deleted"), value: formatDate(previewEntry.deleted), time: previewEntry.deleted},
                 {
                     label: t("size"),
@@ -501,7 +501,7 @@ export function RecycleView({
                 {
                     label: t("status"),
                     value: previewEntry.isOrphan
-                        ? t("metadata_only")
+                        ? t((previewEntry.hasContent ? "record_missing" : "metadata_only") as LocalizationKey)
                         : previewEntry.removable ? t("restorable") : t("other_profile"),
                 },
             ],
@@ -558,7 +558,7 @@ export function RecycleView({
                 setAnchor(entry.id);
                 onShowDetails?.();
             }}
-            title={entry.owner ? `${entry.originalPath} · ${entry.owner}` : entry.originalPath}
+            title={[entry.originalPath || entry.contentPath, entry.owner].filter(Boolean).join(" · ")}
         >
             <CheckBox $checked={selected.has(entry.id)}>
                 {selected.has(entry.id) && <CheckIcon size={9}/>}
@@ -566,10 +566,12 @@ export function RecycleView({
             <NameCell>
                 <EntryIcon entry={entry}/>
                 <span>{entry.name}</span>
-                {entry.isOrphan && <Tag>{t("metadata_only")}</Tag>}
+                {entry.isOrphan && (
+                    <Tag>{t((entry.hasContent ? "record_missing" : "metadata_only") as LocalizationKey)}</Tag>
+                )}
                 {entry.owner && <Tag $other>{t("other_profile")}</Tag>}
             </NameCell>
-            <Origin>{entry.originalPath}</Origin>
+            <Origin>{entry.originalPath || "—"}</Origin>
             <Deleted>{formatDate(entry.deleted)}</Deleted>
             <Size>{entry.isDirectory ? "—" : formatBytes(entry.size)}</Size>
             <Type>{t(typeOf(entry) as LocalizationKey)}</Type>
@@ -594,7 +596,9 @@ export function RecycleView({
                             setSelected(new Set([entry.id]));
                             setConfirm("delete");
                         }}
-                        title={entry.isOrphan ? t("remove_the_leftover_record") : t("delete_permanently")}
+                        title={entry.isOrphan && !entry.hasContent
+                            ? t("remove_the_leftover_record")
+                            : t("delete_permanently")}
                         type="button"
                     >
                         <TrashIcon size={13}/>

@@ -548,8 +548,9 @@ internal static class RecycleBin
             : FileOperations.ShowPropertiesAsync([ContentPath(id)]);
 
     /// <summary>
-    ///     Deletes every leftover record in the given listing, ignoring who owns it. Used by the
-    ///     elevated helper, which has the rights the normal window does not.
+    ///     Deletes every leftover in the given listing, ignoring who owns it: a record whose content
+    ///     is gone, or content whose record is gone. Used by the elevated helper, which has the
+    ///     rights the normal window does not.
     /// </summary>
     public static int PurgeOrphanMetadata(IEnumerable<RecycleEntry> entries)
     {
@@ -649,12 +650,6 @@ internal static class RecycleBin
                 ? bin.EnumerateDirectories("*", Readable).ToList()
                 : [new(Path.Combine(bin.FullName, sid))];
 
-            // Each record is its own file; a bin with thousands of them reads them in parallel.
-            var records = folders
-                .Where(folder => folder.Exists)
-                .SelectMany(folder => folder.EnumerateFiles("$I*", Readable))
-                .ToList();
-
             var entries = new ConcurrentBag<RecycleEntry>();
             var options = new ParallelOptions
             {
@@ -662,17 +657,69 @@ internal static class RecycleBin
                 MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 2, 8)
             };
 
-            Parallel.ForEach(records, options, info =>
+            foreach (var folder in folders.Where(folder => folder.Exists))
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                // One pass lists both halves: each record is its own $I file, and the content beside
+                // it is the $R file with the same suffix.
+                List<FileSystemInfo> items;
 
-                var entry = Try.Run(() => ReadWindowsRecord(info.FullName, includeOrphans, sid)).GetOrNull();
-                if (entry is not null)
-                    entries.Add(entry);
-            });
+                try
+                {
+                    items = folder.EnumerateFileSystemInfos("*", Readable).ToList();
+                }
+                catch (Exception)
+                {
+                    // Another profile's bin that cannot be read is simply not listed.
+                    continue;
+                }
+
+                var records = items
+                    .Where(item => item.Name.StartsWith("$I", StringComparison.Ordinal))
+                    .ToList();
+
+                Parallel.ForEach(records, options, info =>
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+
+                    var entry = Try.Run(() => ReadWindowsRecord(info.FullName, includeOrphans, sid)).GetOrNull();
+                    if (entry is not null)
+                        entries.Add(entry);
+                });
+
+                if (!includeOrphans)
+                    continue;
+
+                // Content whose $I record is gone has no original name or date left, but it still
+                // takes space; it is the other half of a leftover and belongs in the same view.
+                var recorded = records
+                    .Select(record => record.Name[2..])
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+                foreach (var item in items)
+                {
+                    if (!item.Name.StartsWith("$R", StringComparison.Ordinal) || recorded.Contains(item.Name[2..]))
+                        continue;
+
+                    entries.Add(ReadWindowsContentOnly(item, sid));
+                }
+            }
 
             return entries.ToList();
         }).GetOrElse(_ => []);
+
+    /// <summary>A stored $R file whose $I record is gone; only the content and its owner folder are left.</summary>
+    [SupportedOSPlatform("windows")]
+    private static RecycleEntry ReadWindowsContentOnly(FileSystemInfo item, string currentSid)
+    {
+        var owner = Path.GetFileName(Path.GetDirectoryName(item.FullName));
+        var removable = string.Equals(owner, currentSid, StringComparison.OrdinalIgnoreCase);
+        var isDirectory = item is DirectoryInfo;
+        var size = item is FileInfo file ? Try.Run(() => file.Length).GetOrElse(_ => 0L) : 0;
+
+        // The deletion time lived in the missing record, so it stays unknown and shows as empty.
+        return new(item.FullName, item.Name, "", size, 0, isDirectory, true,
+            removable ? null : owner, removable, item.FullName, true);
+    }
 
     [SupportedOSPlatform("windows")]
     private static RecycleEntry? ReadWindowsRecord(string infoPath, bool includeOrphans, string currentSid)
@@ -717,7 +764,8 @@ internal static class RecycleBin
             isOrphan,
             removable ? null : owner,
             removable,
-            content);
+            content,
+            !isOrphan);
     }
 
     /// <summary>
@@ -903,6 +951,10 @@ internal static class RecycleBin
     [SupportedOSPlatform("windows")]
     private static bool RestoreWindows(string infoPath)
     {
+        // Content whose record is gone has no original path to go back to.
+        if (Path.GetFileName(infoPath).StartsWith("$R", StringComparison.Ordinal))
+            return false;
+
         if (ReadWindowsOriginalPath(infoPath) is not { Length: > 0 } original)
             return false;
 
@@ -926,6 +978,13 @@ internal static class RecycleBin
     [SupportedOSPlatform("windows")]
     private static void DeleteWindows(string infoPath)
     {
+        // A content-only leftover has no record to remove; its id is the $R path itself.
+        if (Path.GetFileName(infoPath).StartsWith("$R", StringComparison.Ordinal))
+        {
+            Remove(infoPath);
+            return;
+        }
+
         Remove(ContentPath(infoPath));
         File.Delete(infoPath);
     }
@@ -1104,10 +1163,31 @@ internal static class RecycleBin
 
             var files = Path.Combine(root, "files");
 
-            return info.EnumerateFiles("*" + TrashInfoSuffix, Readable)
+            var infos = info.EnumerateFiles("*" + TrashInfoSuffix, Readable).ToList();
+            var entries = infos
                 .Select(file => Try.Run(() => ReadTrashInfo(file, files, includeOrphans)).GetOrNull())
                 .OfType<RecycleEntry>()
                 .ToList();
+
+            if (!includeOrphans || !Directory.Exists(files))
+                return entries;
+
+            // The other half of a leftover: stored content whose .trashinfo record is gone.
+            var recorded = infos
+                .Select(file => file.Name[..^TrashInfoSuffix.Length])
+                .ToHashSet(StringComparer.Ordinal);
+
+            foreach (var item in new DirectoryInfo(files).EnumerateFileSystemInfos("*", Readable))
+            {
+                if (recorded.Contains(item.Name))
+                    continue;
+
+                var size = item is FileInfo file ? Try.Run(() => file.Length).GetOrElse(_ => 0L) : 0;
+                entries.Add(new(item.FullName, item.Name, "", size, 0, item is DirectoryInfo, true,
+                    null, true, item.FullName, true));
+            }
+
+            return entries;
         }).GetOrElse(_ => []);
 
     private static RecycleEntry? ReadTrashInfo(FileInfo info, string filesRoot, bool includeOrphans)
@@ -1139,11 +1219,16 @@ internal static class RecycleBin
             isOrphan,
             null,
             true,
-            stored);
+            stored,
+            !isOrphan);
     }
 
     private static bool RestoreUnix(string infoPath)
     {
+        // Content whose record is gone has no original path to go back to.
+        if (IsUnixContent(infoPath))
+            return false;
+
         var original = ReadTrashInfoPath(infoPath);
         if (string.IsNullOrWhiteSpace(original))
             return false;
@@ -1167,9 +1252,20 @@ internal static class RecycleBin
 
     private static void DeleteUnix(string infoPath)
     {
+        // Content-only leftovers carry the stored path as their id; records carry the .trashinfo path.
+        if (IsUnixContent(infoPath))
+        {
+            Remove(infoPath);
+            return;
+        }
+
         Remove(StoredPath(new(infoPath), TrashFilesRoot(infoPath)));
         File.Delete(infoPath);
     }
+
+    /// <summary>Whether a recycle-bin id is stored content rather than a <c>.trashinfo</c> record.</summary>
+    private static bool IsUnixContent(string id) =>
+        string.Equals(Path.GetFileName(Path.GetDirectoryName(id)), "files", StringComparison.Ordinal);
 
     /// <summary>
     ///     The stored name is the info file's name without the suffix, which is not always the

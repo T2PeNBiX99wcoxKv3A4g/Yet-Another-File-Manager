@@ -67,8 +67,9 @@ public sealed record VisitEntry(string Path, string Name, bool IsDirectory, long
 public sealed record FrequentEntry(string Path, string Name, int Count, long Last);
 
 /// <summary>One item in the recycle bin, as its metadata record describes it.</summary>
-/// <param name="Id">Opaque handle: the path of the metadata record that describes the entry.</param>
-/// <param name="IsOrphan">True when the content is gone and only the metadata record is left.</param>
+/// <param name="Id">Opaque handle: the metadata record, or the stored content when the record is gone.</param>
+/// <param name="IsOrphan">True when the entry is incomplete: the content is gone, or the record is.</param>
+/// <param name="HasContent">True when the stored content exists; false for a metadata-only leftover.</param>
 /// <param name="Owner">The profile that owns the record, when it is not the current user.</param>
 /// <param name="Removable">False for another profile's record, which this account normally cannot write.</param>
 public sealed record RecycleEntry(
@@ -81,4 +82,5 @@ public sealed record RecycleEntry(
     bool IsOrphan,
     string? Owner,
     bool Removable,
-    string ContentPath);
+    string ContentPath,
+    bool HasContent);
