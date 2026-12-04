@@ -90,6 +90,10 @@ internal partial class DirectoryWatcher
             || DirectoryIndex.WasJustWritten(path))
             return;
 
+        // The entry that changed carries the marks, not only the folder holding it: a folder's own
+        // size lives in its parent's index, so the entry is as stale as everything above it.
+        FolderMeasureService.Instance.MarkChanged(args.FullPath);
+
         lock (_gate)
         {
             if (!_watchers.ContainsKey(path))
