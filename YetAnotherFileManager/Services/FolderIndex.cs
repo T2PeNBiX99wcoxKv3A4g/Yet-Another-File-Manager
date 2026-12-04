@@ -247,29 +247,34 @@ internal static class FolderIndex
                 return values;
             }, token: token, transaction: transaction);
 
-        var sizes = await ReadOnConnectionAsync(connection, "SELECT name, bytes FROM sizes", async reader =>
+        // One read for everything the sizes table answers: the number, when the folder itself last
+        // changed, and the ones measured so long ago that they are worth checking again.
+        var sizes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        var stamps = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        var aged = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var agedBefore = DirectoryIndex.AgedBefore();
+
+        await using (var command = connection.CreateCommand())
         {
-            var values = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            command.Transaction = transaction;
+            command.CommandText = hasStamp
+                ? "SELECT name, bytes, stamp, computed_at FROM sizes"
+                : "SELECT name, bytes, 0, computed_at FROM sizes";
 
+            await using var reader = await command.ExecuteReaderAsync(token);
             while (await reader.ReadAsync(token))
-                values[reader.GetString(0)] = reader.GetInt64(1);
-
-            return values;
-        }, token: token, transaction: transaction);
-
-        var stamps = hasStamp
-            ? await ReadOnConnectionAsync(connection, "SELECT name, stamp FROM sizes", async reader =>
             {
-                var values = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+                var name = reader.GetString(0);
+                sizes[name] = reader.GetInt64(1);
 
                 // Zero is a row written before the column existed, which says nothing either way.
-                while (await reader.ReadAsync(token))
-                    if (reader.GetInt64(1) != 0)
-                        values[reader.GetString(0)] = reader.GetInt64(1);
+                if (reader.GetInt64(2) != 0)
+                    stamps[name] = reader.GetInt64(2);
 
-                return values;
-            }, token: token, transaction: transaction)
-            : new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+                if (DirectoryIndex.IsAged(reader.GetInt64(3), agedBefore))
+                    aged.Add(name);
+            }
+        }
 
         var view = await ReadOnConnectionAsync(connection, "SELECT value FROM settings WHERE key = 'view'",
             async reader => await reader.ReadAsync(token)
@@ -310,7 +315,7 @@ internal static class FolderIndex
             return values;
         }, token: token, transaction: transaction);
 
-        return new(icons, sizes, view, tags, tagColors ?? [], counts, stamps);
+        return new(icons, sizes, view, tags, tagColors ?? [], counts, stamps, aged);
     }
 
     /// <summary>Cached sizes of the entries of a directory, by entry name.</summary>
@@ -930,7 +935,9 @@ internal static class FolderIndex
 
     /// <summary>
     ///     Stores the sizes of several entries in one transaction, each with the timestamp of the
-    ///     folder it measured, so a later listing can tell that the number is behind the disk.
+    ///     folder it measured, so a later listing can tell that the number is behind the disk. The
+    ///     row is written on every measurement, because "measured at" is what keeps a size from being
+    ///     walked again before it has aged.
     /// </summary>
     public static Task<bool> SetSizesAsync(string directory, IReadOnlyDictionary<string, MeasuredValue> sizes)
     {
@@ -944,7 +951,7 @@ internal static class FolderIndex
             command.CommandText =
                 "INSERT INTO sizes (name, bytes, computed_at, stamp) VALUES ($name, $bytes, $now, $stamp) " +
                 "ON CONFLICT(name) DO UPDATE SET bytes = excluded.bytes, computed_at = excluded.computed_at, " +
-                "stamp = excluded.stamp WHERE bytes <> excluded.bytes OR stamp <> excluded.stamp";
+                "stamp = excluded.stamp";
 
             var name = command.Parameters.Add("$name", SqliteType.Text);
             var bytes = command.Parameters.Add("$bytes", SqliteType.Integer);

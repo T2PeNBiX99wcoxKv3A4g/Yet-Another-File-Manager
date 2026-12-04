@@ -93,7 +93,8 @@ internal static class DirectoryIndex
             local?.Tags ?? [],
             local?.TagColors ?? [],
             local?.Counts ?? [],
-            central.Stamps);
+            central.Stamps,
+            central.Aged);
     }
 
     /// <summary>Cached sizes of the entries of a directory, by entry name.</summary>
@@ -460,6 +461,23 @@ internal static class DirectoryIndex
         return await central();
     }
 
+    /// <summary>
+    ///     How long a cached size may stand before a listing measures it again. A folder whose
+    ///     contents grow without any directory entry changing is the one case no timestamp catches,
+    ///     and this is the only bound on how long that number can be wrong.
+    /// </summary>
+    private const int SizeLifetimeDays = 7;
+
+    /// <summary>
+    ///     The moment before which a cached size counts as aged. Read once per listing, so every row
+    ///     of one read is judged against the same clock.
+    /// </summary>
+    internal static long AgedBefore() =>
+        DateTimeOffset.UtcNow.AddDays(-SizeLifetimeDays).ToUnixTimeMilliseconds();
+
+    /// <summary>Whether a size measured at this moment is old enough to be worth walking again.</summary>
+    internal static bool IsAged(long computedAt, long before) => computedAt > 0 && computedAt < before;
+
     /// <summary>Everything one listing reads from the index, gathered over one connection.</summary>
     internal sealed record MetadataSnapshot(
         Dictionary<string, string> Icons,
@@ -468,9 +486,10 @@ internal static class DirectoryIndex
         Dictionary<string, List<string>> Tags,
         Dictionary<string, string> TagColors,
         Dictionary<string, long> Counts,
-        Dictionary<string, long> Stamps)
+        Dictionary<string, long> Stamps,
+        HashSet<string> Aged)
     {
-        public static MetadataSnapshot Empty => new([], [], null, [], [], [], []);
+        public static MetadataSnapshot Empty => new([], [], null, [], [], [], [], []);
     }
 
     /// <summary>A listing that is still waiting for the directory to stay quiet.</summary>

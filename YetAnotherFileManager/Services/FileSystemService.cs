@@ -1681,10 +1681,10 @@ internal partial class FileSystemService : INativeMessageHandler
         if (!uncheckedArchives.IsEmpty)
             ArchiveEncryptionService.Request(directory.FullName, [.. uncheckedArchives]);
 
-        // A folder whose own timestamp is not the one stored with its size changed while nothing was
-        // watching, which the walk above is the first chance to notice. Marking it puts it in the
-        // pool the watcher feeds, so the queue below picks it up.
-        NoticeStampChanges(directory.FullName, entries, stored.Stamps);
+        // A child whose number the index cannot be trusted for changed while nothing was watching,
+        // which the walk above is the first chance to notice. Marking it puts it in the pool the
+        // watcher feeds, so the queue below picks it up.
+        MarkStaleEntries(directory.FullName, entries, stored);
 
         RequestMeasurements(directory.FullName, entries, measure, sizes, counts);
         _ = HistoryService.Instance.RecordRecentAsync(directory.FullName);
@@ -1818,20 +1818,29 @@ internal partial class FileSystemService : INativeMessageHandler
     }
 
     /// <summary>
-    ///     A child folder whose own timestamp differs from the one stored with its size changed while
-    ///     nothing was watching: while the app was closed, or in a folder that was never on screen.
-    ///     Opening its parent is the first chance to notice, and the mark makes that parent measure it
-    ///     again instead of painting the number it remembers forever.
+    ///     Marks the child folders whose cached number cannot be trusted: the folder changed on disk
+    ///     since it was measured (while the app was closed, or while it was never on screen), or it
+    ///     was measured so long ago that a change would fit in the time since. Both end up in the pool
+    ///     the watcher feeds, so the next listing measures the child again.
     /// </summary>
-    private static void NoticeStampChanges(string directory, List<FileEntry> entries,
-        Dictionary<string, long> stamps)
+    private static void MarkStaleEntries(string directory, List<FileEntry> entries,
+        DirectoryIndex.MetadataSnapshot stored)
     {
-        if (stamps.Count == 0)
+        if (stored.Stamps.Count == 0 && stored.Aged.Count == 0)
             return;
 
         foreach (var entry in entries)
-            if (entry.IsDirectory && stamps.TryGetValue(entry.Name, out var stamp) && stamp != entry.Modified)
+        {
+            if (!entry.IsDirectory)
+                continue;
+
+            // A real change is worth carrying up the tree; age is not, because the folder above it
+            // may still add up and re-walking the whole path is what a listing cannot afford.
+            if (stored.Stamps.TryGetValue(entry.Name, out var stamp) && stamp != entry.Modified)
                 FolderMeasureService.Instance.MarkChanged(Path.Combine(directory, entry.Name));
+            else if (stored.Aged.Contains(entry.Name))
+                FolderMeasureService.Instance.MarkAged(Path.Combine(directory, entry.Name));
+        }
     }
 
     /// <summary>
@@ -1859,8 +1868,10 @@ internal partial class FileSystemService : INativeMessageHandler
             .Select(entry => entry.Name)
             .ToList();
 
+        // The numbers the window is showing are what a fresh walk has to be compared with, so a
+        // folder whose total moved can mark the folder above it.
         if (children.Count > 0)
-            FolderMeasureService.Instance.Request(directory, children, counts);
+            FolderMeasureService.Instance.Request(directory, children, counts, measuredSizes);
     }
 
     /// <summary>

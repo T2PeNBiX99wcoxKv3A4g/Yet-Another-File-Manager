@@ -50,7 +50,7 @@ internal partial class FolderMeasureService
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, MeasuredValue>>
         _pendingSizes = new(StringComparer.OrdinalIgnoreCase);
 
-    private readonly ConcurrentQueue<(string Parent, string Child, bool Counts)> _queue = new();
+    private readonly ConcurrentQueue<(string Parent, string Child, bool Counts, long Expected)> _queue = new();
 
     /// <summary>Children already queued or being walked; listing the folder again queues nothing new.</summary>
     private readonly ConcurrentDictionary<string, byte> _queued = new(StringComparer.OrdinalIgnoreCase);
@@ -133,8 +133,7 @@ internal partial class FolderMeasureService
         if (string.IsNullOrWhiteSpace(path))
             return;
 
-        if (_changed.Count > ChangedLimit)
-            _changed.Clear();
+        Trim();
 
         for (var current = Path.TrimEndingDirectorySeparator(path); current.Length > 0;
              current = Path.GetDirectoryName(current) ?? "")
@@ -144,10 +143,36 @@ internal partial class FolderMeasureService
     /// <summary>Whether this folder changed after what the index remembers about it was written.</summary>
     public bool WasChanged(string path) => _changed.ContainsKey(path);
 
+    /// <summary>
+    ///     Marks a folder whose cached number is merely old. Age says nothing about the folders above
+    ///     it, and carrying it up would re-walk the whole path for a number that may still be right.
+    /// </summary>
+    public void MarkAged(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return;
+
+        Trim();
+        _changed[Path.TrimEndingDirectorySeparator(path)] = 0;
+    }
+
+    /// <summary>Drops the marks once they outgrew their bound; a lost hint only shows an old number.</summary>
+    private void Trim()
+    {
+        if (_changed.Count > ChangedLimit)
+            _changed.Clear();
+    }
+
     /// <summary>Drops the mark once a walk answered with the folder's current contents.</summary>
     private void Settle(string path) => _changed.TryRemove(path, out _);
 
-    public void Request(string directory, IReadOnlyCollection<string> children, bool counts)
+    /// <summary>
+    ///     Queues the child folders whose number has to be walked again. <paramref name="expected" />
+    ///     is what the index currently answers for them, which is what tells a finished walk that the
+    ///     folder above it is now wrong too. A child without an answer carries -1.
+    /// </summary>
+    public void Request(string directory, IReadOnlyCollection<string> children, bool counts,
+        IReadOnlyDictionary<string, long>? expected = null)
     {
         var limit = children.Count <= MeasureAll ? children.Count : Burst;
 
@@ -163,7 +188,13 @@ internal partial class FolderMeasureService
             if (!_queued.TryAdd(key, 0))
                 continue;
 
-            _queue.Enqueue((directory, child, counts));
+            // -1 is "the index has no answer", which is not something a fresh walk can disagree with.
+            var known = -1L;
+
+            if (expected is not null && expected.TryGetValue(child, out var value))
+                known = value;
+
+            _queue.Enqueue((directory, child, counts, known));
             _signal.Release();
         }
 
@@ -196,6 +227,12 @@ internal partial class FolderMeasureService
 
                 // The numbers are on their way, so this folder is worth trusting again.
                 Settle(path);
+
+                // A number that moved leaves the folder above it wrong as well, and only its own
+                // listing can walk that folder again. This carries a deep change up one level per
+                // visit instead of trusting a total that no longer adds up.
+                if (item.Expected >= 0 && value.Size != item.Expected)
+                    MarkChanged(item.Parent);
             }
             finally
             {

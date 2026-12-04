@@ -285,9 +285,12 @@ internal partial class CentralIndex
 
             var sizes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
             var stamps = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            var aged = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var agedBefore = DirectoryIndex.AgedBefore();
+
             await using (var command = connection.CreateCommand())
             {
-                command.CommandText = "SELECT Name, Bytes, Stamp FROM Sizes WHERE DirectoryKey = $key";
+                command.CommandText = "SELECT Name, Bytes, Stamp, ComputedAt FROM Sizes WHERE DirectoryKey = $key";
                 command.Parameters.AddWithValue("$key", key);
 
                 await using var reader = await command.ExecuteReaderAsync();
@@ -299,6 +302,9 @@ internal partial class CentralIndex
                     // Zero is a row written before the column existed, which says nothing either way.
                     if (reader.GetInt64(2) != 0)
                         stamps[name] = reader.GetInt64(2);
+
+                    if (DirectoryIndex.IsAged(reader.GetInt64(3), agedBefore))
+                        aged.Add(name);
                 }
             }
 
@@ -312,7 +318,7 @@ internal partial class CentralIndex
                     ? Try.Run(() => JsonSerializer.Deserialize(json, AppJsonContext.Default.DirectoryView)).GetOrNull()
                     : null;
 
-                return new DirectoryIndex.MetadataSnapshot(icons, sizes, view, [], [], [], stamps);
+                return new DirectoryIndex.MetadataSnapshot(icons, sizes, view, [], [], [], stamps, aged);
             }
         });
 

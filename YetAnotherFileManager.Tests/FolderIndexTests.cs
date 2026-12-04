@@ -44,14 +44,34 @@ public sealed class FolderIndexTests : IDisposable
     }
 
     [Fact]
-    public async Task A_size_that_did_not_change_is_not_written_again()
+    public async Task A_measurement_that_changed_nothing_is_still_recorded_as_checked()
     {
         await FolderIndex.SetSizesAsync(_directory, Sizes(("audio", 2048, 999)));
         await ExecuteAsync("UPDATE sizes SET computed_at = 12345");
 
+        // Walking a folder again is what keeps its number trustworthy, so the row is written even
+        // when the answer did not move; "measured at" is what stops the next listing from walking.
         await FolderIndex.SetSizesAsync(_directory, Sizes(("audio", 2048, 999)));
 
-        Assert.Equal(12345L, await ScalarAsync("SELECT computed_at FROM sizes WHERE name = 'audio'"));
+        Assert.NotEqual(12345L, await ScalarAsync("SELECT computed_at FROM sizes WHERE name = 'audio'"));
+    }
+
+    [Fact]
+    public async Task A_size_measured_long_ago_is_reported_as_aged()
+    {
+        await FolderIndex.SetSizesAsync(_directory, Sizes(("audio", 2048, 999)));
+
+        var fresh = await FolderIndex.ReadMetadataAsync(_directory);
+        Assert.NotNull(fresh);
+        Assert.Empty(fresh.Aged);
+
+        await ExecuteAsync("UPDATE sizes SET computed_at = " +
+                           DateTimeOffset.UtcNow.AddDays(-8).ToUnixTimeMilliseconds());
+
+        var aged = await FolderIndex.ReadMetadataAsync(_directory);
+
+        Assert.NotNull(aged);
+        Assert.Contains("audio", aged.Aged);
     }
 
     [Fact]
