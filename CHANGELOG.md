@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.70.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.69.8..v0.70.0) - 2026-12-04
+
+### ⛰️  Features
+
+- *(archive)* Decode CP866 names and pick legacy pages by script - ([8de57f9](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/8de57f90513d55678f810d2c00a61cc04e8e19e6))
+- *(archive)* Extract every selected archive from the context menu - ([2aa5814](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/2aa58148078fa49182b0f8256d393e7e98fac6c3))
+
+### 🐛 Bug Fixes
+
+- *(archive)* Extract an entry named like a folder as that folder - ([3df4704](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/3df470446d0001ad7ea4e7539b435c5bd7f2f9a5))
+
+### ⚡ Performance
+
+- *(folders)* Keep folder sizes updating while a folder is open - ([cb5b9c2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/cb5b9c227b0ebe4dbae3ff2db25f26d058dc3967))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([e55e847](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/e55e8475475cccd5bd8a7bf071aa75ece87588ec))
+
+
 ## [0.69.8](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.69.7..v0.69.8) - 2026-12-03
 
 ### ⚙️ Miscellaneous Tasks
