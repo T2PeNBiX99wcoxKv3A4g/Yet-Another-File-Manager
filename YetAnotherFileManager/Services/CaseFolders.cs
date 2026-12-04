@@ -70,8 +70,22 @@ internal static class CaseFolders
             start.ArgumentList.Add(path);
             start.ArgumentList.Add(enabled ? "1" : "0");
 
+            // Only the shell can raise the consent prompt, and the .NET 11 Process.Run helper
+            // refuses UseShellExecute outright, so the helper is started and waited on here. The
+            // shell may also answer with no process at all, for instance when it forwards the verb.
+            using var helper = Process.Start(start);
+
+            if (helper is null)
+                return false;
+
+            if (!helper.WaitForExit((int)TimeSpan.FromMinutes(2).TotalMilliseconds))
+            {
+                Try.Run(helper.Kill);
+                return false;
+            }
+
             // The helper exits with 0 once the flag is set; the shell prompt is the only UI.
-            return Process.Run(start, TimeSpan.FromMinutes(2)).ExitCode == 0;
+            return helper.ExitCode == 0;
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
         {
@@ -99,7 +113,7 @@ internal static class CaseFolders
                 Convert(path);
             else if (!Mark(path, enabled))
                 return new(false, Query(path),
-                    "Administrator rights are needed to change case-sensitive names.");
+                    Localization.Get("administrator_rights_are_required_to_change_this_folder"));
 
             return new(true, enabled);
         }
@@ -126,7 +140,7 @@ internal static class CaseFolders
         if (!Mark(temp, true))
         {
             Directory.Delete(temp);
-            throw new IOException("Administrator rights are needed to change case-sensitive names.");
+            throw new IOException(Localization.Get("administrator_rights_are_required_to_change_this_folder"));
         }
 
         var moved = new List<string>();
