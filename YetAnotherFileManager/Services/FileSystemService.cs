@@ -1684,8 +1684,9 @@ internal partial class FileSystemService : INativeMessageHandler
         RequestMeasurements(directory.FullName, entries, measure, sizes, counts);
         _ = HistoryService.Instance.RecordRecentAsync(directory.FullName);
 
-        return new(directory.FullName, directory.Parent?.FullName, entries, sizes, view, resolvedTags, tagColors,
-            allTags, counts);
+        return new(directory.FullName, directory.Parent?.FullName, entries,
+            UnderCurrentNames(entries, sizes), view, UnderCurrentNames(entries, resolvedTags), tagColors,
+            allTags, UnderCurrentNames(entries, counts));
     }
 
     /// <summary>
@@ -1767,8 +1768,48 @@ internal partial class FileSystemService : INativeMessageHandler
             })
             .ToList();
 
-        return new(true, new(directory.FullName, directory.Parent?.FullName, visible, sizes, view,
-            resolvedTags, tagColors, allTags, counts));
+        return new(true, new(directory.FullName, directory.Parent?.FullName, visible,
+            UnderCurrentNames(visible, sizes), view, UnderCurrentNames(visible, resolvedTags), tagColors,
+            allTags, UnderCurrentNames(visible, counts)));
+    }
+
+    /// <summary>
+    ///     The index keys a value by the name an entry had when it was written, so an entry renamed in
+    ///     case alone still carries its size and count under the old spelling. The window looks a
+    ///     value up by the exact name it paints, so every entry is handed over under its own name.
+    /// </summary>
+    private static Dictionary<string, T> UnderCurrentNames<T>(IReadOnlyList<FileEntry> entries,
+        Dictionary<string, T> values)
+    {
+        Dictionary<string, T>? ignoringCase = null;
+        Dictionary<string, T>? renamed = null;
+
+        foreach (var entry in entries)
+        {
+            if (values.ContainsKey(entry.Name))
+                continue;
+
+            ignoringCase ??= IgnoringCase(values);
+
+            if (!ignoringCase.TryGetValue(entry.Name, out var value))
+                continue;
+
+            renamed ??= new Dictionary<string, T>(values, StringComparer.Ordinal);
+            renamed[entry.Name] = value;
+        }
+
+        return renamed ?? values;
+    }
+
+    /// <summary>The same pairs under a comparer that ignores case, tolerating a stale duplicate.</summary>
+    private static Dictionary<string, T> IgnoringCase<T>(Dictionary<string, T> values)
+    {
+        var copy = new Dictionary<string, T>(values.Count, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (name, value) in values)
+            copy.TryAdd(name, value);
+
+        return copy;
     }
 
     /// <summary>
