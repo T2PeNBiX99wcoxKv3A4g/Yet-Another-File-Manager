@@ -96,6 +96,12 @@
         <AdditionalFiles Include="Resources\i18n\*.jsonc" />
     </ItemGroup>
 
+    <ItemGroup>
+        <!-- The index, its schema and its upserts are internal, and the tests drive them directly:
+             a migration is only honest when SQLite runs it. -->
+        <InternalsVisibleTo Include="YetAnotherFileManager.Tests" />
+    </ItemGroup>
+
     <PropertyGroup>
         <!-- The TypeScript generator travels in PhotinoNETUtils, under tools/; the package path
              property is filled in by restore, so no version is written here. -->
