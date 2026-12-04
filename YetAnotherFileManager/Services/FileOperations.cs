@@ -343,7 +343,8 @@ internal static partial class FileOperations
 
         var target = Path.Combine(directory, trimmed);
 
-        if (string.Equals(path, target, StringComparison.OrdinalIgnoreCase))
+        // Only the very same name is a no-op; a case-only change still has to reach the disk.
+        if (string.Equals(path, target, StringComparison.Ordinal))
             return new(true, path, null);
 
         var taskId = TaskCenter.Instance.Start("rename", Localization.Get("rename"));
@@ -365,19 +366,34 @@ internal static partial class FileOperations
 
     private static async Task<FileHistory.Step> RenameCoreAsync(string source, string target)
     {
-        if (File.Exists(target) || Directory.Exists(target))
+        var directory = Path.GetDirectoryName(source) ?? "";
+        var caseOnly = !string.Equals(source, target, StringComparison.Ordinal)
+                       && string.Equals(source, target, StringComparison.OrdinalIgnoreCase);
+
+        // A case-insensitive folder answers to both spellings with the same entry, so the target of
+        // a case-only rename only "exists" because it is the source. A case-sensitive folder keeps
+        // the two names apart, and a real second entry there is still a conflict.
+        var looseCase = caseOnly && OperatingSystem.IsWindows()
+                                 && !Try.Run(() => CaseFolders.Query(directory)).GetOrElse(_ => false);
+
+        if (!looseCase && (File.Exists(target) || Directory.Exists(target)))
             return new(false, ParentsOf([source]), Localization.Get("an_entry_with_that_name_already_exists"));
 
         var result = await Task.Run(() =>
         {
             try
             {
-                if (Directory.Exists(source))
-                    Directory.Move(source, target);
-                else if (File.Exists(source))
-                    File.Move(source, target);
-                else
+                var isDirectory = Directory.Exists(source);
+
+                if (!isDirectory && !File.Exists(source))
                     return (Ok: false, Denied: false, Error: Localization.Get("the_entry_is_no_longer_there"));
+
+                if (looseCase)
+                    MoveChangingCase(source, target, directory, isDirectory);
+                else if (isDirectory)
+                    Directory.Move(source, target);
+                else
+                    File.Move(source, target);
 
                 return (Ok: true, Denied: false, Error: (string?)null);
             }
@@ -402,6 +418,52 @@ internal static partial class FileOperations
 
         Log.Warning("Could not rename {Path}: {Error}", source, result.Error);
         return new FileHistory.Step(false, ParentsOf([source]), result.Error);
+    }
+
+    /// <summary>
+    ///     Renames an entry to a name that only differs by case. Most Windows file systems accept the
+    ///     move as it is; one that refuses the other spelling is handled through a temporary name in
+    ///     the same folder, which keeps the entry, its attributes and its contents.
+    /// </summary>
+    private static void MoveChangingCase(string source, string target, string directory, bool isDirectory)
+    {
+        try
+        {
+            if (isDirectory)
+                Directory.Move(source, target);
+            else
+                File.Move(source, target);
+        }
+        catch (IOException)
+        {
+            var temporary = Path.Combine(directory, $".yafm-rename-{Guid.NewGuid():N}");
+
+            if (isDirectory)
+                Directory.Move(source, temporary);
+            else
+                File.Move(source, temporary);
+
+            try
+            {
+                if (isDirectory)
+                    Directory.Move(temporary, target);
+                else
+                    File.Move(temporary, target);
+            }
+            catch
+            {
+                // Put the old name back rather than leaving the entry under a hidden temporary name.
+                Try.Run(() =>
+                {
+                    if (isDirectory)
+                        Directory.Move(temporary, source);
+                    else
+                        File.Move(temporary, source);
+                });
+
+                throw;
+            }
+        }
     }
 
     /// <summary>Creates the next free "New folder" name in a directory.</summary>
