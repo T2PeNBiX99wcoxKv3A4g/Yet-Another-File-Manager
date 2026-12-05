@@ -203,6 +203,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "could_not_create_the_folder": true;
         "could_not_create_the_item": true;
         "could_not_create_the_link": true;
+        "could_not_create_the_shortcut": true;
         "could_not_create_the_zip_file": true;
         "could_not_delete_the_selection": true;
         "could_not_extract_the_archive": true;
@@ -228,6 +229,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "created": true;
         "creates_a_folder_in_the_current_directory": true;
         "create_link": true;
+        "create_shortcut": true;
         "creating_links_is_a_windows_feature": true;
         "css_file": true;
         "csv_file": true;
@@ -524,6 +526,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "new_folder_or_file": true;
         "new_group": true;
         "new_protected_rule": true;
+        "new_shortcut": true;
         "new_tab": true;
         "new_tab_in_group": true;
         "new_tag": true;
@@ -873,6 +876,8 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "share_web_server_port": true;
         "shortcut": true;
         "shortcuts": true;
+        "shortcut_to_a_file": true;
+        "shortcut_to_a_folder": true;
         "showing_the_first_256_kb": true;
         "shown": true;
         "shown_in_every_folder_changing_them_changes_all_folders_at_once": true;

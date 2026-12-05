@@ -662,6 +662,20 @@ internal partial class FileSystemService : INativeMessageHandler
                 });
             }
 
+            case "fs.operation.shortcut":
+            {
+                var request = context.Payload<ShortcutRequest>();
+                var target = await MapWorkspacePathAsync(request?.Target ?? "");
+                var folder = request?.Directory is { Length: > 0 } directory
+                    ? await MapWorkspacePathAsync(directory, true)
+                    : null;
+                var result = await FileOperations.NewShortcutAsync(target, folder);
+                return context.Reply("fs.operation.shortcut.result", result with
+                {
+                    Path = result.Path is null ? null : Archives.ToVirtualPath(result.Path)
+                });
+            }
+
             case "fs.caseSensitive.get":
                 return context.Reply("fs.caseSensitive.get.result",
                     new CaseSensitivePayload(CaseFolders.Supported,

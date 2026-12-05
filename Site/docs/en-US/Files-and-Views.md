@@ -52,7 +52,8 @@ Right-click a file, a folder or the empty background:
 - **Cut**, **Copy**, **Paste**, **Paste into folder**.
 - **Rename** (`F2`), **Delete** (`Del`), **Delete permanently** (`Shift+Del`).
 - **New folder** (`Ctrl+Shift+N`, or `F10`), **Compress to ZIP**, **Compress to…**, **Copy as path**.
-- **Add to favorites**, **Add to file tray**, **Create link**, **Case-sensitive names**.
+- **Add to favorites**, **Add to file tray**, **Create shortcut** (Windows), **Create link**,
+  **Case-sensitive names**.
 - **Show in Explorer**, **Open in Terminal**, **Properties**.
 
 Delete moves items to the recycle bin by default; permanent deletion is a separate action and can be
@@ -62,6 +63,10 @@ does, and the operation continues after the consent prompt.
 
 Archives open as folders here, and can be unpacked or created from the same menu; see
 [Archives](./Archives.md).
+
+**Create shortcut** writes a Windows shortcut (`name - Shortcut.lnk`) beside the entry it points at.
+The **New** submenu does the same for a file or a folder you pick, and puts the shortcut in the
+folder on screen.
 
 **Create link** makes a symbolic link, a hard link for a file or a directory junction for a folder;
 **Select link source** remembers a set of paths first, so links for several entries land in one step.

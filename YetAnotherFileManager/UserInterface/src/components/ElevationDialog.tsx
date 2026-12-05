@@ -46,6 +46,8 @@ export function ElevationDialog() {
             case "newFile":
             case "newFileAt":
                 return t("new_file");
+            case "shortcut":
+                return t("create_shortcut");
             case "restoreRecycle":
                 return t("restore");
             case "writeFile":

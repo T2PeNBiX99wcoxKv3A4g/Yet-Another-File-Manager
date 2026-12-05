@@ -57,6 +57,9 @@ internal static class ElevatedOperation
     public static Task<ElevatedOperationResult> NewFileAsync(string directory, string? extension) =>
         RunAsync(new ElevatedOperationRequest("newFile", [], directory, Extension: extension));
 
+    public static Task<ElevatedOperationResult> NewShortcutAsync(string target, string directory) =>
+        RunAsync(new ElevatedOperationRequest("shortcut", [target], directory));
+
     public static Task<ElevatedOperationResult> WriteFileAsync(string source, string directory, string name) =>
         RunAsync(new ElevatedOperationRequest("writeFile", [source], directory, name));
 
@@ -244,6 +247,14 @@ internal static class ElevatedOperation
             case "newFile":
             {
                 var payload = FileOperations.NewFileAsync(request.Target!, request.Extension)
+                    .GetAwaiter().GetResult();
+
+                return new(payload.Ok, payload.Error, [], payload.Path);
+            }
+
+            case "shortcut":
+            {
+                var payload = FileOperations.NewShortcutAsync(request.Paths[0], request.Target)
                     .GetAwaiter().GetResult();
 
                 return new(payload.Ok, payload.Error, [], payload.Path);

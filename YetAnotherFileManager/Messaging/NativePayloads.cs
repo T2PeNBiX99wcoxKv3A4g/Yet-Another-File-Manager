@@ -456,6 +456,12 @@ internal sealed record DirectoryRequest(string Directory);
 /// <summary>Body for <c>fs.operation.newFile</c>: the folder and an optional file extension.</summary>
 internal sealed record NewFileRequest(string Directory, string? Extension);
 
+/// <summary>
+///     Body for <c>fs.operation.shortcut</c>: what the shortcut points at, and the folder it goes in.
+///     A null folder puts it next to the target, which is what a right-click on that entry means.
+/// </summary>
+internal sealed record ShortcutRequest(string Target, string? Directory = null);
+
 /// <summary>Body for <c>fs.operation.newFolder</c>; case-sensitive folders need an empty folder.</summary>
 internal sealed record NewFolderRequest(string Directory, bool? CaseSensitive = false);
 

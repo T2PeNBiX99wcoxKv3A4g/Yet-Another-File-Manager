@@ -112,6 +112,7 @@ export function HistoryPanel({open, onOpenChange, shortcut = ""}: {
 function historyLabel(t: Translate, label: string): string {
     if (label === "new_folder") return t("new_folder");
     if (label === "new_file") return t("new_file");
+    if (label === "new_shortcut") return t("new_shortcut");
     if (label === "paste_text") return t("paste_text");
     if (label === "paste_image") return t("paste_image");
 

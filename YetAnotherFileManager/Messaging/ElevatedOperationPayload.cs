@@ -5,7 +5,7 @@ namespace YetAnotherFileManager.Messaging;
 ///     folder with its own services instead of the shell, so the work keeps the app's conflict
 ///     naming, recycle bin records and speed.
 /// </summary>
-/// <param name="Kind">copy, delete, rename, newFolder, newFile or writeFile.</param>
+/// <param name="Kind">copy, delete, rename, newFolder, newFile, shortcut or writeFile.</param>
 /// <param name="Paths">Sources for copy; the entry for rename and delete; the temporary content for writeFile.</param>
 /// <param name="Target">Destination folder for copy, new items and writeFile.</param>
 /// <param name="Name">New name for rename and writeFile.</param>

@@ -228,6 +228,7 @@ namespace YetAnotherFileManager.Messaging;
 [JsonSerializable(typeof(RenamePathRequest))]
 [JsonSerializable(typeof(DirectoryRequest))]
 [JsonSerializable(typeof(NewFileRequest))]
+[JsonSerializable(typeof(ShortcutRequest))]
 [JsonSerializable(typeof(PathOperationPayload))]
 [JsonSerializable(typeof(ClipboardFilesPayload))]
 [JsonSerializable(typeof(ShellVerb))]

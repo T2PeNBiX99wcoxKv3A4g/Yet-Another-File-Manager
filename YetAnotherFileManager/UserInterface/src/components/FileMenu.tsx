@@ -3,6 +3,7 @@ import {
     type CompressOptions,
     compressPaths,
     createLink,
+    createShortcut,
     inspectPaths,
     invokeShellVerb,
     isCaseSensitive,
@@ -19,7 +20,7 @@ import {
     showInExplorer,
     showProperties,
 } from "../api/operations";
-import {requestFolder} from "../folder-picker";
+import {requestFile, requestFolder} from "../folder-picker";
 import {showMessage} from "../api/dialogs";
 import {changeGitIndex} from "../api/git";
 import {prettyShortcuts, type ShortcutMap} from "../shortcuts";
@@ -385,6 +386,27 @@ export function FileMenu({
         }
     };
 
+    /** Writes one shortcut per selected entry, each beside the entry it points at. */
+    const makeShortcuts = async (paths: string[]) => {
+        let error: string | null = null;
+
+        for (const path of paths)
+            error ??= (await createShortcut(path)).error;
+
+        if (error) void showMessage(error);
+        else onRefresh?.();
+    };
+
+    /** Asks which file or folder the new shortcut should point at, then writes it in this folder. */
+    const makeShortcutTo = async (kind: "file" | "folder") => {
+        const target = kind === "file" ? await requestFile() : await requestFolder();
+        if (!target) return;
+
+        const result = await createShortcut(target, directory);
+        if (!result.ok) void showMessage(result.error ?? t("could_not_create_the_shortcut"));
+        else onRefresh?.();
+    };
+
     const chooseLinkSource = async () => {
         const entries = await inspectPaths(menu?.paths ?? []);
         const paths = entries.filter((entry) => entry.exists)
@@ -483,6 +505,21 @@ export function FileMenu({
                     separatorBefore: index === 0,
                     onSelect: () => onCreateFile(type.extension),
                 })));
+            }
+
+            // A .lnk needs a target, so these ask for one instead of creating a free name.
+            if (!archiveView && windows) {
+                newItems.push(
+                    {
+                        label: t("shortcut_to_a_file"), icon: <ShareIcon size={14}/>,
+                        separatorBefore: true,
+                        onSelect: () => void makeShortcutTo("file"),
+                    },
+                    {
+                        label: t("shortcut_to_a_folder"), icon: <FolderIcon size={14}/>,
+                        onSelect: () => void makeShortcutTo("folder"),
+                    },
+                );
             }
 
             items.push({
@@ -866,6 +903,15 @@ export function FileMenu({
                 label: t("create_link"), icon: <ShareIcon size={14}/>,
                 children: links,
                 onSelect: () => undefined,
+            });
+        }
+
+        // The plain Explorer action: one .lnk per selected entry, in the folder that holds it. It
+        // sits outside "Create link" because a shortcut is a file of its own, not a link to one.
+        if (!archiveView && windows && menu.paths.length > 0) {
+            items.push({
+                label: t("create_shortcut"), icon: <ShareIcon size={14}/>,
+                onSelect: () => void makeShortcuts(menu.paths),
             });
         }
 

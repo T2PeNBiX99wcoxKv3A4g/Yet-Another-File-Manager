@@ -323,6 +323,16 @@ export async function newFile(directory: string, extension?: string | null): Pro
     return await Native.request<PathOperation>("fs.operation.newFile", {directory, extension});
 }
 
+/**
+ * Writes a Windows shortcut to a file or folder, named "name - Shortcut.lnk". Without a directory
+ * the shortcut goes next to the target, which is what right-clicking that entry asks for.
+ */
+export async function createShortcut(target: string, directory?: string | null): Promise<PathOperation> {
+    if (!Native.available) return {ok: false, path: null, error: "Creating shortcuts needs the desktop app."};
+
+    return await Native.request<PathOperation>("fs.operation.shortcut", {target, directory: directory ?? null});
+}
+
 /** Opens the shell's property sheet for the selected entries, or the app's own page. */
 export async function showProperties(paths: string[]): Promise<void> {
     if (!Native.available || paths.length === 0) return;

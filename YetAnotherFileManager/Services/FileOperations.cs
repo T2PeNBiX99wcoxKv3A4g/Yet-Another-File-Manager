@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
+using Photino.NET;
 using PhotinoNetUtils;
 using PhotinoNetUtils.Extensions;
 using PhotinoNetUtils.Localization;
@@ -554,6 +555,98 @@ internal static partial class FileOperations
             redo: () => CreateEmptyFileAsync(path));
 
         return new(true, path, null);
+    }
+
+    /// <summary>
+    ///     Writes the shortcut Explorer's "Create shortcut" writes: a <c>.lnk</c> beside the entry it
+    ///     points at, named "name - Shortcut". A folder can be given when the menu creates it
+    ///     somewhere else; without one the shortcut goes next to its target.
+    /// </summary>
+    public static async Task<PathOperationPayload> NewShortcutAsync(string? target, string? directory = null)
+    {
+        if (!OperatingSystem.IsWindows())
+            return new(false, null, "Shortcuts are only available on Windows.");
+
+        if (string.IsNullOrWhiteSpace(target) || (!File.Exists(target) && !Directory.Exists(target)))
+            return new(false, null, Localization.Get("the_source_no_longer_exists"));
+
+        var source = Path.TrimEndingDirectorySeparator(Path.GetFullPath(target));
+        var folder = string.IsNullOrWhiteSpace(directory)
+            ? Path.GetDirectoryName(source) ?? ""
+            : Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+
+        if (!Directory.Exists(folder))
+            return new(false, null, Localization.Get("the_folder_is_no_longer_there"));
+
+        var name = Path.GetFileName(source);
+        if (name.Length == 0)
+            return new(false, null, Localization.Get("the_source_no_longer_exists"));
+
+        // Explorer separates the entry's own name from the suffix, and a second shortcut to the same
+        // entry gets the conflict suffix the rest of the app uses.
+        var path = UniqueName(folder, $"{name} - {Localization.Get("shortcut")}", ".lnk");
+
+        if (!await WriteShortcutAsync(source, path))
+        {
+            // A folder the current user cannot write to is handled by an elevated copy, the same way
+            // a new folder or a paste there is.
+            if (!ElevatedOperation.IsHelper && !Access.CanWriteTo(folder))
+            {
+                var elevated = await ElevatedOperation.NewShortcutAsync(source, folder);
+                if (!elevated.Ok || elevated.Path is not { Length: > 0 } created)
+                {
+                    Log.Warning("Could not create the shortcut {Path}", path);
+                    return new(false, null,
+                        elevated.Error ?? Localization.Get("could_not_create_the_shortcut"));
+                }
+
+                path = created;
+            }
+            else
+            {
+                Log.Warning("Could not create the shortcut {Path}", path);
+                return new(false, null, Localization.Get("could_not_create_the_shortcut"));
+            }
+        }
+
+        FileHistory.Instance.Record("new_shortcut",
+            paths: [path],
+            undo: () => DeleteFileAsync(path),
+            redo: () => CreateShortcutAsync(source, path));
+
+        return new(true, path, null);
+    }
+
+    /// <summary>Writes one <c>.lnk</c>; the native shell link writer needs an STA thread.</summary>
+    [SupportedOSPlatform("windows")]
+    private static async Task<bool> WriteShortcutAsync(string source, string path)
+    {
+        var workingDirectory = Directory.Exists(source) ? source : Path.GetDirectoryName(source) ?? "";
+
+        try
+        {
+            return await StaThread.RunAsync(() => PhotinoShortcut.Create(
+                path, source, workingDirectory: workingDirectory, description: Path.GetFileName(source)));
+        }
+        catch (Exception ex)
+        {
+            Log.Debug(ex, "Could not write the shortcut {Path}", path);
+            return false;
+        }
+    }
+
+    /// <summary>Puts the shortcut back when the history redoes the operation that created it.</summary>
+    private static async Task<FileHistory.Step> CreateShortcutAsync(string source, string path)
+    {
+        if (!OperatingSystem.IsWindows())
+            return new(false, ParentsOf([path]), "Shortcuts are only available on Windows.");
+
+        if (!File.Exists(source) && !Directory.Exists(source))
+            return new(false, ParentsOf([path]), Localization.Get("the_source_no_longer_exists"));
+
+        var created = await WriteShortcutAsync(source, path);
+        return new(created, ParentsOf([path]),
+            created ? null : Localization.Get("could_not_create_the_shortcut"));
     }
 
     /// <summary>A short, safe suffix; anything unusual falls back to <c>.txt</c>.</summary>
