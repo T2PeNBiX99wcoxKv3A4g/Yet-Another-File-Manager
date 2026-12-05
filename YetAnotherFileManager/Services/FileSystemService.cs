@@ -482,13 +482,13 @@ internal partial class FileSystemService : INativeMessageHandler
 
             case "fs.clipboard.copy":
                 return context.Reply("fs.clipboard.copy.result",
-                    new OkPayload(ClipboardService.Copy(
-                        await MapWorkspacePathsAsync(context.Payload<PathsPayload>()?.Paths ?? []), false)));
+                    new OkPayload(await CopyToClipboardAsync(
+                        context.Payload<PathsPayload>()?.Paths ?? [], false)));
 
             case "fs.clipboard.cut":
                 return context.Reply("fs.clipboard.cut.result",
-                    new OkPayload(ClipboardService.Copy(
-                        await MapWorkspacePathsAsync(context.Payload<PathsPayload>()?.Paths ?? []), true)));
+                    new OkPayload(await CopyToClipboardAsync(
+                        context.Payload<PathsPayload>()?.Paths ?? [], true)));
 
             case "fs.clipboard.hasFiles":
                 return context.Reply("fs.clipboard.hasFiles.result",
@@ -715,9 +715,10 @@ internal partial class FileSystemService : INativeMessageHandler
 
                 var paths = await MapWorkspacePathsAsync(request.Paths);
                 var target = await MapWorkspacePathAsync(request.Target, true);
+                var move = request.Move && CanMoveOut(request.Paths, request.Target);
 
                 return context.Reply("fs.operation.transfer.conflicts.result",
-                    new TransferConflictsPayload(FileTransfer.Conflicts(paths, target, request.Move)));
+                    new TransferConflictsPayload(FileTransfer.Conflicts(paths, target, move)));
             }
 
             case "fs.operation.transfer":
@@ -729,10 +730,11 @@ internal partial class FileSystemService : INativeMessageHandler
 
                 var paths = await MapWorkspacePathsAsync(request.Paths);
                 var target = await MapWorkspacePathAsync(request.Target, true);
+                var move = request.Move && CanMoveOut(request.Paths, request.Target);
 
                 // A move changes both ends: it takes the entries out of their folder and writes them
                 // into the target. A copy only writes.
-                var sources = request.Move ? paths : [];
+                var sources = move ? paths : [];
                 var guarded = sources.Append(target).ToList();
 
                 if (GuardChange(request.Confirm, DeleteGuard.KeyFor("transfer", guarded), sources, target)
@@ -745,6 +747,7 @@ internal partial class FileSystemService : INativeMessageHandler
                 {
                     Paths = paths,
                     Target = target,
+                    Move = move,
                     Decisions = await MapDecisionsAsync(request.Decisions)
                 });
                 var created = result.Created.Select(Archives.ToVirtualPath).ToList();

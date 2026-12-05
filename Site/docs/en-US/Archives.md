@@ -28,6 +28,9 @@ Right-click inside an archive:
 A file inside an archive can be opened or previewed directly: it is extracted to a temporary file and
 handed to its app or to the shell. The archive itself is never changed.
 
+Copying an entry, or dragging it to a folder, extracts a copy the same way: the clipboard and the
+target receive a real file, and the archive keeps everything it had.
+
 ## Creating one
 
 Select the files and folders, then choose **Compress to…**, or **Compress to ZIP** for the defaults.

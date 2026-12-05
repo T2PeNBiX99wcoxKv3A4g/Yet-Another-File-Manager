@@ -3376,8 +3376,7 @@ export default function App() {
                 showDetails={false}
                 onPreviewInfo={primary ? setPrimaryPreview : setSecondaryPreview}
                 onActivate={() => setActivePane(primary ? "primary" : "secondary")}
-                enableShortcuts={(!splitActive || (primary ? activePane === "primary" : activePane === "secondary"))
-                    && (!archive || archiveWritable)}
+                enableShortcuts={!splitActive || (primary ? activePane === "primary" : activePane === "secondary")}
                 error={tab.error}
                 find={tab.id === focusedTab.id
                     ? {...find, currentPath: findCurrent < 0 ? null : findHits[findCurrent]}

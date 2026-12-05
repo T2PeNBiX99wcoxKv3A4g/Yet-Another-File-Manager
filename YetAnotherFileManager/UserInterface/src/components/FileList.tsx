@@ -1654,7 +1654,7 @@ export function FileList({
 
             // A duplicate is a copy into the same folder: the copy engine gives the new entry the
             // next free name, so the original stays where it was and a "name (2)" appears beside it.
-            if (comboMatches(shortcuts, "duplicate", combo)) {
+            if (!readOnly && comboMatches(shortcuts, "duplicate", combo)) {
                 run(() => {
                     if (paths.length === 0 || !currentDirectory)
                         return;
@@ -1677,17 +1677,17 @@ export function FileList({
                 });
             }
 
-            if (comboMatches(shortcuts, "paste", combo)) {
+            if (!readOnly && comboMatches(shortcuts, "paste", combo)) {
                 run(() => void paste(currentDirectory));
             }
 
-            if (comboMatches(shortcuts, "delete", combo)) {
+            if (!readOnly && comboMatches(shortcuts, "delete", combo)) {
                 run(() => {
                     if (paths.length > 0) void remove(paths);
                 });
             }
 
-            if (comboMatches(shortcuts, "deletePermanently", combo)) {
+            if (!readOnly && comboMatches(shortcuts, "deletePermanently", combo)) {
                 run(() => {
                     if (paths.length > 0) void remove(paths, true);
                 });
@@ -1716,7 +1716,7 @@ export function FileList({
                 });
             }
 
-            if (comboMatches(shortcuts, "rename", combo) && selectedEntry) {
+            if (!readOnly && comboMatches(shortcuts, "rename", combo) && selectedEntry) {
                 run(() => void rename(selectedEntry));
             }
 
@@ -1727,15 +1727,15 @@ export function FileList({
                 });
             }
 
-            if (comboMatches(shortcuts, "newFolder", combo)) {
+            if (!readOnly && comboMatches(shortcuts, "newFolder", combo)) {
                 run(() => void createEntry(null));
             }
 
-            if (comboMatches(shortcuts, "terminal", combo)) {
+            if (!readOnly && comboMatches(shortcuts, "terminal", combo)) {
                 run(() => void openTerminal(currentDirectory));
             }
 
-            if (comboMatches(shortcuts, "properties", combo)) {
+            if (!readOnly && comboMatches(shortcuts, "properties", combo)) {
                 run(() => void showProperties(paths.length > 0
                     ? paths
                     : currentDirectory ? [currentDirectory] : []));
@@ -1745,7 +1745,7 @@ export function FileList({
         window.addEventListener("keydown", onKey);
         return () => window.removeEventListener("keydown", onKey);
     }, [allPaths, copy, createEntry, currentDirectory, enableShortcuts, menu, onOpen, onOpenFile, panePaths,
-        paste, remove, rename, rows, selected, shortcuts, stepSelection]);
+        paste, readOnly, remove, rename, rows, selected, shortcuts, stepSelection]);
 
     const confirmDialog = pendingConfirm?.running ? (
         <RunningProgramsDialog

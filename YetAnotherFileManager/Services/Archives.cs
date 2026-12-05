@@ -10,6 +10,7 @@ using SharpCompress.Compressors.BZip2;
 using SharpCompress.Compressors.Xz;
 using SharpCompress.Readers;
 using SharpCompress.Writers.Tar;
+using Serilog;
 using YetAnotherFileManager.Messaging;
 using YetAnotherFileManager.Models;
 using ZstdSharp;
@@ -792,6 +793,72 @@ internal static class Archives
         return directory;
     }
 
+    /// <summary>Whether the path names an entry inside an archive rather than the archive file itself.</summary>
+    public static bool IsArchiveEntry(string path) =>
+        TrySplit(path, out _, out var inner) && inner.Length > 0;
+
+    /// <summary>
+    ///     Whether both paths live inside the same archive file. The archive's own root counts, so a
+    ///     move from a folder inside an archive to its top level stays a move.
+    /// </summary>
+    public static bool InSameArchive(string left, string right) =>
+        TrySplit(left, out var leftArchive, out var leftInner) && leftInner.Length > 0
+        && TrySplit(right, out var rightArchive, out _)
+        && string.Equals(Path.GetFullPath(leftArchive), Path.GetFullPath(rightArchive),
+            StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    ///     Extracts entries that live inside an archive into one private folder and returns their real
+    ///     paths. The clipboard and other programs need files they can open, and taking something out
+    ///     of an archive never changes the archive itself. Folders are copied with everything below
+    ///     them; the copies last for the session.
+    /// </summary>
+    public static async Task<List<string>> MaterializeAsync(IReadOnlyList<string> virtualPaths,
+        int codePage = 0, string? password = null)
+    {
+        var materialized = new List<string>();
+        var root = Path.Combine(TempRoot, "copied", Guid.NewGuid().ToString("N"));
+
+        foreach (var virtualPath in virtualPaths.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (!TrySplit(virtualPath, out var archivePath, out var inner) || inner.Length == 0)
+                continue;
+
+            Directory.CreateDirectory(root);
+
+            try
+            {
+                var parent = Path.GetDirectoryName(inner) ?? "";
+                var name = Path.GetFileName(inner);
+                var folder = List(archivePath, parent, codePage, password).Entries
+                    .Any(entry => entry.IsDirectory
+                                  && string.Equals(entry.Name, name, StringComparison.OrdinalIgnoreCase));
+
+                // One file is read straight out of the archive. A folder needs the staging copy the
+                // listing already builds for an edit, and so does a nested archive, which the entry
+                // reader would otherwise descend into instead of copying as a file.
+                var source = folder || IsArchive(name)
+                    ? await WorkspacePathAsync(virtualPath, codePage)
+                    : ExtractEntry(virtualPath, codePage, password);
+
+                if (source is null)
+                    continue;
+
+                if (await FileTransfer.CopyQuietAsync(source, root) is { } copied)
+                    materialized.Add(copied);
+            }
+            catch (Exception ex)
+            {
+                Log.Debug(ex, "Could not extract {Path} for the clipboard", virtualPath);
+            }
+        }
+
+        if (materialized.Count == 0)
+            TryDeleteDirectory(root);
+
+        return materialized;
+    }
+
     /// <summary>Maps a virtual path to its staging copy, creating the copy on the first mutation.</summary>
     public static async Task<string?> WorkspacePathAsync(string path, int codePage = 0)
     {
@@ -1026,7 +1093,7 @@ internal static class Archives
         // other archive's leftovers around.
         foreach (var area in new[]
                  {
-                     "opened", "nested", "edit", "streams"
+                     "opened", "nested", "edit", "streams", "copied"
                  })
         {
             var root = Path.Combine(TempRoot, area);

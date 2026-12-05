@@ -230,6 +230,42 @@ internal static class FileTransfer
         }
     }
 
+    /// <summary>
+    ///     Copies one path into a folder without the task center or the history. The clipboard and
+    ///     the archive code use it for private snapshots the user never started as a transfer, so
+    ///     the chip and the undo list stay about the work the user actually asked for.
+    /// </summary>
+    public static async Task<string?> CopyQuietAsync(string source, string folder,
+        CancellationToken cancellationToken = default)
+    {
+        if (!Directory.Exists(folder))
+            return null;
+
+        var isDirectory = Directory.Exists(source);
+        if (!isDirectory && !File.Exists(source))
+            return null;
+
+        var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(source));
+        if (name.Length == 0)
+            return null;
+
+        var destination = UniqueDestination(folder, name, isDirectory,
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+
+        try
+        {
+            await CopyTreeAsync(new Job(source, destination, isDirectory, 0, 0, false), () => { }, _ => { },
+                false, cancellationToken);
+
+            return destination;
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Could not copy {Source} to {Target}", source, destination);
+            return null;
+        }
+    }
+
     /// <summary>The conflicts a copy or move would run into, with both sides' figures.</summary>
     public static List<TransferConflict> Conflicts(IReadOnlyList<string> sources, string target, bool move)
     {

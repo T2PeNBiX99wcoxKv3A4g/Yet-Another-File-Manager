@@ -39,6 +39,45 @@ internal partial class FileSystemService
     }
 
     /// <summary>
+    ///     Puts the selection on the system clipboard as real files. An entry inside an archive is
+    ///     extracted to a private copy first: the shell cannot paste a path that only this app can
+    ///     read, and taking something out never rewrites the archive, so a cut of one stays a copy.
+    /// </summary>
+    private static async Task<bool> CopyToClipboardAsync(IReadOnlyList<string> paths, bool cut)
+    {
+        var real = new List<string>(paths.Count);
+        var canMove = cut;
+
+        foreach (var path in paths)
+        {
+            if (!Archives.IsArchiveEntry(path))
+            {
+                real.Add(path);
+                continue;
+            }
+
+            canMove = false;
+            var copies = await Archives.MaterializeAsync([path]);
+            if (copies.Count == 0)
+                return false;
+
+            real.AddRange(copies);
+        }
+
+        return ClipboardService.Copy(real, canMove);
+    }
+
+    /// <summary>
+    ///     Whether a transfer may take the entries out of where they are. An archive keeps what is
+    ///     dragged out of it: Windows reads a ZIP's entries but no other format's, and the view shows
+    ///     the staged copy, so a move out would look like the entry vanished. A move inside the same
+    ///     archive stays a move.
+    /// </summary>
+    private static bool CanMoveOut(IReadOnlyList<string> sources, string? target) =>
+        !sources.Any(source => Archives.IsArchiveEntry(source)
+                               && (target is null || !Archives.InSameArchive(source, target)));
+
+    /// <summary>
     ///     Writes the staged archive back as soon as an edit finishes, so the archive on disk always
     ///     matches what the view shows and no separate "apply" step is needed.
     /// </summary>
