@@ -3577,7 +3577,15 @@ export default function App() {
             return;
         }
 
-        if (targets.length > 0) void load(active.id, targets[targets.length - 1].target, true);
+        // An ordinary extraction stays where the user was: the target folder was refreshed above,
+        // so the result is already on screen and opening the new folder on top of that is a jump
+        // nobody asked for. Only a tab showing an archive that was just deleted has nothing left to
+        // show, so it goes to the folder the extraction wrote into.
+        const showingDeleted = deleteAfter && isArchiveLocation(activeFolder)
+            && targets.some((item) => samePath(archiveFile(activeFolder), item.archive));
+
+        if (showingDeleted && targets.length > 0)
+            void load(active.id, targets[targets.length - 1].target, true);
     };
 
     /** Extracts one archive with the mode the toolbar and the menu share. */
