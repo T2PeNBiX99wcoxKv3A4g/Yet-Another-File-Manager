@@ -3577,15 +3577,24 @@ export default function App() {
             return;
         }
 
-        // An ordinary extraction stays where the user was: the target folder was refreshed above,
-        // so the result is already on screen and opening the new folder on top of that is a jump
-        // nobody asked for. Only a tab showing an archive that was just deleted has nothing left to
-        // show, so it goes to the folder the extraction wrote into.
-        const showingDeleted = deleteAfter && isArchiveLocation(activeFolder)
-            && targets.some((item) => samePath(archiveFile(activeFolder), item.archive));
+        // An extraction never opens the folder it wrote: the target folder was refreshed above, so
+        // the result is already on screen where the user was. Only a tab showing an archive that the
+        // extract-and-delete modes removed has nothing left to show; it goes to the folder that held
+        // the archive, never into the extracted one, and the history entry the archive occupied
+        // becomes that folder so Back still returns to where the user came from.
+        const removed = deleteAfter && isArchiveLocation(activeFolder)
+            ? targets.find((item) => samePath(archiveFile(activeFolder), item.archive))
+            : undefined;
 
-        if (showingDeleted && targets.length > 0)
-            void load(active.id, targets[targets.length - 1].target, true);
+        if (removed) {
+            const parent = parentOf(removed.archive) ?? activeFolder;
+
+            patch(active.id, (tab) => ({
+                history: tab.history.map((entry, index) => index === tab.index ? parent : entry),
+            }));
+
+            void load(active.id, parent, true);
+        }
     };
 
     /** Extracts one archive with the mode the toolbar and the menu share. */
