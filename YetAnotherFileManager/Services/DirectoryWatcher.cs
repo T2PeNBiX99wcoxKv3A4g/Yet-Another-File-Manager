@@ -150,11 +150,13 @@ internal partial class DirectoryWatcher
     private void OnChanged(string path, FileSystemEventArgs args)
     {
         // The folder's own index lives inside it, and writing to it is not a change worth showing.
-        // The same write also touches the folder's timestamp, so a folder whose index was just
-        // written is not a change either.
+        // The same write touches the folder's timestamp, and on Linux that arrives as a change of
+        // the watched folder itself, so a folder whose index was just written is not a change. The
+        // test stays on the entry that changed: a write to the index of a folder on screen must not
+        // swallow a real write to one of its files, which is how a copy used to lose its final
+        // timestamps.
         if (DirectoryIndex.IsIndexFile(Path.GetFileName(args.FullPath))
-            || DirectoryIndex.WasJustWritten(args.FullPath)
-            || DirectoryIndex.WasJustWritten(path))
+            || DirectoryIndex.WasJustWritten(args.FullPath))
             return;
 
         // The entry that changed carries the marks, not only the folder holding it: a folder's own

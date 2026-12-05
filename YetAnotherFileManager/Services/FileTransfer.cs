@@ -186,7 +186,8 @@ internal static class FileTransfer
 
                 try
                 {
-                    await CopyTreeAsync(job, move ? () => { } : () => doneFiles++, Report, cancellationToken);
+                    await CopyTreeAsync(job, move ? () => { } : () => doneFiles++, Report, move,
+                        cancellationToken);
 
                     if (move)
                         doneFiles++;
@@ -329,12 +330,12 @@ internal static class FileTransfer
         return (result.Ok, result.Error, [.. result.Created]);
     }
 
-    private static async Task CopyTreeAsync(Job job, Action fileDone, Action<long> bytes,
+    private static async Task CopyTreeAsync(Job job, Action fileDone, Action<long> bytes, bool keepCreation,
         CancellationToken cancellationToken)
     {
         if (!job.IsDirectory)
         {
-            await CopyFileAsync(job.Source, job.Destination, bytes, cancellationToken);
+            await CopyFileAsync(job.Source, job.Destination, bytes, keepCreation, cancellationToken);
             fileDone();
             return;
         }
@@ -364,7 +365,7 @@ internal static class FileTransfer
 
             // Every directory of the tree was created above, so a create per file would only add a
             // syscall to the copy.
-            await CopyFileAsync(file, destination, bytes, cancellationToken);
+            await CopyFileAsync(file, destination, bytes, keepCreation, cancellationToken);
             fileDone();
         }
 
@@ -376,7 +377,7 @@ internal static class FileTransfer
     }
 
     private static async Task CopyFileAsync(string source, string destination, Action<long> bytes,
-        CancellationToken cancellationToken)
+        bool keepCreation, CancellationToken cancellationToken)
     {
         try
         {
@@ -403,7 +404,7 @@ internal static class FileTransfer
                 }
             }
 
-            CopyFileTimes(source, destination);
+            CopyFileTimes(source, destination, keepCreation);
         }
         catch
         {
@@ -413,10 +414,18 @@ internal static class FileTransfer
         }
     }
 
-    private static void CopyFileTimes(string source, string destination)
+    /// <summary>
+    ///     Carries the source's write time onto the new file, the way Explorer does. A copy is a new
+    ///     file, so it keeps the moment it was created and does not inherit the source's creation
+    ///     time; a move across volumes is still the same file and keeps both.
+    /// </summary>
+    private static void CopyFileTimes(string source, string destination, bool keepCreation)
     {
         Try.Run(() => File.SetLastWriteTimeUtc(destination, File.GetLastWriteTimeUtc(source)));
-        Try.Run(() => File.SetCreationTimeUtc(destination, File.GetCreationTimeUtc(source)));
+
+        if (keepCreation)
+            Try.Run(() => File.SetCreationTimeUtc(destination, File.GetCreationTimeUtc(source)));
+
         Try.Run(() => File.SetAttributes(destination,
             File.GetAttributes(source) & ~FileAttributes.ReparsePoint));
     }
