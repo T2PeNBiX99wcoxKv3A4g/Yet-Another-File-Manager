@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.75.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.74.0..v0.75.0) - 2026-12-05
+
+### ⛰️  Features
+
+- *(shortcuts)* Create .lnk files from the item and New menus - ([58758e4](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/58758e47dc703eda8a9064c24078078d9a924670))
+
+### 🐛 Bug Fixes
+
+- *(archive)* Never open the folder an extraction wrote - ([bf1a8b9](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/bf1a8b957ee5f4512d698e62c5314ea88d32a63d))
+- *(archive)* Keep the view where it is after an extraction - ([0804061](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/0804061272688fa24a5f5e4508b58b95cd3f9c32))
+- *(archive)* Take entries out as copies and leave the archive alone - ([4839eae](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/4839eae9b94030fb24558b72729057fedffe4929))
+- *(transfer)* Keep copied times current and honour the files they change - ([2294680](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/2294680802b9daa4c3c0f5177deffebc49164244))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([6eaa2a3](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/6eaa2a323e1130ab997ca5d36a21842ef1f39bec))
+
+
 ## [0.74.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.73.1..v0.74.0) - 2026-12-04
 
 ### ⛰️  Features
