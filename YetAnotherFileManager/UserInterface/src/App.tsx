@@ -15,6 +15,7 @@ import {
     type DirectoryListing,
     type DirectoryView,
     type Drive,
+    type EntryStat,
     extractArchive,
     forceArchive,
     extractArchiveEntry,
@@ -3326,15 +3327,81 @@ export default function App() {
         return () => document.removeEventListener("visibilitychange", revalidate);
     }, [refreshActiveTab]);
 
+    /**
+     * Repaints the one row a written entry changed, in every tab showing its folder. Answers whether
+     * that row was there at all: a new name, a row that is not paged in yet, or a list sorted by a
+     * column the numbers would move is left to the folder read that follows instead.
+     */
+    const patchEntry = useCallback((folder: string, stat: EntryStat) => {
+        let patched = false;
+
+        for (const tab of stateRef.current.tabs) {
+            const listing = tab.listing;
+
+            if (kindOf(tab) !== "files" || !listing || !samePath(listing.path, folder))
+                continue;
+
+            // The host sorts the whole folder before it cuts pages; a size or a time that moved would
+            // need that order again, so only a name order can take one row as it stands.
+            if (resolveView(tab, viewDefaults).sort !== "name")
+                continue;
+
+            const row = listing.entries.find((entry) => samePath(entry.fullPath, stat.path));
+
+            if (!row)
+                continue;
+
+            patched = true;
+
+            // A folder's own size is measured, so only its times and marks come from the stat.
+            if ((stat.isDirectory || row.size === stat.size) && row.modified === stat.modified
+                && row.created === stat.created && row.isHidden === stat.isHidden
+                && row.isSystem === stat.isSystem)
+                continue;
+
+            patch(tab.id, (current) => {
+                const latest = current.listing;
+
+                if (!latest)
+                    return {};
+
+                const entries = latest.entries.map((entry) => samePath(entry.fullPath, stat.path)
+                    ? {
+                        ...entry,
+                        // A folder's size is measured in the background; only a file's own length is
+                        // what the stat answer is about.
+                        size: stat.isDirectory ? entry.size : stat.size,
+                        modified: stat.modified,
+                        created: stat.created,
+                        isHidden: stat.isHidden,
+                        isSystem: stat.isSystem,
+                    }
+                    : entry);
+
+                // The new signature tells the list its row cache is stale.
+                return {listing: {...latest, entries, signature: latest.signature + 1}};
+            });
+        }
+
+        return patched;
+    }, [patch, viewDefaults]);
+
     // A change in a folder on screen refreshes every tab showing it in place, so two tabs at the
     // same path never disagree about an entry that was just deleted, renamed or created.
     useEffect(() => {
         if (!Native.available) return;
 
-        return onPing<{ path?: string }>("fs.changed", (data) => {
+        return onPing<{ path?: string; entry?: EntryStat }>("fs.changed", (data) => {
             if (typeof data?.path !== "string") return;
 
             const changed = data.path;
+
+            // A write to a file's own content leaves the list alone. Painting the one row from the
+            // numbers the host just read costs no walk and no index write, which is what makes a
+            // folder that something keeps writing into cheap to follow.
+            if (data.entry && typeof data.entry.path === "string" && patchEntry(changed, data.entry))
+                return;
+
             const targets = stateRef.current.tabs
                 .filter((tab) => kindOf(tab) === "files" && samePath(folderOf(tab), changed));
             // An archive tab shows a virtual path, so a change to the archive file itself is found
@@ -3415,7 +3482,7 @@ export default function App() {
                     }
                 }, () => undefined);
         });
-    }, [includeLinks, load, patch, withMeasurements]);
+    }, [includeLinks, load, patch, patchEntry, withMeasurements]);
 
     const canBack = active.index > 0;
     const canForward = active.index < active.history.length - 1;

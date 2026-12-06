@@ -363,7 +363,16 @@ internal partial class DirectoryWatcher
 
         if (_timers.Remove(path, out var timer))
             timer.Dispose();
+
+        _entries.Remove(path);
     }
+
+    /// <summary>
+    ///     The one entry a waiting notification may report on its own, by folder. A write to a file's
+    ///     content leaves the entry list alone, so the interface can paint that row from a stat
+    ///     instead of walking the folder again; anything else clears it to "re-read the folder".
+    /// </summary>
+    private readonly Dictionary<string, string?> _entries = new(StringComparer.OrdinalIgnoreCase);
 
     private void OnChanged(string path, FileSystemEventArgs args)
     {
@@ -381,10 +390,24 @@ internal partial class DirectoryWatcher
         // size lives in its parent's index, so the entry is as stale as everything above it.
         FolderMeasureService.Instance.MarkChanged(args.FullPath);
 
+        // Only a plain write to a file that was already there can be shown as a single row; a new,
+        // removed or renamed entry changes the list itself, and only a walk knows the whole of it.
+        var entry = args.ChangeType == WatcherChangeTypes.Changed ? args.FullPath : null;
+
         lock (_gate)
         {
             if (!_watchers.ContainsKey(path))
                 return;
+
+            // One entry may be reported once per write; a second entry in the same window, or an
+            // entry that appeared, vanished or was renamed, means only a walk knows the whole list.
+            if (_entries.TryGetValue(path, out var known))
+            {
+                if (!string.Equals(known, entry, StringComparison.OrdinalIgnoreCase))
+                    _entries[path] = null;
+            }
+            else
+                _entries[path] = entry;
 
             // One copy writes several events; one notification covers them. A folder that keeps
             // producing events — a download writing into it, an installer, a game saving — must not
@@ -400,13 +423,38 @@ internal partial class DirectoryWatcher
     /// <summary>Reports the change one folder gathered and lets the next burst schedule its own.</summary>
     private void Flush(string path)
     {
+        string? entry;
+
         lock (_gate)
         {
             if (_timers.Remove(path, out var timer))
                 timer.Dispose();
+
+            entry = _entries.Remove(path, out var known) ? known : null;
         }
 
-        Notify(path);
+        Notify(path, entry is null ? null : Stat(entry));
+    }
+
+    /// <summary>
+    ///     The numbers a row shows, read straight from the entry that changed. Null when it is gone,
+    ///     which makes the notification fall back to reading the folder again.
+    /// </summary>
+    internal static EntryStatPayload? Stat(string path)
+    {
+        FileSystemInfo info = Directory.Exists(path) ? new DirectoryInfo(path) : new FileInfo(path);
+
+        if (!info.Exists)
+            return null;
+
+        return Try.Run(() => new EntryStatPayload(
+            info.FullName,
+            info is DirectoryInfo,
+            info is FileInfo file ? file.Length : 0,
+            new DateTimeOffset(info.LastWriteTimeUtc).ToUnixTimeMilliseconds(),
+            new DateTimeOffset(info.CreationTimeUtc).ToUnixTimeMilliseconds(),
+            info.Attributes.HasFlag(FileAttributes.Hidden),
+            info.Attributes.HasFlag(FileAttributes.System))).GetOrNull();
     }
 
     /// <summary>
@@ -425,7 +473,7 @@ internal partial class DirectoryWatcher
         Notify(path);
     }
 
-    private void Notify(string path)
+    private void Notify(string path, EntryStatPayload? entry = null)
     {
         lock (_gate)
             _folders[path] = Stamp(path);
@@ -434,13 +482,20 @@ internal partial class DirectoryWatcher
         // above it: each of those keeps the size of the folder below it.
         FolderMeasureService.Instance.MarkChanged(path);
 
-        // The paging route may still be serving the walk made before the change, so the folder is
-        // dropped here as well as reported to the window.
-        ListingSource.Invalidate(path);
+        // A row painted from the entry's own numbers leaves the entry list as it is, so the walk the
+        // pages read stays valid; anything else drops it.
+        if (entry is null)
+        {
+            // The paging route may still be serving the walk made before the change, so the folder is
+            // dropped here as well as reported to the window.
+            ListingSource.Invalidate(path);
+        }
+
+        // A written file can change what the repository says about it, whatever the row shows.
         GitStatus.Invalidate(path);
 
         Try.Run(() => WindowManager.Instance.RunOnMainWindow(() =>
-                WindowManager.Instance.Notify("fs.changed", new FsChangedPayload(path))))
+                WindowManager.Instance.Notify("fs.changed", new FsChangedPayload(path, entry))))
             .OnFailure(_ => Log.Debug("Could not report the change in {Path}", path));
     }
 }

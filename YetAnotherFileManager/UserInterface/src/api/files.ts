@@ -28,6 +28,20 @@ export interface FileEntry {
     isEncrypted?: boolean | null;
 }
 
+/** The numbers one row shows, as the host re-read them after a write to the entry itself. */
+export interface EntryStat {
+    path: string;
+    /** A folder's size is measured in the background, so a stat never replaces it. */
+    isDirectory: boolean;
+    size: number;
+    /** Last write, in Unix milliseconds. */
+    modified: number;
+    /** Creation time, in Unix milliseconds. */
+    created: number;
+    isHidden: boolean;
+    isSystem: boolean;
+}
+
 /** How a directory is shown. Stored with the directory, or as the app's default. */
 export interface DirectoryView {
     mode: "list" | "grid";

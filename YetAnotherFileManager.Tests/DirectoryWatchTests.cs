@@ -65,6 +65,22 @@ public sealed class DirectoryWatchTests : IDisposable
     }
 
     [Fact]
+    public void A_row_is_reported_with_the_numbers_the_file_has()
+    {
+        var file = Path.Combine(_root, "row.bin");
+        File.WriteAllBytes(file, new byte[1234]);
+
+        var stat = DirectoryWatcher.Stat(file);
+
+        Assert.NotNull(stat);
+        Assert.Equal(file, stat!.Path);
+        Assert.False(stat.IsDirectory);
+        Assert.Equal(1234, stat.Size);
+        Assert.True(stat.Modified > 0);
+        Assert.True(stat.Created > 0);
+    }
+
+    [Fact]
     public void The_audit_checks_the_folder_on_screen_and_the_rest_in_turn()
     {
         var folders = Enumerable.Range(0, 10).Select(index => Path.Combine(_root, $"f{index}")).ToList();

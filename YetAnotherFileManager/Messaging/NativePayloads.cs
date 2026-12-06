@@ -251,7 +251,23 @@ internal sealed record OpenTabsRequest(
 internal sealed record PlaceRenameRequest(string Path, string? Name);
 
 /// <summary>Body for the <c>fs.changed</c> event: the folder whose contents changed.</summary>
-internal sealed record FsChangedPayload(string Path);
+/// <param name="Path">The folder the interface should re-read.</param>
+/// <param name="Entry">
+///     The one entry whose own content changed, with the numbers its row shows. A write to a file does
+///     not alter the folder's entry list, so the interface can paint that row alone instead of asking
+///     for the whole folder again.
+/// </param>
+internal sealed record FsChangedPayload(string Path, EntryStatPayload? Entry = null);
+
+/// <summary>The numbers one row shows, as the folder watcher just re-read them from the file.</summary>
+internal sealed record EntryStatPayload(
+    string Path,
+    bool IsDirectory,
+    long Size,
+    long Modified,
+    long Created,
+    bool IsHidden,
+    bool IsSystem);
 
 /// <summary>Payload for <c>fs.drive.rename</c>: the volume root and its new label.</summary>
 internal sealed record DriveRenameRequest(string Root, string Label);
