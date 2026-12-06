@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.75.2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.75.1..v0.75.2) - 2026-12-06
+
+### ⚙️ Miscellaneous Tasks
+
+- Pin the Photino packages instead of floating them - ([526dad0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/526dad02577ba8105bf391d8385fdf4ea7e89b43))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([38a4233](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/38a4233f69638a013333e151e04d7d01d6859458))
+
+
 ## [0.75.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.75.0..v0.75.1) - 2026-12-06
 
 ### 🐛 Bug Fixes
