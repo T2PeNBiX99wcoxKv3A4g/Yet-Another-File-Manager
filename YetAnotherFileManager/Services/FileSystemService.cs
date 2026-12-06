@@ -1493,6 +1493,12 @@ internal partial class FileSystemService : INativeMessageHandler
 
         var payload = await listing;
 
+        // Looking around is a visit; reading the same folder again because something changed in it is
+        // not, or a folder that something keeps writing into would rewrite the recent list four times
+        // a second.
+        if (request?.Refresh != true && Directory.Exists(payload.Path))
+            _ = HistoryService.Instance.RecordRecentAsync(payload.Path);
+
         // Looking at the parent of a repository is the usual way to find it, so the children are
         // checked after the walk, in parallel; a folder with no child folders skips this entirely.
         var repositories = GitStatus.Instance.RepositoriesAsync(payload.Path,
@@ -1715,7 +1721,6 @@ internal partial class FileSystemService : INativeMessageHandler
         MarkStaleEntries(directory.FullName, entries, stored);
 
         RequestMeasurements(directory.FullName, entries, measure, sizes, counts);
-        _ = HistoryService.Instance.RecordRecentAsync(directory.FullName);
 
         return new(directory.FullName, directory.Parent?.FullName, entries,
             UnderCurrentNames(entries, sizes), view, UnderCurrentNames(entries, resolvedTags), tagColors,
