@@ -38,6 +38,13 @@ internal partial class DirectoryWatcher
     private static readonly TimeSpan AuditInterval = TimeSpan.FromSeconds(5);
 
     /// <summary>
+    ///     The folder on screen is checked at this pace, which is what makes its own numbers current
+    ///     while the rest take their turn: a child folder that gained a file only shows its new size
+    ///     after this check notices the change.
+    /// </summary>
+    private static readonly TimeSpan FocusAuditInterval = TimeSpan.FromSeconds(2);
+
+    /// <summary>
     ///     The folders one audit round checks. A session can keep twenty tabs open, and checking every
     ///     one of them every five seconds comes down to scanning the disk forever; the folders take
     ///     turns instead, and the one on screen is checked every round.
@@ -57,9 +64,11 @@ internal partial class DirectoryWatcher
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(30);
 
     private Timer? _audit;
+    private Timer? _focusAudit;
     private Timer? _poll;
     private int _auditAt;
     private int _auditing;
+    private int _focusAuditing;
     private int _polling;
 
     /// <summary>Replaces one surface's list; the watched set becomes the union of all surfaces.</summary>
@@ -112,12 +121,15 @@ internal partial class DirectoryWatcher
             if (union.Count > 0)
             {
                 _audit ??= new(_ => Audit(), null, AuditInterval, Timeout.InfiniteTimeSpan);
+                _focusAudit ??= new(_ => AuditFocus(), null, FocusAuditInterval, FocusAuditInterval);
                 _poll ??= new(_ => Poll(), null, PollInterval, PollInterval);
             }
             else
             {
                 _audit?.Dispose();
                 _audit = null;
+                _focusAudit?.Dispose();
+                _focusAudit = null;
                 _poll?.Dispose();
                 _poll = null;
             }
@@ -182,6 +194,39 @@ internal partial class DirectoryWatcher
 
                 lock (_gate)
                     _audit?.Change(next, Timeout.InfiniteTimeSpan);
+            }
+        });
+    }
+
+    /// <summary>
+    ///     Checks the folder the window shows on its own, more often than the round the other folders
+    ///     take turns in: its numbers are the ones being looked at, and a child that gained or lost
+    ///     something has to show the new size without the user walking out and back in.
+    /// </summary>
+    private void AuditFocus()
+    {
+        if (Interlocked.Exchange(ref _focusAuditing, 1) == 1)
+            return;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var focus = IndexFocus.Current;
+
+                // No "the index was just written" check here: a size walk writes the index of the
+                // folder it measured into, so that check would skip the folder on screen exactly
+                // while its numbers are moving. The audit only reads and stats.
+                if (focus is { Length: > 0 } && await FolderMeasureService.Instance.AuditAsync(focus))
+                    Notify(focus);
+            }
+            catch (Exception ex)
+            {
+                Log.Debug(ex, "Could not audit the folder on screen");
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _focusAuditing, 0);
             }
         });
     }

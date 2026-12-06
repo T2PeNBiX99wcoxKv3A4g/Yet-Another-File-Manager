@@ -254,6 +254,17 @@ internal partial class FolderMeasureService
             StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>
+    ///     Throws away the work queued for the folders the window just left. Switching tabs is the
+    ///     moment to stop walking trees nobody is looking at any more, so every worker is free for the
+    ///     folder now on screen; whatever was dropped is requested again the next time it is listed.
+    /// </summary>
+    public void AbandonBacklog()
+    {
+        while (_queue.TryDequeueBacklog(out var item))
+            _queued.TryRemove(item.Path, out _);
+    }
+
     /// <summary>One child folder waiting for its walk, and what the listing knew about it.</summary>
     private readonly record struct Measurement(string Parent, string Child, bool Counts, long Expected, long QueuedAt)
     {

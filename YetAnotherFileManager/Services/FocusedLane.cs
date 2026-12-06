@@ -22,6 +22,12 @@ internal sealed class FocusedLane<T>
         _focused.TryDequeue(out item) || _background.TryDequeue(out item);
 
     /// <summary>
+    ///     Takes the next item of the backlog alone, leaving the work of the folder on screen where it
+    ///     is. Used to throw away what nobody is waiting for any more.
+    /// </summary>
+    public bool TryDequeueBacklog([MaybeNullWhen(false)] out T item) => _background.TryDequeue(out item);
+
+    /// <summary>
     ///     Moves the items <paramref name="match" /> picks into the first lane, keeping the order of
     ///     both lanes. Nothing is dropped: a folder that came on screen late is served next instead of
     ///     behind everything queued before it.
