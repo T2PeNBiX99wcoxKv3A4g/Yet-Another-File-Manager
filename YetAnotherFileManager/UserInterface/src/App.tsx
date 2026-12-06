@@ -343,6 +343,59 @@ function resolveView(tab: Tab, defaults: ViewDefaults): ResolvedView {
     };
 }
 
+/** The extension a "type" sort orders by, worked out the way the host does it. */
+function extensionOf(entry: FileEntry): string {
+    const dot = entry.name.lastIndexOf(".");
+
+    return dot < 0 ? "" : entry.name.slice(dot);
+}
+
+/** Case-folded code-unit order, which is the order the host sorts names and extensions in. */
+function compareNames(left: string, right: string): number {
+    const first = left.toLowerCase();
+    const second = right.toLowerCase();
+
+    return first < second ? -1 : first > second ? 1 : 0;
+}
+
+/**
+ * The order the host puts a folder's rows in: folders first in both directions, then the column, then
+ * the name. Mirroring it is what lets a row whose size or time moved take its new place without the
+ * whole folder being read again.
+ */
+function compareEntries(left: FileEntry, right: FileEntry, sort: string, descending: boolean): number {
+    if (left.isDirectory !== right.isDirectory)
+        return left.isDirectory ? -1 : 1;
+
+    let result = sort === "size" ? left.size - right.size
+        : sort === "modified" ? left.modified - right.modified
+            : sort === "created" ? left.created - right.created
+                : sort === "type" ? compareNames(extensionOf(left), extensionOf(right))
+                    : compareNames(left.name, right.name);
+
+    if (result === 0 && sort !== "name")
+        result = compareNames(left.name, right.name);
+
+    return descending ? -result : result;
+}
+
+/** Where a row belongs in a list the host would have sorted: before the first row that comes after it. */
+function placeOf(entries: FileEntry[], entry: FileEntry, view: ResolvedView): number {
+    let low = 0;
+    let high = entries.length;
+
+    while (low < high) {
+        const middle = (low + high) >> 1;
+
+        if (compareEntries(entries[middle], entry, view.sort, view.sortDescending) < 0)
+            low = middle + 1;
+        else
+            high = middle;
+    }
+
+    return low;
+}
+
 function createTab(location = viewLocation("home")): Tab {
     nextTabId += 1;
 
@@ -3327,10 +3380,26 @@ export default function App() {
         return () => document.removeEventListener("visibilitychange", revalidate);
     }, [refreshActiveTab]);
 
+    // A share has no watcher: nothing tells the window that the folder changed, so the tab on screen
+    // reads it again on a slow timer. Only the active tab pays for the network read.
+    useEffect(() => {
+        if (!Native.available) return;
+
+        const timer = window.setInterval(() => {
+            const tab = stateRef.current.tabs.find((item) => item.id === stateRef.current.activeId);
+            const folder = tab ? folderOf(tab) : "";
+
+            if (folder && isShareLocation(folder))
+                refreshActiveTab();
+        }, 5000);
+
+        return () => window.clearInterval(timer);
+    }, [refreshActiveTab]);
+
     /**
      * Repaints the one row a written entry changed, in every tab showing its folder. Answers whether
-     * that row was there at all: a new name, a row that is not paged in yet, or a list sorted by a
-     * column the numbers would move is left to the folder read that follows instead.
+     * that row was there at all: a new name, or a row that is not paged in yet, is left to the folder
+     * read that follows instead.
      */
     const patchEntry = useCallback((folder: string, stat: EntryStat) => {
         let patched = false;
@@ -3339,11 +3408,6 @@ export default function App() {
             const listing = tab.listing;
 
             if (kindOf(tab) !== "files" || !listing || !samePath(listing.path, folder))
-                continue;
-
-            // The host sorts the whole folder before it cuts pages; a size or a time that moved would
-            // need that order again, so only a name order can take one row as it stands.
-            if (resolveView(tab, viewDefaults).sort !== "name")
                 continue;
 
             const row = listing.entries.find((entry) => samePath(entry.fullPath, stat.path));
@@ -3359,24 +3423,36 @@ export default function App() {
                 && row.isSystem === stat.isSystem)
                 continue;
 
+            const view = resolveView(tab, viewDefaults);
+
             patch(tab.id, (current) => {
                 const latest = current.listing;
 
                 if (!latest)
                     return {};
 
-                const entries = latest.entries.map((entry) => samePath(entry.fullPath, stat.path)
-                    ? {
-                        ...entry,
-                        // A folder's size is measured in the background; only a file's own length is
-                        // what the stat answer is about.
-                        size: stat.isDirectory ? entry.size : stat.size,
-                        modified: stat.modified,
-                        created: stat.created,
-                        isHidden: stat.isHidden,
-                        isSystem: stat.isSystem,
-                    }
-                    : entry);
+                const at = latest.entries.findIndex((entry) => samePath(entry.fullPath, stat.path));
+
+                if (at < 0)
+                    return {};
+
+                const renewed = {
+                    ...latest.entries[at],
+                    // A folder's size is measured in the background; only a file's own length is
+                    // what the stat answer is about.
+                    size: stat.isDirectory ? latest.entries[at].size : stat.size,
+                    modified: stat.modified,
+                    created: stat.created,
+                    isHidden: stat.isHidden,
+                    isSystem: stat.isSystem,
+                };
+
+                const entries = [...latest.entries];
+                entries.splice(at, 1);
+
+                // A name order never moves a row a write did not rename, so it goes back where it
+                // was; any other order puts it where the host would have.
+                entries.splice(view.sort === "name" ? at : placeOf(entries, renewed, view), 0, renewed);
 
                 // The new signature tells the list its row cache is stale.
                 return {listing: {...latest, entries, signature: latest.signature + 1}};
