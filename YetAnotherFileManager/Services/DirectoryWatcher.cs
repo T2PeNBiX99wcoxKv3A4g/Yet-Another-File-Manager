@@ -13,9 +13,19 @@ namespace YetAnotherFileManager.Services;
 internal partial class DirectoryWatcher
 {
     private readonly Lock _gate = new();
+
+    /// <summary>The folder timestamp each watched folder was last reported with, by path.</summary>
+    private readonly Dictionary<string, long> _folders = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, IReadOnlyList<string>> _owners = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _retries = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Timer> _timers = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, FileSystemWatcher> _watchers = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    ///     How long one folder gathers its events before the interface is told to re-read it. One
+    ///     copy writes several events, and one refresh covers all of them.
+    /// </summary>
+    private static readonly TimeSpan NotifyDelay = TimeSpan.FromMilliseconds(250);
 
     /// <summary>
     ///     A watcher only sees the folder it was pointed at, so a change made inside a folder shown
@@ -24,8 +34,22 @@ internal partial class DirectoryWatcher
     /// </summary>
     private static readonly TimeSpan AuditInterval = TimeSpan.FromSeconds(5);
 
+    /// <summary>
+    ///     The watcher can miss an entry: a program that writes into the folder faster than the
+    ///     notification is sent keeps pushing it out, an extraction can overflow the buffer, and a
+    ///     watcher that could not start sees nothing at all. Creating, renaming and deleting an
+    ///     entry always moves the folder's own timestamp, so it is compared on a timer and the
+    ///     interface is told even when no watcher event survived. One stat per folder is cheap.
+    /// </summary>
+    private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(2);
+
+    /// <summary>How long a folder that refused a watcher waits before another attempt.</summary>
+    private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(30);
+
     private Timer? _audit;
+    private Timer? _poll;
     private int _auditing;
+    private int _polling;
 
     /// <summary>Replaces one surface's list; the watched set becomes the union of all surfaces.</summary>
     public void Watch(IReadOnlyList<string> paths, string? owner = null)
@@ -52,15 +76,36 @@ internal partial class DirectoryWatcher
                          .ToList())
                 Remove(path);
 
-            foreach (var path in union.Where(path => !_watchers.ContainsKey(path)))
-                Add(path);
+            foreach (var path in _folders.Keys.Where(path => !union.Contains(path, StringComparer.OrdinalIgnoreCase))
+                         .ToList())
+                _folders.Remove(path);
+
+            foreach (var path in _retries.Keys.Where(path => !union.Contains(path, StringComparer.OrdinalIgnoreCase))
+                         .ToList())
+                _retries.Remove(path);
+
+            foreach (var path in union)
+            {
+                // A folder that just appeared on screen is read by the listing itself, so the first
+                // comparison waits for the next round instead of reporting it straight away.
+                if (!_folders.ContainsKey(path))
+                    _folders[path] = Stamp(path);
+
+                if (!_watchers.ContainsKey(path))
+                    Add(path);
+            }
 
             if (union.Count > 0)
+            {
                 _audit ??= new(_ => Audit(), null, AuditInterval, Timeout.InfiniteTimeSpan);
+                _poll ??= new(_ => Poll(), null, PollInterval, PollInterval);
+            }
             else
             {
                 _audit?.Dispose();
                 _audit = null;
+                _poll?.Dispose();
+                _poll = null;
             }
         }
     }
@@ -114,11 +159,77 @@ internal partial class DirectoryWatcher
         });
     }
 
+    /// <summary>
+    ///     Reports a folder whose own timestamp moved without a usable watcher event, and puts back a
+    ///     watcher that stopped, so a folder whose events are lost still refreshes within seconds.
+    /// </summary>
+    private void Poll()
+    {
+        if (Interlocked.Exchange(ref _polling, 1) == 1)
+            return;
+
+        try
+        {
+            List<string> changed = [];
+
+            lock (_gate)
+            {
+                var wanted = _owners.Values.SelectMany(list => list)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                foreach (var path in wanted)
+                {
+                    if (_timers.ContainsKey(path))
+                        continue;
+
+                    if (!_watchers.ContainsKey(path))
+                    {
+                        var now = Environment.TickCount64;
+
+                        if (_retries.TryGetValue(path, out var attempted)
+                            && now - attempted < (long)RetryDelay.TotalMilliseconds)
+                            continue;
+
+                        _retries[path] = now;
+                        Add(path);
+                    }
+
+                    // Writing the folder's index moves its timestamp for a moment, and that write puts
+                    // the time back afterwards; a folder in the middle of that is not a change.
+                    if (DirectoryIndex.WasJustWritten(path))
+                        continue;
+
+                    var stamp = Stamp(path);
+
+                    if (stamp <= 0 || (_folders.TryGetValue(path, out var known) && known == stamp))
+                        continue;
+
+                    _folders[path] = stamp;
+                    changed.Add(path);
+                }
+            }
+
+            foreach (var path in changed)
+                Notify(path);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _polling, 0);
+        }
+    }
+
+    private static long Stamp(string path) =>
+        Try.Run(() => Directory.GetLastWriteTimeUtc(path).Ticks).GetOrElse(_ => 0L);
+
     private void Add(string path)
     {
         var watcher = Try.Run(() => new FileSystemWatcher(path)
         {
             IncludeSubdirectories = false,
+            // The default handles about a hundred changes before the buffer overflows; an extraction
+            // or a build writes far more, and the events after the overflow would be lost.
+            InternalBufferSize = 64 * 1024,
             NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName |
                            NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.Attributes
         }).GetOrNull();
@@ -132,9 +243,16 @@ internal partial class DirectoryWatcher
         watcher.Renamed += (_, args) => OnChanged(path, args);
         watcher.Error += (_, args) => OnWatcherError(path, args);
 
-        Try.Run(() => watcher.EnableRaisingEvents = true)
-            .OnFailure(_ => Serilog.Log.Debug("Could not enable the watcher of {Path}", path));
+        // A folder the account cannot read refuses the watch; keeping that watcher would hide the
+        // folder from every later attempt, so it is dropped and the poll tries again later.
+        if (!Try.Run(() => watcher.EnableRaisingEvents = true).IsSuccess)
+        {
+            Log.Debug("Could not enable the watcher of {Path}", path);
+            watcher.Dispose();
+            return;
+        }
 
+        _retries.Remove(path);
         _watchers[path] = watcher;
     }
 
@@ -168,40 +286,50 @@ internal partial class DirectoryWatcher
             if (!_watchers.ContainsKey(path))
                 return;
 
-            // One copy writes several events; one notification is enough.
-            if (_timers.Remove(path, out var previous))
-                previous.Dispose();
+            // One copy writes several events; one notification covers them. A folder that keeps
+            // producing events — a download writing into it, an installer, a game saving — must not
+            // push the notification out with every event, or a folder that is never quiet would
+            // never be refreshed at all. The pending one is left to run instead.
+            if (_timers.ContainsKey(path))
+                return;
 
-            _timers[path] = new(_ => Notify(path), null, 250, Timeout.Infinite);
+            _timers[path] = new(_ => Flush(path), null, NotifyDelay, Timeout.InfiniteTimeSpan);
         }
+    }
+
+    /// <summary>Reports the change one folder gathered and lets the next burst schedule its own.</summary>
+    private void Flush(string path)
+    {
+        lock (_gate)
+        {
+            if (_timers.Remove(path, out var timer))
+                timer.Dispose();
+        }
+
+        Notify(path);
     }
 
     /// <summary>
     ///     A watcher can stop after a buffer overflow or when its folder is renamed. Tell the
-    ///     interface to re-read now, then put the watcher back so later changes still arrive.
+    ///     interface to re-read now; the poll puts the watcher back, so a folder that keeps refusing
+    ///     one is not retried in a loop.
     /// </summary>
     private void OnWatcherError(string path, ErrorEventArgs args)
     {
         Serilog.Log.Warning(args.GetException(), "Folder watcher failed for {Path}", path);
-        Notify(path);
 
         lock (_gate)
             if (_watchers.Remove(path, out var watcher))
                 watcher.Dispose();
 
-        _ = Task.Delay(TimeSpan.FromMilliseconds(500)).ContinueWith(_ =>
-        {
-            lock (_gate)
-            {
-                var wanted = _owners.Values.Any(list => list.Contains(path, StringComparer.OrdinalIgnoreCase));
-                if (wanted && !_watchers.ContainsKey(path) && Directory.Exists(path))
-                    Add(path);
-            }
-        }, TaskScheduler.Default);
+        Notify(path);
     }
 
     private void Notify(string path)
     {
+        lock (_gate)
+            _folders[path] = Stamp(path);
+
         // Nothing in that folder is what its cached size says any more, and neither is anything
         // above it: each of those keeps the size of the folder below it.
         FolderMeasureService.Instance.MarkChanged(path);
