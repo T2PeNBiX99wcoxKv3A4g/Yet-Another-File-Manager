@@ -1,5 +1,6 @@
 #if WINDOWS
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.Marshalling;
 using System.Runtime.Versioning;
 using PhotinoNetUtils.Utils;
 using Serilog;
@@ -17,8 +18,10 @@ namespace YetAnotherFileManager.Interop;
 ///     same window; Linux has no equivalent and never calls this.
 /// </summary>
 [SupportedOSPlatform("windows10.0.17763")]
-internal static class WindowsShare
+internal static partial class WindowsShare
 {
+    private const string TransferManagerClass = "Windows.ApplicationModel.DataTransfer.DataTransferManager";
+
     /// <summary>The interface behind <see cref="DataTransferManager" /> for a desktop window.</summary>
     private static readonly Guid TransferManagerIid =
         new(0xA5CAEE9B, 0x8708, 0x49D1, 0x8D, 0x36, 0x67, 0xD2, 0x5A, 0x8D, 0xA0, 0x0C);
@@ -28,6 +31,7 @@ internal static class WindowsShare
     private static DataTransferManager? _manager;
     private static IntPtr _window;
     private static IStorageItem[] _items = [];
+    private static IDataTransferManagerInterop? _interop;
 
     public static async Task<ShareResultPayload> ShareAsync(IReadOnlyList<string> paths)
     {
@@ -81,7 +85,7 @@ internal static class WindowsShare
         if (handle == IntPtr.Zero)
             throw new InvalidOperationException("The window is not ready.");
 
-        var interop = DataTransferManager.As<IDataTransferManagerInterop>();
+        var interop = Interop;
 
         lock (Gate)
         {
@@ -99,6 +103,65 @@ internal static class WindowsShare
         interop.ShowShareUIForWindow(handle);
     }
 
+    /// <summary>
+    ///     The activation factory, asked for the desktop interop interface. <c>DataTransferManager.As&lt;T&gt;()</c>
+    ///     does this in one line, but it hands the interface to built-in COM for marshalling, and that
+    ///     stub is generated at run time: Native AOT cannot compile the call. Asking the factory
+    ///     directly and wrapping the result with the source-generated COM marshaller needs no stub.
+    /// </summary>
+    private static IDataTransferManagerInterop Interop
+    {
+        get
+        {
+            lock (Gate)
+                return _interop ??= CreateInterop();
+        }
+    }
+
+    private static IDataTransferManagerInterop CreateInterop()
+    {
+        var classId = CreateHString(TransferManagerClass);
+
+        try
+        {
+            var iid = InteropId;
+            Marshal.ThrowExceptionForHR(RoGetActivationFactory(classId, ref iid, out var factory));
+
+            try
+            {
+                return (IDataTransferManagerInterop)InteropWrappers.GetOrCreateObjectForComInstance(
+                    factory, CreateObjectFlags.None);
+            }
+            finally
+            {
+                Marshal.Release(factory);
+            }
+        }
+        finally
+        {
+            WindowsDeleteString(classId);
+        }
+    }
+
+    private static readonly StrategyBasedComWrappers InteropWrappers = new();
+
+    private static readonly Guid InteropId = new("3A3DCD6C-3EAB-43DC-BCDE-45671CE800C8");
+
+    private static IntPtr CreateHString(string value)
+    {
+        Marshal.ThrowExceptionForHR(WindowsCreateString(value, (uint)value.Length, out var handle));
+        return handle;
+    }
+
+    [LibraryImport("combase.dll", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial int WindowsCreateString(string sourceString, uint length, out IntPtr hstring);
+
+    [LibraryImport("combase.dll")]
+    private static partial int WindowsDeleteString(IntPtr hstring);
+
+    [LibraryImport("combase.dll")]
+    private static partial int RoGetActivationFactory(IntPtr activatableClassId, ref Guid iid, out IntPtr factory);
+
     /// <summary>Hands the selection to the sheet; it asks once per show, and must be answered at once.</summary>
     private static void OnDataRequested(DataTransferManager sender, DataRequestedEventArgs args)
     {
@@ -115,15 +178,18 @@ internal static class WindowsShare
         data.Properties.Description = "Shared from Yet Another File Manager";
         data.SetStorageItems(items);
     }
+}
 
-    [ComImport]
-    [Guid("3A3DCD6C-3EAB-43DC-BCDE-45671CE800C8")]
-    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IDataTransferManagerInterop
-    {
-        IntPtr GetForWindow(IntPtr window, ref Guid riid);
+/// <summary>
+///     Desktop-only face of <c>DataTransferManager</c>. Source generated, because a
+///     <c>[ComImport]</c> interface would need the run-time COM stub that Native AOT does not have.
+/// </summary>
+[GeneratedComInterface]
+[Guid("3A3DCD6C-3EAB-43DC-BCDE-45671CE800C8")]
+internal partial interface IDataTransferManagerInterop
+{
+    IntPtr GetForWindow(IntPtr window, ref Guid riid);
 
-        void ShowShareUIForWindow(IntPtr window);
-    }
+    void ShowShareUIForWindow(IntPtr window);
 }
 #endif

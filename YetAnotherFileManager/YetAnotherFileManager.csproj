@@ -43,8 +43,6 @@
              so Linux keeps the partial mode. -->
         <TrimMode Condition="$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win'))">full</TrimMode>
         <TrimMode Condition="'$(TrimMode)' == ''">partial</TrimMode>
-        <!-- Suppress trim warnings from third-party libraries -->
-        <SuppressTrimAnalysisWarnings>true</SuppressTrimAnalysisWarnings>
     </PropertyGroup>
 
     <ItemGroup>
