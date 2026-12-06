@@ -3278,6 +3278,54 @@ export default function App() {
         Native.send({type: "fs.focus", payload: {path: focusPath || null}});
     }, [focusPath]);
 
+    /** Re-reads the folder of the active tab, without clearing the rows already on screen. */
+    const refreshActiveTab = useCallback(() => {
+        const {tabs: current, activeId: currentActive} = stateRef.current;
+
+        // A tab in the middle of a read is already getting the answer this would ask for, and a
+        // pending refresh of its own is what a change during that read schedules.
+        const tab = current.find((item) => item.id === currentActive);
+
+        if (!tab || kindOf(tab) !== "files" || tab.loading) return;
+
+        const folder = folderOf(tab);
+        if (folder) void load(tab.id, folder, true);
+    }, [load]);
+
+    // The tab that comes on screen is read again: what changed while it was in the background is on
+    // the disk, not in its listing, and the watcher does not report everything that happened while
+    // the window was away.
+    const refreshedAt = useRef(new Map<string, number>());
+    const previousTab = useRef(activeId);
+
+    useEffect(() => {
+        if (previousTab.current === activeId) return;
+
+        previousTab.current = activeId;
+
+        // Flipping through tabs must not start a walk per keystroke.
+        const now = Date.now();
+
+        if (now - (refreshedAt.current.get(activeId) ?? 0) < 1000) return;
+        refreshedAt.current.set(activeId, now);
+
+        refreshActiveTab();
+    }, [activeId, refreshActiveTab]);
+
+    // Coming back to the window is the other moment a listing can be behind: the app may have been
+    // in the tray while something wrote into the folder, and a frozen page answers late.
+    useEffect(() => {
+        if (!Native.available) return;
+
+        const revalidate = () => {
+            if (document.visibilityState === "visible")
+                refreshActiveTab();
+        };
+
+        document.addEventListener("visibilitychange", revalidate);
+        return () => document.removeEventListener("visibilitychange", revalidate);
+    }, [refreshActiveTab]);
+
     // A change in a folder on screen refreshes every tab showing it in place, so two tabs at the
     // same path never disagree about an entry that was just deleted, renamed or created.
     useEffect(() => {
@@ -3328,6 +3376,27 @@ export default function App() {
                         counts: {...(previous?.counts ?? {}), ...listing.counts},
                     });
 
+                    // A read that started before this change may still be in flight. Waiting for it
+                    // and painting afterwards is what keeps the change from being lost, which used
+                    // to leave a folder looking right only after walking out and back into it.
+                    const patchOnceLoaded = (id: string, attempts: number) => {
+                        window.setTimeout(() => {
+                            const after = stateRef.current.tabs.find((item) => item.id === id);
+
+                            if (!after || kindOf(after) !== "files" || !samePath(folderOf(after), listing.path))
+                                return;
+
+                            if (after.loading) {
+                                if (attempts > 1)
+                                    patchOnceLoaded(id, attempts - 1);
+
+                                return;
+                            }
+
+                            patch(id, () => ({listing: refreshed(after.listing ?? undefined)}));
+                        }, 300);
+                    };
+
                     for (const tab of targets) {
                         const latest = stateRef.current.tabs.find((item) => item.id === tab.id);
 
@@ -3337,15 +3406,8 @@ export default function App() {
                         if (!samePath(folderOf(latest), listing.path))
                             continue;
 
-                        // A read that started before this change may still be in flight; give it a
-                        // moment, then paint the watcher's newer listing if it has settled.
                         if (latest.loading) {
-                            window.setTimeout(() => {
-                                const after = stateRef.current.tabs.find((item) => item.id === tab.id);
-                                if (after && !after.loading && kindOf(after) === "files"
-                                    && samePath(folderOf(after), listing.path))
-                                    patch(tab.id, () => ({listing: refreshed(after.listing ?? undefined)}));
-                            }, 300);
+                            patchOnceLoaded(tab.id, 10);
                             continue;
                         }
 
