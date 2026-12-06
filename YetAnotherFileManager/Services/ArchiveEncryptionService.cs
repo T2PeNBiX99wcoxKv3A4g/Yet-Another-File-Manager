@@ -117,8 +117,20 @@ internal static class ArchiveEncryptionService
         {
             Waiting[directory] = request;
 
-            while (Waiting.Count > MaxPendingFolders)
-                Waiting.Remove(Waiting.MinBy(pair => pair.Value.Sequence).Key);
+            // A burst of folders keeps at most this many. The newest arrival goes first — never the
+            // folder on screen — because a folder that was dropped queues itself again the next time
+            // it is listed, and the one the user is looking at will not be listed again just for that.
+            while (Waiting.Count > MaxPendingFolders && Waiting.Count > 1)
+            {
+                var dropped = Waiting
+                    .Where(pair => !IndexFocus.Is(pair.Key))
+                    .MaxBy(pair => pair.Value.Sequence).Key;
+
+                dropped ??= Waiting.MaxBy(pair => pair.Value.Sequence).Key;
+
+                if (dropped is null || !Waiting.Remove(dropped))
+                    break;
+            }
 
             RememberLocked();
         }
@@ -181,7 +193,10 @@ internal static class ArchiveEncryptionService
         }
     }
 
-    /// <summary>The batch of the folder on screen, or the newest request while no folder is known.</summary>
+    /// <summary>
+    ///     The batch of the folder on screen, or the oldest request while no folder is known: the
+    ///     folders behind the window take their turn, so none of them waits for every newer one.
+    /// </summary>
     private static Pending? TakeNext()
     {
         lock (Gate)
@@ -192,7 +207,7 @@ internal static class ArchiveEncryptionService
                 Waiting.TryGetValue(focus, out next);
 
             next ??= Waiting.Count > 0
-                ? Waiting.Values.MaxBy(batch => batch.Sequence)
+                ? Waiting.Values.MinBy(batch => batch.Sequence)
                 : null;
 
             if (next is not null)

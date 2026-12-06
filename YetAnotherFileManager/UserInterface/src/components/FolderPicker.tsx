@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useMemo, useState} from "react";
+import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {Native, type ResolvedTheme, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
@@ -6,6 +6,7 @@ import {
     defaultDirectoryView,
     defaultViewSettings,
     type DirectoryListing,
+    type EntryStat,
     type Drive,
     listDirectory,
     listDrives,
@@ -48,6 +49,7 @@ import {PathBar} from "./PathBar";
 import {SelectMenu} from "./SelectMenu";
 import {Sidebar} from "./Sidebar";
 import {baseName, normalizePath, parentPath} from "../utils/format";
+import {patchEntries} from "../patching";
 import {useSelectionMenu} from "../ui/selectionMenu";
 
 interface FolderPickerProps {
@@ -500,6 +502,29 @@ export function FolderPicker({
         });
     }, [currentFolder]);
 
+    /** The rows the list holds right now, for a ping handler that must not re-register per render. */
+    const listingRef = useRef(listing);
+    listingRef.current = listing;
+
+    /**
+     * Repaints the rows a write changed. Answers whether they were all rows this list already holds;
+     * a new name, a rename or a delete is left to the folder read that follows.
+     */
+    const patchRows = (stats: EntryStat[]) => {
+        const rows = listingRef.current?.entries;
+
+        if (!rows || !patchEntries(rows, stats))
+            return false;
+
+        setListing((current) => {
+            const entries = current ? patchEntries(current.entries, stats) : null;
+
+            return current && entries ? {...current, entries, signature: current.signature + 1} : current;
+        });
+
+        return true;
+    };
+
     // A change in the folder refreshes the list in place, the way the app's file view does.
     useEffect(() => {
         if (!Native.available || !currentFolder)
@@ -507,9 +532,14 @@ export function FolderPicker({
 
         let alive = true;
 
-        return onPing<{ path?: string }>("fs.changed", (data) => {
+        return onPing<{ path?: string; entries?: EntryStat[] }>("fs.changed", (data) => {
             if (typeof data?.path !== "string") return;
             if (normalizePath(data.path) !== normalizePath(currentFolder)) return;
+
+            // A write to a file that is already listed only changes that row's numbers; a new name, a
+            // rename or a delete changes the list, and that needs the folder to be read again.
+            if (data.entries && data.entries.length > 0 && patchRows(data.entries))
+                return;
 
             void listDirectory(currentFolder, true, false, 0, undefined, undefined, true).then((result) => {
                 if (!alive) return;

@@ -10,6 +10,8 @@ import {
     type ResolvedView,
 } from "../api/files";
 import {fetchGalleryPage} from "../api/listing";
+import {Native} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
+import {onPing} from "../api/notifications";
 import type {ShortcutMap} from "../shortcuts";
 import {appLocale, formatBytes, formatDate, plural} from "../utils/format";
 import {MenuIcon, RefreshIcon} from "./Icons";
@@ -153,6 +155,14 @@ export function GalleryView({
 
     useEffect(() => {
         void load(false);
+    }, [load]);
+
+    // A refresh walks the disk behind the pictures already on screen; the host says when the list it
+    // found is ready.
+    useEffect(() => {
+        if (!Native.available) return;
+
+        return onPing("app.gallery.changed", () => void load(false));
     }, [load]);
 
     /**
