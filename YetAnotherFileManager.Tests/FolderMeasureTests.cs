@@ -9,6 +9,7 @@ namespace YetAnotherFileManager.Tests;
 ///     before the backlog the folders left behind queued, and work for a folder that vanished while it
 ///     waited must not stall the queue.
 /// </summary>
+[Collection("watcher")]
 public sealed class FolderMeasureTests : IDisposable
 {
     private readonly string _root = Path.Combine(
@@ -98,6 +99,30 @@ public sealed class FolderMeasureTests : IDisposable
         FolderMeasureService.Instance.Promote(shown);
 
         Assert.Equal(64, Measured(shown, "child", 64));
+    }
+
+    [Fact]
+    public void Work_for_a_folder_the_window_left_behind_is_no_longer_wanted()
+    {
+        var shown = Path.Combine(_root, "shown");
+        var left = Path.Combine(_root, "left");
+
+        Directory.CreateDirectory(shown);
+        Directory.CreateDirectory(left);
+
+        DirectoryWatcher.Instance.Watch([shown], "test");
+
+        Assert.True(FolderMeasureService.StillWanted(shown, Environment.TickCount64));
+
+        // A listing is asked for before the window has said which folders it shows, so fresh work
+        // is wanted even for a folder nobody admits to showing yet.
+        Assert.True(FolderMeasureService.StillWanted(left, Environment.TickCount64));
+        Assert.False(FolderMeasureService.StillWanted(left, Environment.TickCount64 - 10_000));
+
+        // With nothing on screen there is nothing to abandon work for.
+        DirectoryWatcher.Instance.Watch([], "test");
+
+        Assert.True(FolderMeasureService.StillWanted(left, Environment.TickCount64 - 10_000));
     }
 
     /// <summary>The size announced for one child, once it matches, or the last one seen.</summary>

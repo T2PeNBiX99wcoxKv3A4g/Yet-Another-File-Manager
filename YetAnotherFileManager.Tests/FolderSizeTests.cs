@@ -9,6 +9,7 @@ namespace YetAnotherFileManager.Tests;
 ///     tree on disk through the same service a listing uses: a deep file has to count, an emptied
 ///     folder has to drop to zero, and a folder that changed has to be noticed without walking it.
 /// </summary>
+[Collection("watcher")]
 public sealed class FolderSizeTests : IDisposable
 {
     private readonly string _root = Path.Combine(

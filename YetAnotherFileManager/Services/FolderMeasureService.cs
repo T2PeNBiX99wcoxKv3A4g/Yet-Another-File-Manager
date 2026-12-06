@@ -16,7 +16,8 @@ namespace YetAnotherFileManager.Services;
 ///     child that changed on disk without walking it, so a size updates while its folder stays open.
 ///     The queue is served by lane: the folder the window shows is walked before the backlog every
 ///     other listed folder left behind, which is what keeps a browse through a big tree from holding
-///     the numbers of the folder now on screen.
+///     the numbers of the folder now on screen. A walk whose folder the window then left is given up
+///     instead of finishing a tree nobody is looking at.
 /// </remarks>
 [Singleton]
 internal partial class FolderMeasureService
@@ -33,6 +34,12 @@ internal partial class FolderMeasureService
 
     /// <summary>How many folders keep their last results for the page to fetch.</summary>
     private const int LatestFolders = 16;
+
+    /// <summary>
+    ///     How long queued work stays welcome before "not on screen" means the user left the folder.
+    ///     A listing can be asked for before the window has said which folders it shows.
+    /// </summary>
+    private const int GraceMilliseconds = 2_000;
 
     /// <summary>The children one audit round stats; a folder with more is checked in turns.</summary>
     private const int AuditBatch = 512;
@@ -64,7 +71,7 @@ internal partial class FolderMeasureService
     ///     listing a tree queues hundreds of children, and the numbers for the folder the user is
     ///     looking at must never wait behind those.
     /// </summary>
-    private readonly FocusedLane<(string Parent, string Child, bool Counts, long Expected)> _queue = new();
+    private readonly FocusedLane<Measurement> _queue = new();
 
     /// <summary>Children already queued or being walked; listing the folder again queues nothing new.</summary>
     private readonly ConcurrentDictionary<string, byte> _queued = new(StringComparer.OrdinalIgnoreCase);
@@ -223,7 +230,7 @@ internal partial class FolderMeasureService
             if (expected is not null && expected.TryGetValue(child, out var value))
                 known = value;
 
-            _queue.Enqueue((directory, child, counts, known), focused);
+            _queue.Enqueue(new Measurement(directory, child, counts, known, Environment.TickCount64), focused);
             _signal.Release();
         }
 
@@ -247,6 +254,22 @@ internal partial class FolderMeasureService
             StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>One child folder waiting for its walk, and what the listing knew about it.</summary>
+    private readonly record struct Measurement(string Parent, string Child, bool Counts, long Expected, long QueuedAt)
+    {
+        public string Path { get; } = System.IO.Path.Combine(Parent, Child);
+    }
+
+    /// <summary>
+    ///     Whether this work is still worth doing: the folder it belongs to is on screen, or was so
+    ///     recently that the window may not have said yet which folder it shows. Walking a tree the
+    ///     user has left costs the disk time the folder now on screen needs.
+    /// </summary>
+    internal static bool StillWanted(string parent, long queuedAt) =>
+        Environment.TickCount64 - queuedAt < GraceMilliseconds
+        || IndexFocus.Is(parent)
+        || DirectoryWatcher.Instance.Shows(parent);
+
     private async Task WorkAsync()
     {
         while (true)
@@ -256,16 +279,14 @@ internal partial class FolderMeasureService
             if (!_queue.TryDequeue(out var item))
                 continue;
 
-            var path = Path.Combine(item.Parent, item.Child);
-
             try
             {
                 // A folder renamed or deleted while it waited has nothing left to walk, and the
                 // listing that follows drops its row.
-                if (!Directory.Exists(path))
+                if (!Directory.Exists(item.Path) || !StillWanted(item.Parent, item.QueuedAt))
                     continue;
 
-                var measured = await MeasureAsync(path);
+                var measured = await MeasureAsync(item.Path, item.Parent, item.QueuedAt);
 
                 if (measured is not { } value)
                     continue;
@@ -283,7 +304,7 @@ internal partial class FolderMeasureService
             }
             finally
             {
-                _queued.TryRemove(path, out _);
+                _queued.TryRemove(item.Path, out _);
             }
         }
     }
@@ -373,12 +394,19 @@ internal partial class FolderMeasureService
     ///     a listing can tell later that the number is behind. A child whose cached number was taken
     ///     while the folder looked exactly as it does now is trusted; anything else is walked, however
     ///     deep it sits, because a total that leaves out a deeper file is worse than a slow one. An
-    ///     unreadable child contributes zero.
+    ///     unreadable child contributes zero. A folder the window left behind is dropped instead of
+    ///     walked to the end, and its number stays missing until it is shown again.
     /// </summary>
-    private async Task<(long Size, long Count, long Stamp)?> MeasureAsync(string path)
+    /// <param name="path">The folder to walk.</param>
+    /// <param name="parent">The folder on screen whose number this walk fills in.</param>
+    /// <param name="queuedAt">When the work was queued, which is what the grace is measured from.</param>
+    private async Task<(long Size, long Count, long Stamp)?> MeasureAsync(string path, string parent, long queuedAt)
     {
         var result = await Try.Run(async () =>
         {
+            if (!StillWanted(parent, queuedAt))
+                return default((long Size, long Count, long Stamp)?);
+
             var started = Environment.TickCount64;
             var directory = new DirectoryInfo(path);
 
@@ -397,7 +425,10 @@ internal partial class FolderMeasureService
                 if (DirectoryIndex.IsIndexFile(entry.Name))
                     continue;
 
-                count++;
+                // A big tree is given up on once the folder it was measured for left the screen; a
+                // check every few entries costs nothing next to the walk itself.
+                if (++count % 256 == 0 && !StillWanted(parent, queuedAt))
+                    return default((long Size, long Count, long Stamp)?);
 
                 if (entry is DirectoryInfo child)
                 {
@@ -413,12 +444,16 @@ internal partial class FolderMeasureService
                         continue;
                     }
 
-                    var nested = await MeasureAsync(child.FullName);
-                    var size = nested?.Size ?? 0;
+                    var nested = await MeasureAsync(child.FullName, parent, queuedAt);
 
-                    // Written even when zero: a folder that was emptied must not keep its old size.
-                    measured[child.Name] = new(size, nested?.Stamp ?? 0);
-                    total += size;
+                    // A walk that was given up on must not be stored as a folder that holds nothing.
+                    if (nested is null && !StillWanted(parent, queuedAt))
+                        return default((long Size, long Count, long Stamp)?);
+
+                    // Written even when zero: a folder that was emptied must not keep its old size,
+                    // and a child that cannot be read contributes nothing.
+                    measured[child.Name] = new(nested?.Size ?? 0, nested?.Stamp ?? 0);
+                    total += nested?.Size ?? 0;
                     continue;
                 }
 

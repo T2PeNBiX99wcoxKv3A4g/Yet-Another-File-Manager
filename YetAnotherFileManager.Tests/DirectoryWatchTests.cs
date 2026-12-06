@@ -9,6 +9,7 @@ namespace YetAnotherFileManager.Tests;
 ///     that keeps writing into that folder must not push the refresh out with every write: the new
 ///     entry has to reach the listing within a moment, even while that file is still being written.
 /// </summary>
+[Collection("watcher")]
 public sealed class DirectoryWatchTests : IDisposable
 {
     private readonly string _root = Path.Combine(

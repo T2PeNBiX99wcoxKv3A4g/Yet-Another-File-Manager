@@ -7,9 +7,8 @@ namespace YetAnotherFileManager.Services;
 /// </summary>
 internal sealed class IndexWriteGate
 {
-    private readonly Queue<TaskCompletionSource> _background = new();
-    private readonly Queue<TaskCompletionSource> _focused = new();
     private readonly Lock _gate = new();
+    private readonly FocusedLane<TaskCompletionSource> _waiting = new();
     private bool _busy;
 
     /// <summary>Waits for the gate; <paramref name="focused" /> puts the caller ahead of the queue.</summary>
@@ -24,7 +23,7 @@ internal sealed class IndexWriteGate
             }
 
             var waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            (focused ? _focused : _background).Enqueue(waiter);
+            _waiting.Enqueue(waiter, focused);
             return waiter.Task;
         }
     }
@@ -35,12 +34,8 @@ internal sealed class IndexWriteGate
 
         lock (_gate)
         {
-            next = _focused.TryDequeue(out var before) ? before
-                : _background.TryDequeue(out var after) ? after
-                : null;
-
             // The next waiter inherits the gate; without one it is simply free again.
-            if (next is null)
+            if (!_waiting.TryDequeue(out next))
                 _busy = false;
         }
 

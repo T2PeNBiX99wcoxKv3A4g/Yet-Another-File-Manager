@@ -19,6 +19,9 @@ internal partial class DirectoryWatcher
     private readonly Dictionary<string, IReadOnlyList<string>> _owners = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> _retries = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Timer> _timers = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The folders on screen right now, as the union of every surface's list.</summary>
+    private readonly HashSet<string> _watched = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, FileSystemWatcher> _watchers = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
@@ -103,6 +106,9 @@ internal partial class DirectoryWatcher
                     Add(path);
             }
 
+            _watched.Clear();
+            _watched.UnionWith(union.Select(Normalized));
+
             if (union.Count > 0)
             {
                 _audit ??= new(_ => Audit(), null, AuditInterval, Timeout.InfiniteTimeSpan);
@@ -117,6 +123,19 @@ internal partial class DirectoryWatcher
             }
         }
     }
+
+    /// <summary>
+    ///     Whether something on screen shows this folder. A host that watches nothing at all — a test,
+    ///     a command-line run, a window that has not asked yet — answers true, so background work is
+    ///     only abandoned when the window really left the folder behind.
+    /// </summary>
+    internal bool Shows(string? path)
+    {
+        lock (_gate)
+            return _watched.Count == 0 || path is not null && _watched.Contains(Normalized(path));
+    }
+
+    private static string Normalized(string path) => Path.TrimEndingDirectorySeparator(path);
 
     /// <summary>
     ///     Checks the folders on screen for children whose cached number no longer describes them and
