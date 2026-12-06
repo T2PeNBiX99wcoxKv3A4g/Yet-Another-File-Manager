@@ -14,6 +14,9 @@ namespace YetAnotherFileManager.Services;
 ///     Sizes and counts used to be separate services, each with its own queue and its own walk of
 ///     the same directory. One walk now feeds both notifications, and the periodic audit notices a
 ///     child that changed on disk without walking it, so a size updates while its folder stays open.
+///     The queue is served by lane: the folder the window shows is walked before the backlog every
+///     other listed folder left behind, which is what keeps a browse through a big tree from holding
+///     the numbers of the folder now on screen.
 /// </remarks>
 [Singleton]
 internal partial class FolderMeasureService
@@ -56,7 +59,12 @@ internal partial class FolderMeasureService
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, MeasuredValue>>
         _pendingSizes = new(StringComparer.OrdinalIgnoreCase);
 
-    private readonly ConcurrentQueue<(string Parent, string Child, bool Counts, long Expected)> _queue = new();
+    /// <summary>
+    ///     The child folders waiting for a walk. The folder on screen is served before the rest:
+    ///     listing a tree queues hundreds of children, and the numbers for the folder the user is
+    ///     looking at must never wait behind those.
+    /// </summary>
+    private readonly FocusedLane<(string Parent, string Child, bool Counts, long Expected)> _queue = new();
 
     /// <summary>Children already queued or being walked; listing the folder again queues nothing new.</summary>
     private readonly ConcurrentDictionary<string, byte> _queued = new(StringComparer.OrdinalIgnoreCase);
@@ -196,6 +204,9 @@ internal partial class FolderMeasureService
 
         var queued = children.Take(limit).ToArray();
 
+        // The folder the window shows is served from its own lane, so its numbers come first.
+        var focused = IndexFocus.Is(directory);
+
         foreach (var child in queued)
         {
             var key = Path.Combine(directory, child);
@@ -212,12 +223,28 @@ internal partial class FolderMeasureService
             if (expected is not null && expected.TryGetValue(child, out var value))
                 known = value;
 
-            _queue.Enqueue((directory, child, counts, known));
+            _queue.Enqueue((directory, child, counts, known), focused);
             _signal.Release();
         }
 
         lock (_recentGate)
             RememberLocked([.. queued.Select(child => Path.Combine(directory, child))]);
+    }
+
+    /// <summary>
+    ///     Moves what was queued for a folder that just came on screen to the lane served first. A
+    ///     listing can be asked for before the window says which folder it shows, and the numbers for
+    ///     what the user is looking at now must not wait behind everything queued before it.
+    /// </summary>
+    public void Promote(string? directory)
+    {
+        if (string.IsNullOrWhiteSpace(directory))
+            return;
+
+        var folder = Path.TrimEndingDirectorySeparator(directory);
+
+        _queue.Promote(item => string.Equals(Path.TrimEndingDirectorySeparator(item.Parent), folder,
+            StringComparison.OrdinalIgnoreCase));
     }
 
     private async Task WorkAsync()
@@ -233,6 +260,11 @@ internal partial class FolderMeasureService
 
             try
             {
+                // A folder renamed or deleted while it waited has nothing left to walk, and the
+                // listing that follows drops its row.
+                if (!Directory.Exists(path))
+                    continue;
+
                 var measured = await MeasureAsync(path);
 
                 if (measured is not { } value)

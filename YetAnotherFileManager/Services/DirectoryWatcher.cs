@@ -35,6 +35,13 @@ internal partial class DirectoryWatcher
     private static readonly TimeSpan AuditInterval = TimeSpan.FromSeconds(5);
 
     /// <summary>
+    ///     The folders one audit round checks. A session can keep twenty tabs open, and checking every
+    ///     one of them every five seconds comes down to scanning the disk forever; the folders take
+    ///     turns instead, and the one on screen is checked every round.
+    /// </summary>
+    private const int AuditPerRound = 4;
+
+    /// <summary>
     ///     The watcher can miss an entry: a program that writes into the folder faster than the
     ///     notification is sent keeps pushing it out, an extraction can overflow the buffer, and a
     ///     watcher that could not start sees nothing at all. Creating, renaming and deleting an
@@ -48,6 +55,7 @@ internal partial class DirectoryWatcher
 
     private Timer? _audit;
     private Timer? _poll;
+    private int _auditAt;
     private int _auditing;
     private int _polling;
 
@@ -129,9 +137,9 @@ internal partial class DirectoryWatcher
                 List<string> paths;
 
                 lock (_gate)
-                    paths = _owners.Values.SelectMany(list => list)
+                    paths = AuditRound(_owners.Values.SelectMany(list => list)
                         .Distinct(StringComparer.OrdinalIgnoreCase)
-                        .ToList();
+                        .ToList());
 
                 // The files of a folder that changed are re-read for the same reason a watcher
                 // reports it: a panel showing that folder may have no measurement of its own to
@@ -157,6 +165,34 @@ internal partial class DirectoryWatcher
                     _audit?.Change(next, Timeout.InfiniteTimeSpan);
             }
         });
+    }
+
+    /// <summary>
+    ///     The folders one audit round checks: the one on screen, then the next few in turn, so a
+    ///     session with many tabs costs the same per round as a session with a few.
+    /// </summary>
+    internal List<string> AuditRound(List<string> folders)
+    {
+        if (folders.Count <= AuditPerRound)
+            return folders;
+
+        var focus = folders.FirstOrDefault(IndexFocus.Is);
+        List<string> rest = [.. folders.Where(path => !IndexFocus.Is(path))];
+        List<string> round = [];
+
+        if (focus is not null)
+            round.Add(focus);
+
+        var budget = Math.Min(AuditPerRound - round.Count, rest.Count);
+
+        // The cursor moves on by one round's worth, so a session walks its folders over the rounds
+        // instead of checking the same first few again and again.
+        var start = (int)((uint)(Interlocked.Add(ref _auditAt, budget) - budget) % (uint)rest.Count);
+
+        for (var index = 0; index < budget; index++)
+            round.Add(rest[(start + index) % rest.Count]);
+
+        return round;
     }
 
     /// <summary>

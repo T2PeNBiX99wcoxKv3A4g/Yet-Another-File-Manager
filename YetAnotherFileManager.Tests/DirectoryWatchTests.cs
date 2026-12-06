@@ -19,6 +19,7 @@ public sealed class DirectoryWatchTests : IDisposable
     public void Dispose()
     {
         DirectoryWatcher.Instance.Watch([], "test");
+        IndexFocus.Set(null);
 
         foreach (var path in Directory.EnumerateFiles(_root, "*", SearchOption.AllDirectories))
             Try.Run(() => File.Delete(path));
@@ -60,5 +61,30 @@ public sealed class DirectoryWatchTests : IDisposable
         }
 
         Assert.True(found, "The new file never reached the listing while the folder was being written to.");
+    }
+
+    [Fact]
+    public void The_audit_checks_the_folder_on_screen_and_the_rest_in_turn()
+    {
+        var folders = Enumerable.Range(0, 10).Select(index => Path.Combine(_root, $"f{index}")).ToList();
+        var screen = folders[7];
+
+        IndexFocus.Set(screen);
+
+        HashSet<string> checkedFolders = new(StringComparer.OrdinalIgnoreCase);
+        var everyRound = true;
+
+        // Four rounds of four folders cover all ten, the one on screen in each of them.
+        for (var round = 0; round < 4; round++)
+        {
+            var paths = DirectoryWatcher.Instance.AuditRound(folders);
+
+            Assert.Equal(4, paths.Count);
+            everyRound &= paths.Contains(screen, StringComparer.OrdinalIgnoreCase);
+            checkedFolders.UnionWith(paths);
+        }
+
+        Assert.True(everyRound, "The folder on screen was left out of an audit round.");
+        Assert.Equal(folders.Count, checkedFolders.Count);
     }
 }

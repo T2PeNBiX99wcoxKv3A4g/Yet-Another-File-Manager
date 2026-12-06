@@ -202,8 +202,16 @@ internal partial class FileSystemService : INativeMessageHandler
             }
 
             case "fs.focus":
-                DirectoryIndex.Focus(context.Payload<FsListRequest>()?.Path);
+            {
+                var focus = context.Payload<FsListRequest>()?.Path;
+                DirectoryIndex.Focus(focus);
+
+                // The listing for that folder may have been asked for before this arrived, so the
+                // work it queued is moved ahead of the backlog of the folders just left behind.
+                FolderMeasureService.Instance.Promote(focus);
+
                 return context.Reply("fs.focus.result", new OkPayload());
+            }
 
             case "fs.drive.rename":
                 return context.Reply("fs.drive.rename.result",
