@@ -1007,10 +1007,20 @@ export default function App() {
                 void showCached(id, path, current);
 
             const listing = path && isShareLocation(path)
-                ? await listSharedDirectory(path)
+                // A share is polled, so it is asked with the signature of the listing on screen: a
+                // folder that has not changed is answered without its rows.
+                ? await listSharedDirectory(path, keepFresh
+                    ? stateRef.current.tabs.find((tab) => tab.id === id)?.listing?.signature ?? 0
+                    : 0)
                 : await listDirectory(path, true, includeLinks, archiveEncodingRef.current,
                     path ? archivePasswordFor(path) : undefined, id, keepFresh);
             if (!current()) return;
+
+            // The share still holds what the tab already shows.
+            if (listing.unchanged) {
+                patch(id, () => ({loading: false}));
+                return;
+            }
 
             patch(id, (tab) => ({
                 listing: withMeasurements(listing),

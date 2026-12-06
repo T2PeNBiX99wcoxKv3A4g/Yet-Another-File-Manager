@@ -148,10 +148,14 @@ interface BrowsePayload {
     path: string;
     parent: string | null;
     entries: DirectoryListing["entries"];
+    /** What this listing is, sent back as `since` so a folder that has not changed costs one frame. */
+    signature?: number;
+    /** True when the reply is the listing already held, with no entries. */
+    unchanged?: boolean;
 }
 
 /** Lists a remote folder in the same shape the local file view consumes. */
-export async function listSharedDirectory(location: string): Promise<DirectoryListing> {
+export async function listSharedDirectory(location: string, since = 0): Promise<DirectoryListing> {
     const parsed = parseShareLocation(location);
     if (!parsed || !Native.available)
         throw new Error("This shared folder is only available in the desktop app.");
@@ -160,6 +164,7 @@ export async function listSharedDirectory(location: string): Promise<DirectoryLi
         deviceId: parsed.deviceId,
         shareId: parsed.shareId,
         path: parsed.path,
+        since
     });
 
     return {
@@ -169,7 +174,8 @@ export async function listSharedDirectory(location: string): Promise<DirectoryLi
             : shareLocation(parsed.deviceId, parsed.shareId, data.parent),
         // A shared folder arrives complete, so it has no further pages.
         total: data.entries?.length ?? 0,
-        signature: 0,
+        signature: data.signature ?? 0,
+        unchanged: data.unchanged ?? false,
         entries: data.entries ?? [],
         folderSizes: {},
         view: null,

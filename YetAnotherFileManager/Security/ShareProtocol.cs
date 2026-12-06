@@ -94,14 +94,17 @@ internal sealed record ShareStatusMessage(string Type, bool Ok, string? Error);
 
 internal sealed record ShareCatalogMessage(string Type, string DeviceName, ShareRemoteEntry[] Shares);
 
-internal sealed record ShareBrowseRequestMessage(string Type, string ShareId, string Path);
+// Since is the signature of the listing the caller already holds; a share that still matches it is
+// answered with that signature and no entries, so polling a folder costs one small frame.
+internal sealed record ShareBrowseRequestMessage(string Type, string ShareId, string Path, int Since = 0);
 
 internal sealed record ShareBrowseMessage(
     string Type,
     string ShareId,
     string Path,
     string? Parent,
-    FileEntry[] Entries);
+    FileEntry[] Entries,
+    int Signature = 0);
 
 internal sealed record ShareFileRequestMessage(string Type, string ShareId, string Path, long Offset, int Length);
 

@@ -102,6 +102,11 @@ export interface DirectoryListing extends DirectoryMeta {
      * again, which is what kept a 100 000 entry folder frozen while it was scrolling.
      */
     ordered?: boolean;
+    /**
+     * True when a shared folder answered that it still holds the listing the window already has, so
+     * the reply carries no rows and nothing has to be repainted.
+     */
+    unchanged?: boolean;
 }
 
 /** The repository a folder is in, with the status of each of its direct children. */

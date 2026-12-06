@@ -738,15 +738,23 @@ internal sealed record SharePairResultPayload(bool Ok, string? DeviceId, string?
 internal sealed record SharePeerRemoveRequest(string DeviceId);
 
 /// <summary>Payload for <c>share.browse</c>: a paired device's share and relative folder.</summary>
-internal sealed record ShareBrowseRequest(string DeviceId, string ShareId, string? Path);
+/// <param name="Since">
+///     The signature of the listing the window already holds, so a folder that has not changed is
+///     answered without its entries. Zero asks for the whole listing.
+/// </param>
+internal sealed record ShareBrowseRequest(string DeviceId, string ShareId, string? Path, int Since = 0);
 
 /// <summary>Body for <c>share.browse</c>: one remote folder.</summary>
+/// <param name="Signature">What this listing is, for the next call to send back as <c>Since</c>.</param>
+/// <param name="Unchanged">True when the listing is the one the caller already holds, with no entries.</param>
 internal sealed record ShareBrowsePayload(
     string DeviceId,
     string ShareId,
     string Path,
     string? Parent,
-    IReadOnlyList<FileEntry> Entries);
+    IReadOnlyList<FileEntry> Entries,
+    int Signature = 0,
+    bool Unchanged = false);
 
 /// <summary>Payload for <c>share.download</c>: a file inside a paired device's share.</summary>
 internal sealed record ShareDownloadRequest(string DeviceId, string ShareId, string Path);

@@ -514,7 +514,7 @@ internal partial class ShareService
 
             await session.SendJsonAsync(
                 new(ShareProtocol.BrowseRequest, request.ShareId,
-                    SharePaths.Clean(request.Path)),
+                    SharePaths.Clean(request.Path), request.Since),
                 AppJsonContext.Default.ShareBrowseRequestMessage, cts.Token);
 
             while (true)
@@ -537,7 +537,7 @@ internal partial class ShareService
 
                         return context.Reply("share.browse.result",
                             new ShareBrowsePayload(request.DeviceId, request.ShareId, browse.Path, browse.Parent,
-                                entries));
+                                entries, browse.Signature, StillHolds(request.Since, browse.Signature)));
 
                     case ShareProtocol.FileError:
                         var error = ShareFrames.Read(plaintext, AppJsonContext.Default.ShareFileErrorMessage);
@@ -696,6 +696,12 @@ internal partial class ShareService
         return new(ShareProtocol.Catalog, ShareIdentity.Instance.DeviceName, shares);
     }
 
+    /// <summary>
+    ///     Whether the listing the caller already holds is still the one on disk. Zero is "I have
+    ///     nothing": a first look always asks for the rows.
+    /// </summary>
+    internal static bool StillHolds(int since, int signature) => since != 0 && since == signature;
+
     private static async Task SendBrowseAsync(ShareSecureSession session, ShareBrowseRequestMessage? request,
         CancellationToken token)
     {
@@ -727,8 +733,16 @@ internal partial class ShareService
             })
             .ToArray();
 
+        var signature = DirectoryIndex.SignatureOf(entries);
+
+        // A folder that still holds what the other side already has is answered with its signature
+        // alone: the window polls a share, and transferring the whole listing again to learn that
+        // nothing moved is what made a shared folder expensive to follow.
+        var unchanged = StillHolds(request.Since, signature);
+
         await session.SendJsonAsync(
-            new(ShareProtocol.Browse, share.Id, relative, SharePaths.ParentOf(relative), entries),
+            new(ShareProtocol.Browse, share.Id, relative, SharePaths.ParentOf(relative),
+                unchanged ? [] : entries, signature),
             AppJsonContext.Default.ShareBrowseMessage, token);
     }
 
