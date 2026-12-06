@@ -65,6 +65,26 @@ public sealed class DirectoryWatchTests : IDisposable
     }
 
     [Fact]
+    public async Task A_refresh_right_after_a_walk_waits_for_the_pace_and_still_sees_the_change()
+    {
+        File.WriteAllBytes(Path.Combine(_root, "first.bin"), new byte[8]);
+
+        var first = await ListingSource.Instance.RefreshAsync(_root, false, CancellationToken.None);
+        Assert.Contains(first.Entries, entry => entry.Name == "first.bin");
+
+        // Something changes right after the walk. The next read waits for the pace that walk earned
+        // instead of reading the same folder again at once, and still answers from the disk.
+        File.WriteAllBytes(Path.Combine(_root, "second.bin"), new byte[8]);
+
+        var started = Environment.TickCount64;
+        var second = await ListingSource.Instance.RefreshAsync(_root, false, CancellationToken.None);
+
+        Assert.True(Environment.TickCount64 - started >= 150,
+            "The second read did not wait for the pace of the first.");
+        Assert.Contains(second.Entries, entry => entry.Name == "second.bin");
+    }
+
+    [Fact]
     public void A_row_is_reported_with_the_numbers_the_file_has()
     {
         var file = Path.Combine(_root, "row.bin");

@@ -52,15 +52,57 @@ internal sealed class ListingSource : IListingSource
 
     private sealed record CachedListing(FsListPayload Payload, long At, int Entries);
 
+    /// <summary>
+    ///     How long a folder is left alone after a walk, on top of the time that walk took: a folder
+    ///     that reads in a few milliseconds is ready again at once, one that takes a second is not
+    ///     read four times in it.
+    /// </summary>
+    private static readonly TimeSpan MinimumPace = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>When each folder was last walked, and how long that walk took.</summary>
+    private readonly ConcurrentDictionary<string, (long At, long Took)> _walks =
+        new(StringComparer.OrdinalIgnoreCase);
+
     private long _cachedEntries;
     private long _version;
 
     /// <summary>
     ///     Metadata for the window. A navigation or a refresh asks for the disk's current answer, so
-    ///     it walks the folder and replaces whatever the pages were reading from.
+    ///     it walks the folder and replaces whatever the pages were reading from. A request that
+    ///     arrives before the walk just made could have paid off waits for the rest of the pace
+    ///     instead of reading the same folder again; the answer is still the disk's, not a cache.
     /// </summary>
-    public async Task<FsListPayload> RefreshAsync(string path, bool measure, CancellationToken cancellationToken) =>
-        await WalkAsync(path, measure).WaitAsync(cancellationToken);
+    public async Task<FsListPayload> RefreshAsync(string path, bool measure, CancellationToken cancellationToken)
+    {
+        await WaitForPaceAsync(path, cancellationToken);
+
+        return await WalkAsync(path, measure).WaitAsync(cancellationToken);
+    }
+
+    /// <summary>
+    ///     Holds a folder back for the time its last walk took, so a folder that something writes into
+    ///     is read as often as it can be read rather than as often as it is written to.
+    /// </summary>
+    private async Task WaitForPaceAsync(string path, CancellationToken cancellationToken)
+    {
+        if (!_walks.TryGetValue(path, out var walk))
+            return;
+
+        var pace = Math.Max(MinimumPace.TotalMilliseconds, walk.Took * 3);
+        var wait = pace - (Environment.TickCount64 - walk.At);
+
+        if (wait <= 0)
+            return;
+
+        try
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(wait), cancellationToken);
+        }
+        catch (TaskCanceledException)
+        {
+            // A tab that moved on cancels its own read; the caller is gone either way.
+        }
+    }
 
     /// <summary>A page is cut from the walk the metadata call just made, not from a new one.</summary>
     public async Task<FsListPayload> PayloadAsync(string path, CancellationToken cancellationToken)
@@ -124,7 +166,15 @@ internal sealed class ListingSource : IListingSource
     private async Task<FsListPayload> LoadAsync(string path, bool measure)
     {
         var version = VersionOf(path);
+        var started = Environment.TickCount64;
         var payload = await FileSystemService.List(path, measure);
+
+        // Remembered even when the walk is old news, so the next request can tell how long this
+        // folder takes to read before deciding to read it again.
+        RememberWalk(payload.Path, started);
+
+        if (!string.Equals(payload.Path, path, StringComparison.OrdinalIgnoreCase))
+            RememberWalk(path, started);
 
         // The page requests the path the metadata reply carried (a request may be "~" or a relative
         // path), so the walk is filed under the resolved folder as well as under the request.
@@ -142,6 +192,19 @@ internal sealed class ListingSource : IListingSource
     }
 
     private long VersionOf(string path) => _versions.TryGetValue(path, out var version) ? version : 0;
+
+    /// <summary>Records how long one walk took, for the pace the next request for it waits out.</summary>
+    private void RememberWalk(string path, long started)
+    {
+        var at = Environment.TickCount64;
+
+        // A session that browses a whole tree must not keep one timing per folder forever; the next
+        // walk of a forgotten folder simply starts at the minimum pace again.
+        if (_walks.Count > 256)
+            _walks.Clear();
+
+        _walks[path] = (at, at - started);
+    }
 
     private void Store(string path, FsListPayload payload, int entries)
     {
