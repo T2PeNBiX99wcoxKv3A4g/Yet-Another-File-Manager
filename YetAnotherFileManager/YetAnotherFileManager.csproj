@@ -131,10 +131,14 @@
 
     <ItemGroup>
         <!-- This fork's managed packages: they carry the fixes this app needs, and the nuget.org
-             package of the same name is a different build. -->
-        <PackageReference Include="Photino.NET.Rs" Version="4.*" />
+             package of the same name is a different build. Pinned: the app ships what it was built and
+             tested against. -->
+        <PackageReference Include="Photino.NET.Rs" Version="4.4.9" />
+        <!-- A dependency is only a minimum version, so the native runtime is named here too and kept at
+             the build the managed package was released with. -->
+        <PackageReference Include="Photino.Native.Rs" Version="0.5.6" />
         <!-- The 4.4.8 packages carry native 0.5.6, which restores the window icon. -->
-        <PackageReference Include="Photino.NET.Utils" Version="0.*" GeneratePathProperty="true" />
+        <PackageReference Include="Photino.NET.Utils" Version="0.54.8" GeneratePathProperty="true" />
     </ItemGroup>
 
     <ItemGroup>
