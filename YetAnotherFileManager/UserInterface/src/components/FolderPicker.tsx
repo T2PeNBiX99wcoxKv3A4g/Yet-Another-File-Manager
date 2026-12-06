@@ -17,6 +17,7 @@ import {
     type ResolvedView,
 } from "../api/files";
 import {type AppSettings, configDefaults, getSettings} from "../api/settings";
+import {fetchMeasurements} from "../api/listing";
 import {onPing} from "../api/notifications";
 import {defaultShortcuts} from "../shortcuts";
 import {newFile, newFolder, inspectPaths, type TransferConflict} from "../api/operations";
@@ -278,7 +279,7 @@ export function FolderPicker({
         if (!save)
             setFileName(isFileMode ? "" : baseName(path));
 
-        void listDirectory(path || undefined, false).then(
+        void listDirectory(path || undefined, true).then(
             (result) => {
                 if (!alive) return;
                 setListing(result);
@@ -456,12 +457,47 @@ export function FolderPicker({
     const currentFolder = listing?.path ?? path;
     const parent = listing?.parent ?? (path ? parentPath(path) : null);
 
+    /** This picker's own watch list, so several open at once do not replace each other's folder. */
+    const watchOwner = useMemo(() => `picker-${Math.random().toString(36).slice(2)}`, []);
+
     // Only the folder on screen is watched; the host tells us when something in it changes.
     useEffect(() => {
         if (!Native.available || !currentFolder)
             return;
 
-        Native.send({type: "fs.watch", payload: {paths: [currentFolder], owner: "picker"}});
+        Native.send({type: "fs.watch", payload: {paths: [currentFolder], owner: watchOwner}});
+    }, [currentFolder, watchOwner]);
+
+    // A closed picker has nothing on screen any more, so the host stops watching for it.
+    useEffect(() => {
+        if (!Native.available)
+            return;
+
+        return () => Native.send({type: "fs.watch", payload: {paths: [], owner: watchOwner}});
+    }, [watchOwner]);
+
+    // The numbers of the folder's own child folders arrive as a ping of their own, so a size that was
+    // measured in the background lands without the folder being read again.
+    useEffect(() => {
+        if (!Native.available || !currentFolder)
+            return;
+
+        const folder = currentFolder;
+
+        return onPing<{ path?: string }>("fs.measure", (data) => {
+            if (typeof data?.path !== "string" || normalizePath(data.path) !== normalizePath(folder))
+                return;
+
+            void fetchMeasurements(folder).then(({sizes, counts}) => {
+                setListing((current) => current && normalizePath(current.path) === normalizePath(folder)
+                    ? {
+                        ...current,
+                        folderSizes: {...current.folderSizes, ...sizes},
+                        counts: {...current.counts, ...counts},
+                    }
+                    : current);
+            }, () => undefined);
+        });
     }, [currentFolder]);
 
     // A change in the folder refreshes the list in place, the way the app's file view does.
@@ -475,7 +511,7 @@ export function FolderPicker({
             if (typeof data?.path !== "string") return;
             if (normalizePath(data.path) !== normalizePath(currentFolder)) return;
 
-            void listDirectory(currentFolder, false).then((result) => {
+            void listDirectory(currentFolder, true, false, 0, undefined, undefined, true).then((result) => {
                 if (!alive) return;
 
                 setListing(result);

@@ -22,7 +22,9 @@ internal sealed record FsListRequest(
     int? CodePage = null,
     string? Password = null,
     // The tab that asked, so a listing the user left behind can be stopped.
-    string? Id = null);
+    string? Id = null,
+    // A folder being read again rather than entered: only this may wait for a folder's own pace.
+    bool? Refresh = false);
 
 /// <summary>
 ///     Body for <c>fs.list.meta</c>: everything about a folder except its entries, which travel as
@@ -252,12 +254,12 @@ internal sealed record PlaceRenameRequest(string Path, string? Name);
 
 /// <summary>Body for the <c>fs.changed</c> event: the folder whose contents changed.</summary>
 /// <param name="Path">The folder the interface should re-read.</param>
-/// <param name="Entry">
-///     The one entry whose own content changed, with the numbers its row shows. A write to a file does
-///     not alter the folder's entry list, so the interface can paint that row alone instead of asking
-///     for the whole folder again.
+/// <param name="Entries">
+///     The entries whose own content changed, with the numbers their rows show. A write to a file does
+///     not alter the folder's entry list, so the interface can paint those rows alone instead of
+///     asking for the whole folder again.
 /// </param>
-internal sealed record FsChangedPayload(string Path, EntryStatPayload? Entry = null);
+internal sealed record FsChangedPayload(string Path, IReadOnlyList<EntryStatPayload>? Entries = null);
 
 /// <summary>The numbers one row shows, as the folder watcher just re-read them from the file.</summary>
 internal sealed record EntryStatPayload(

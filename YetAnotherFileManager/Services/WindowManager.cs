@@ -394,6 +394,19 @@ internal partial class WindowManager
 
         RecordPing(type, data);
         WebViewEvents.Notify(type);
+
+        // A folder ping is about a place, not about a window: a picker showing that place has to hear
+        // about it too, or its list stays as it was when it opened. Each page filters by its own path.
+        if (type is "fs.changed" or "fs.measure" or "fs.archive.encrypted")
+            foreach (var window in PickerWindows())
+                Push(window, type);
+    }
+
+    /// <summary>The picker windows of this process, so a broadcast does not hold the lock while sending.</summary>
+    private PhotinoWindow[] PickerWindows()
+    {
+        lock (_pickerGate)
+            return [.. _pickerWindows.Keys];
     }
 
     /// <summary>Queues the payload behind a ping, so only the ping itself travels through the window.</summary>
@@ -725,7 +738,12 @@ internal partial class WindowManager
     private void SendPing(PhotinoWindow window, string type, object? data)
     {
         RecordPing(type, data);
+        Push(window, type);
+    }
 
+    /// <summary>Sends the bare ping to one window; the payload is already waiting in the journal.</summary>
+    private void Push(PhotinoWindow window, string type)
+    {
         var json = Try.Run(() => NativeBridge.SerializeEvent(type)).GetOrNull();
         if (json is null)
             return;

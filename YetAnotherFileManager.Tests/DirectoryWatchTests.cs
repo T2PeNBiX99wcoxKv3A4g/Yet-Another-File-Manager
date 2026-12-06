@@ -38,7 +38,7 @@ public sealed class DirectoryWatchTests : IDisposable
 
         // The folder is on screen, and the pages read the walk this call keeps.
         DirectoryWatcher.Instance.Watch([_root], "test");
-        _ = await ListingSource.Instance.RefreshAsync(_root, false, CancellationToken.None);
+        _ = await ListingSource.Instance.RefreshAsync(_root, false, false, CancellationToken.None);
 
         var warm = await ListingSource.Instance.PayloadAsync(_root, CancellationToken.None);
         Assert.DoesNotContain(warm.Entries, entry => entry.Name == "created.txt");
@@ -69,7 +69,7 @@ public sealed class DirectoryWatchTests : IDisposable
     {
         File.WriteAllBytes(Path.Combine(_root, "first.bin"), new byte[8]);
 
-        var first = await ListingSource.Instance.RefreshAsync(_root, false, CancellationToken.None);
+        var first = await ListingSource.Instance.RefreshAsync(_root, false, false, CancellationToken.None);
         Assert.Contains(first.Entries, entry => entry.Name == "first.bin");
 
         // Something changes right after the walk. The next read waits for the pace that walk earned
@@ -77,7 +77,7 @@ public sealed class DirectoryWatchTests : IDisposable
         File.WriteAllBytes(Path.Combine(_root, "second.bin"), new byte[8]);
 
         var started = Environment.TickCount64;
-        var second = await ListingSource.Instance.RefreshAsync(_root, false, CancellationToken.None);
+        var second = await ListingSource.Instance.RefreshAsync(_root, false, true, CancellationToken.None);
 
         Assert.True(Environment.TickCount64 - started >= 150,
             "The second read did not wait for the pace of the first.");

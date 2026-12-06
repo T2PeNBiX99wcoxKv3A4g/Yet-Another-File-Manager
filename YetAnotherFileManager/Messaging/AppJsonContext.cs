@@ -152,6 +152,7 @@ namespace YetAnotherFileManager.Messaging;
 [JsonSerializable(typeof(PlaceRenameRequest))]
 [JsonSerializable(typeof(FsChangedPayload))]
 [JsonSerializable(typeof(EntryStatPayload))]
+[JsonSerializable(typeof(List<EntryStatPayload>))]
 [JsonSerializable(typeof(FsWatchRequest))]
 [JsonSerializable(typeof(DriveRenameRequest))]
 [JsonSerializable(typeof(DriveRenamePayload))]

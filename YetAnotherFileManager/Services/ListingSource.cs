@@ -68,13 +68,15 @@ internal sealed class ListingSource : IListingSource
 
     /// <summary>
     ///     Metadata for the window. A navigation or a refresh asks for the disk's current answer, so
-    ///     it walks the folder and replaces whatever the pages were reading from. A request that
-    ///     arrives before the walk just made could have paid off waits for the rest of the pace
-    ///     instead of reading the same folder again; the answer is still the disk's, not a cache.
+    ///     it walks the folder and replaces whatever the pages were reading from. A folder being read
+    ///     again waits for the rest of its own pace when it arrives before the last walk could have
+    ///     paid off; a folder being entered never waits.
     /// </summary>
-    public async Task<FsListPayload> RefreshAsync(string path, bool measure, CancellationToken cancellationToken)
+    public async Task<FsListPayload> RefreshAsync(string path, bool measure, bool repeated,
+        CancellationToken cancellationToken)
     {
-        await WaitForPaceAsync(path, cancellationToken);
+        if (repeated)
+            await WaitForPaceAsync(path, cancellationToken);
 
         return await WalkAsync(path, measure).WaitAsync(cancellationToken);
     }

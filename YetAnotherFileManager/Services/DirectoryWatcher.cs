@@ -121,7 +121,7 @@ internal partial class DirectoryWatcher
             if (union.Count > 0)
             {
                 _audit ??= new(_ => Audit(), null, AuditInterval, Timeout.InfiniteTimeSpan);
-                _focusAudit ??= new(_ => AuditFocus(), null, FocusAuditInterval, FocusAuditInterval);
+                _focusAudit ??= new(_ => AuditFocus(), null, FocusAuditInterval, Timeout.InfiniteTimeSpan);
                 _poll ??= new(_ => Poll(), null, PollInterval, PollInterval);
             }
             else
@@ -210,6 +210,8 @@ internal partial class DirectoryWatcher
 
         _ = Task.Run(async () =>
         {
+            var started = Environment.TickCount64;
+
             try
             {
                 var focus = IndexFocus.Current;
@@ -227,6 +229,14 @@ internal partial class DirectoryWatcher
             finally
             {
                 Interlocked.Exchange(ref _focusAuditing, 0);
+
+                // A folder on a slow volume, or one with thousands of children, costs what it costs;
+                // the next check waits that long again instead of queueing another behind it.
+                var elapsed = Environment.TickCount64 - started;
+                var next = TimeSpan.FromMilliseconds(Math.Max(FocusAuditInterval.TotalMilliseconds, elapsed * 10));
+
+                lock (_gate)
+                    _focusAudit?.Change(next, Timeout.InfiniteTimeSpan);
             }
         });
     }
@@ -368,11 +378,14 @@ internal partial class DirectoryWatcher
     }
 
     /// <summary>
-    ///     The one entry a waiting notification may report on its own, by folder. A write to a file's
-    ///     content leaves the entry list alone, so the interface can paint that row from a stat
-    ///     instead of walking the folder again; anything else clears it to "re-read the folder".
+    ///     The entries a waiting notification may report on their own, by folder. A write to a file's
+    ///     content leaves the entry list alone, so the interface can paint those rows from a stat
+    ///     instead of walking the folder again; null means "re-read the folder".
     /// </summary>
-    private readonly Dictionary<string, string?> _entries = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, HashSet<string>?> _entries = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Rows one notification carries before the folder is read again instead.</summary>
+    private const int MaxEntriesPerNotification = 16;
 
     private void OnChanged(string path, FileSystemEventArgs args)
     {
@@ -390,8 +403,8 @@ internal partial class DirectoryWatcher
         // size lives in its parent's index, so the entry is as stale as everything above it.
         FolderMeasureService.Instance.MarkChanged(args.FullPath);
 
-        // Only a plain write to a file that was already there can be shown as a single row; a new,
-        // removed or renamed entry changes the list itself, and only a walk knows the whole of it.
+        // Only a plain write to a file that was already there can be shown as a row; a new, removed
+        // or renamed entry changes the list itself, and only a walk knows the whole of it.
         var entry = args.ChangeType == WatcherChangeTypes.Changed ? args.FullPath : null;
 
         lock (_gate)
@@ -399,15 +412,18 @@ internal partial class DirectoryWatcher
             if (!_watchers.ContainsKey(path))
                 return;
 
-            // One entry may be reported once per write; a second entry in the same window, or an
-            // entry that appeared, vanished or was renamed, means only a walk knows the whole list.
+            // Several entries can be written in one window — parallel downloads, a build — and each of
+            // them is still just a row. A window that changes the list itself, or that touches more
+            // entries than one notification carries, drops the shortcut and the folder is read again.
             if (_entries.TryGetValue(path, out var known))
             {
-                if (!string.Equals(known, entry, StringComparison.OrdinalIgnoreCase))
+                if (known is null || entry is null || known.Count >= MaxEntriesPerNotification)
                     _entries[path] = null;
+                else
+                    known.Add(entry);
             }
             else
-                _entries[path] = entry;
+                _entries[path] = entry is null ? null : [entry];
 
             // One copy writes several events; one notification covers them. A folder that keeps
             // producing events — a download writing into it, an installer, a game saving — must not
@@ -423,18 +439,47 @@ internal partial class DirectoryWatcher
     /// <summary>Reports the change one folder gathered and lets the next burst schedule its own.</summary>
     private void Flush(string path)
     {
-        string? entry;
+        HashSet<string>? entries;
 
         lock (_gate)
         {
             if (_timers.Remove(path, out var timer))
                 timer.Dispose();
 
-            entry = _entries.Remove(path, out var known) ? known : null;
+            entries = _entries.Remove(path, out var known) ? known : null;
         }
 
-        Notify(path, entry is null ? null : Stat(entry));
+        Notify(path, entries is null ? null : Stats(entries));
     }
+
+    /// <summary>
+    ///     The numbers the rows of these entries show, read straight from the files. Null when one of
+    ///     them is gone or carries more than its own numbers, which makes the notification fall back to
+    ///     reading the folder again.
+    /// </summary>
+    private static List<EntryStatPayload>? Stats(IEnumerable<string> entries)
+    {
+        List<EntryStatPayload> stats = [];
+
+        foreach (var entry in entries)
+        {
+            // A link shows where it points and an archive whether it needs a password; neither is in
+            // the file's own numbers, so those rows are only right after the folder is read again.
+            if (IsLink(entry) || entry.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)
+                || Archives.IsArchive(Path.GetFileName(entry)))
+                return null;
+
+            if (Stat(entry) is not { } stat)
+                return null;
+
+            stats.Add(stat);
+        }
+
+        return stats.Count == 0 ? null : stats;
+    }
+
+    private static bool IsLink(string path) =>
+        Try.Run(() => File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)).GetOrElse(_ => false);
 
     /// <summary>
     ///     The numbers a row shows, read straight from the entry that changed. Null when it is gone,
@@ -473,7 +518,7 @@ internal partial class DirectoryWatcher
         Notify(path);
     }
 
-    private void Notify(string path, EntryStatPayload? entry = null)
+    private void Notify(string path, List<EntryStatPayload>? entries = null)
     {
         lock (_gate)
             _folders[path] = Stamp(path);
@@ -482,9 +527,9 @@ internal partial class DirectoryWatcher
         // above it: each of those keeps the size of the folder below it.
         FolderMeasureService.Instance.MarkChanged(path);
 
-        // A row painted from the entry's own numbers leaves the entry list as it is, so the walk the
+        // Rows painted from the entries' own numbers leave the entry list as it is, so the walk the
         // pages read stays valid; anything else drops it.
-        if (entry is null)
+        if (entries is null)
         {
             // The paging route may still be serving the walk made before the change, so the folder is
             // dropped here as well as reported to the window.
@@ -495,7 +540,7 @@ internal partial class DirectoryWatcher
         GitStatus.Invalidate(path);
 
         Try.Run(() => WindowManager.Instance.RunOnMainWindow(() =>
-                WindowManager.Instance.Notify("fs.changed", new FsChangedPayload(path, entry))))
+                WindowManager.Instance.Notify("fs.changed", new FsChangedPayload(path, entries))))
             .OnFailure(_ => Log.Debug("Could not report the change in {Path}", path));
     }
 }

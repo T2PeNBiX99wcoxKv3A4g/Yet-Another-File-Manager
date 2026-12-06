@@ -38,6 +38,7 @@ import {
     type ViewDefaults,
 } from "./api/files";
 import {fetchEncrypted, fetchMeasurements} from "./api/listing";
+import {placeOf, sortEntries} from "./sorting";
 import {onPing} from "./api/notifications";
 import {
     type AppSettings,
@@ -341,59 +342,6 @@ function resolveView(tab: Tab, defaults: ViewDefaults): ResolvedView {
         sortDescending: tab.view?.sortDescending ?? defaultViewSettings().sortDescending,
         columns: defaults.columns ?? defaultViewSettings().columns ?? [],
     };
-}
-
-/** The extension a "type" sort orders by, worked out the way the host does it. */
-function extensionOf(entry: FileEntry): string {
-    const dot = entry.name.lastIndexOf(".");
-
-    return dot < 0 ? "" : entry.name.slice(dot);
-}
-
-/** Case-folded code-unit order, which is the order the host sorts names and extensions in. */
-function compareNames(left: string, right: string): number {
-    const first = left.toLowerCase();
-    const second = right.toLowerCase();
-
-    return first < second ? -1 : first > second ? 1 : 0;
-}
-
-/**
- * The order the host puts a folder's rows in: folders first in both directions, then the column, then
- * the name. Mirroring it is what lets a row whose size or time moved take its new place without the
- * whole folder being read again.
- */
-function compareEntries(left: FileEntry, right: FileEntry, sort: string, descending: boolean): number {
-    if (left.isDirectory !== right.isDirectory)
-        return left.isDirectory ? -1 : 1;
-
-    let result = sort === "size" ? left.size - right.size
-        : sort === "modified" ? left.modified - right.modified
-            : sort === "created" ? left.created - right.created
-                : sort === "type" ? compareNames(extensionOf(left), extensionOf(right))
-                    : compareNames(left.name, right.name);
-
-    if (result === 0 && sort !== "name")
-        result = compareNames(left.name, right.name);
-
-    return descending ? -result : result;
-}
-
-/** Where a row belongs in a list the host would have sorted: before the first row that comes after it. */
-function placeOf(entries: FileEntry[], entry: FileEntry, view: ResolvedView): number {
-    let low = 0;
-    let high = entries.length;
-
-    while (low < high) {
-        const middle = (low + high) >> 1;
-
-        if (compareEntries(entries[middle], entry, view.sort, view.sortDescending) < 0)
-            low = middle + 1;
-        else
-            high = middle;
-    }
-
-    return low;
 }
 
 function createTab(location = viewLocation("home")): Tab {
@@ -1061,7 +1009,7 @@ export default function App() {
             const listing = path && isShareLocation(path)
                 ? await listSharedDirectory(path)
                 : await listDirectory(path, true, includeLinks, archiveEncodingRef.current,
-                    path ? archivePasswordFor(path) : undefined, id);
+                    path ? archivePasswordFor(path) : undefined, id, keepFresh);
             if (!current()) return;
 
             patch(id, (tab) => ({
@@ -1129,6 +1077,20 @@ export default function App() {
     /** The pages being fetched right now, so a scroll that fires every frame asks once. */
     const loadingMore = useRef(new Set<string>());
 
+    /**
+     * The tabs whose rows were put back in place locally, so an appended page has to be folded into
+     * that order instead of simply following it.
+     */
+    const resorted = useRef(new Set<string>());
+
+    /** Puts a list back in the order the host would have, after a row was repainted in place. */
+    const resortEntries = useCallback((id: string, entries: FileEntry[], view: ResolvedView) => {
+        if (!resorted.current.has(id))
+            return entries;
+
+        return sortEntries(entries, view);
+    }, []);
+
     /** Appends the next page of the folder a tab is showing. */
     const loadMore = useCallback(async (id: string) => {
         const tab = stateRef.current.tabs.find((item) => item.id === id);
@@ -1155,14 +1117,21 @@ export default function App() {
                     || live.view?.sort !== listing.view?.sort)
                     return {};
 
-                return {listing: {...live, entries: [...live.entries, ...encryptEntries(live.path, page.entries)], total: page.total}};
+                const entries = [...live.entries, ...encryptEntries(live.path, page.entries)];
+                const total = page.total;
+                const ordered = resortEntries(id, entries, resolveView(tab, viewDefaults));
+
+                if (total > 0 && ordered.length >= total)
+                    resorted.current.delete(id);
+
+                return {listing: {...live, entries: ordered, total}};
             });
         } catch {
             // A page that fails leaves what is already on screen alone; the next scroll retries.
         } finally {
             loadingMore.current.delete(key);
         }
-    }, [encryptEntries, patch]);
+    }, [encryptEntries, patch, resortEntries, viewDefaults]);
 
     /** The tabs whose whole folder is being fetched, so a search does not ask twice. */
     const loadingAll = useRef(new Set<string>());
@@ -1205,6 +1174,9 @@ export default function App() {
                 if (!live || !samePath(live.path, listing.path)
                     || live.entries.length !== listing.entries.length)
                     return {};
+
+                // Everything is here now, so the order the host gave is the whole order again.
+                resorted.current.delete(id);
 
                 return {listing: {...live, entries: [...live.entries, ...pages.flat()], total}};
             });
@@ -3380,29 +3352,42 @@ export default function App() {
         return () => document.removeEventListener("visibilitychange", revalidate);
     }, [refreshActiveTab]);
 
-    // A share has no watcher: nothing tells the window that the folder changed, so the tab on screen
-    // reads it again on a slow timer. Only the active tab pays for the network read.
+    // A share has no watcher: nothing tells the window that the folder changed, so it is read again
+    // on a timer instead. The tab on screen is followed closely; the ones behind it are only kept
+    // from going stale, since every read of a share costs the network.
     useEffect(() => {
         if (!Native.available) return;
 
-        const timer = window.setInterval(() => {
-            const tab = stateRef.current.tabs.find((item) => item.id === stateRef.current.activeId);
-            const folder = tab ? folderOf(tab) : "";
+        const refreshShares = (activeOnly: boolean) => {
+            const {tabs: current, activeId: currentActive} = stateRef.current;
 
-            if (folder && isShareLocation(folder))
-                refreshActiveTab();
-        }, 5000);
+            for (const tab of current) {
+                if (kindOf(tab) !== "files" || tab.loading || (activeOnly && tab.id !== currentActive))
+                    continue;
 
-        return () => window.clearInterval(timer);
-    }, [refreshActiveTab]);
+                const folder = folderOf(tab);
+
+                if (folder && isShareLocation(folder))
+                    void load(tab.id, folder, true);
+            }
+        };
+
+        const onScreen = window.setInterval(() => refreshShares(true), 5000);
+        const behind = window.setInterval(() => refreshShares(false), 30000);
+
+        return () => {
+            window.clearInterval(onScreen);
+            window.clearInterval(behind);
+        };
+    }, [load]);
 
     /**
-     * Repaints the one row a written entry changed, in every tab showing its folder. Answers whether
-     * that row was there at all: a new name, or a row that is not paged in yet, is left to the folder
-     * read that follows instead.
+     * Repaints the rows a write changed, in every tab showing their folder. Answers whether every one
+     * of them was a row that tab already holds: a new name, or a row that is not paged in yet, is left
+     * to the folder read that follows instead.
      */
-    const patchEntry = useCallback((folder: string, stat: EntryStat) => {
-        let patched = false;
+    const patchEntries = useCallback((folder: string, stats: EntryStat[]) => {
+        let complete = true;
 
         for (const tab of stateRef.current.tabs) {
             const listing = tab.listing;
@@ -3410,18 +3395,10 @@ export default function App() {
             if (kindOf(tab) !== "files" || !listing || !samePath(listing.path, folder))
                 continue;
 
-            const row = listing.entries.find((entry) => samePath(entry.fullPath, stat.path));
-
-            if (!row)
+            if (!stats.every((stat) => listing.entries.some((entry) => samePath(entry.fullPath, stat.path)))) {
+                complete = false;
                 continue;
-
-            patched = true;
-
-            // A folder's own size is measured, so only its times and marks come from the stat.
-            if ((stat.isDirectory || row.size === stat.size) && row.modified === stat.modified
-                && row.created === stat.created && row.isHidden === stat.isHidden
-                && row.isSystem === stat.isSystem)
-                continue;
+            }
 
             const view = resolveView(tab, viewDefaults);
 
@@ -3431,35 +3408,56 @@ export default function App() {
                 if (!latest)
                     return {};
 
-                const at = latest.entries.findIndex((entry) => samePath(entry.fullPath, stat.path));
-
-                if (at < 0)
-                    return {};
-
-                const renewed = {
-                    ...latest.entries[at],
-                    // A folder's size is measured in the background; only a file's own length is
-                    // what the stat answer is about.
-                    size: stat.isDirectory ? latest.entries[at].size : stat.size,
-                    modified: stat.modified,
-                    created: stat.created,
-                    isHidden: stat.isHidden,
-                    isSystem: stat.isSystem,
-                };
-
                 const entries = [...latest.entries];
-                entries.splice(at, 1);
+                let touched = false;
 
-                // A name order never moves a row a write did not rename, so it goes back where it
-                // was; any other order puts it where the host would have.
-                entries.splice(view.sort === "name" ? at : placeOf(entries, renewed, view), 0, renewed);
+                for (const stat of stats) {
+                    const at = entries.findIndex((entry) => samePath(entry.fullPath, stat.path));
+
+                    if (at < 0)
+                        continue;
+
+                    const row = entries[at];
+                    // A folder's own size is measured, so only its times and marks come from the stat.
+                    const size = stat.isDirectory ? row.size : stat.size;
+
+                    if (size === row.size && row.modified === stat.modified && row.created === stat.created
+                        && row.isHidden === stat.isHidden && row.isSystem === stat.isSystem)
+                        continue;
+
+                    const renewed = {
+                        ...row,
+                        size,
+                        modified: stat.modified,
+                        created: stat.created,
+                        isHidden: stat.isHidden,
+                        isSystem: stat.isSystem,
+                    };
+
+                    entries.splice(at, 1);
+
+                    // A name order never moves a row a write did not rename, so it goes back where
+                    // it was; any other order puts it where the host would have.
+                    if (view.sort === "name") {
+                        entries.splice(at, 0, renewed);
+                    } else {
+                        entries.splice(placeOf(entries, renewed, view), 0, renewed);
+
+                        // A page that arrives later follows the host's order, which no longer matches
+                        // this list exactly, so the rows are put back in order as they come in.
+                        if ((latest.total ?? 0) > entries.length)
+                            resorted.current.add(tab.id);
+                    }
+
+                    touched = true;
+                }
 
                 // The new signature tells the list its row cache is stale.
-                return {listing: {...latest, entries, signature: latest.signature + 1}};
+                return touched ? {listing: {...latest, entries, signature: latest.signature + 1}} : {};
             });
         }
 
-        return patched;
+        return complete;
     }, [patch, viewDefaults]);
 
     // A change in a folder on screen refreshes every tab showing it in place, so two tabs at the
@@ -3467,15 +3465,15 @@ export default function App() {
     useEffect(() => {
         if (!Native.available) return;
 
-        return onPing<{ path?: string; entry?: EntryStat }>("fs.changed", (data) => {
+        return onPing<{ path?: string; entries?: EntryStat[] }>("fs.changed", (data) => {
             if (typeof data?.path !== "string") return;
 
             const changed = data.path;
 
-            // A write to a file's own content leaves the list alone. Painting the one row from the
+            // A write to a file's own content leaves the list alone. Painting those rows from the
             // numbers the host just read costs no walk and no index write, which is what makes a
             // folder that something keeps writing into cheap to follow.
-            if (data.entry && typeof data.entry.path === "string" && patchEntry(changed, data.entry))
+            if (data.entries && data.entries.length > 0 && patchEntries(changed, data.entries))
                 return;
 
             const targets = stateRef.current.tabs
@@ -3509,7 +3507,7 @@ export default function App() {
 
             // The entries refresh right away; asking for sizes here also queues the new folders for
             // a background measurement instead of leaving them unsized until the folder is reopened.
-            void listDirectory(changed, true, includeLinks)
+            void listDirectory(changed, true, includeLinks, 0, undefined, undefined, true)
                 .then((listing) => {
                     // A refresh reads the index before a pending measurement write lands; keep the
                     // numbers the window already has so they do not blink away.
@@ -3558,7 +3556,7 @@ export default function App() {
                     }
                 }, () => undefined);
         });
-    }, [includeLinks, load, patch, patchEntry, withMeasurements]);
+    }, [includeLinks, load, patch, patchEntries, withMeasurements]);
 
     const canBack = active.index > 0;
     const canForward = active.index < active.history.length - 1;

@@ -253,14 +253,16 @@ export interface FileVisibility {
 
 /** The folder's metadata: the view, tags, cached sizes and how many entries there are. */
 export async function listMeta(path?: string, sizes = true, includeLinks = false,
-                                codePage = 0, password?: string, id?: string): Promise<DirectoryMeta> {
+                                codePage = 0, password?: string, id?: string,
+                                refresh = false): Promise<DirectoryMeta> {
     return await Native.request<DirectoryMeta>("fs.list.meta", {
         path: path ?? null,
         sizes,
         includeLinks,
         codePage,
         password,
-        id: id ?? null
+        id: id ?? null,
+        refresh
     });
 }
 
@@ -269,7 +271,8 @@ export async function listMeta(path?: string, sizes = true, includeLinks = false
  * plane. Further pages come from {@link listPage} as the window scrolls.
  */
 export async function listDirectory(path?: string, sizes = true, includeLinks = false,
-                                    codePage = 0, password?: string, id?: string): Promise<DirectoryListing> {
+                                    codePage = 0, password?: string, id?: string,
+                                    refresh = false): Promise<DirectoryListing> {
     // A folder inside an archive is still opened by the host: it is a virtual path the data plane
     // does not walk, and it may need a password that must not travel in a URL.
     if (path && isArchiveLocation(path))
@@ -279,10 +282,11 @@ export async function listDirectory(path?: string, sizes = true, includeLinks = 
             includeLinks,
             codePage,
             password,
-            id: id ?? null
+            id: id ?? null,
+            refresh
         });
 
-    const meta = await listMeta(path, sizes, includeLinks, codePage, password, id);
+    const meta = await listMeta(path, sizes, includeLinks, codePage, password, id, refresh);
     const page = await fetchListing(meta.path, {
         count: PageSize,
         sort: meta.view?.sort ?? "name",
