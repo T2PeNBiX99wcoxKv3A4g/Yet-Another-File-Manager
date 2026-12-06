@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.75.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.75.0..v0.75.1) - 2026-12-06
+
+### 🐛 Bug Fixes
+
+- Reach the share sheet without built-in COM - ([06c1557](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/06c1557830cc274d11b46a996bfd56e1a34d1f8c))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([d3b31f9](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/d3b31f99a294bf8c11dee70396c530f3effdf94a))
+
+
 ## [0.75.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.74.0..v0.75.0) - 2026-12-05
 
 ### ⛰️  Features
