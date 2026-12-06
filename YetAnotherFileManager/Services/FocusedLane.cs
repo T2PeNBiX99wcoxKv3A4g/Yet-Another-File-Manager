@@ -21,30 +21,39 @@ internal sealed class FocusedLane<T>
     public bool TryDequeue([MaybeNullWhen(false)] out T item) =>
         _focused.TryDequeue(out item) || _background.TryDequeue(out item);
 
+    /// <summary>Takes the next item of the folder on screen alone, leaving the backlog where it is.</summary>
+    public bool TryDequeueFocused([MaybeNullWhen(false)] out T item) => _focused.TryDequeue(out item);
+
     /// <summary>
     ///     Takes the next item of the backlog alone, leaving the work of the folder on screen where it
-    ///     is. Used to throw away what nobody is waiting for any more.
+    ///     is. Used to throw away what nobody is waiting for any more, and by the slow lane.
     /// </summary>
     public bool TryDequeueBacklog([MaybeNullWhen(false)] out T item) => _background.TryDequeue(out item);
 
     /// <summary>
     ///     Moves the items <paramref name="match" /> picks into the first lane, keeping the order of
-    ///     both lanes. Nothing is dropped: a folder that came on screen late is served next instead of
-    ///     behind everything queued before it.
+    ///     both lanes, and answers how many moved. Nothing is dropped: a folder that came on screen
+    ///     late is served next instead of behind everything queued before it.
     /// </summary>
-    public void Promote(Func<T, bool> match)
+    public int Promote(Func<T, bool> match)
     {
         List<T> rest = [];
+        var moved = 0;
 
         while (_background.TryDequeue(out var item))
         {
             if (match(item))
+            {
                 _focused.Enqueue(item);
+                moved++;
+            }
             else
                 rest.Add(item);
         }
 
         foreach (var item in rest)
             _background.Enqueue(item);
+
+        return moved;
     }
 }

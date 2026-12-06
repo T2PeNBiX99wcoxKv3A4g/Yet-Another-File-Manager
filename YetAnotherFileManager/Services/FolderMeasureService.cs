@@ -14,10 +14,9 @@ namespace YetAnotherFileManager.Services;
 ///     Sizes and counts used to be separate services, each with its own queue and its own walk of
 ///     the same directory. One walk now feeds both notifications, and the periodic audit notices a
 ///     child that changed on disk without walking it, so a size updates while its folder stays open.
-///     The queue is served by lane: the folder the window shows is walked before the backlog every
-///     other listed folder left behind, which is what keeps a browse through a big tree from holding
-///     the numbers of the folder now on screen. A walk whose folder the window then left is given up
-///     instead of finishing a tree nobody is looking at.
+///     Work runs on two speeds: the folder the window shows is walked by every worker, the tabs behind
+///     it by one of their own, and switching back to a tab promotes what it left in the slow lane. A
+///     walk whose folder the window closed is given up instead of finishing a tree nobody looks at.
 /// </remarks>
 [Singleton]
 internal partial class FolderMeasureService
@@ -97,7 +96,13 @@ internal partial class FolderMeasureService
     private List<string> _recent = [];
     private long _lastActive;
 
-    private readonly SemaphoreSlim _signal = new(0);
+    private readonly SemaphoreSlim _fastWork = new(0);
+
+    /// <summary>
+    ///     The slow lane's own permit: one walk at a time, on a worker of its own, so a folder behind
+    ///     the tab on screen never takes the worker the tab needs.
+    /// </summary>
+    private readonly SemaphoreSlim _slowWork = new(0);
 
     private bool _flushScheduled;
     private Timer? _flushTimer;
@@ -105,7 +110,9 @@ internal partial class FolderMeasureService
     private FolderMeasureService()
     {
         for (var index = 0; index < Workers; index++)
-            _ = Task.Run(WorkAsync);
+            _ = Task.Run(() => WorkAsync(slow: false));
+
+        _ = Task.Run(() => WorkAsync(slow: true));
     }
 
     /// <summary>The folders queued for a size/index walk, or the burst that just finished.</summary>
@@ -231,7 +238,7 @@ internal partial class FolderMeasureService
                 known = value;
 
             _queue.Enqueue(new Measurement(directory, child, counts, known, Environment.TickCount64), focused);
-            _signal.Release();
+            (focused ? _fastWork : _slowWork).Release();
         }
 
         lock (_recentGate)
@@ -239,9 +246,9 @@ internal partial class FolderMeasureService
     }
 
     /// <summary>
-    ///     Moves what was queued for a folder that just came on screen to the lane served first. A
-    ///     listing can be asked for before the window says which folder it shows, and the numbers for
-    ///     what the user is looking at now must not wait behind everything queued before it.
+    ///     Moves what was queued for a folder that just came on screen from the slow lane into the fast
+    ///     one. A listing can be asked for before the window says which folder it shows, and switching
+    ///     back to a tab promotes everything that tab left in the slow lane.
     /// </summary>
     public void Promote(string? directory)
     {
@@ -250,19 +257,13 @@ internal partial class FolderMeasureService
 
         var folder = Path.TrimEndingDirectorySeparator(directory);
 
-        _queue.Promote(item => string.Equals(Path.TrimEndingDirectorySeparator(item.Parent), folder,
+        var moved = _queue.Promote(item => string.Equals(Path.TrimEndingDirectorySeparator(item.Parent), folder,
             StringComparison.OrdinalIgnoreCase));
-    }
 
-    /// <summary>
-    ///     Throws away the work queued for the folders the window just left. Switching tabs is the
-    ///     moment to stop walking trees nobody is looking at any more, so every worker is free for the
-    ///     folder now on screen; whatever was dropped is requested again the next time it is listed.
-    /// </summary>
-    public void AbandonBacklog()
-    {
-        while (_queue.TryDequeueBacklog(out var item))
-            _queued.TryRemove(item.Path, out _);
+        // One permit per item, so the fast workers pick the promoted work up. The slow lane's permit
+        // for the same item stays behind and is spent finding nothing, which costs one wake.
+        for (var index = 0; index < moved; index++)
+            _fastWork.Release();
     }
 
     /// <summary>One child folder waiting for its walk, and what the listing knew about it.</summary>
@@ -281,13 +282,22 @@ internal partial class FolderMeasureService
         || IndexFocus.Is(parent)
         || DirectoryWatcher.Instance.Shows(parent);
 
-    private async Task WorkAsync()
+    /// <summary>
+    ///     One lane's worker. The fast workers only take what the folder on screen asked for, and the
+    ///     slow worker only what the tabs behind it left, so a walk for a folder nobody is looking at
+    ///     can never hold a worker the folder on screen needs.
+    /// </summary>
+    private async Task WorkAsync(bool slow)
     {
         while (true)
         {
-            await _signal.WaitAsync();
+            await (slow ? _slowWork : _fastWork).WaitAsync();
 
-            if (!_queue.TryDequeue(out var item))
+            var taken = slow
+                ? _queue.TryDequeueBacklog(out var item)
+                : _queue.TryDequeueFocused(out item);
+
+            if (!taken)
                 continue;
 
             try

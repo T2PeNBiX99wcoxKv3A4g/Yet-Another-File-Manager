@@ -125,6 +125,51 @@ public sealed class FolderMeasureTests : IDisposable
         Assert.True(FolderMeasureService.StillWanted(left, Environment.TickCount64 - 10_000));
     }
 
+    [Fact]
+    public void The_two_lanes_can_be_taken_one_at_a_time()
+    {
+        var lane = new FocusedLane<string>();
+
+        lane.Enqueue("slow 1", false);
+        lane.Enqueue("slow 2", false);
+        lane.Enqueue("fast", true);
+
+        Assert.True(lane.TryDequeueFocused(out var fast));
+        Assert.Equal("fast", fast);
+        Assert.False(lane.TryDequeueFocused(out _));
+
+        Assert.True(lane.TryDequeueBacklog(out var slow));
+        Assert.Equal("slow 1", slow);
+    }
+
+    [Fact]
+    public void Promotion_answers_how_many_rows_moved()
+    {
+        var lane = new FocusedLane<string>();
+
+        foreach (var item in new[] { "a", "keep", "b" })
+            lane.Enqueue(item, false);
+
+        Assert.Equal(2, lane.Promote(item => item != "keep"));
+        Assert.Equal(0, lane.Promote(item => item == "keep" && false));
+    }
+
+    [Fact]
+    public void Work_for_a_folder_behind_another_one_is_still_measured()
+    {
+        var behind = Path.Combine(_root, "behind");
+
+        Directory.CreateDirectory(Path.Combine(behind, "child"));
+        File.WriteAllBytes(Path.Combine(behind, "child", "a.bin"), new byte[32]);
+
+        // Something else is the folder on screen, so this work belongs to the slow lane.
+        IndexFocus.Set(Path.Combine(_root, "front"));
+
+        FolderMeasureService.Instance.Request(behind, ["child"], false);
+
+        Assert.Equal(32, Measured(behind, "child", 32));
+    }
+
     /// <summary>The size announced for one child, once it matches, or the last one seen.</summary>
     private static long Measured(string parent, string child, long expected)
     {

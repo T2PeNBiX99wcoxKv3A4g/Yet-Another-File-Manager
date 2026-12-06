@@ -206,11 +206,9 @@ internal partial class FileSystemService : INativeMessageHandler
                 var focus = context.Payload<FsListRequest>()?.Path;
                 DirectoryIndex.Focus(focus);
 
-                // The listing for that folder may have been asked for before this arrived, so the
-                // work it queued is moved ahead of the backlog of the folders just left behind, and
-                // that backlog is dropped: the numbers of the tab now on screen come first.
+                // What the folder just left in the slow lane is not thrown away: switching back to it
+                // promotes that work into the fast lane at once.
                 FolderMeasureService.Instance.Promote(focus);
-                FolderMeasureService.Instance.AbandonBacklog();
 
                 return context.Reply("fs.focus.result", new OkPayload());
             }
