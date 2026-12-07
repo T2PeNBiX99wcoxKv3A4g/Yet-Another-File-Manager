@@ -97,6 +97,8 @@ import type {PageFind} from "./ui/textSearch";
 import {FindBar} from "./components/FindBar";
 import {EmptyFind, type FindState, matchesName} from "./find";
 import {type QuickAccess, QuickAccessProvider, quickName, quickPlace} from "./quick";
+import {shareTitle} from "./shareLocation";
+import {useShareNames} from "./shareNames";
 import {
     ArchiveIcon,
     ArrowLeftIcon,
@@ -717,6 +719,9 @@ export default function App() {
 
         return entries;
     }, [places, settings]);
+
+    /** The names of the folders other devices share, so a share tab shows one instead of its id. */
+    const shareNames = useShareNames();
 
     /** Quick access only lends its names and icons while the file types use the app's own glyphs. */
     const quickAccess: QuickAccess = useMemo(() => ({
@@ -4006,9 +4011,10 @@ export default function App() {
     /** The name a history entry shows: the page's title, or the folder's Quick access name. */
     const historyName = (location: string): string => {
         const kind = viewKind(location);
-        return kind
-            ? t(viewTitles[kind])
-            : quickName(quickAccess, location, folderName(location) || t("files"));
+        if (kind) return t(viewTitles[kind]);
+
+        return shareTitle(location, shareNames)
+            ?? quickName(quickAccess, location, folderName(location) || t("files"));
     };
 
     return (
@@ -4083,11 +4089,14 @@ export default function App() {
                             pinned: tab.pinned,
                             groupId: tab.group,
                             title: tabKind === "files"
-                                ? quickName(quickAccess, folder, baseName(folder) || t("files"))
+                                ? shareTitle(folder, shareNames)
+                                  ?? quickName(quickAccess, folder, baseName(folder) || t("files"))
                                 : t(viewTitles[tabKind]),
                             partner: partner
                                 ? {
-                                    title: quickName(quickAccess, partnerFolder, baseName(partnerFolder) || t("files")),
+                                    title: shareTitle(partnerFolder, shareNames)
+                                        ?? quickName(quickAccess, partnerFolder,
+                                            baseName(partnerFolder) || t("files")),
                                     place: quickPlace(quickAccess, partnerFolder),
                                 }
                                 : undefined,

@@ -1,4 +1,6 @@
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
+import {shareTitle} from "../shareLocation";
+import {useShareNames} from "../shareNames";
 import {viewTitles} from "../tabs";
 import {viewKind} from "../views";
 import {isArchiveLocation} from "../utils/format";
@@ -30,12 +32,15 @@ export function folderName(location: string): string {
     return cut >= 0 ? trimmed.slice(cut + 1) : trimmed;
 }
 
-/** The name a menu shows for a location: a page's title, or the folder's name. */
+/** The name a menu shows for a location: a page's title, a share's name, or the folder's name. */
 export function useLocationName(): (location: string) => string {
     const t = useTranslation();
+    const shares = useShareNames();
 
     return (location: string): string => {
         const kind = viewKind(location);
-        return kind ? t(viewTitles[kind]) : folderName(location);
+        if (kind) return t(viewTitles[kind]);
+
+        return shareTitle(location, shares) ?? folderName(location);
     };
 }

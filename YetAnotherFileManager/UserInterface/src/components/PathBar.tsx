@@ -2,9 +2,10 @@ import {type ReactNode, useEffect, useLayoutEffect, useRef, useState} from "reac
 import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {listDirectory, type Place} from "../api/files";
-import {getSharePeers, isShareLocation, parseShareLocation, shareLocation} from "../api/share";
+import {isShareLocation, parseShareLocation, shareLocation} from "../api/share";
 import {openWith, showProperties} from "../api/operations";
 import {useQuickAccess} from "../quick";
+import {useShareNames} from "../shareNames";
 import {
     ArrowRightIcon,
     CheckIcon,
@@ -60,42 +61,16 @@ export function PathBar({path, label, icon, focusToken, onNavigate, onContextMen
     const [activeSuggestion, setActiveSuggestion] = useState(0);
     const [anchor, setAnchor] = useState<{ left: number; top: number; width: number } | null>(null);
     const [crumbMenu, setCrumbMenu] = useState<{ x: number; y: number; path: string } | null>(null);
-    const [shareNames, setShareNames] = useState<{ device: string; share: string } | null>(null);
+    const shareNames = useShareNames();
     const input = useRef<HTMLInputElement | null>(null);
     const wrap = useRef<HTMLDivElement | null>(null);
     const lastFocus = useRef(0);
 
     // A shared folder shows the device and share names instead of the ids in its location.
-    useEffect(() => {
-        if (!isShareLocation(path)) {
-            setShareNames(null);
-            return;
-        }
-
-        const parsed = parseShareLocation(path);
-        if (!parsed) {
-            setShareNames(null);
-            return;
-        }
-
-        let alive = true;
-
-        void getSharePeers().then((peers) => {
-            if (!alive)
-                return;
-
-            const peer = peers.find((item) => item.id === parsed.deviceId);
-            const share = peer?.shares.find((item) => item.id === parsed.shareId);
-            setShareNames({
-                device: peer?.name ?? parsed.deviceId,
-                share: share?.name ?? parsed.shareId,
-            });
-        }, () => alive && setShareNames(null));
-
-        return () => {
-            alive = false;
-        };
-    }, [path]);
+    const parsedShare = parseShareLocation(path);
+    const namedShare = parsedShare
+        ? shareNames[`${parsedShare.deviceId}/${parsedShare.shareId}`] ?? null
+        : null;
 
     useEffect(() => {
         if (!editing) setDraft(path.replace(/\\/g, "/"));
@@ -294,7 +269,7 @@ export function PathBar({path, label, icon, focusToken, onNavigate, onContextMen
 
     const crumbs: Crumb[] = label
         ? [{label, path, icon}]
-        : shareTrail(path, shareNames) ?? crumbsFor(path, quick.places);
+        : shareTrail(path, namedShare) ?? crumbsFor(path, quick.places);
 
     return (
         <>

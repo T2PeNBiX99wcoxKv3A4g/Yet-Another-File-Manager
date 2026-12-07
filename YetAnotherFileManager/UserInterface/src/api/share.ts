@@ -1,6 +1,12 @@
 import {Native} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import type {DirectoryListing} from "./files";
 import {openFile} from "./files";
+import {isShareLocation, parseShareLocation, shareLocation} from "../shareLocation";
+
+// The location helpers describe a shared folder without needing the host, so they live on their own
+// and are re-exported here where the rest of the share calls are.
+export {isShareLocation, parseShareLocation, shareLocation};
+export type {ShareLocation} from "../shareLocation";
 
 /** How one folder is shared: only paired app clients, or the browser file server. */
 export type ShareMode = "client" | "web";
@@ -105,41 +111,6 @@ export async function removeSharePeer(deviceId: string): Promise<void> {
 export async function setSharePort(port: number | null, mode: "random" | "custom"): Promise<void> {
     if (!Native.available) return;
     await Native.request("share.port", {mode, port});
-}
-
-const ShareScheme = "yafm://share/";
-
-/** Whether a tab location points into another device's shared folder. */
-export function isShareLocation(value: string): boolean {
-    return value.toLowerCase().startsWith(ShareScheme);
-}
-
-export interface ShareLocation {
-    deviceId: string;
-    shareId: string;
-    path: string;
-}
-
-export function parseShareLocation(value: string): ShareLocation | null {
-    if (!isShareLocation(value)) return null;
-
-    const [deviceId, shareId, ...segments] = value.slice(ShareScheme.length).split("/");
-
-    if (!deviceId || !shareId) return null;
-
-    return {
-        deviceId: decodeURIComponent(deviceId),
-        shareId: decodeURIComponent(shareId),
-        path: segments.map(decodeURIComponent).join("/"),
-    };
-}
-
-/** Builds a tab location for a remote folder; every segment is encoded. */
-export function shareLocation(deviceId: string, shareId: string, path = ""): string {
-    const base = `${ShareScheme}${encodeURIComponent(deviceId)}/${encodeURIComponent(shareId)}`;
-    const clean = path.split("/").filter(Boolean).map(encodeURIComponent).join("/");
-
-    return clean.length > 0 ? `${base}/${clean}` : base;
 }
 
 interface BrowsePayload {
