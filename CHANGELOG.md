@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.76.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.75.2..v0.76.0) - 2026-12-07
+
+### ⛰️  Features
+
+- *(folders)* Run the tabs behind the visible one on a slow lane - ([71a7ceb](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/71a7ceb41ea0426731ba9eabedd9f1172e810441))
+- *(gallery)* Walk again behind the pictures already on screen - ([4eb7d2d](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/4eb7d2d5a1663862baf733048c4513053426357e))
+- *(refresh)* Know what changed instead of reading the folder again - ([b130c70](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/b130c709b119b82a7d33ac1f860447a92e703162))
+- *(share)* Keep the app's own index out of a shared folder - ([cc4b2af](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/cc4b2af8650bd275460a132023fb252d95215139))
+- *(share)* Answer a polled folder with its signature alone when nothing moved - ([3313ab3](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/3313ab37f1ab54be3da4f99f55d00a1d0b47f481))
+- *(tabs)* Name a shared folder instead of showing its id - ([75fe1ea](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/75fe1ea17b595adc9f236e449862d2f43caf9319))
+- *(ui)* Place a patched row by the host's order and follow a share on a timer - ([c04086b](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/c04086b50bed92a964764cd85317edf2ba745040))
+- *(ui)* Re-read the tab that comes on screen - ([b921feb](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/b921febe488892f5d9e6e87eb58f0389d5266763))
+
+### 🐛 Bug Fixes
+
+- *(watch)* Keep a busy folder refreshing - ([4a8cd0c](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/4a8cd0cab63b6eabe8347e04a82724c8d45e26c2))
+
+### ⚡ Performance
+
+- *(folders)* Keep the tab on screen current and drop the rest - ([bdbd3fd](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/bdbd3fd39b061ff222d08e5eacd35103dd2fbbd5))
+- *(folders)* Give up on a walk whose folder was left behind - ([9af77ad](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/9af77ad266f8e96092132cc76c76f1233c048330))
+- *(folders)* Serve the folder on screen before the backlog - ([dcd52db](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/dcd52db97c9caedef6f471f49820f281b7836455))
+- *(history)* Record a visit when a folder is opened, not when it is read again - ([b383b46](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/b383b46342eb16937e24b191d12e68a3ffa4d868))
+- *(listing)* Pace a folder by the time its last walk took - ([a741047](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/a7410473bd5ccff727269548060b6c1e46a19c00))
+- *(watch)* Paint a written row instead of reading the folder again - ([e8a7b55](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/e8a7b557f8152b0fdb2a80f93062c70b14a4ce3e))
+
+### 🧪 Testing
+
+- *(ui)* Cover the order the host sorts a folder in - ([6b58e05](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/6b58e05453c0075bcfb656eaf15abe15a97106e3))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([e3e6a51](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/e3e6a519ad651ba000c4ae915194d73e22259fa5))
+
+
 ## [0.75.2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.75.1..v0.75.2) - 2026-12-06
 
 ### ⚙️ Miscellaneous Tasks
