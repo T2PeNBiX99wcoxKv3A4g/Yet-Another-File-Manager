@@ -717,6 +717,9 @@ internal partial class ShareService
             throw new ShareSecurityException("That folder no longer exists.");
 
         var entries = new DirectoryInfo(target).EnumerateFileSystemInfos()
+            // Our own index is not the folder's content: a peer that listed it would watch the folder
+            // change every time the app writes it, and would receive the database as a file.
+            .Where(entry => !DirectoryIndex.IsIndexFile(entry.Name))
             .OrderByDescending(entry => entry is DirectoryInfo)
             .ThenBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)
             .Select(entry =>

@@ -23,6 +23,13 @@ internal static class FolderIndex
 {
     public const string FileName = ".yafm-index.db";
 
+    /// <summary>
+    ///     What a sync tool writes when two devices both changed the index: the name is
+    ///     <c>&lt;name&gt;.sync-conflict-&lt;date&gt;-&lt;time&gt;-&lt;device&gt;.db</c>, so the prefix is the
+    ///     index name without the extension.
+    /// </summary>
+    private const string ConflictPrefix = ".yafm-index.sync-conflict-";
+
     private const int SchemaVersion = 8;
 
     private static readonly ConcurrentDictionary<string, bool> Unusable = new(StringComparer.OrdinalIgnoreCase);
@@ -170,7 +177,8 @@ internal static class FolderIndex
 
     /// <summary>Excludes the index and SQLite's side files from a listing.</summary>
     public static bool IsIndexFile(string name) =>
-        name.StartsWith(FileName, StringComparison.OrdinalIgnoreCase);
+        name.StartsWith(FileName, StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith(ConflictPrefix, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Icons recorded for the entries of a directory, by entry name.</summary>
     public static Task<Dictionary<string, string>> IconsAsync(string directory) =>
@@ -931,6 +939,20 @@ internal static class FolderIndex
                         File.Delete(path);
                     }).OnFailure(ex => Log.Debug(ex, "Could not remove {Path}", path)));
                 }
+
+                // The copies a sync tool made of the index are junk left behind by the same file.
+                await Task.Run(() =>
+                {
+                    foreach (var copy in Directory.EnumerateFiles(directory, $"{ConflictPrefix}*"))
+                        Try.Run(() =>
+                        {
+                            var attributes = File.GetAttributes(copy);
+                            if (attributes.HasFlag(FileAttributes.ReadOnly))
+                                File.SetAttributes(copy, attributes & ~FileAttributes.ReadOnly);
+
+                            File.Delete(copy);
+                        }).OnFailure(ex => Log.Debug(ex, "Could not remove {Path}", copy));
+                });
 
                 Unusable.TryRemove(directory, out _);
                 return true;

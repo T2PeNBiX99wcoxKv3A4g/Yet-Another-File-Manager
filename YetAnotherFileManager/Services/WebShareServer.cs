@@ -356,6 +356,8 @@ internal partial class WebShareServer
             var showSystem = context.Request.Query["system"] == "1";
 
             entries = new DirectoryInfo(target).EnumerateFileSystemInfos()
+                // The app's index is not part of the folder the browser was given.
+                .Where(entry => !DirectoryIndex.IsIndexFile(entry.Name))
                 .Where(entry => ShouldShow(entry, showHidden, showSystem))
                 .OrderByDescending(entry => entry is DirectoryInfo)
                 .ThenBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)
