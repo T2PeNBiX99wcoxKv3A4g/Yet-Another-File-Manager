@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.77.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.76.0..v0.77.0) - 2026-12-08
+
+### ⛰️  Features
+
+- *(compress)* Stop a running archive and remove the partial file - ([f8585c7](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/f8585c7bf0cf537c3b4b1cfc21443802b0d0c14c))
+- *(operations)* Lock changing rows and stop long jobs - ([0ed51b5](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/0ed51b5d18ed1f8ab392df200c901b7aa5c1051b))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([59cfca9](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/59cfca910b29099b20639c5600d3ce3a8f2dd120))
+
+
 ## [0.76.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.75.2..v0.76.0) - 2026-12-07
 
 ### ⛰️  Features
