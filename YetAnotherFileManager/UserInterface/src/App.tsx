@@ -4588,6 +4588,10 @@ export default function App() {
                         onCancel={() => setPathCompress(null)}
                         onCompress={async (options) => {
                             const result = await compressPaths(pathCompress.paths, options);
+
+                            if (result.cancelled)
+                                return true;
+
                             if (!result.ok && result.error) void showMessage(result.error);
                             return result.ok;
                         }}

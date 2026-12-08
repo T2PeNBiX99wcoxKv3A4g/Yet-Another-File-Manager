@@ -949,6 +949,9 @@ internal static partial class FileOperations
             return new(false, null, Localization.Get("that_archive_name_is_not_valid"));
 
         var output = UniquePath(request.Directory, baseName, extension);
+        var taskId = TaskCenter.Instance.Start("compress",
+            string.Format(Localization.Get("compress_named_item"), Path.GetFileName(output)), cancellable: true);
+        var cancellationToken = TaskCenter.Instance.TokenFor(taskId);
 
         try
         {
@@ -963,7 +966,10 @@ internal static partial class FileOperations
 
                 var files = ArchiveFiles(entries);
                 if (files.Count == 0)
+                {
+                    TaskCenter.Instance.Dismiss(taskId);
                     return new(false, null, Localization.Get("there_is_nothing_to_compress"));
+                }
 
                 var compressor = new SevenZipSharpCompressor
                 {
@@ -971,6 +977,14 @@ internal static partial class FileOperations
                     CompressionMethod = MethodOf(format, request.Method),
                     CompressionLevel = LevelOf(request.Level),
                     IncludeEmptyDirectories = true
+                };
+
+                // 7z.dll compresses one file at a time and reports each one; declining the event is
+                // the only way to stop it, and its partial output is deleted below.
+                compressor.FileCompressionStarted += (_, args) =>
+                {
+                    if (cancellationToken.IsCancellationRequested)
+                        args.Cancel = true;
                 };
 
                 if (encryption is not ("none" or ""))
@@ -983,9 +997,13 @@ internal static partial class FileOperations
                     };
 
                 await Task.Run(() => compressor.CompressFileDictionary(files, output, password));
+                cancellationToken.ThrowIfCancellationRequested();
             }
             else if (format == "7z")
-                await Task.Run(() => RustNative.Compress7z(entries, output, password));
+            {
+                await Task.Run(() => RustNative.Compress7z(entries, output, password, cancellationToken),
+                    cancellationToken);
+            }
             else
             {
                 // The parallel writer is the fastest for the plain ZIP setting; everything else,
@@ -996,28 +1014,52 @@ internal static partial class FileOperations
                 RustNative.ZipResult? native = null;
 
                 if (quick)
-                    native = Try.Run(() => RustNative.Compress(entries, output))
+                    native = Try.Run(() => RustNative.Compress(entries, output, cancellationToken))
                         .OnFailure(ex => Log.Warning(ex, "The native ZIP writer failed; using the streaming writer"))
                         .Match(found => (RustNative.ZipResult?)found, _ => null);
+
+                cancellationToken.ThrowIfCancellationRequested();
 
                 if (native != RustNative.ZipResult.Ok)
                 {
                     Try.Run(() => File.Delete(output));
 
                     await Task.Run(() => RustNative.CompressZip(entries, output, ZipMethodId(method),
-                        request.Level, ZipEncryptionId(encryption), password));
+                        request.Level, ZipEncryptionId(encryption), password, cancellationToken),
+                        cancellationToken);
                 }
             }
 
             // A 7-Zip volume is a plain cut of the finished file: the parts still read back as one
             // archive, and 7z.dll refuses to make a multi-volume ZIP itself.
+            cancellationToken.ThrowIfCancellationRequested();
+
             if (split > 0)
                 SplitArchive(output, split);
+
+            cancellationToken.ThrowIfCancellationRequested();
+            TaskCenter.Instance.Complete(taskId);
+        }
+        catch (OperationCanceledException)
+        {
+            // The half-written archive (and any volumes already cut) must not stay behind.
+            DeleteArchiveOutput(output);
+
+            TaskCenter.Instance.Dismiss(taskId);
+            return new(false, null, Localization.Get("cancelled"), Cancelled: true);
+        }
+        catch (Exception) when (cancellationToken.IsCancellationRequested)
+        {
+            // 7z.dll answers a declined file with its own exception instead of a cancellation.
+            DeleteArchiveOutput(output);
+            TaskCenter.Instance.Dismiss(taskId);
+            return new(false, null, Localization.Get("cancelled"), Cancelled: true);
         }
         catch (Exception ex)
         {
             Log.Warning(ex, "Could not create {Archive}", output);
-            Try.Run(() => File.Delete(output));
+            DeleteArchiveOutput(output);
+            TaskCenter.Instance.Fail(taskId, ex.Message);
             return new(false, null, ex.Message);
         }
 
@@ -1140,18 +1182,45 @@ internal static partial class FileOperations
         File.Delete(path);
     }
 
+    /// <summary>
+    ///     Removes an archive that was stopped or failed, together with the numbered volumes a split
+    ///     already wrote beside it. A half-written archive must never look like a finished one.
+    /// </summary>
+    private static void DeleteArchiveOutput(string output)
+    {
+        Try.Run(() => File.Delete(output));
+
+        var directory = Path.GetDirectoryName(output);
+        var name = Path.GetFileName(output);
+
+        if (directory is not { Length: > 0 } || name.Length == 0)
+            return;
+
+        foreach (var file in Try.Run(() => Directory.EnumerateFiles(directory, $"{name}.*").ToList())
+                     .GetOrElse(_ => []))
+        {
+            var suffix = Path.GetExtension(file);
+
+            if (suffix.Length == 4 && suffix[1..].All(char.IsDigit))
+                Try.Run(() => File.Delete(file));
+        }
+    }
+
     private static PathOperationPayload CompressCore(IReadOnlyList<string> paths, string output,
         ArchiveType archiveType, CompressionType compression, int level)
     {
         var taskId = TaskCenter.Instance.Start("compress",
-            string.Format(Localization.Get("compress_named_item"), Path.GetFileName(output)));
-        // The native walk counts the tree across every core; the LINQ pass over the same tree was
-        // serial and had to be repeated by the writer.
-        var total = (int)Math.Min(RustNative.CountFiles([.. paths]), int.MaxValue);
-        TaskCenter.Instance.UpdateTotal(taskId, total, 0);
+            string.Format(Localization.Get("compress_named_item"), Path.GetFileName(output)),
+            cancellable: true);
+        var cancellationToken = TaskCenter.Instance.TokenFor(taskId);
 
         try
         {
+            // The native walk counts the tree across every core; the LINQ pass over the same tree was
+            // serial and had to be repeated by the writer.
+            var total = (int)Math.Min(RustNative.CountFiles([.. paths], cancellationToken), int.MaxValue);
+            TaskCenter.Instance.UpdateTotal(taskId, total, 0);
+
             var options = new WriterOptions(compression, level)
             {
                 ArchiveEncoding = new ArchiveEncoding
@@ -1166,11 +1235,24 @@ internal static partial class FileOperations
             foreach (var path in paths)
             {
                 var name = Directory.Exists(path) ? new DirectoryInfo(path).Name : Path.GetFileName(path);
-                WriteArchivePath(writer, path, name, ref done, total, taskId);
+                WriteArchivePath(writer, path, name, ref done, total, taskId, cancellationToken);
             }
 
             TaskCenter.Instance.Complete(taskId);
             return new(true, output, null);
+        }
+        catch (OperationCanceledException)
+        {
+            // A stopped archive must not be left looking finished.
+            Try.Run(() => File.Delete(output));
+            TaskCenter.Instance.Dismiss(taskId);
+            return new(false, null, Localization.Get("cancelled"), Cancelled: true);
+        }
+        catch (Exception) when (cancellationToken.IsCancellationRequested)
+        {
+            Try.Run(() => File.Delete(output));
+            TaskCenter.Instance.Dismiss(taskId);
+            return new(false, null, Localization.Get("cancelled"), Cancelled: true);
         }
         catch (Exception ex)
         {
@@ -1182,8 +1264,10 @@ internal static partial class FileOperations
     }
 
     private static void WriteArchivePath(IWriter writer, string path, string archiveName,
-        ref int done, int total, string taskId)
+        ref int done, int total, string taskId, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         var attributes = File.GetAttributes(path);
         if ((attributes & FileAttributes.ReparsePoint) != 0)
             return;
@@ -1196,7 +1280,7 @@ internal static partial class FileOperations
 
             foreach (var child in children)
                 WriteArchivePath(writer, child, $"{archiveName.TrimEnd('/')}/{Path.GetFileName(child)}",
-                    ref done, total, taskId);
+                    ref done, total, taskId, cancellationToken);
 
             return;
         }

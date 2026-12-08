@@ -1374,6 +1374,11 @@ export function FileList({
             onCancel={() => setCompressDialog(null)}
             onCompress={async (options: CompressOptions) => {
                 const result = await compressPaths(compressDialog.paths, options);
+
+                // The user stopped it: the partial archive is already gone, so the dialog closes.
+                if (result.cancelled)
+                    return true;
+
                 if (!result.ok || !result.path) {
                     void showMessage(result.error ?? t("could_not_create_the_archive"));
                     return false;

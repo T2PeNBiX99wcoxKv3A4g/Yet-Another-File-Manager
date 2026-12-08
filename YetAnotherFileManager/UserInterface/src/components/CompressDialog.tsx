@@ -98,7 +98,7 @@ export function CompressDialog({initialDirectory, initialName, onCancel, onCompr
         if (busy || !name.trim() || !directory) return;
         if (encrypted && password.length === 0) return;
         setBusy(true);
-        const ok = await onCompress({
+        const work = onCompress({
             directory,
             name: name.trim(),
             format,
@@ -108,8 +108,11 @@ export function CompressDialog({initialDirectory, initialName, onCancel, onCompr
             password: encrypted ? password : undefined,
             splitSize: canSplit ? Number(split) : 0,
         });
-        setBusy(false);
-        if (ok) onCancel();
+
+        // The dialog closes at once: the status center owns the archive while it is written, and
+        // its stop button has to be reachable while a long compression runs.
+        onCancel();
+        await work;
     };
 
     return createPortal(

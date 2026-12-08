@@ -73,6 +73,7 @@ pub unsafe extern "C" fn yafm_compress(
     output: *const u16,
     output_len: usize,
     threads: u32,
+    cancel: extern "C" fn() -> i32,
 ) -> i32 {
     if paths.is_null() || output.is_null() {
         return -1;
@@ -88,18 +89,23 @@ pub unsafe extern "C" fn yafm_compress(
 
     let threads = threads.clamp(1, 64) as usize;
 
-    match compress(&sources, &output, threads) {
+    match compress(&sources, &output, threads, &cancel) {
         Ok(()) => 0,
-        // -4 tells the caller to stream the archive itself; -3 is a real failure.
+        // -4 tells the caller to stream the archive itself; -5 means the caller stopped it; -3 is
+        // a real failure.
         Err(CompressError::TooLarge) => -4,
+        Err(CompressError::Cancelled) => -5,
+        // A file read that stopped because the caller stopped is not a real failure.
+        Err(CompressError::Other) if cancel() != 0 => -5,
         Err(CompressError::Other) => -3,
     }
 }
 
-/// Why the native writer stopped: a file it cannot hold, or a genuine failure.
+/// Why the native writer stopped: a file it cannot hold, a genuine failure, or the caller.
 enum CompressError {
     TooLarge,
     Other,
+    Cancelled,
 }
 
 impl From<String> for CompressError {
@@ -126,6 +132,7 @@ pub unsafe extern "C" fn yafm_zip_create(
     encryption: u32,
     password: *const u16,
     password_len: usize,
+    cancel: extern "C" fn() -> i32,
 ) -> i32 {
     if paths.is_null() || output.is_null() {
         return -1;
@@ -146,8 +153,9 @@ pub unsafe extern "C" fn yafm_zip_create(
         return -2;
     }
 
-    match write_zip(&sources, &output, method, level, encryption, password.as_deref()) {
+    match write_zip(&sources, &output, method, level, encryption, password.as_deref(), &cancel) {
         Ok(()) => 0,
+        Err(_) if cancel() != 0 => -5,
         Err(_) => -3,
     }
 }
@@ -159,6 +167,7 @@ fn write_zip(
     level: i32,
     encryption: u32,
     password: Option<&str>,
+    cancel: &extern "C" fn() -> i32,
 ) -> Result<(), String> {
     let method = match method {
         0 => CompressionMethod::Stored,
@@ -182,6 +191,10 @@ fn write_zip(
     let level = i64::from(level.clamp(0, 9));
 
     for item in &items {
+        if cancel() != 0 {
+            return Err("cancelled".into());
+        }
+
         let mut options = SimpleFileOptions::default()
             .compression_method(method)
             .large_file(matches!(item, Item::File { size, .. } if *size >= u32::MAX as u64))
@@ -210,7 +223,20 @@ fn write_zip(
 
                 let mut input =
                     File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
-                std::io::copy(&mut input, &mut writer).map_err(|error| error.to_string())?;
+                let mut buffer = [0_u8; 64 * 1024];
+
+                loop {
+                    if cancel() != 0 {
+                        return Err("cancelled".into());
+                    }
+
+                    let read = input.read(&mut buffer).map_err(|error| error.to_string())?;
+                    if read == 0 {
+                        break;
+                    }
+
+                    writer.write_all(&buffer[..read]).map_err(|error| error.to_string())?;
+                }
             }
         }
     }
@@ -235,7 +261,16 @@ fn stamp(item: &Item) -> DateTime {
     DateTime::try_from_msdos(date, time).unwrap_or_default()
 }
 
-fn compress(sources: &[&str], output: &str, threads: usize) -> Result<(), CompressError> {
+fn compress(
+    sources: &[&str],
+    output: &str,
+    threads: usize,
+    cancel: &extern "C" fn() -> i32,
+) -> Result<(), CompressError> {
+    if cancel() != 0 {
+        return Err(CompressError::Cancelled);
+    }
+
     let items = collect(sources)?;
     if items.is_empty() {
         return Err(CompressError::Other);
@@ -259,14 +294,22 @@ fn compress(sources: &[&str], output: &str, threads: usize) -> Result<(), Compre
     let mut offset = 0u64;
 
     for range in batches(&items)? {
+        if cancel() != 0 {
+            return Err(CompressError::Cancelled);
+        }
+
         let prepared = pool.install(|| {
             items[range.clone()]
                 .par_iter()
-                .map(prepare)
+                .map(|item| prepare(item, cancel))
                 .collect::<Result<Vec<_>, String>>()
         })?;
 
         for entry in prepared {
+            if cancel() != 0 {
+                return Err(CompressError::Cancelled);
+            }
+
             if entry.compressed.len() as u64 > u32::MAX as u64 || entry.uncompressed > u32::MAX as u64 {
                 return Err(CompressError::TooLarge);
             }
@@ -396,7 +439,7 @@ fn collect(sources: &[&str]) -> Result<Vec<Item>, String> {
     Ok(items)
 }
 
-fn prepare(item: &Item) -> Result<Prepared, String> {
+fn prepare(item: &Item, cancel: &extern "C" fn() -> i32) -> Result<Prepared, String> {
     match item {
         Item::Directory { name } => Ok(Prepared {
             name: name.clone(),
@@ -421,6 +464,10 @@ fn prepare(item: &Item) -> Result<Prepared, String> {
             let mut uncompressed = 0_u64;
 
             loop {
+                if cancel() != 0 {
+                    return Err("cancelled".into());
+                }
+
                 let read = file.read(&mut buffer).map_err(|error| error.to_string())?;
                 if read == 0 {
                     break;

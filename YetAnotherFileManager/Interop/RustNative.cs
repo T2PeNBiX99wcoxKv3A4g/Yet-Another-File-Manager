@@ -47,6 +47,9 @@ internal static unsafe class RustNative
     /// <summary>The native code returns this when its cancel callback asked it to stop.</summary>
     private const int NativeCancelled = -4;
 
+    /// <summary>The archive writers use this for the same answer.</summary>
+    private const int NativeWriterCancelled = -5;
+
     static RustNative()
     {
         var name = OperatingSystem.IsWindows() ? "yafm_native.dll"
@@ -144,22 +147,39 @@ internal static unsafe class RustNative
     }
 
     /// <summary>Compresses the paths into a ZIP with the native writer.</summary>
-    public static ZipResult Compress(IReadOnlyList<string> paths, string output)
+    public static ZipResult Compress(IReadOnlyList<string> paths, string output,
+        CancellationToken cancellationToken = default)
     {
         var joined = string.Join('\0', paths);
 
-        fixed (char* pathsPointer = joined)
-        fixed (char* outputPointer = output)
+        lock (typeof(RustNative))
         {
-            var status = CompressNative((ushort*)pathsPointer, (nuint)joined.Length,
-                (ushort*)outputPointer, (nuint)output.Length, Threads);
+            _cancelled = () => cancellationToken.IsCancellationRequested;
 
-            return status switch
+            try
             {
-                0 => ZipResult.Ok,
-                -4 => ZipResult.TooLarge,
-                _ => throw new IOException($"The native ZIP writer failed with {status}.")
-            };
+                fixed (char* pathsPointer = joined)
+                fixed (char* outputPointer = output)
+                {
+                    var status = CompressNative((ushort*)pathsPointer, (nuint)joined.Length,
+                        (ushort*)outputPointer, (nuint)output.Length, Threads,
+                        (IntPtr)(delegate* unmanaged[Cdecl]<int>)&Cancelled);
+
+                    if (status == NativeWriterCancelled)
+                        throw new OperationCanceledException(cancellationToken);
+
+                    return status switch
+                    {
+                        0 => ZipResult.Ok,
+                        -4 => ZipResult.TooLarge,
+                        _ => throw new IOException($"The native ZIP writer failed with {status}.")
+                    };
+                }
+            }
+            finally
+            {
+                _cancelled = null;
+            }
         }
     }
 
@@ -173,38 +193,71 @@ internal static unsafe class RustNative
     ///     stay with 7z.dll.
     /// </remarks>
     public static void CompressZip(IReadOnlyList<string> paths, string output, uint method, int level,
-        uint encryption, string? password)
+        uint encryption, string? password, CancellationToken cancellationToken = default)
     {
         var joined = string.Join('\0', paths);
 
-        fixed (char* pathsPointer = joined)
-        fixed (char* outputPointer = output)
-        fixed (char* passwordPointer = password)
+        lock (typeof(RustNative))
         {
-            var status = ZipCreateNative((ushort*)pathsPointer, (nuint)joined.Length,
-                (ushort*)outputPointer, (nuint)output.Length, method, level, encryption,
-                (ushort*)passwordPointer, (nuint)(password?.Length ?? 0));
+            _cancelled = () => cancellationToken.IsCancellationRequested;
 
-            if (status != 0)
-                throw new IOException($"The native ZIP writer failed with {status}.");
+            try
+            {
+                fixed (char* pathsPointer = joined)
+                fixed (char* outputPointer = output)
+                fixed (char* passwordPointer = password)
+                {
+                    var status = ZipCreateNative((ushort*)pathsPointer, (nuint)joined.Length,
+                        (ushort*)outputPointer, (nuint)output.Length, method, level, encryption,
+                        (ushort*)passwordPointer, (nuint)(password?.Length ?? 0),
+                        (IntPtr)(delegate* unmanaged[Cdecl]<int>)&Cancelled);
+
+                    if (status == NativeWriterCancelled)
+                        throw new OperationCanceledException(cancellationToken);
+
+                    if (status != 0)
+                        throw new IOException($"The native ZIP writer failed with {status}.");
+                }
+            }
+            finally
+            {
+                _cancelled = null;
+            }
         }
     }
 
     /// <summary>Compresses the paths into a 7z archive, encrypted with AES-256 when a password is given.</summary>
-    public static void Compress7z(IReadOnlyList<string> paths, string output, string? password)
+    public static void Compress7z(IReadOnlyList<string> paths, string output, string? password,
+        CancellationToken cancellationToken = default)
     {
         var joined = string.Join('\0', paths);
 
-        fixed (char* pathsPointer = joined)
-        fixed (char* outputPointer = output)
-        fixed (char* passwordPointer = password)
+        lock (typeof(RustNative))
         {
-            var status = SevenCreateNative((ushort*)pathsPointer, (nuint)joined.Length,
-                (ushort*)outputPointer, (nuint)output.Length,
-                (ushort*)passwordPointer, (nuint)(password?.Length ?? 0));
+            _cancelled = () => cancellationToken.IsCancellationRequested;
 
-            if (status != 0)
-                throw new IOException($"The native 7z writer failed with {status}.");
+            try
+            {
+                fixed (char* pathsPointer = joined)
+                fixed (char* outputPointer = output)
+                fixed (char* passwordPointer = password)
+                {
+                    var status = SevenCreateNative((ushort*)pathsPointer, (nuint)joined.Length,
+                        (ushort*)outputPointer, (nuint)output.Length,
+                        (ushort*)passwordPointer, (nuint)(password?.Length ?? 0),
+                        (IntPtr)(delegate* unmanaged[Cdecl]<int>)&Cancelled);
+
+                    if (status == NativeWriterCancelled)
+                        throw new OperationCanceledException(cancellationToken);
+
+                    if (status != 0)
+                        throw new IOException($"The native 7z writer failed with {status}.");
+                }
+            }
+            finally
+            {
+                _cancelled = null;
+            }
         }
     }
 
@@ -340,7 +393,7 @@ internal static unsafe class RustNative
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int CompressDelegate(ushort* paths, nuint pathsLength, ushort* output,
-        nuint outputLength, uint threads);
+        nuint outputLength, uint threads, IntPtr cancel);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int CompressXzDelegate(ushort* paths, nuint pathsLength, ushort* output,
@@ -348,11 +401,12 @@ internal static unsafe class RustNative
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int ZipCreateDelegate(ushort* paths, nuint pathsLength, ushort* output,
-        nuint outputLength, uint method, int level, uint encryption, ushort* password, nuint passwordLength);
+        nuint outputLength, uint method, int level, uint encryption, ushort* password, nuint passwordLength,
+        IntPtr cancel);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int SevenCreateDelegate(ushort* paths, nuint pathsLength, ushort* output,
-        nuint outputLength, ushort* password, nuint passwordLength);
+        nuint outputLength, ushort* password, nuint passwordLength, IntPtr cancel);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int MeasureDelegate(ushort* paths, nuint pathsLength, uint threads, out ulong files,

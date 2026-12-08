@@ -499,7 +499,7 @@ internal sealed record LinkPayload(bool Ok, string? Link = null, string? Error =
 /// <summary>Body for <c>fs.operation.rename</c> and <c>fs.operation.newFolder</c>.</summary>
 internal sealed record PathOperationPayload(bool Ok, string? Path, string? Error,
     bool Required = false, string? Token = null, IReadOnlyList<ProtectedHit>? Protected = null,
-    int DelaySeconds = 0);
+    int DelaySeconds = 0, bool Cancelled = false);
 
 /// <summary>Body for <c>fs.clipboard.hasFiles</c>.</summary>
 internal sealed record ClipboardFilesPayload(bool HasFiles);

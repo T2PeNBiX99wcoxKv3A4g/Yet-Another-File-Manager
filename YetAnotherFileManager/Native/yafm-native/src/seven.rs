@@ -19,6 +19,7 @@ pub unsafe extern "C" fn yafm_7z_create(
     output_len: usize,
     password: *const u16,
     password_len: usize,
+    cancel: extern "C" fn() -> i32,
 ) -> i32 {
     if paths.is_null() || output.is_null() {
         return -1;
@@ -39,13 +40,19 @@ pub unsafe extern "C" fn yafm_7z_create(
         return -2;
     }
 
-    match write(&sources, &output, password.as_deref()) {
+    match write(&sources, &output, password.as_deref(), &cancel) {
         Ok(()) => 0,
+        Err(_) if cancel() != 0 => -5,
         Err(_) => -3,
     }
 }
 
-fn write(sources: &[&str], output: &str, password: Option<&str>) -> Result<(), String> {
+fn write(
+    sources: &[&str],
+    output: &str,
+    password: Option<&str>,
+    cancel: &extern "C" fn() -> i32,
+) -> Result<(), String> {
     let mut writer = ArchiveWriter::create(output).map_err(|error| error.to_string())?;
 
     if let Some(password) = password {
@@ -60,6 +67,10 @@ fn write(sources: &[&str], output: &str, password: Option<&str>) -> Result<(), S
     }
 
     for source in sources {
+        if cancel() != 0 {
+            return Err("cancelled".into());
+        }
+
         let path = Path::new(source);
 
         if path.is_file() {
@@ -81,11 +92,21 @@ fn write(sources: &[&str], output: &str, password: Option<&str>) -> Result<(), S
         let parent = path.parent().unwrap_or_else(|| Path::new(""));
 
         writer
-            .push_source_path(parent, |candidate| candidate == parent || candidate.starts_with(path))
+            .push_source_path(parent, |candidate| {
+                cancel() == 0 && (candidate == parent || candidate.starts_with(path))
+            })
             .map_err(|error| error.to_string())?;
+
+        if cancel() != 0 {
+            return Err("cancelled".into());
+        }
 
         // Solid packing only carries files, so folders that hold none are added on their own.
         for directory in without_files(path) {
+            if cancel() != 0 {
+                return Err("cancelled".into());
+            }
+
             let name = archive_name(path, &directory);
 
             writer

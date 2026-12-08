@@ -8,6 +8,8 @@ export interface PathOperation {
     ok: boolean;
     path: string | null;
     error: string | null;
+    /** The user stopped the operation from the status center. */
+    cancelled?: boolean;
 }
 
 /** Puts the selected paths on the clipboard as files; `cut` makes the next paste a move. */

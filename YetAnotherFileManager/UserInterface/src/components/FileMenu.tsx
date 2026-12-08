@@ -287,6 +287,10 @@ export function FileMenu({
             level: 5,
         };
         const result = await compressPaths(paths, options);
+
+        if (result.cancelled)
+            return;
+
         if (result.ok && result.path) onArchiveCreated?.(result.path, true);
         else void showMessage(result.error ?? t("could_not_create_the_archive"));
     };
