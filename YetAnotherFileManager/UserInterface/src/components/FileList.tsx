@@ -31,6 +31,7 @@ import {
     showProperties,
     transferPaths,
 } from "../api/operations";
+import {busyKindOf, type BusyPaths} from "../api/busy";
 import {type FindQuery, type FindView, NoFind, rangesOf} from "../find";
 import {canPreview, PreviewKindLabels, previewKindOf} from "../preview";
 import {quickPlace, useQuickAccess} from "../quick";
@@ -171,6 +172,8 @@ interface FileListProps {
     pendingRenameToken?: number;
     /** Bumped by the find bar's "select all matches" button. */
     selectMatchesToken?: number;
+    /** The paths an operation is changing right now; their rows are locked until it ends. */
+    busyPaths?: BusyPaths;
 }
 
 interface RowModel {
@@ -189,6 +192,9 @@ interface RowModel {
 
 /** Used when nothing is cut, so the prop has a stable identity. */
 const NoPaths: ReadonlySet<string> = new Set();
+
+/** Used when nothing is busy, so the prop has a stable identity. */
+const NoBusy: BusyPaths = {};
 
 /** Where the dragged column widths live, and how narrow or wide one may become. */
 const ColumnWidthKey = "yafm.columnWidths";
@@ -261,6 +267,7 @@ export function FileList({
                              onLoadRest,
                              onEnsureComplete,
                              selectAllToken = 0,
+                             busyPaths = NoBusy,
                          }: FileListProps) {
     const t = useTranslation();
     const quick = useQuickAccess();
@@ -305,13 +312,13 @@ export function FileList({
             return;
 
         lastSelectionMenu.current = request.token;
-        const paths = [...selectedRef.current];
+        const paths = [...selectedRef.current].filter((path) => !busyKindOf(busyPaths, path));
         if (paths.length === 0)
             return;
 
         setMenu({x: request.x, y: request.y, paths, background: false});
         void hasClipboardFiles().then(setCanPaste, () => setCanPaste(false));
-    }, [selectionMenuRequest]);
+    }, [busyPaths, selectionMenuRequest]);
     const [menu, setMenu] = useState<{ x: number; y: number; paths: string[]; background: boolean } | null>(null);
     const lastSelectionMenu = useRef(0);
     const [compressDialog, setCompressDialog] = useState<{ paths: string[]; name: string } | null>(null);
@@ -1256,15 +1263,22 @@ export function FileList({
     const closeMenu = useCallback(() => setMenu(null), []);
 
     const openRow = useCallback((entry: FileEntry, event: ReactMouseEvent) => {
+        // A row that is being deleted or moved has no stable content to open.
+        if (busyKindOf(busyPaths, entry.fullPath))
+            return;
+
         if (entry.isDirectory)
             onOpen(entry.fullPath, wantsNewTab(event));
         else
             onOpenFile?.(entry.fullPath, wantsNewTab(event));
-    }, [onOpen, onOpenFile]);
+    }, [busyPaths, onOpen, onOpenFile]);
 
     const editTags = useCallback((entry: FileEntry, x: number, y: number) => {
+        if (busyKindOf(busyPaths, entry.fullPath))
+            return;
+
         setTagTarget({entry, x, y});
-    }, []);
+    }, [busyPaths]);
 
     // Drag and drop is delegated to the listing container: every row and tile carries its path, so
     // the same three handlers work for the list, the grid and the empty background.
@@ -1275,8 +1289,16 @@ export function FileList({
         if (!element?.dataset.path) return;
 
         const path = element.dataset.path;
-        writeDraggedPaths(event, selected.has(path) ? [...selected] : [path]);
-    }, [selected]);
+        const paths = selected.has(path) ? [...selected] : [path];
+
+        // Dragging a row that is being deleted or moved would race the operation.
+        if (paths.some((item) => busyKindOf(busyPaths, item))) {
+            event.preventDefault();
+            return;
+        }
+
+        writeDraggedPaths(event, paths);
+    }, [busyPaths, selected]);
 
     const overListDrag = useCallback((event: ReactDragEvent<HTMLDivElement>) => {
         if (!isPathDrag(event.dataTransfer))
@@ -1312,7 +1334,14 @@ export function FileList({
         if (readOnly)
             return;
 
+        // A folder being deleted has nothing to offer, not even the background menu.
+        if (busyKindOf(busyPaths, path ?? currentDirectory))
+            return;
+
         if (!path && !allowBackgroundMenu)
+            return;
+
+        if (path && busyKindOf(busyPaths, path))
             return;
 
         const selectedNow = selectedRef.current;
@@ -1327,7 +1356,7 @@ export function FileList({
 
         setMenu({x: event.clientX, y: event.clientY, paths, background: !path});
         void hasClipboardFiles().then(setCanPaste, () => setCanPaste(false));
-    }, [allowBackgroundMenu, currentDirectory]);
+    }, [allowBackgroundMenu, busyPaths, currentDirectory]);
 
     const refresh = useCallback(() => onRefresh?.(), [onRefresh]);
 
@@ -1357,7 +1386,11 @@ export function FileList({
     );
 
     const copy = async (paths: string[], cut = false) => {
-        let list = paths;
+        let list = paths.filter((path) => !busyKindOf(busyPaths, path));
+
+        if (list.length === 0)
+            return;
+
         let allowCut = cut;
 
         // A shared file has no local path to put on the system clipboard, so it is downloaded to
@@ -1396,7 +1429,7 @@ export function FileList({
     };
 
     const paste = async (directory: string) => {
-        if (!directory)
+        if (!directory || busyKindOf(busyPaths, directory))
             return;
 
         const result = await pasteInto(directory);
@@ -1433,6 +1466,9 @@ export function FileList({
     };
 
     const rename = (entry: FileEntry) => {
+        if (busyKindOf(busyPaths, entry.fullPath))
+            return;
+
         setSelected(new Set([entry.fullPath]));
         anchor.current = entry.fullPath;
         setRenaming({path: entry.fullPath, value: entry.name});
@@ -1455,7 +1491,7 @@ export function FileList({
             return;
 
         const entry = rowsRef.current.find((row) => row.entry.fullPath === target.path)?.entry;
-        if (!entry || value === entry.name)
+        if (!entry || value === entry.name || busyKindOf(busyPaths, target.path))
             return;
 
         const result = await renamePath(target.path, value);
@@ -1472,43 +1508,51 @@ export function FileList({
         } else {
             void showMessage(result.error ?? t("could_not_rename_the_entry"));
         }
-    }, [clearSelection, onRename, refresh, t]);
+    }, [busyPaths, clearSelection, onRename, refresh, t]);
 
     const remove = async (paths: string[], permanent = false) => {
-        if ((permanent || confirmDelete) && !await askDelete(paths, permanent))
+        // A row another operation is already changing cannot start a second one.
+        const free = paths.filter((path) => !busyKindOf(busyPaths, path));
+
+        if (free.length === 0)
+            return;
+
+        if ((permanent || confirmDelete) && !await askDelete(free, permanent))
             return;
 
         let target = permanent;
-        let result = await deletePaths(paths, target);
+        let result = await deletePaths(free, target);
 
         // The volume's recycle bin is turned off, so the selection would be deleted for good. Explorer
         // asks in that case too, whatever the "ask before deleting" setting says.
         if (!result.ok && result.needsPermanent) {
-            if (!await askDelete(paths, true))
+            if (!await askDelete(free, true))
                 return;
 
             target = true;
-            result = await deletePaths(paths, true);
+            result = await deletePaths(free, true);
         }
 
         // A running program reaches the recycle bin like any other file, but its shortcuts and
         // updates stop working, so the window asks first. A folder that holds one cannot move at
         // all, and the same dialog lists the programs for that case too.
         if (!result.ok && result.needsRunningConfirm) {
-            if (!await askRunning(paths, target, result.running ?? [], false))
+            if (!await askRunning(free, target, result.running ?? [], false))
                 return;
 
-            result = await deletePaths(paths, target, true);
+            result = await deletePaths(free, target, true);
         }
 
         if (!result.ok && !result.needsRunningConfirm && (result.running?.length ?? 0) > 0) {
-            await askRunning(paths, target, result.running ?? [], true);
+            await askRunning(free, target, result.running ?? [], true);
             return;
         }
 
         if (!result.ok) {
-            if (result.cancelled)
+            if (result.cancelled) {
+                refresh();
                 return;
+            }
 
             void showMessage(result.error ?? (target
                 ? t("could_not_delete_the_selection")
@@ -1720,7 +1764,8 @@ export function FileList({
                 run(() => void rename(selectedEntry));
             }
 
-            if (comboMatches(shortcuts, "open", combo) && selectedEntry) {
+            if (comboMatches(shortcuts, "open", combo) && selectedEntry
+                && !busyKindOf(busyPaths, selectedEntry.fullPath)) {
                 run(() => {
                     if (selectedEntry.isDirectory) onOpen(selectedEntry.fullPath);
                     else onOpenFile?.(selectedEntry.fullPath);
@@ -1744,8 +1789,8 @@ export function FileList({
 
         window.addEventListener("keydown", onKey);
         return () => window.removeEventListener("keydown", onKey);
-    }, [allPaths, copy, createEntry, currentDirectory, enableShortcuts, menu, onOpen, onOpenFile, panePaths,
-        paste, readOnly, remove, rename, rows, selected, shortcuts, stepSelection]);
+    }, [allPaths, busyPaths, copy, createEntry, currentDirectory, enableShortcuts, menu, onOpen, onOpenFile,
+        panePaths, paste, readOnly, remove, rename, rows, selected, shortcuts, stepSelection]);
 
     const confirmDialog = pendingConfirm?.running ? (
         <RunningProgramsDialog
@@ -1964,6 +2009,7 @@ export function FileList({
                                 <div ref={gridContent}>
                                     <GridSpacer aria-hidden="true" style={{height: gridWindow.top}}/>
                                     <GridContent
+                                        busyPaths={busyPaths}
                                         counts={listing?.counts}
                                         currentPath={searching ? find.currentPath : null}
                                         groups={gridWindow.parts}
@@ -2145,6 +2191,7 @@ export function FileList({
 
                                     return (
                                         <ListRow
+                                            busy={busyKindOf(busyPaths, path)}
                                             current={searching && path === find.currentPath}
                                             dim={searching && row.ranges === null}
                                             height={rowHeight}
@@ -2243,6 +2290,7 @@ export function FileList({
                                 onContextMenu={(event) => openMenu(event)}
                             >
                                 <GridContent
+                                    busyPaths={busyPaths}
                                     counts={listing?.counts}
                                     currentPath={searching ? find.currentPath : null}
                                     groups={previewGroups}
@@ -2397,6 +2445,20 @@ function sortValue(entry: FileEntry, view: ResolvedView, listing: DirectoryListi
 }
 
 /** Folders stay first, the way Explorer keeps them, and the chosen column orders the rest. */
+/** The short badge a row shows while an operation is changing it. */
+function busyLabel(t: Translate, kind: string): string {
+    return kind === "move" ? t("moving") : t("deleting");
+}
+
+/** The tooltip that says why the row cannot be used, and what is really happening to it. */
+function busyTitle(t: Translate, kind: string): string {
+    if (kind === "move")
+        return t("this_item_is_being_moved_and_cannot_be_used");
+
+    const what = kind === "recycle" ? t("moving_to_the_recycle_bin") : t("deleting_permanently");
+    return `${t("this_item_is_being_deleted_and_cannot_be_used")} ${what}`;
+}
+
 function rowComparator(view: ResolvedView, listing: DirectoryListing, t: Translate) {
     return (left: RowModel, right: RowModel): number => {
         if (left.entry.isDirectory !== right.entry.isDirectory)
@@ -2828,6 +2890,7 @@ function PlaceholderTiles({size}: { size: number }) {
 /** One rectangular grid tile: a content preview, or the entry's icon, with a caption underneath. */
 const GridTile = memo(function GridTile({
                                             row,
+                                            busy,
                                             current,
                                             dim,
                                             iconSize,
@@ -2848,6 +2911,8 @@ const GridTile = memo(function GridTile({
                                             onOpenFile,
                                         }: {
     row: RowModel;
+    /** What is being done to this entry, or null when it is free to use. */
+    busy: string | null;
     current: boolean;
     dim: boolean;
     iconSize: number;
@@ -2897,12 +2962,16 @@ const GridTile = memo(function GridTile({
     const path = row.entry.fullPath;
 
     const open = (event: ReactMouseEvent) => {
+        if (busy)
+            return;
+
         if (row.entry.isDirectory) onOpen(path, wantsNewTab(event));
         else onOpenFile?.(path, wantsNewTab(event));
     };
 
     return (
         <Tile
+            $busy={busy !== null}
             $current={current}
             $dim={dim}
             $image={image}
@@ -2925,7 +2994,7 @@ const GridTile = memo(function GridTile({
             title={row.entry.name}
             data-directory={row.entry.isDirectory ? "true" : undefined}
             data-path={path}
-            draggable={!renaming}
+            draggable={!renaming && !busy}
         >
             {showCheckboxes && (
                 <TileCheck
@@ -2993,6 +3062,12 @@ const GridTile = memo(function GridTile({
                         {t("encrypted")}
                     </EncryptedBadge>
                 )}
+                {busy && (
+                    <BusyBadge title={busyTitle(t, busy)}>
+                        <BusySpin/>
+                        {busyLabel(t, busy)}
+                    </BusyBadge>
+                )}
                 {row.cut && (
                     <CutBadge title={t("this_item_is_cut_and_will_move_when_something_is_pasted")}>
                         <CutIcon size={9}/>
@@ -3019,6 +3094,7 @@ const GridTile = memo(function GridTile({
 
 /** The sections of tiles, shared by the full grid and the preview panel under the list. */
 function GridContent({
+                         busyPaths,
                          groups,
                          gridSize,
                          counts,
@@ -3040,6 +3116,7 @@ function GridContent({
                          onRenameCommit,
                          onRenameCancel,
                      }: {
+    busyPaths: BusyPaths;
     groups: RowGroup[];
     gridSize: number;
     counts?: Record<string, number>;
@@ -3101,6 +3178,7 @@ function GridContent({
                     <Tiles $size={gridSize}>
                         {group.rows.map((row) => (
                             <GridTile
+                                busy={busyKindOf(busyPaths, row.entry.fullPath)}
                                 current={searching && row.entry.fullPath === currentPath}
                                 dim={searching && row.ranges === null}
                                 iconSize={gridIconSize(gridSize)}
@@ -3182,13 +3260,15 @@ function RenameInput({
  * when the listing, the columns or the selection do.
  */
 const ListRow = memo(function ListRow({
-                                          row, current, dim, selected, showCheckboxes, showTarget, openOnSingleClick,
-                                          iconSize, height, template, visible, folderSizes, counts, tagColors,
-                                          innerRef, renaming,
+                                          row, busy, current, dim, selected, showCheckboxes, showTarget,
+                                          openOnSingleClick, iconSize, height, template, visible, folderSizes,
+                                          counts, tagColors, innerRef, renaming,
                                           onSelect, onToggle, onContextMenu, onOpen, onTagEdit,
                                           onRenameChange, onRenameCommit, onRenameCancel,
                                       }: {
     row: RowModel;
+    /** What is being done to this entry, or null when it is free to use. */
+    busy: string | null;
     current: boolean;
     dim: boolean;
     selected: boolean;
@@ -3221,6 +3301,7 @@ const ListRow = memo(function ListRow({
 
     return (
         <Row
+            $busy={busy !== null}
             $current={current}
             $dim={dim}
             $height={height}
@@ -3229,19 +3310,19 @@ const ListRow = memo(function ListRow({
             onClick={(event) => {
                 onSelect(event, path);
 
-                if (openOnSingleClick)
+                if (openOnSingleClick && !busy)
                     onOpen(row.entry, event);
             }}
             onContextMenu={(event) => onContextMenu(event, path)}
             onDoubleClick={(event) => {
-                if (!openOnSingleClick)
+                if (!openOnSingleClick && !busy)
                     onOpen(row.entry, event);
             }}
             ref={current ? innerRef : undefined}
             style={{gridTemplateColumns: template}}
             data-directory={row.entry.isDirectory ? "true" : undefined}
             data-path={path}
-            draggable={!renaming}
+            draggable={!renaming && !busy}
         >
             <Name>
                 {showCheckboxes && (
@@ -3280,6 +3361,12 @@ const ListRow = memo(function ListRow({
                         <LockIcon size={9}/>
                         {t("encrypted")}
                     </EncryptedBadge>
+                )}
+                {busy && (
+                    <BusyBadge title={busyTitle(t, busy)}>
+                        <BusySpin/>
+                        {busyLabel(t, busy)}
+                    </BusyBadge>
                 )}
                 {row.git && (
                     <GitStatusMark
@@ -3711,7 +3798,7 @@ const Bone = styled.span`
     }
 `;
 
-const Row = styled.div<{ $height: number; $hidden: boolean; $dim: boolean; $current: boolean; $selected: boolean }>`
+const Row = styled.div<{ $height: number; $hidden: boolean; $dim: boolean; $current: boolean; $selected: boolean; $busy: boolean }>`
     display: grid;
     gap: 16px;
     align-items: center;
@@ -3725,7 +3812,7 @@ const Row = styled.div<{ $height: number; $hidden: boolean; $dim: boolean; $curr
     box-shadow: ${({$current}) => $current ? "inset 3px 0 0 var(--accent-primary)" : "none"};
     font-size: 13px;
     color: var(--text-secondary);
-    opacity: ${({$hidden, $dim}) => $dim ? 0.3 : $hidden ? 0.55 : 1};
+    opacity: ${({$hidden, $dim, $busy}) => $busy ? 0.55 : $dim ? 0.3 : $hidden ? 0.55 : 1};
     cursor: default;
     user-select: none;
     overflow: hidden;
@@ -3771,6 +3858,39 @@ const EncryptedBadge = styled.span`
     letter-spacing: 0.04em;
     text-transform: uppercase;
     white-space: nowrap;
+`;
+
+/** A row an operation is changing: red, with a turning mark, so it cannot be mistaken for idle. */
+const BusyBadge = styled.span`
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    padding: 1px 6px;
+    border: 1px solid rgba(248, 113, 113, 0.5);
+    border-radius: 999px;
+    background: rgba(248, 113, 113, 0.16);
+    color: #f87171;
+    font-size: 8.5px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    white-space: nowrap;
+`;
+
+const BusySpin = styled.span`
+    width: 7px;
+    height: 7px;
+    border: 1.5px solid rgba(248, 113, 113, 0.3);
+    border-top-color: #f87171;
+    border-radius: 50%;
+    animation: yafm-busy-spin 700ms linear infinite;
+
+    @keyframes yafm-busy-spin {
+        to {
+            transform: rotate(360deg);
+        }
+    }
 `;
 
 /** A folder that is a repository root, shown next to its name in the list. */
@@ -4033,7 +4153,7 @@ const Broken = styled.span`
     color: #fca5a5;
 `;
 
-const Tile = styled.div<{ $dim: boolean; $current: boolean; $selected: boolean; $image: boolean }>`
+const Tile = styled.div<{ $dim: boolean; $current: boolean; $selected: boolean; $image: boolean; $busy?: boolean }>`
     position: relative;
     display: flex;
     flex-direction: column;
@@ -4051,7 +4171,7 @@ const Tile = styled.div<{ $dim: boolean; $current: boolean; $selected: boolean; 
             : $selected
                 ? "rgba(var(--accent-rgb), 0.1)"
                 : $image ? "transparent" : "rgba(var(--bg-rgb), 0.24)"};
-    opacity: ${({$dim}) => $dim ? 0.3 : 1};
+    opacity: ${({$dim, $busy}) => $busy ? 0.55 : $dim ? 0.3 : 1};
     cursor: default;
     user-select: none;
     content-visibility: auto;

@@ -58,6 +58,8 @@ interface TitleBarProps {
     onShowImages: (value: boolean) => void;
     tasks: TaskInfo[];
     onClearTasks: () => void;
+    /** Stops one running operation from its status-center row. */
+    onCancelTask: (id: string) => void;
     activityOpen: boolean;
     onActivityOpenChange: (open: boolean) => void;
     /** The title bar panel the window wants open, so a shortcut can reach it. */
@@ -125,6 +127,7 @@ export function TitleBar({
                              onShowImages,
                              tasks,
                              onClearTasks,
+                             onCancelTask,
                              activityOpen,
                              onActivityOpenChange,
                              panel,
@@ -599,6 +602,7 @@ export function TitleBar({
                 <StatusCenter
                     tasks={tasks}
                     onClear={onClearTasks}
+                    onCancel={onCancelTask}
                     open={activityOpen}
                     onOpenChange={onActivityOpenChange}
                     shortcut={prettyShortcuts(shortcuts.statusCenter)}

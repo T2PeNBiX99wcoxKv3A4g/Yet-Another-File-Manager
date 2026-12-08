@@ -415,7 +415,8 @@ internal sealed record DeletePayload(
     int DelaySeconds = 0,
     int Failed = 0,
     bool NeedsRunningConfirm = false,
-    IReadOnlyList<RunningProgram>? Running = null);
+    IReadOnlyList<RunningProgram>? Running = null,
+    bool Cancelled = false);
 
 /// <summary>One path a protected-folder pattern intercepted, and the pattern responsible.</summary>
 internal sealed record ProtectedHit(string Path, string Pattern);
@@ -427,7 +428,7 @@ internal sealed record ArchiveExtractRequest(string Path, string Target, int? Co
 /// <summary>Body for <c>fs.archive.extract</c>.</summary>
 internal sealed record ArchiveExtractPayload(bool Ok, string? Error = null,
     bool Required = false, string? Token = null, IReadOnlyList<ProtectedHit>? Protected = null,
-    int DelaySeconds = 0);
+    int DelaySeconds = 0, bool Cancelled = false);
 
 /// <summary>Payload for opening one file or applying edits to an archive.</summary>
 internal sealed record ArchivePathRequest(string Path, int? CodePage = null, string? Password = null);
@@ -571,7 +572,8 @@ internal sealed record TaskInfo(
     long BytesDone,
     string? Error,
     long StartedAt,
-    long FinishedAt);
+    long FinishedAt,
+    bool Cancellable = false);
 
 /// <summary>Body for <c>app.tasks</c> and the <c>app.tasks.changed</c> event.</summary>
 internal sealed record TasksPayload(IReadOnlyList<TaskInfo> Tasks);
@@ -582,6 +584,14 @@ internal sealed record TaskStartRequest(string Kind, string Label);
 internal sealed record TaskIdPayload(string Id);
 
 internal sealed record TaskFinishRequest(string Id, bool Failed = false, string? Error = null);
+
+/// <summary>Stops one running operation; the row finishes when the work notices.</summary>
+internal sealed record TaskCancelRequest(string Id);
+
+/// <summary>One path an operation is changing right now, so a row can show it and refuse use.</summary>
+internal sealed record BusyPathInfo(string Path, string Kind, long Since);
+
+internal sealed record BusyPathsPayload(IReadOnlyList<BusyPathInfo> Entries);
 
 /// <summary>Body for <c>fs.operation.transfer</c>: what to move or copy, and where.</summary>
 internal sealed record TransferRequest(
@@ -623,7 +633,7 @@ internal sealed record StartMenuPayload(bool Ok, string? Path = null, bool Pinne
 /// <summary>Body for <c>fs.operation.transfer</c>: the top-level paths that were created.</summary>
 internal sealed record TransferResultPayload(bool Ok, string? Error, List<string> Created,
     bool Required = false, string? Token = null, IReadOnlyList<ProtectedHit>? Protected = null,
-    int DelaySeconds = 0);
+    int DelaySeconds = 0, bool Cancelled = false);
 
 /// <summary>One entry the clipboard carries, with enough detail to draw it in the tray.</summary>
 internal sealed record ClipboardEntry(string Path, string Name, bool IsDirectory, bool Exists);
@@ -637,7 +647,7 @@ internal sealed record ClipboardPathsPayload(List<ClipboardEntry> Entries, bool 
 /// <summary>Body for <c>fs.clipboard.paste</c>: whether anything was pasted and the entries it created.</summary>
 internal sealed record ClipboardPastePayload(bool Ok, List<string> Created,
     bool Required = false, string? Token = null, IReadOnlyList<ProtectedHit>? Protected = null,
-    int DelaySeconds = 0);
+    int DelaySeconds = 0, bool Cancelled = false);
 
 /// <summary>Payload for <c>fs.clipboard.paste</c>: the folder, plus a protected-path confirmation.</summary>
 internal sealed record PasteRequest(
@@ -658,7 +668,8 @@ internal sealed record RecycleBatchPayload(
     bool Required = false,
     string? Token = null,
     IReadOnlyList<ProtectedHit>? Protected = null,
-    int DelaySeconds = 0);
+    int DelaySeconds = 0,
+    bool Cancelled = false);
 
 /// <summary>A tag the app has seen, for the Settings tag manager.</summary>
 internal sealed record TagCatalogEntry(string Id, string Name, string? Color, int Folders);

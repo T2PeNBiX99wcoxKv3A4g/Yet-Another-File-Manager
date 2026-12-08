@@ -1,3 +1,4 @@
+using PhotinoNetUtils.Extensions;
 using PhotinoNetUtils.Utils;
 using YetAnotherFileManager.Messaging;
 
@@ -17,13 +18,21 @@ internal partial class TaskCenter
     private readonly Lock _gate = new();
     private readonly Timer _notifyTimer;
     private readonly List<TaskInfo> _tasks = [];
+
+    /// <summary>The stops a running operation can be asked to take, by task id.</summary>
+    private readonly Dictionary<string, CancellationTokenSource> _cancellations = [];
     private bool _notifyPending;
 
     private TaskCenter() =>
         _notifyTimer = new(_ => Flush(), null, Timeout.Infinite, Timeout.Infinite);
 
-    /// <summary>Registers a running operation and returns the id used to report progress.</summary>
-    public string Start(string kind, string label, int total = 0, long bytesTotal = 0)
+    /// <summary>
+    ///     Registers a running operation and returns the id used to report progress. A cancellable
+    ///     task gets a token the status center can cancel; one that cannot be interrupted leaves it
+    ///     out, so no stop button is offered for it.
+    /// </summary>
+    public string Start(string kind, string label, int total = 0, long bytesTotal = 0,
+        bool cancellable = false)
     {
         var task = new TaskInfo(
             Guid.NewGuid().ToString("N"),
@@ -36,18 +45,59 @@ internal partial class TaskCenter
             0,
             null,
             DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-            0);
+            0,
+            cancellable);
 
         lock (_gate)
         {
             _tasks.Insert(0, task);
 
+            if (cancellable)
+                _cancellations[task.Id] = new CancellationTokenSource();
+
             if (_tasks.Count > Capacity)
+            {
+                foreach (var dropped in _tasks.Skip(Capacity))
+                    DisposeCancellation(dropped.Id);
+
                 _tasks.RemoveRange(Capacity, _tasks.Count - Capacity);
+            }
         }
 
         ScheduleNotify();
         return task.Id;
+    }
+
+    /// <summary>The token a cancellable task's work should follow; <see cref="CancellationToken.None" /> otherwise.</summary>
+    public CancellationToken TokenFor(string id)
+    {
+        lock (_gate)
+            return _cancellations.TryGetValue(id, out var cancellation) ? cancellation.Token : CancellationToken.None;
+    }
+
+    /// <summary>
+    ///     Asks a running operation to stop. The row stays until the work notices the token and
+    ///     finishes, so a stopped delete still reports what it managed to remove.
+    /// </summary>
+    public bool Cancel(string id)
+    {
+        CancellationTokenSource? cancellation;
+
+        lock (_gate)
+        {
+            if (!_cancellations.TryGetValue(id, out cancellation))
+                return false;
+
+            var index = _tasks.FindIndex(task => task.Id == id);
+            if (index < 0 || _tasks[index].State != "running")
+                return false;
+
+            _tasks[index] = _tasks[index] with { State = "cancelling" };
+        }
+
+        Try.Run(cancellation.Cancel).OnFailure(ex => Serilog.Log.Warning(ex, "Could not stop task {Id}", id));
+        ScheduleNotify();
+        return true;
     }
 
     /// <summary>Updates the totals after a directory was measured; the task itself started earlier.</summary>
@@ -98,7 +148,10 @@ internal partial class TaskCenter
     public void Dismiss(string id)
     {
         lock (_gate)
+        {
             _tasks.RemoveAll(task => task.Id == id);
+            DisposeCancellation(id);
+        }
 
         ScheduleNotify();
     }
@@ -113,7 +166,12 @@ internal partial class TaskCenter
     public void ClearFinished()
     {
         lock (_gate)
-            _tasks.RemoveAll(task => task.State != "running");
+        {
+            foreach (var task in _tasks.Where(task => task.State is not ("running" or "cancelling")))
+                DisposeCancellation(task.Id);
+
+            _tasks.RemoveAll(task => task.State is not ("running" or "cancelling"));
+        }
 
         ScheduleNotify();
     }
@@ -135,9 +193,20 @@ internal partial class TaskCenter
                 Error = error,
                 FinishedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
             };
+
+            DisposeCancellation(id);
         }
 
         ScheduleNotify();
+    }
+
+    /// <summary>Releases the stop of a row that is no longer running; callers already hold the lock.</summary>
+    private void DisposeCancellation(string id)
+    {
+        if (!_cancellations.Remove(id, out var cancellation))
+            return;
+
+        Try.Run(cancellation.Dispose);
     }
 
     private void ScheduleNotify()

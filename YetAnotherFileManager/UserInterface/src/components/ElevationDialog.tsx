@@ -31,6 +31,7 @@ export function ElevationDialog() {
     const action = (kind: string): string => {
         switch (kind) {
             case "delete":
+            case "deleteRecycle":
                 return t("delete");
             case "rename":
                 return t("rename");

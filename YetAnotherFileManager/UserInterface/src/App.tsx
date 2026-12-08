@@ -64,7 +64,8 @@ import {
     transferPaths,
     undoFileOperation,
 } from "./api/operations";
-import {clearTasks, finishWaitingTask, listTasks, startWaitingTask, type TaskInfo} from "./api/tasks";
+import {cancelTask, clearTasks, finishWaitingTask, listTasks, startWaitingTask, type TaskInfo} from "./api/tasks";
+import {listBusyPaths, type BusyPaths} from "./api/busy";
 import {FileList} from "./components/FileList";
 import {GitStatusButton} from "./components/GitPanel";
 import {BackgroundTasksButton} from "./components/BackgroundTasksButton";
@@ -567,6 +568,8 @@ export default function App() {
         token: number;
     } | null>(null);
     const [tasks, setTasks] = useState<TaskInfo[]>([]);
+    /** The rows an operation is changing right now, so they are marked and cannot be used. */
+    const [busyPaths, setBusyPaths] = useState<BusyPaths>({});
     const [activityOpen, setActivityOpen] = useState(false);
     /** The title bar dropdown the keyboard last asked for; one is open at a time. */
     const [titlePanel, setTitlePanel] = useState<TitleBarPanel | null>(null);
@@ -2447,6 +2450,23 @@ export default function App() {
         }, () => undefined));
     }, []);
 
+    const cancelRunningTask = useCallback((id: string) => {
+        void cancelTask(id);
+    }, []);
+
+    // The rows an operation is changing: the host announces the set, and it is fetched whole, so a
+    // row that was marked while the window was busy still gets its badge.
+    useEffect(() => {
+        if (!Native.available) return;
+
+        const reload = () => {
+            void listBusyPaths().then(setBusyPaths, () => undefined);
+        };
+
+        reload();
+        return onPing("fs.busy.changed", reload);
+    }, []);
+
     // The clipboard section mirrors the system clipboard: copying files in Explorer or in another
     // app puts them there without touching the tray's own entries.
     useEffect(() => {
@@ -3587,6 +3607,7 @@ export default function App() {
         return (
             <FileList
             platform={appInfo?.platform}
+                busyPaths={busyPaths}
                 confirmDelete={settings?.confirmDelete ?? configDefaults().confirmDelete}
                 cutPaths={cutPaths}
                 previewVideoAudio={settings?.previewVideoAudio ?? configDefaults().previewVideoAudio}
@@ -3734,6 +3755,10 @@ export default function App() {
                 result = await extractArchive(archive, target, archiveEncodingRef.current, typed, deleteAfter);
             }
         }
+
+        // The user stopped it from the status center; that is not a failure to report.
+        if (result.cancelled)
+            return null;
 
         return result.ok ? null : result.error ?? "";
     };
@@ -4055,6 +4080,7 @@ export default function App() {
                     showImages={showImages}
                     tasks={tasks}
                     onClearTasks={clearFinishedTasks}
+                    onCancelTask={cancelRunningTask}
                     activityOpen={activityOpen}
                     onActivityOpenChange={setActivityOpen}
                     panel={titlePanel}

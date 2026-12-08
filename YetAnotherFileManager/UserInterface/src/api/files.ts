@@ -343,7 +343,7 @@ export async function extractArchive(path: string, target: string, codePage = 0,
             "fs.archive.extract", {path, target, codePage, password, deleteAfter, confirm: result.token});
     }
 
-    return {ok: result.ok, error: result.error};
+    return {ok: result.ok, error: result.error, cancelled: result.cancelled === true};
 }
 
 /** Extracts one archive entry to a temporary file and returns its physical path for the shell. */
@@ -540,10 +540,10 @@ export async function deleteRecycleEntry(id: string): Promise<void> {
 }
 
 /** Restores several entries at once; `done` is how many actually went back. */
-export async function restoreRecycleEntries(ids: string[]): Promise<{ ok: boolean; done: number }> {
+export async function restoreRecycleEntries(ids: string[]): Promise<{ ok: boolean; done: number; cancelled?: boolean }> {
     if (!Native.available || ids.length === 0) return {ok: false, done: 0};
 
-    return await Native.request<{ ok: boolean; done: number }>("fs.recycle.restoreMany", {ids});
+    return await Native.request<{ ok: boolean; done: number; cancelled?: boolean }>("fs.recycle.restoreMany", {ids});
 }
 
 /** Permanently deletes several entries at once. */

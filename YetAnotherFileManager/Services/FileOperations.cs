@@ -35,30 +35,33 @@ internal static partial class FileOperations
     ///     clipboard's text or bitmap. Files win, then images, then text. Answers with the entries
     ///     that were created, so the list can select them and the user can undo or find them.
     /// </summary>
-    public static async Task<List<string>> PasteAsync(string directory,
+    public static async Task<(List<string> Created, bool Cancelled)> PasteAsync(string directory,
         IReadOnlyList<TransferDecision>? decisions = null)
     {
-        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return [];
-        if (!Directory.Exists(directory)) return [];
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return ([], false);
+        if (!Directory.Exists(directory)) return ([], false);
 
         var (paths, move, read) = ClipboardService.ReadFiles();
         if (read && paths.Count > 0)
             return await PasteFilesAsync(directory, paths, move, decisions);
 
-        return await PasteContentAsync(directory);
+        return (await PasteContentAsync(directory), false);
     }
 
-    private static async Task<List<string>> PasteFilesAsync(string directory, List<string> paths, bool move,
-        IReadOnlyList<TransferDecision>? decisions = null)
+    private static async Task<(List<string> Created, bool Cancelled)> PasteFilesAsync(string directory,
+        List<string> paths, bool move, IReadOnlyList<TransferDecision>? decisions = null)
     {
-        var (step, created) = await CopyIntoAsync(paths, directory, move, decisions);
+        var (step, created, cancelled) = await CopyIntoAsync(paths, directory, move, decisions);
+
+        if (cancelled)
+            return (created, true);
 
         // A move consumes the clipboard; a copy stays so the same files can be pasted again.
         if (move)
             ClipboardService.Clear();
 
         if (created.Count == 0)
-            return [];
+            return ([], false);
 
         if (step.Ok)
         {
@@ -72,7 +75,7 @@ internal static partial class FileOperations
                     : DeleteCoreAsync(current, false),
                 redo: async () =>
                 {
-                    var (redoStep, made) = await CopyIntoAsync(sources, directory, move, decisions);
+                    var (redoStep, made, _) = await CopyIntoAsync(sources, directory, move, decisions);
                     if (redoStep.Ok)
                         current = made;
 
@@ -80,7 +83,7 @@ internal static partial class FileOperations
                 });
         }
 
-        return created;
+        return (created, false);
     }
 
     /// <summary>Turns clipboard text or a bitmap into a real file when no files were copied.</summary>
@@ -184,15 +187,15 @@ internal static partial class FileOperations
     }
 
     /// <summary>Runs a paste and reports the paths it actually created.</summary>
-    private static async Task<(FileHistory.Step Step, List<string> Created)> CopyIntoAsync(
+    private static async Task<(FileHistory.Step Step, List<string> Created, bool Cancelled)> CopyIntoAsync(
         IReadOnlyList<string> sources, string directory, bool move,
         IReadOnlyList<TransferDecision>? decisions = null)
     {
-        var (ok, error, created) = await FileTransfer.RunAsync(sources, directory, move, decisions);
+        var (ok, error, created, cancelled) = await FileTransfer.RunAsync(sources, directory, move, decisions);
 
         return ok && error is null
-            ? (new(true, [directory]), created)
-            : (new FileHistory.Step(ok, [directory], error ?? "The files could not be copied."), created);
+            ? (new(true, [directory]), created, false)
+            : (new FileHistory.Step(ok, [directory], error ?? "The files could not be copied."), created, cancelled);
     }
 
     /// <summary>Copies or moves a set of paths into a folder, for the tray's drag and drop.</summary>
@@ -201,7 +204,7 @@ internal static partial class FileOperations
         if (request is null || request.Paths.Count == 0 || string.IsNullOrWhiteSpace(request.Target))
             return new(false, Localization.Get("nothing_to_transfer"), []);
 
-        var (ok, error, created) = await FileTransfer.RunAsync(request.Paths, request.Target, request.Move,
+        var (ok, error, created, cancelled) = await FileTransfer.RunAsync(request.Paths, request.Target, request.Move,
             request.Decisions);
 
         if (created.Count > 0)
@@ -217,7 +220,7 @@ internal static partial class FileOperations
                     : DeleteCoreAsync(current, false),
                 redo: async () =>
                 {
-                    var (redoOk, redoError, made) = await FileTransfer.RunAsync(sources, request.Target, move,
+                    var (redoOk, redoError, made, _) = await FileTransfer.RunAsync(sources, request.Target, move,
                         request.Decisions);
                     if (redoOk)
                         current = made;
@@ -227,7 +230,7 @@ internal static partial class FileOperations
                 });
         }
 
-        return new(ok, error, created);
+        return new(ok, error, created, Cancelled: cancelled);
     }
 
     /// <summary>Describes paths for the tray without reading the clipboard.</summary>
@@ -331,6 +334,9 @@ internal static partial class FileOperations
     /// <summary>Renames one entry in place.</summary>
     public static async Task<PathOperationPayload> RenameAsync(string path, string name)
     {
+        if (BusyPaths.Conflicts(path))
+            return new(false, null, string.Format(Localization.Get("item_is_being_changed"), Path.GetFileName(path)));
+
         var trimmed = name.Trim();
 
         if (trimmed.Length == 0 || trimmed is "." or ".." || trimmed.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
@@ -823,6 +829,9 @@ internal static partial class FileOperations
         var entries = request.Paths.Where(path => File.Exists(path) || Directory.Exists(path)).ToList();
         if (entries.Count == 0)
             return new(false, null, Localization.Get("there_is_nothing_to_compress"));
+
+        if (BusyPaths.FirstConflict(entries) is { } busy)
+            return new(false, null, string.Format(Localization.Get("item_is_being_changed"), Path.GetFileName(busy)));
 
         if (!Directory.Exists(request.Directory))
             return new(false, null, Localization.Get("the_destination_folder_is_no_longer_there"));

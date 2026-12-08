@@ -21,7 +21,8 @@ internal sealed record ElevatedOperationRequest(
     bool CaseSensitive = false,
     int? CodePage = null,
     string? Password = null,
-    string? ProgressPath = null);
+    string? ProgressPath = null,
+    string? CancelPath = null);
 
 /// <summary>What the elevated copy managed to do, as the waiting window sees it.</summary>
 internal sealed record ElevatedOperationResult(bool Ok, string? Error, string[] Created, string? Path);

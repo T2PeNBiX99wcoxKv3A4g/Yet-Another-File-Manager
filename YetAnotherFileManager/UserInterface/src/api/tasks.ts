@@ -5,7 +5,7 @@ export interface TaskInfo {
     id: string;
     kind: string;
     label: string;
-    /** "running", "done" or "failed". */
+    /** "running", "cancelling", "done" or "failed". */
     state: string;
     total: number;
     done: number;
@@ -14,6 +14,8 @@ export interface TaskInfo {
     error: string | null;
     startedAt: number;
     finishedAt: number;
+    /** True when the operation can be stopped from its row. */
+    cancellable: boolean;
 }
 
 /** What the status center currently knows, newest first. */
@@ -29,6 +31,14 @@ export async function clearTasks(): Promise<void> {
     if (!Native.available) return;
 
     await Native.request("app.tasks.clear");
+}
+
+/** Asks one running operation to stop; the row finishes when the work notices. */
+export async function cancelTask(id: string): Promise<boolean> {
+    if (!Native.available) return false;
+
+    const data = await Native.request<{ok: boolean}>("app.tasks.cancel", {id});
+    return data.ok;
 }
 
 /**

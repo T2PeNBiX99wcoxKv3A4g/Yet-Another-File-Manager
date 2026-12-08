@@ -293,7 +293,7 @@ export function RecycleView({
         setBusy(true);
         try {
             const result = await restoreRecycleEntries(ids);
-            if (!result.ok)
+            if (!result.ok && !result.cancelled)
                 await showMessage(plural(t, ids.length, "restored_done_of_1_item", "restored_done_of_total_items", {
                     done: result.done,
                     total: ids.length

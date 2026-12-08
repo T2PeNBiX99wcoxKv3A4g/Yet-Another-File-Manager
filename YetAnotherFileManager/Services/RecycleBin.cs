@@ -455,24 +455,32 @@ internal static class RecycleBin
     public static int Empty(bool includeOrphans = false) => Empty(includeOrphans, null);
 
     public static int Empty(bool includeOrphans, Action<int, int>? progress) =>
-        Try.Run(() => EmptyEntries(List(includeOrphans).Where(entry => entry.Removable).ToList(), progress))
+        Try.Run(() => EmptyEntries(List(includeOrphans).Where(entry => entry.Removable).ToList(), progress,
+                CancellationToken.None, null))
             .OnFailure(ex => Log.Warning(ex, "Could not empty the recycle bin"))
             .GetOrElse(_ => 0);
 
     /// <summary>Empties the rows the caller already listed, so a large bin is not scanned twice.</summary>
     public static Task<int> EmptyAsync(IReadOnlyList<RecycleEntry> entries, Action<int, int>? progress,
-        CancellationToken cancellationToken = default) =>
-        Task.Run(() => EmptyEntries(entries.Where(entry => entry.Removable).ToList(), progress), cancellationToken);
+        CancellationToken cancellationToken = default, List<string>? failedIds = null) =>
+        Task.Run(() => EmptyEntries(entries.Where(entry => entry.Removable).ToList(), progress,
+            cancellationToken, failedIds), cancellationToken);
 
-    private static int EmptyEntries(IReadOnlyList<RecycleEntry> entries, Action<int, int>? progress)
+    private static int EmptyEntries(IReadOnlyList<RecycleEntry> entries, Action<int, int>? progress,
+        CancellationToken cancellationToken, List<string>? failedIds)
     {
         var failed = 0;
         var done = 0;
 
         foreach (var entry in entries)
         {
-            if (!Delete(entry.Id))
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (!Delete(entry.Id, cancellationToken))
+            {
                 failed++;
+                failedIds?.Add(entry.Id);
+            }
 
             progress?.Invoke(++done, entries.Count);
         }
@@ -488,17 +496,22 @@ internal static class RecycleBin
         Task.Run(() => Empty(includeOrphans, progress), cancellationToken);
 
     /// <summary>Deletes one entry's content and its metadata, permanently.</summary>
-    public static bool Delete(string id)
+    public static bool Delete(string id, CancellationToken cancellationToken = default)
     {
         var deleted = Try.Run(() =>
         {
             if (OperatingSystem.IsWindows())
-                DeleteWindows(id);
+                DeleteWindows(id, cancellationToken);
             else
-                DeleteUnix(id);
+                DeleteUnix(id, cancellationToken);
 
             return true;
-        }).OnFailure(ex => Log.Warning(ex, "Could not delete recycle bin entry {Id}", id)).GetOrElse(_ => false);
+        }).OnFailure(ex =>
+        {
+            // A cancelled entry is not a failure to log; the caller reports the stop itself.
+            if (!cancellationToken.IsCancellationRequested)
+                Log.Warning(ex, "Could not delete recycle bin entry {Id}", id);
+        }).GetOrElse(_ => false);
 
         if (deleted)
             Invalidate();
@@ -507,7 +520,7 @@ internal static class RecycleBin
     }
 
     public static Task<bool> DeleteAsync(string id, CancellationToken cancellationToken = default) =>
-        Task.Run(() => Delete(id), cancellationToken);
+        Task.Run(() => Delete(id, cancellationToken), cancellationToken);
 
     /// <summary>Restores several entries, one after the other; answers how many succeeded.</summary>
     public static Task<int> RestoreManyAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken = default) =>
@@ -515,25 +528,31 @@ internal static class RecycleBin
 
     public static Task<int> RestoreManyAsync(IReadOnlyList<string> ids, Action<int, int>? progress,
         CancellationToken cancellationToken = default) =>
-        Task.Run(() => RunMany(ids, Restore, progress), cancellationToken);
+        Task.Run(() => RunMany(ids, Restore, progress, cancellationToken), cancellationToken);
 
     /// <summary>Permanently deletes several entries; answers how many succeeded.</summary>
     public static Task<int> DeleteManyAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken = default) =>
         DeleteManyAsync(ids, null, cancellationToken);
 
     public static Task<int> DeleteManyAsync(IReadOnlyList<string> ids, Action<int, int>? progress,
-        CancellationToken cancellationToken = default) =>
-        Task.Run(() => RunMany(ids, Delete, progress), cancellationToken);
+        CancellationToken cancellationToken = default, List<string>? failedIds = null) =>
+        Task.Run(() => RunMany(ids, id => Delete(id, cancellationToken), progress, cancellationToken, failedIds),
+            cancellationToken);
 
-    private static int RunMany(IReadOnlyList<string> ids, Func<string, bool> action, Action<int, int>? progress)
+    private static int RunMany(IReadOnlyList<string> ids, Func<string, bool> action, Action<int, int>? progress,
+        CancellationToken cancellationToken, List<string>? failedIds = null)
     {
         var done = 0;
         var completed = 0;
 
         foreach (var id in ids)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             if (action(id))
                 completed++;
+            else
+                failedIds?.Add(id);
 
             progress?.Invoke(++done, ids.Count);
         }
@@ -976,16 +995,19 @@ internal static class RecycleBin
     }
 
     [SupportedOSPlatform("windows")]
-    private static void DeleteWindows(string infoPath)
+    private static void DeleteWindows(string infoPath, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         // A content-only leftover has no record to remove; its id is the $R path itself.
         if (Path.GetFileName(infoPath).StartsWith("$R", StringComparison.Ordinal))
         {
-            Remove(infoPath);
+            Remove(infoPath, cancellationToken);
             return;
         }
 
-        Remove(ContentPath(infoPath));
+        Remove(ContentPath(infoPath), cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         File.Delete(infoPath);
     }
 
@@ -995,8 +1017,10 @@ internal static class RecycleBin
     ///     behind that "cannot be emptied"; a path past the old length limit is addressed with the
     ///     extended prefix, and a link is removed without walking into what it points at.
     /// </summary>
-    private static void Remove(string path)
+    private static void Remove(string path, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         var target = Extended(path);
         var directory = Try.Run(() => File.GetAttributes(target).HasFlag(FileAttributes.Directory))
             .GetOrElse(_ => false);
@@ -1018,6 +1042,8 @@ internal static class RecycleBin
         for (var index = 0; index < folders.Count; index++)
             foreach (var entry in new DirectoryInfo(folders[index]).EnumerateFileSystemInfos())
             {
+                cancellationToken.ThrowIfCancellationRequested();
+
                 if (entry is DirectoryInfo && !entry.Attributes.HasFlag(FileAttributes.ReparsePoint))
                     folders.Add(entry.FullName);
                 else
@@ -1026,7 +1052,10 @@ internal static class RecycleBin
 
         // Contents first: a folder only goes once it is empty.
         for (var index = folders.Count - 1; index >= 0; index--)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
             RemoveOne(folders[index]);
+        }
     }
 
     private static bool IsLink(string path) =>
@@ -1250,16 +1279,19 @@ internal static class RecycleBin
         return true;
     }
 
-    private static void DeleteUnix(string infoPath)
+    private static void DeleteUnix(string infoPath, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         // Content-only leftovers carry the stored path as their id; records carry the .trashinfo path.
         if (IsUnixContent(infoPath))
         {
-            Remove(infoPath);
+            Remove(infoPath, cancellationToken);
             return;
         }
 
-        Remove(StoredPath(new(infoPath), TrashFilesRoot(infoPath)));
+        Remove(StoredPath(new(infoPath), TrashFilesRoot(infoPath)), cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         File.Delete(infoPath);
     }
 

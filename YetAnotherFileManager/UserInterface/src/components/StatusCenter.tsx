@@ -11,6 +11,8 @@ import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 interface StatusCenterProps {
     tasks: TaskInfo[];
     onClear: () => void;
+    /** Stops one running operation; only rows that can be interrupted offer it. */
+    onCancel: (id: string) => void;
     /** The window opens the panel itself when a delete starts. */
     open: boolean;
     onOpenChange: (open: boolean) => void;
@@ -19,10 +21,10 @@ interface StatusCenterProps {
 }
 
 /** The title bar's activity button and the floating list of running and finished operations. */
-export function StatusCenter({tasks, onClear, open, onOpenChange, shortcut = ""}: StatusCenterProps) {
+export function StatusCenter({tasks, onClear, onCancel, open, onOpenChange, shortcut = ""}: StatusCenterProps) {
     const t = useTranslation();
     const root = useRef<HTMLDivElement | null>(null);
-    const running = tasks.filter((task) => task.state === "running").length;
+    const running = tasks.filter((task) => task.state === "running" || task.state === "cancelling").length;
     const total = tasks.length;
 
     useEffect(() => {
@@ -76,7 +78,7 @@ export function StatusCenter({tasks, onClear, open, onOpenChange, shortcut = ""}
                         ? <Empty>{t("no_operations_yet")}</Empty>
                         : (
                             <List>
-                                {tasks.map((task) => <TaskRow key={task.id} task={task}/>)}
+                                {tasks.map((task) => <TaskRow key={task.id} onCancel={onCancel} task={task}/>)}
                             </List>
                         )}
                 </Panel>
@@ -85,11 +87,13 @@ export function StatusCenter({tasks, onClear, open, onOpenChange, shortcut = ""}
     );
 }
 
-function TaskRow({task}: { task: TaskInfo }) {
+function TaskRow({task, onCancel}: { task: TaskInfo; onCancel: (id: string) => void }) {
+    const t = useTranslation();
     const total = task.bytesTotal > 0 ? task.bytesTotal : task.total;
     const done = task.bytesTotal > 0 ? task.bytesDone : task.done;
     const percent = total > 0 ? Math.min(100, (done / total) * 100) : 0;
-    const running = task.state === "running";
+    const running = task.state === "running" || task.state === "cancelling";
+    const cancelling = task.state === "cancelling";
 
     return (
         <Row>
@@ -102,11 +106,22 @@ function TaskRow({task}: { task: TaskInfo }) {
                             : <Spin/>}
                 </State>
                 <RowLabel title={task.label}>{task.label}</RowLabel>
-                {task.bytesTotal > 0 && (
+                {cancelling && <RowMeta>{t("cancelling")}</RowMeta>}
+                {!cancelling && task.bytesTotal > 0 && (
                     <RowMeta>{formatBytes(task.bytesDone)} / {formatBytes(task.bytesTotal)}</RowMeta>
                 )}
-                {task.bytesTotal === 0 && task.total > 0 && (
+                {!cancelling && task.bytesTotal === 0 && task.total > 0 && (
                     <RowMeta>{task.done} / {task.total}</RowMeta>
+                )}
+                {task.cancellable && running && (
+                    <StopButton
+                        disabled={cancelling}
+                        onClick={() => onCancel(task.id)}
+                        title={t("stop_this_operation")}
+                        type="button"
+                    >
+                        <CrossIcon size={9}/>
+                    </StopButton>
                 )}
             </RowHead>
 
@@ -318,6 +333,32 @@ const RowMeta = styled.span`
     color: var(--text-muted);
     font-family: var(--font-mono);
     font-size: 9px;
+`;
+
+const StopButton = styled.button`
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    flex-shrink: 0;
+    margin-left: 2px;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: background 130ms ease, border-color 130ms ease, color 130ms ease;
+
+    &:hover:not(:disabled) {
+        border-color: rgba(248, 113, 113, 0.5);
+        background: rgba(248, 113, 113, 0.12);
+        color: #f87171;
+    }
+
+    &:disabled {
+        opacity: 0.4;
+        cursor: default;
+    }
 `;
 
 const Bar = styled.div`

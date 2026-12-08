@@ -510,7 +510,8 @@ internal static class Archives
     }
 
     /// <summary>Extracts the whole archive into <paramref name="target" />.</summary>
-    public static void Extract(string archivePath, string target, int codePage = 0, string? password = null)
+    public static void Extract(string archivePath, string target, int codePage = 0, string? password = null,
+        CancellationToken cancellationToken = default)
     {
         var root = Path.GetFullPath(target).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         Directory.CreateDirectory(root);
@@ -519,9 +520,11 @@ internal static class Archives
         {
             if (!OperatingSystem.IsWindows())
             {
-                SevenZipCli.Extract(archivePath, root, password, codePage);
+                SevenZipCli.Extract(archivePath, root, password, codePage, cancellationToken);
                 return;
             }
+
+            cancellationToken.ThrowIfCancellationRequested();
 
             using var sevenZip = ArchiveVolumes.Open(archivePath, SevenZipLibrary.Value);
             sevenZip.File.Extract(root, true, password);
@@ -537,14 +540,36 @@ internal static class Archives
             using var reader = archive.ExtractAllEntries();
 
             while (reader.MoveToNextEntry())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
                 WriteEntry(root, reader.Entry, reader.OpenEntryStream, folders);
+            }
 
             return;
         }
 
         foreach (var entry in archive.Entries)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
             WriteEntry(root, entry, entry.OpenEntryStream, folders);
+        }
     }
+
+    /// <summary>
+    ///     Whether a failure means the archive wanted a password that was wrong or missing. The
+    ///     interface asks for one and sends the extraction again, so this attempt is not reported as
+    ///     a finished failure.
+    /// </summary>
+    public static bool IsPasswordFailure(string? message) =>
+        message is { Length: > 0 }
+        && (message.Contains("password", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("encrypt", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("cannot determine compressed stream", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("cryptographic", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Drops a cached encryption answer, so a moved or replaced archive is checked again.</summary>
+    public static void ForgetEncryption(string archivePath) =>
+        EncryptionCache.TryRemove(Path.GetFullPath(archivePath), out _);
 
     /// <summary>
     ///     Every folder path the entries imply, including folders that only exist as the prefix of

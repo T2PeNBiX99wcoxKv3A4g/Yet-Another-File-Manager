@@ -18,7 +18,7 @@ internal static partial class FileOperations
 {
     /// <summary>Sends the paths to the recycle bin, or deletes them permanently when asked.</summary>
     public static async Task<DeletePayload> DeleteAsync(IReadOnlyList<string> paths, bool permanent = false,
-        bool runningConfirmed = false)
+        bool runningConfirmed = false, CancellationToken cancellationToken = default)
     {
         if (paths.Count == 0)
             return new(false, false, Localization.Get("there_is_nothing_to_delete"));
@@ -27,7 +27,10 @@ internal static partial class FileOperations
         // scanning for programs that hold the selection and measuring a tree are the slow parts,
         // and the window used to sit silent through them. A delete that stops to ask a question
         // takes the row down again.
-        var id = TaskCenter.Instance.Start("delete", DeleteLabel(permanent, paths.Count));
+        var id = TaskCenter.Instance.Start("delete", DeleteLabel(permanent, paths.Count), cancellable: true);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken,
+            TaskCenter.Instance.TokenFor(id));
+        var token = linked.Token;
 
         var items = Selection(paths);
         if (items.Count == 0)
@@ -36,8 +39,20 @@ internal static partial class FileOperations
             return new(false, false, Localization.Get("there_is_nothing_to_delete"));
         }
 
+        // An entry that another delete or move is already changing cannot be touched again: the
+        // row is marked in the window and the same rule is enforced here.
+        if (BusyPaths.FirstConflict(items) is { } busy)
+        {
+            TaskCenter.Instance.Dismiss(id);
+            return new(false, false, string.Format(Localization.Get("item_is_being_changed"), Path.GetFileName(busy)));
+        }
+
         try
         {
+            // The row is marked before the slow checks and stays marked through the elevated retry:
+            // the window shows "deleting" for the whole time the entry is not safe to open or move.
+            using var marks = BusyPaths.Mark(items, permanent ? BusyPaths.Delete : BusyPaths.Recycle);
+
             // A policy or a volume setting can turn the bin off; that means "delete for good", which
             // Explorer asks about first, so the window gets the same chance.
             if (!permanent && items.Any(path => !RecycleBin.CanRecycle(path)))
@@ -78,7 +93,7 @@ internal static partial class FileOperations
             }
 
             var deletedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            var (step, deleted) = await DeleteWithProgressAsync(items, permanent, id);
+            var (step, deleted) = await DeleteWithProgressAsync(items, permanent, id, token);
 
             if (!permanent && deleted > 0)
                 // Undo puts back whatever really reached the bin, so the whole selection is tried.
@@ -87,13 +102,24 @@ internal static partial class FileOperations
                     undo: () => RestoreFromRecycleAsync(items, deletedAt),
                     redo: async () => (await DeleteWithProgressAsync(items, false)).Step);
 
-            return new(step.Ok, false, step.Error);
+            return new(step.Ok, false, step.Error, Cancelled: !step.Ok && token.IsCancellationRequested);
+        }
+        catch (OperationCanceledException)
+        {
+            TaskCenter.Instance.Dismiss(id);
+            return new(false, false, Localization.Get("cancelled"), Cancelled: true);
         }
         catch (Exception ex)
         {
             Log.Warning(ex, "Could not delete the selection");
             TaskCenter.Instance.Fail(id, ex.Message);
             return new(false, false, ex.Message);
+        }
+        finally
+        {
+            // Also on a cancellation or a partial failure: the folder may look different now, and an
+            // elevated delete is invisible to the ordinary walk until the listing is told.
+            RefreshParents(items);
         }
     }
 
@@ -105,7 +131,7 @@ internal static partial class FileOperations
     ///     the recycle bin; a permanent delete leaves it at zero because there is nothing to restore.
     /// </summary>
     private static async Task<(FileHistory.Step Step, int Deleted)> DeleteWithProgressAsync(
-        List<string> items, bool permanent, string? id = null)
+        List<string> items, bool permanent, string? id = null, CancellationToken cancellationToken = default)
     {
         if (items.Count == 0)
             return (new(false, [], Localization.Get("there_is_nothing_to_delete")), 0);
@@ -119,13 +145,22 @@ internal static partial class FileOperations
         // Undo and redo call this directly, so they still get a row of their own; the window passes
         // the row it already put up when the key was pressed. No count yet: measuring a tree or a
         // long recycle-bin write shows the moving bar instead of a bar stuck at zero.
-        id ??= TaskCenter.Instance.Start("delete", DeleteLabel(permanent, items.Count));
+        id ??= TaskCenter.Instance.Start("delete", DeleteLabel(permanent, items.Count), cancellable: true);
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken,
+            TaskCenter.Instance.TokenFor(id));
+        var token = linked.Token;
 
         try
         {
             return permanent
-                ? await DeletePermanentlyAsync(id, items)
-                : await RecycleAsync(id, items);
+                ? await DeletePermanentlyAsync(id, items, token)
+                : await RecycleAsync(id, items, token);
+        }
+        catch (OperationCanceledException)
+        {
+            TaskCenter.Instance.Dismiss(id);
+            return (new(false, ParentsOf(items), Localization.Get("cancelled")), 0);
         }
         catch (Exception ex)
         {
@@ -137,7 +172,8 @@ internal static partial class FileOperations
     }
 
     /// <summary>One record per entry, so the status center can count them off as they go.</summary>
-    private static async Task<(FileHistory.Step Step, int Deleted)> RecycleAsync(string id, List<string> items)
+    private static async Task<(FileHistory.Step Step, int Deleted)> RecycleAsync(string id, List<string> items,
+        CancellationToken token)
     {
         var deleted = 0;
         var done = 0;
@@ -147,7 +183,9 @@ internal static partial class FileOperations
 
         foreach (var path in items)
         {
-            if (await RecycleBin.SendAsync(path))
+            token.ThrowIfCancellationRequested();
+
+            if (await RecycleBin.SendAsync(path, token))
                 deleted++;
             else
                 refused.Add(path);
@@ -166,7 +204,7 @@ internal static partial class FileOperations
                 {
                     TaskCenter.Instance.UpdateTotal(id, progress.Total, progress.BytesTotal);
                     TaskCenter.Instance.Progress(id, progress.Done, progress.BytesDone);
-                })
+                }, token)
                 : new(false, null, [], null);
 
             if (elevated.Ok)
@@ -183,13 +221,13 @@ internal static partial class FileOperations
     ///     the files across every core. Both calls stay off the message thread.
     /// </summary>
     private static async Task<(FileHistory.Step Step, int Deleted)> DeletePermanentlyAsync(string id,
-        List<string> items)
+        List<string> items, CancellationToken token)
     {
-        var files = await Task.Run(() => RustNative.CountFiles(items));
+        var files = await Task.Run(() => RustNative.CountFiles(items, token), token);
         TaskCenter.Instance.UpdateTotal(id, (int)Math.Min(files, int.MaxValue), 0);
 
         var failures = await Task.Run(() => RustNative.Delete(items, files,
-            (done, _) => TaskCenter.Instance.Progress(id, (int)Math.Min(done, int.MaxValue), 0)));
+            (done, _) => TaskCenter.Instance.Progress(id, (int)Math.Min(done, int.MaxValue), 0), token), token);
 
         // Whatever a protected folder refused is retried by an elevated copy of the app.
         if (failures > 0 && OperatingSystem.IsWindows() && !ElevatedOperation.IsHelper)
@@ -202,7 +240,7 @@ internal static partial class FileOperations
                 {
                     TaskCenter.Instance.UpdateTotal(id, progress.Total, progress.BytesTotal);
                     TaskCenter.Instance.Progress(id, progress.Done, progress.BytesDone);
-                });
+                }, token);
 
                 failures = items.Count(Exists);
             }
@@ -211,6 +249,23 @@ internal static partial class FileOperations
         return Finish(id, items,
             failures == 0 ? null : $"{failures} entr{(failures == 1 ? "y" : "ies")} could not be deleted.",
             0);
+    }
+
+    /// <summary>
+    ///     Tells the window that the folders above the deleted entries changed. The watcher usually
+    ///     sees this on its own, but an elevated helper deletes with another token, and a folder that
+    ///     lost a whole tree can move between two of its audit rounds.
+    /// </summary>
+    private static void RefreshParents(IEnumerable<string> items)
+    {
+        if (ElevatedOperation.IsHelper)
+            return;
+
+        foreach (var parent in ParentsOf(items))
+        {
+            ListingSource.Invalidate(parent);
+            WindowManager.Instance.Notify("fs.changed", new FsChangedPayload(parent));
+        }
     }
 
     private static bool Exists(string path) => File.Exists(path) || Directory.Exists(path);

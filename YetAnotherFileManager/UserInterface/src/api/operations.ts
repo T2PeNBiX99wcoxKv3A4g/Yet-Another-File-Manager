@@ -80,7 +80,12 @@ export async function transferPaths(paths: string[], target: string, move: boole
         {action: move ? "move" : "write"},
         (confirm) => Native.request<TransferResult & GuardedChange>("fs.operation.transfer",
             {paths, target, move, decisions: decisions ?? null, confirm}),
-        (result) => ({ok: result.ok, error: result.error, created: result.created}),
+        (result) => ({
+            ok: result.ok,
+            error: result.error,
+            created: result.created,
+            cancelled: result.cancelled === true,
+        }),
         () => ({ok: false, error: null, created: [], cancelled: true}),
     );
 }
@@ -209,7 +214,7 @@ export async function pasteInto(directory: string, move = false,
         {action: move ? "move" : "write"},
         (confirm) => Native.request<{ ok: boolean; created?: string[] } & GuardedChange>("fs.clipboard.paste",
             {directory, decisions: decisions ?? null, confirm}),
-        (data) => ({ok: data.ok, created: data.created ?? []}),
+        (data) => ({ok: data.ok, created: data.created ?? [], cancelled: data.cancelled === true}),
         () => ({ok: false, created: [], cancelled: true}),
     );
 }

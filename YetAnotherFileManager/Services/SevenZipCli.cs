@@ -70,7 +70,8 @@ internal static class SevenZipCli
     }
 
     /// <summary>Extracts the whole archive into an existing folder.</summary>
-    public static void Extract(string archivePath, string target, string? password = null, int codePage = 0)
+    public static void Extract(string archivePath, string target, string? password = null, int codePage = 0,
+        CancellationToken cancellationToken = default)
     {
         var arguments = new List<string> { "x", "-y", "-bd", "-bso0", "-bsp0", $"-o{target}" };
         AddPassword(arguments, password);
@@ -78,7 +79,7 @@ internal static class SevenZipCli
         arguments.Add("--");
         arguments.Add(archivePath);
 
-        var (code, _, error) = Run(arguments, captureOutput: false);
+        var (code, _, error) = Run(arguments, captureOutput: false, cancellationToken);
 
         if (code != 0)
             throw Failure(archivePath, error);
@@ -145,16 +146,32 @@ internal static class SevenZipCli
             : new InvalidOperationException($"{Path.GetFileName(archivePath)}: {reason}");
     }
 
-    private static (int Code, string Output, string Error) Run(List<string> arguments, bool captureOutput)
+    private static (int Code, string Output, string Error) Run(List<string> arguments, bool captureOutput,
+        CancellationToken cancellationToken = default)
     {
         using var process = Start(arguments);
 
-        // The pipe is drained even when the text is not wanted: a full buffer would block the tool.
-        var output = process.StandardOutput.ReadToEnd();
-        var error = process.StandardError.ReadToEnd();
-        process.WaitForExit();
+        // Killing the tool is how a cancelled extraction stops: the pipes close, the reads return,
+        // and the caller turns the killed exit code into an OperationCanceledException.
+        using var registration = cancellationToken.Register(() => Try.Run(() => process.Kill(true)));
 
-        return (process.ExitCode, captureOutput ? output : "", error);
+        try
+        {
+            // The pipe is drained even when the text is not wanted: a full buffer would block the tool.
+            var output = process.StandardOutput.ReadToEnd();
+            var error = process.StandardError.ReadToEnd();
+            process.WaitForExit();
+
+            if (cancellationToken.IsCancellationRequested)
+                throw new OperationCanceledException(cancellationToken);
+
+            return (process.ExitCode, captureOutput ? output : "", error);
+        }
+        catch (Exception) when (cancellationToken.IsCancellationRequested)
+        {
+            // Killing the tool closes its pipes; the caller only needs to know it was stopped.
+            throw new OperationCanceledException(cancellationToken);
+        }
     }
 
     private static (int Code, string Error) RunToFile(List<string> arguments, string destination)

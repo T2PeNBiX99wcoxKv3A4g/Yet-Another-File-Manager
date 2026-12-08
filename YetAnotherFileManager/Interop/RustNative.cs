@@ -41,6 +41,12 @@ internal static unsafe class RustNative
     /// <summary>The delete callback has no per-call state, so one delete runs at a time.</summary>
     private static Action<long, long>? _report;
 
+    /// <summary>Asked by the native tree walk whether the caller has stopped waiting.</summary>
+    private static Func<bool>? _cancelled;
+
+    /// <summary>The native code returns this when its cancel callback asked it to stop.</summary>
+    private const int NativeCancelled = -4;
+
     static RustNative()
     {
         var name = OperatingSystem.IsWindows() ? "yafm_native.dll"
@@ -203,17 +209,33 @@ internal static unsafe class RustNative
     }
 
     /// <summary>How many files the paths hold; the total a delete reports while it runs.</summary>
-    public static long CountFiles(IReadOnlyList<string> paths)
+    public static long CountFiles(IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
     {
         var joined = string.Join('\0', paths);
 
-        fixed (char* pointer = joined)
+        lock (typeof(RustNative))
         {
-            var status = MeasureNative((ushort*)pointer, (nuint)joined.Length, Threads, out var files);
+            _cancelled = () => cancellationToken.IsCancellationRequested;
 
-            return status == 0
-                ? (long)files
-                : throw new IOException($"The native measure failed with {status}.");
+            try
+            {
+                fixed (char* pointer = joined)
+                {
+                    var status = MeasureNative((ushort*)pointer, (nuint)joined.Length, Threads, out var files,
+                        (IntPtr)(delegate* unmanaged[Cdecl]<int>)&Cancelled);
+
+                    if (status == NativeCancelled)
+                        throw new OperationCanceledException(cancellationToken);
+
+                    return status == 0
+                        ? (long)files
+                        : throw new IOException($"The native measure failed with {status}.");
+                }
+            }
+            finally
+            {
+                _cancelled = null;
+            }
         }
     }
 
@@ -221,13 +243,15 @@ internal static unsafe class RustNative
     ///     Deletes the paths in parallel, reporting how many files are gone. Returns the number of
     ///     entries that could not be removed.
     /// </summary>
-    public static int Delete(IReadOnlyList<string> paths, long total, Action<long, long> progress)
+    public static int Delete(IReadOnlyList<string> paths, long total, Action<long, long> progress,
+        CancellationToken cancellationToken = default)
     {
         var joined = string.Join('\0', paths);
 
         lock (typeof(RustNative))
         {
             _report = progress;
+            _cancelled = () => cancellationToken.IsCancellationRequested;
 
             try
             {
@@ -235,7 +259,11 @@ internal static unsafe class RustNative
                 {
                     var failures = DeleteNative((ushort*)pointer, (nuint)joined.Length, Threads,
                         (ulong)Math.Max(total, 0),
-                        (IntPtr)(delegate* unmanaged[Cdecl]<ulong, ulong, void>)&Report);
+                        (IntPtr)(delegate* unmanaged[Cdecl]<ulong, ulong, void>)&Report,
+                        (IntPtr)(delegate* unmanaged[Cdecl]<int>)&Cancelled);
+
+                    if (failures == NativeCancelled)
+                        throw new OperationCanceledException(cancellationToken);
 
                     return failures >= 0
                         ? failures
@@ -245,12 +273,16 @@ internal static unsafe class RustNative
             finally
             {
                 _report = null;
+                _cancelled = null;
             }
         }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static void Report(ulong done, ulong total) => _report?.Invoke((long)done, (long)total);
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static int Cancelled() => _cancelled?.Invoke() == true ? 1 : 0;
 
     private static List<GalleryEntry> Parse(byte* data, nuint length)
     {
@@ -323,11 +355,12 @@ internal static unsafe class RustNative
         nuint outputLength, ushort* password, nuint passwordLength);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int MeasureDelegate(ushort* paths, nuint pathsLength, uint threads, out ulong files);
+    private delegate int MeasureDelegate(ushort* paths, nuint pathsLength, uint threads, out ulong files,
+        IntPtr cancel);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int DeleteDelegate(ushort* paths, nuint pathsLength, uint threads, ulong total,
-        IntPtr progress);
+        IntPtr progress, IntPtr cancel);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int ThumbnailDelegate(ushort* path, nuint pathLength, uint size, out byte* result,

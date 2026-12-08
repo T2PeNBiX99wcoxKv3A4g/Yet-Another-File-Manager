@@ -2,7 +2,7 @@
 //! walk and the unlinks are spread over every core.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use ignore::{WalkBuilder, WalkState};
 use rayon::prelude::*;
@@ -20,6 +20,7 @@ pub unsafe extern "C" fn yafm_measure(
     paths_len: usize,
     threads: u32,
     out_files: *mut u64,
+    cancel: extern "C" fn() -> i32,
 ) -> i32 {
     if paths.is_null() || out_files.is_null() {
         return -1;
@@ -33,19 +34,29 @@ pub unsafe extern "C" fn yafm_measure(
     }
 
     let threads = threads.clamp(1, 64) as usize;
+    let cancelled = AtomicBool::new(false);
 
     // The sources are independent trees, so counting them one after another left every core but
     // one idle.
     let files = sources
         .par_iter()
-        .map(|source| count_files(source, threads))
+        .map(|source| count_files(source, threads, &cancel, &cancelled))
         .sum();
+
+    if cancelled.load(Ordering::Relaxed) {
+        return -4;
+    }
 
     *out_files = files;
     0
 }
 
-fn count_files(root: &str, threads: usize) -> u64 {
+fn count_files(
+    root: &str,
+    threads: usize,
+    cancel: &extern "C" fn() -> i32,
+    cancelled: &AtomicBool,
+) -> u64 {
     let path = Path::new(root);
     let Ok(metadata) = std::fs::symlink_metadata(path) else {
         return 0;
@@ -70,6 +81,11 @@ fn count_files(root: &str, threads: usize) -> u64 {
 
     builder.build_parallel().run(|| {
         Box::new(|result| {
+            if cancel() != 0 {
+                cancelled.store(true, Ordering::Relaxed);
+                return WalkState::Quit;
+            }
+
             if let Ok(entry) = result {
                 if entry.file_type().is_some_and(|kind| kind.is_file()) {
                     files.fetch_add(1, Ordering::Relaxed);
@@ -95,6 +111,7 @@ pub unsafe extern "C" fn yafm_delete(
     threads: u32,
     total: u64,
     progress: extern "C" fn(u64, u64),
+    cancel: extern "C" fn() -> i32,
 ) -> i32 {
     if paths.is_null() {
         return -1;
@@ -110,7 +127,8 @@ pub unsafe extern "C" fn yafm_delete(
     let threads = threads.clamp(1, 64) as usize;
     let done = AtomicU64::new(0);
     let failed = AtomicU64::new(0);
-    let report = Report { done: &done, total, progress };
+    let cancelled = AtomicBool::new(false);
+    let report = Report { done: &done, total, progress, cancel, cancelled: &cancelled };
 
     let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(threads).build() else {
         return -3;
@@ -118,13 +136,21 @@ pub unsafe extern "C" fn yafm_delete(
 
     pool.install(|| {
         sources.par_iter().for_each(|source| {
-            if !remove_tree(Path::new(source), &report) {
+            if report.stopped() {
+                return;
+            }
+
+            if !remove_tree(Path::new(source), &report) && !report.stopped() {
                 failed.fetch_add(1, Ordering::Relaxed);
             }
         });
     });
 
     progress(done.load(Ordering::Relaxed).min(total), total);
+
+    if cancelled.load(Ordering::Relaxed) {
+        return -4;
+    }
 
     failed.load(Ordering::Relaxed).min(i32::MAX as u64) as i32
 }
@@ -134,9 +160,31 @@ struct Report<'a> {
     done: &'a AtomicU64,
     total: u64,
     progress: extern "C" fn(u64, u64),
+    cancel: extern "C" fn() -> i32,
+    cancelled: &'a AtomicBool,
+}
+
+impl Report<'_> {
+    /// Whether the caller has stopped waiting; every thread sees the same flag.
+    fn stopped(&self) -> bool {
+        if self.cancelled.load(Ordering::Relaxed) {
+            return true;
+        }
+
+        if (self.cancel)() != 0 {
+            self.cancelled.store(true, Ordering::Relaxed);
+            return true;
+        }
+
+        false
+    }
 }
 
 fn remove_tree(path: &Path, report: &Report) -> bool {
+    if report.stopped() {
+        return false;
+    }
+
     let Ok(metadata) = std::fs::symlink_metadata(path) else {
         return false;
     };
@@ -157,7 +205,9 @@ fn remove_tree(path: &Path, report: &Report) -> bool {
             .collect();
 
         children.par_iter().for_each(|child| {
-            remove_tree(child, report);
+            if !report.stopped() {
+                remove_tree(child, report);
+            }
         });
 
         if std::fs::remove_dir(path).is_ok() {

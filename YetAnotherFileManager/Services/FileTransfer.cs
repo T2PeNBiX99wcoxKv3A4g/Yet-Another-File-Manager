@@ -39,7 +39,7 @@ internal static class FileTransfer
     ///     a name that is already taken becomes "name (2)", exactly like Explorer, unless the user
     ///     chose overwrite, rename or skip for it in the conflict dialog.
     /// </summary>
-    public static async Task<(bool Ok, string? Error, List<string> Created)> RunAsync(
+    public static async Task<(bool Ok, string? Error, List<string> Created, bool Cancelled)> RunAsync(
         IReadOnlyList<string> sources, string target, bool move,
         IReadOnlyList<TransferDecision>? decisions = null,
         CancellationToken cancellationToken = default)
@@ -52,10 +52,10 @@ internal static class FileTransfer
             .ToList();
 
         if (list.Count == 0)
-            return (false, Localization.Get("there_is_nothing_to_copy_or_move"), []);
+            return (false, Localization.Get("there_is_nothing_to_copy_or_move"), [], false);
 
         if (!Directory.Exists(target))
-            return (false, Localization.Get("the_target_folder_is_no_longer_there"), []);
+            return (false, Localization.Get("the_target_folder_is_no_longer_there"), [], false);
 
         TransferDecision? DecisionFor(string source) =>
             decisions?.FirstOrDefault(decision =>
@@ -77,18 +77,35 @@ internal static class FileTransfer
                 .ToList();
 
             if (list.Count == 0)
-                return (true, null, []);
+                return (true, null, [], false);
         }
 
         if (move && list.Any(source => IsInside(source, target)))
-            return (false, Localization.Get("a_folder_cannot_be_moved_into_itself"), []);
+            return (false, Localization.Get("a_folder_cannot_be_moved_into_itself"), [], false);
+
+        // A source that another operation is already changing must not be copied or moved, and a
+        // destination being deleted cannot receive anything either.
+        if (BusyPaths.FirstConflict(list) is { } busy)
+            return (false, string.Format(Localization.Get("item_is_being_changed"), Path.GetFileName(busy)), [], false);
+
+        if (BusyPaths.Conflicts(target))
+            return (false, string.Format(Localization.Get("item_is_being_changed"), Path.GetFileName(target)), [],
+                false);
 
         // A folder the current user cannot write to is changed by an elevated copy of the app, so
         // the work keeps the app's conflict naming instead of being handed to the shell.
         if (OperatingSystem.IsWindows() && !ElevatedOperation.IsHelper && !Access.CanWriteTo(target))
-            return await RunThroughHelperAsync(list, target, move);
+            return await RunThroughHelperAsync(list, target, move, cancellationToken);
 
-        var taskId = TaskCenter.Instance.Start(move ? "move" : "copy", TransferLabel(move, list.Count));
+        var taskId = TaskCenter.Instance.Start(move ? "move" : "copy", TransferLabel(move, list.Count),
+            cancellable: true);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken,
+            TaskCenter.Instance.TokenFor(taskId));
+        var token = linked.Token;
+
+        // A move takes the source out of its folder, so it is shown as busy until the last file is
+        // gone; a copy only reads it and leaves the row usable.
+        using var marks = move ? BusyPaths.Mark(list, BusyPaths.Move) : null;
 
         var created = new List<string>();
         var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -104,7 +121,7 @@ internal static class FileTransfer
                 var name = Path.GetFileName(source);
 
                 if (name.Length == 0)
-                    return (false, Localization.Get("a_drive_root_cannot_be_copied_this_way"), created);
+                    return (false, Localization.Get("a_drive_root_cannot_be_copied_this_way"), created, false);
 
                 var decision = DecisionFor(source);
                 if (decision?.Action == "skip")
@@ -162,7 +179,7 @@ internal static class FileTransfer
 
             foreach (var job in jobs)
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                token.ThrowIfCancellationRequested();
 
                 // "Overwrite" replaces the entry in the target; the copy needs the name free.
                 if (job.Overwrite)
@@ -181,13 +198,13 @@ internal static class FileTransfer
                     doneFiles += job.Files;
                     doneBytes += job.Bytes;
                     TaskCenter.Instance.Progress(taskId, (int)Math.Min(doneFiles, int.MaxValue), doneBytes);
+                    await MarkEncryptionAsync(job.Destination);
                     continue;
                 }
 
                 try
                 {
-                    await CopyTreeAsync(job, move ? () => { } : () => doneFiles++, Report, move,
-                        cancellationToken);
+                    await CopyTreeAsync(job, move ? () => { } : () => doneFiles++, Report, move, token);
 
                     if (move)
                         doneFiles++;
@@ -196,6 +213,8 @@ internal static class FileTransfer
 
                     if (move)
                         TryDelete(job.Source);
+
+                    await MarkEncryptionAsync(job.Destination);
                 }
                 catch (OperationCanceledException)
                 {
@@ -214,20 +233,41 @@ internal static class FileTransfer
             else
                 TaskCenter.Instance.Fail(taskId, firstError);
 
-            return (created.Count > 0 || firstError is null, firstError, created);
+            return (created.Count > 0 || firstError is null, firstError, created, false);
         }
         catch (OperationCanceledException)
         {
             var cancelled = Localization.Get("cancelled");
-            TaskCenter.Instance.Fail(taskId, cancelled);
-            return (false, cancelled, created);
+            TaskCenter.Instance.Dismiss(taskId);
+            return (false, cancelled, created, true);
         }
         catch (Exception ex)
         {
             Log.Warning(ex, "Could not {Action} into {Target}", move ? "move" : "copy", target);
             TaskCenter.Instance.Fail(taskId, ex.Message);
-            return (false, ex.Message, created);
+            return (false, ex.Message, created, false);
         }
+    }
+
+    /// <summary>
+    ///     Answers whether a file just placed in the folder needs a password, before the caller
+    ///     returns. The listing that follows then paints the lock with the row instead of waiting
+    ///     for the background check, which is what made a moved archive look unencrypted for a
+    ///     moment.
+    /// </summary>
+    private static async Task MarkEncryptionAsync(string path)
+    {
+        if (!File.Exists(path) || !Archives.IsArchive(path))
+            return;
+
+        var size = Try.Run(() => new FileInfo(path).Length).GetOrElse(_ => long.MaxValue);
+
+        if (size > Archives.MaxEncryptionCheckSize)
+            return;
+
+        // A name that was used before may still carry an answer from the older file.
+        Archives.ForgetEncryption(path);
+        await Task.Run(() => Archives.IsEncrypted(path));
     }
 
     /// <summary>
@@ -346,24 +386,47 @@ internal static class FileTransfer
     ///     Runs a copy or move the current user may not do in an elevated copy of the app, so the
     ///     work keeps the app's own conflict naming instead of being handed to the shell.
     /// </summary>
-    private static async Task<(bool Ok, string? Error, List<string> Created)> RunThroughHelperAsync(
-        List<string> sources, string target, bool move)
+    private static async Task<(bool Ok, string? Error, List<string> Created, bool Cancelled)> RunThroughHelperAsync(
+        List<string> sources, string target, bool move, CancellationToken cancellationToken)
     {
-        var taskId = TaskCenter.Instance.Start(move ? "move" : "copy", TransferLabel(move, sources.Count));
+        var taskId = TaskCenter.Instance.Start(move ? "move" : "copy", TransferLabel(move, sources.Count),
+            cancellable: true);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken,
+            TaskCenter.Instance.TokenFor(taskId));
+        var token = linked.Token;
 
-        var result = await ElevatedOperation.CopyAsync([.. sources], target, move, progress =>
+        using var marks = move ? BusyPaths.Mark(sources, BusyPaths.Move) : null;
+
+        ElevatedOperationResult result;
+
+        try
         {
-            TaskCenter.Instance.UpdateTotal(taskId, progress.Total, progress.BytesTotal);
-            TaskCenter.Instance.Progress(taskId, progress.Done, progress.BytesDone);
-        });
+            result = await ElevatedOperation.CopyAsync([.. sources], target, move, progress =>
+            {
+                TaskCenter.Instance.UpdateTotal(taskId, progress.Total, progress.BytesTotal);
+                TaskCenter.Instance.Progress(taskId, progress.Done, progress.BytesDone);
+            }, token);
+        }
+        catch (OperationCanceledException)
+        {
+            var cancelled = Localization.Get("cancelled");
+            TaskCenter.Instance.Dismiss(taskId);
+            return (false, cancelled, [], true);
+        }
 
         if (result.Ok)
+        {
             TaskCenter.Instance.Complete(taskId);
+
+            // The copy ran with another token, so the encryption answer is read here as well.
+            foreach (var created in result.Created)
+                await MarkEncryptionAsync(created);
+        }
         else
             TaskCenter.Instance.Fail(taskId, result.Error
                                             ?? Localization.Get("administrator_rights_are_required_to_change_this_folder"));
 
-        return (result.Ok, result.Error, [.. result.Created]);
+        return (result.Ok, result.Error, [.. result.Created], false);
     }
 
     private static async Task CopyTreeAsync(Job job, Action fileDone, Action<long> bytes, bool keepCreation,

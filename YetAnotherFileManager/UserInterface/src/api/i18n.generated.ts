@@ -119,6 +119,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "calculating": true;
         "cancel": true;
         "cancelled": true;
+        "cancelling": true;
         "cancel_selected_link": true;
         "can_view_and_modify": true;
         "case_sensitive_folder": true;
@@ -266,8 +267,10 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "delete_group": true;
         "delete_n_items": true;
         "delete_permanently": true;
+        "deleting": true;
         "deleting_from_the_recycle_bin": true;
         "deleting_moving_renaming_or_writing_to_a_protected_folder_anything_inside_a_recursive_entry_or_a_folder_that_contains_one_always_waits_for_an_explicit_confirmation": true;
+        "deleting_permanently": true;
         "deselect": true;
         "design_files": true;
         "destination": true;
@@ -446,6 +449,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "invert_selection": true;
         "in_this_app": true;
         "items": true;
+        "item_is_being_changed": true;
         "japanese_cp932": true;
         "java_script_file": true;
         "json_file": true;
@@ -517,6 +521,8 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "move_target_to_the_recycle_bin": true;
         "move_to_the_recycle_bin": true;
         "move_up": true;
+        "moving": true;
+        "moving_to_the_recycle_bin": true;
         "multi_version_smart_copy": true;
         "name": true;
         "native_and_runtime": true;
@@ -923,6 +929,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "stop_opening_yafm_links": true;
         "stop_scanning_this_folder": true;
         "stop_sharing": true;
+        "stop_this_operation": true;
         "stop_using_this_app_for_folders": true;
         "stored_in_the_folder_s_parent_index_so_it_stays_with_the_files": true;
         "store_no_compression": true;
@@ -1021,6 +1028,8 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "this_folder_only": true;
         "this_is_the_same_path": true;
         "this_item": true;
+        "this_item_is_being_deleted_and_cannot_be_used": true;
+        "this_item_is_being_moved_and_cannot_be_used": true;
         "this_item_is_cut_and_will_move_when_something_is_pasted": true;
         "this_path_needs_administrator_rights_to_action_restart_the_app_as_administrator_and_try_again": true;
         "this_pc": true;

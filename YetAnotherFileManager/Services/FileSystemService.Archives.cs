@@ -45,6 +45,10 @@ internal partial class FileSystemService
     /// </summary>
     private static async Task<bool> CopyToClipboardAsync(IReadOnlyList<string> paths, bool cut)
     {
+        // A row that is being deleted or moved has no stable content to hand to the clipboard.
+        if (BusyPaths.FirstConflict(paths) is not null)
+            return false;
+
         var real = new List<string>(paths.Count);
         var canMove = cut;
 

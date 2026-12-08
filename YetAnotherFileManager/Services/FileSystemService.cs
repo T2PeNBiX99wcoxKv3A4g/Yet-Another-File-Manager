@@ -114,8 +114,16 @@ internal partial class FileSystemService : INativeMessageHandler
             }
 
             case "fs.share":
+            {
+                var paths = context.Payload<ShareRequest>()?.Paths ?? [];
+                var busy = BusyPaths.FirstBusy(paths);
+
                 return context.Reply("fs.share.result",
-                    await ShareAsync(context.Payload<ShareRequest>()?.Paths ?? []));
+                    busy is not null
+                        ? new ShareResultPayload(false,
+                            string.Format(Localization.Get("item_is_being_changed"), Path.GetFileName(busy)))
+                        : await ShareAsync(paths));
+            }
 
             case "fs.hidden.toggle":
                 return context.Reply("fs.hidden.toggle.result", await Task.Run(async () =>
@@ -218,8 +226,13 @@ internal partial class FileSystemService : INativeMessageHandler
                     await RenameDriveAsync(context.Payload<DriveRenameRequest>()));
 
             case "fs.open":
+            {
+                var path = context.Payload<FsListRequest>()?.Path;
+
                 return context.Reply("fs.open.result",
-                    new OkPayload(await OpenFileAsync(context.Payload<FsListRequest>()?.Path)));
+                    new OkPayload(path is not { Length: > 0 } || !BusyPaths.IsBusy(path)
+                        && await OpenFileAsync(path)));
+            }
 
             case "fs.icon":
                 return context.Reply("fs.icon.result", new IconPayload(await IconAsync(context.Payload<IconRequest>())));
@@ -254,7 +267,9 @@ internal partial class FileSystemService : INativeMessageHandler
             {
                 var request = context.Payload<RecycleListRequest>();
                 var includeOrphans = request?.IncludeOrphans ?? false;
-                var taskId = TaskCenter.Instance.Start("delete", Localization.Get("emptying_the_recycle_bin"));
+                var taskId = TaskCenter.Instance.Start("delete", Localization.Get("emptying_the_recycle_bin"),
+                    cancellable: true);
+                var token = TaskCenter.Instance.TokenFor(taskId);
 
                 try
                 {
@@ -271,8 +286,23 @@ internal partial class FileSystemService : INativeMessageHandler
                         return context.Reply("fs.recycle.empty.result", blocked);
                     }
 
+                    var failedIds = new List<string>();
                     var failed = await RecycleBin.EmptyAsync(removable,
-                        (done, _) => TaskCenter.Instance.Progress(taskId, done, 0));
+                        (done, _) => TaskCenter.Instance.Progress(taskId, done, 0), token, failedIds);
+
+                    // A record this account may see but not write is finished by the elevated copy;
+                    // Explorer's own "empty" asks for the same rights when one refuses.
+                    if (failed > 0 && OperatingSystem.IsWindows() && !ElevatedOperation.IsHelper)
+                    {
+                        var elevated = await ElevatedOperation.DeleteRecycleAsync([.. failedIds], progress =>
+                        {
+                            TaskCenter.Instance.UpdateTotal(taskId, progress.Total, progress.BytesTotal);
+                            TaskCenter.Instance.Progress(taskId, progress.Done, progress.BytesDone);
+                        }, token);
+
+                        if (elevated.Ok)
+                            failed = 0;
+                    }
 
                     if (failed == 0)
                         TaskCenter.Instance.Complete(taskId);
@@ -282,6 +312,12 @@ internal partial class FileSystemService : INativeMessageHandler
                     return context.Reply("fs.recycle.empty.result", new DeletePayload(failed == 0,
                         Error: failed == 0 ? null : Localization.Get("some_items_could_not_be_deleted"),
                         Failed: failed));
+                }
+                catch (OperationCanceledException)
+                {
+                    TaskCenter.Instance.Dismiss(taskId);
+                    return context.Reply("fs.recycle.empty.result",
+                        new DeletePayload(false, Error: Localization.Get("cancelled"), Cancelled: true));
                 }
                 catch (Exception exception)
                 {
@@ -309,32 +345,59 @@ internal partial class FileSystemService : INativeMessageHandler
                     return context.Reply("fs.recycle.delete.result", blocked);
 
                 var taskId = TaskCenter.Instance.Start("delete",
-                    Localization.Get("deleting_from_the_recycle_bin"));
-                var deleted = await RecycleBin.DeleteAsync(id);
+                    Localization.Get("deleting_from_the_recycle_bin"), cancellable: true);
+                var token = TaskCenter.Instance.TokenFor(taskId);
 
-                if (deleted)
-                    TaskCenter.Instance.Complete(taskId);
-                else
-                    TaskCenter.Instance.Fail(taskId, Localization.Get("some_items_could_not_be_deleted"));
+                try
+                {
+                    var deleted = await RecycleBin.DeleteAsync(id, token);
 
-                return context.Reply("fs.recycle.delete.result", new DeletePayload(deleted));
+                    // Content whose ACL only an administrator can change is removed by the elevated
+                    // copy, with the same prompt every other protected operation shows.
+                    if (!deleted && OperatingSystem.IsWindows() && !ElevatedOperation.IsHelper)
+                        deleted = (await ElevatedOperation.DeleteRecycleAsync([id], null, token)).Ok;
+
+                    if (deleted)
+                        TaskCenter.Instance.Complete(taskId);
+                    else
+                        TaskCenter.Instance.Fail(taskId, Localization.Get("some_items_could_not_be_deleted"));
+
+                    return context.Reply("fs.recycle.delete.result", new DeletePayload(deleted));
+                }
+                catch (OperationCanceledException)
+                {
+                    TaskCenter.Instance.Dismiss(taskId);
+                    return context.Reply("fs.recycle.delete.result",
+                        new DeletePayload(false, Error: Localization.Get("cancelled"), Cancelled: true));
+                }
             }
 
             case "fs.recycle.restoreMany":
             {
                 var ids = context.Payload<RecycleBatchRequest>()?.Ids ?? [];
                 var taskId = TaskCenter.Instance.Start("restore", Localization.Get("restoring_from_the_recycle_bin"),
-                    ids.Count);
-                var done = await RecycleBin.RestoreManyAsync(ids,
-                    (count, _) => TaskCenter.Instance.Progress(taskId, count, 0));
+                    ids.Count, cancellable: true);
+                var token = TaskCenter.Instance.TokenFor(taskId);
 
-                if (done == ids.Count)
-                    TaskCenter.Instance.Complete(taskId);
-                else
-                    TaskCenter.Instance.Fail(taskId, Localization.Get("some_items_could_not_be_restored"));
+                try
+                {
+                    var done = await RecycleBin.RestoreManyAsync(ids,
+                        (count, _) => TaskCenter.Instance.Progress(taskId, count, 0), token);
 
-                return context.Reply("fs.recycle.restoreMany.result",
-                    new RecycleBatchPayload(done == ids.Count, done));
+                    if (done == ids.Count)
+                        TaskCenter.Instance.Complete(taskId);
+                    else
+                        TaskCenter.Instance.Fail(taskId, Localization.Get("some_items_could_not_be_restored"));
+
+                    return context.Reply("fs.recycle.restoreMany.result",
+                        new RecycleBatchPayload(done == ids.Count, done));
+                }
+                catch (OperationCanceledException)
+                {
+                    TaskCenter.Instance.Dismiss(taskId);
+                    return context.Reply("fs.recycle.restoreMany.result",
+                        new RecycleBatchPayload(false, 0, Cancelled: true));
+                }
             }
 
             case "fs.recycle.deleteMany":
@@ -355,17 +418,41 @@ internal partial class FileSystemService : INativeMessageHandler
                         new RecycleBatchPayload(false, 0, true, blocked.Token, blocked.Protected, blocked.DelaySeconds));
 
                 var taskId = TaskCenter.Instance.Start("delete",
-                    Localization.Get("deleting_from_the_recycle_bin"), ids.Count);
-                var done = await RecycleBin.DeleteManyAsync(ids,
-                    (count, _) => TaskCenter.Instance.Progress(taskId, count, 0));
+                    Localization.Get("deleting_from_the_recycle_bin"), ids.Count, cancellable: true);
+                var token = TaskCenter.Instance.TokenFor(taskId);
 
-                if (done == ids.Count)
-                    TaskCenter.Instance.Complete(taskId);
-                else
-                    TaskCenter.Instance.Fail(taskId, Localization.Get("some_items_could_not_be_deleted"));
+                try
+                {
+                    var failedIds = new List<string>();
+                    var done = await RecycleBin.DeleteManyAsync(ids,
+                        (count, _) => TaskCenter.Instance.Progress(taskId, count, 0), token, failedIds);
 
-                return context.Reply("fs.recycle.deleteMany.result",
-                    new RecycleBatchPayload(done == ids.Count, done));
+                    if (failedIds.Count > 0 && OperatingSystem.IsWindows() && !ElevatedOperation.IsHelper)
+                    {
+                        var elevated = await ElevatedOperation.DeleteRecycleAsync([.. failedIds], progress =>
+                        {
+                            TaskCenter.Instance.UpdateTotal(taskId, progress.Total, progress.BytesTotal);
+                            TaskCenter.Instance.Progress(taskId, progress.Done, progress.BytesDone);
+                        }, token);
+
+                        if (elevated.Ok)
+                            done = ids.Count;
+                    }
+
+                    if (done == ids.Count)
+                        TaskCenter.Instance.Complete(taskId);
+                    else
+                        TaskCenter.Instance.Fail(taskId, Localization.Get("some_items_could_not_be_deleted"));
+
+                    return context.Reply("fs.recycle.deleteMany.result",
+                        new RecycleBatchPayload(done == ids.Count, done));
+                }
+                catch (OperationCanceledException)
+                {
+                    TaskCenter.Instance.Dismiss(taskId);
+                    return context.Reply("fs.recycle.deleteMany.result",
+                        new RecycleBatchPayload(false, 0, Cancelled: true));
+                }
             }
 
             case "fs.recycle.properties":
@@ -528,11 +615,11 @@ internal partial class FileSystemService : INativeMessageHandler
                         new ClipboardPastePayload(false, [], true, blocked.Token, blocked.Hits,
                             blocked.DelaySeconds));
 
-                var created = await FileOperations.PasteAsync(directory,
+                var (created, pasteCancelled) = await FileOperations.PasteAsync(directory,
                     await MapDecisionsAsync(request?.Decisions));
                 if (created.Count > 0) await ApplyArchiveChangesAsync([directory]);
                 return context.Reply("fs.clipboard.paste.result",
-                    new ClipboardPastePayload(created.Count > 0, created));
+                    new ClipboardPastePayload(created.Count > 0, created, Cancelled: pasteCancelled));
             }
 
             case "fs.operation.delete":
@@ -566,9 +653,10 @@ internal partial class FileSystemService : INativeMessageHandler
                             blocked.DelaySeconds));
 
                 var taskId = TaskCenter.Instance.Start("extract",
-                    string.Format(Localization.Get("extract_named_item"), Path.GetFileName(archive)));
+                    string.Format(Localization.Get("extract_named_item"), Path.GetFileName(archive)),
+                    cancellable: true);
                 var extracted = await ExtractAsync(archive, request.Target, request.CodePage ?? 0,
-                    request.Password, taskId);
+                    request.Password, taskId, TaskCenter.Instance.TokenFor(taskId));
 
                 if (extracted.Ok && request.DeleteAfter)
                 {
@@ -793,6 +881,17 @@ internal partial class FileSystemService : INativeMessageHandler
                 return context.Reply("app.tasks.finish.result", new OkPayload());
             }
 
+            case "app.tasks.cancel":
+            {
+                var request = context.Payload<TaskCancelRequest>();
+
+                return context.Reply("app.tasks.cancel.result",
+                    new OkPayload(request is { Id.Length: > 0 } && TaskCenter.Instance.Cancel(request.Id)));
+            }
+
+            case "fs.busy":
+                return context.Reply("fs.busy.result", new BusyPathsPayload(BusyPaths.Snapshot()));
+
             case "app.background.tasks":
                 return context.Reply("app.background.tasks.result", new BackgroundTasksPayload(
                     FolderMeasureService.Instance.SnapshotDirectories(),
@@ -867,8 +966,14 @@ internal partial class FileSystemService : INativeMessageHandler
             }
 
             case "fs.operation.openWith":
-                await FileOperations.OpenWithAsync(context.Payload<PathPayload>()?.Path ?? "");
+            {
+                var path = context.Payload<PathPayload>()?.Path ?? "";
+
+                if (!BusyPaths.IsBusy(path))
+                    await FileOperations.OpenWithAsync(path);
+
                 return context.Reply("fs.operation.openWith.result", new OkPayload());
+            }
 
             case "fs.openWith.programs":
             {
@@ -886,8 +991,11 @@ internal partial class FileSystemService : INativeMessageHandler
                 if (!OperatingSystem.IsWindows())
                     return context.Reply("fs.openWith.program.result", new OkPayload(false));
 
+                if (request is null || BusyPaths.IsBusy(request.FilePath))
+                    return context.Reply("fs.openWith.program.result", new OkPayload(false));
+
                 return context.Reply("fs.openWith.program.result",
-                    new OkPayload(await OpenWithProgramAsync(request?.FilePath ?? "", request?.ProgramPath ?? "")));
+                    new OkPayload(await OpenWithProgramAsync(request.FilePath, request.ProgramPath)));
             }
 
             case "fs.history.state":
@@ -907,21 +1015,42 @@ internal partial class FileSystemService : INativeMessageHandler
                     await FileHistory.Instance.UndoToAsync(context.Payload<HistoryUndoRequest>()?.Id ?? 0));
 
             case "fs.operation.terminal":
-                await FileOperations.OpenTerminalAsync(context.Payload<PathPayload>()?.Path ?? "");
+            {
+                var path = context.Payload<PathPayload>()?.Path ?? "";
+
+                if (!BusyPaths.IsBusy(path))
+                    await FileOperations.OpenTerminalAsync(path);
+
                 return context.Reply("fs.operation.terminal.result", new OkPayload());
+            }
 
             case "fs.operation.showInExplorer":
-                await FileOperations.ShowInExplorerAsync(context.Payload<PathPayload>()?.Path ?? "");
+            {
+                var path = context.Payload<PathPayload>()?.Path ?? "";
+
+                if (!BusyPaths.IsBusy(path))
+                    await FileOperations.ShowInExplorerAsync(path);
+
                 return context.Reply("fs.operation.showInExplorer.result", new OkPayload());
+            }
 
             case "shell.verbs":
-                return context.Reply("shell.verbs.result",
-                    await ShellMenuClient.ReadAsync(context.Payload<PathsPayload>()?.Paths ?? []));
+            {
+                var paths = context.Payload<PathsPayload>()?.Paths ?? [];
+
+                if (BusyPaths.FirstConflict(paths) is not null)
+                    return context.Reply("shell.verbs.result", new ShellVerbsPayload([], true));
+
+                return context.Reply("shell.verbs.result", await ShellMenuClient.ReadAsync(paths));
+            }
 
             case "shell.invoke":
             {
                 var request = context.Payload<ShellInvokeRequest>();
-                ShellMenuClient.Invoke(request?.Paths ?? [], request?.Safe ?? true, request?.Verb, request?.Offset ?? 0);
+
+                if (request is not null && BusyPaths.FirstConflict(request.Paths) is null)
+                    ShellMenuClient.Invoke(request.Paths, request.Safe, request.Verb, request.Offset);
+
                 return context.Reply("shell.invoke.result", new OkPayload());
             }
 
@@ -1412,7 +1541,7 @@ internal partial class FileSystemService : INativeMessageHandler
         if (started)
             TaskCenter.Instance.Complete(taskId);
         else
-            TaskCenter.Instance.Fail(taskId, Localization.Get("cancelled"));
+            TaskCenter.Instance.Dismiss(taskId);
 
         return context.Reply("fs.recycle.admin.purge.result", new OkPayload(started));
     }
@@ -1907,13 +2036,19 @@ internal partial class FileSystemService : INativeMessageHandler
     ///     whose progress the status row follows.
     /// </summary>
     private static async Task<ArchiveExtractPayload> ExtractAsync(string archive, string target, int codePage,
-        string? password, string taskId)
+        string? password, string taskId, CancellationToken cancellationToken)
     {
         try
         {
-            await Task.Run(() => Archives.Extract(archive, target, codePage, password));
+            await Task.Run(() => Archives.Extract(archive, target, codePage, password, cancellationToken),
+                cancellationToken);
             TaskCenter.Instance.Complete(taskId);
             return new(true);
+        }
+        catch (OperationCanceledException)
+        {
+            TaskCenter.Instance.Dismiss(taskId);
+            return new ArchiveExtractPayload(false, Localization.Get("cancelled"), Cancelled: true);
         }
         catch (Exception ex) when (OperatingSystem.IsWindows() && !ElevatedOperation.IsHelper
                                                          && Access.IsAccessDenied(ex))
@@ -1923,7 +2058,7 @@ internal partial class FileSystemService : INativeMessageHandler
                 {
                     TaskCenter.Instance.UpdateTotal(taskId, progress.Total, progress.BytesTotal);
                     TaskCenter.Instance.Progress(taskId, progress.Done, progress.BytesDone);
-                });
+                }, cancellationToken);
 
             if (elevated.Ok)
             {
@@ -1931,14 +2066,27 @@ internal partial class FileSystemService : INativeMessageHandler
                 return new(true);
             }
 
-            TaskCenter.Instance.Fail(taskId, elevated.Error ?? ex.Message);
+            FailExtraction(taskId, elevated.Error ?? ex.Message);
             return new ArchiveExtractPayload(false, elevated.Error ?? ex.Message);
         }
         catch (Exception ex)
         {
-            TaskCenter.Instance.Fail(taskId, ex.Message);
+            FailExtraction(taskId, ex.Message);
             return new ArchiveExtractPayload(false, ex.Message);
         }
+    }
+
+    /// <summary>
+    ///     A wrong or missing password is not a failure the status center should keep: the window
+    ///     asks for it and sends the extraction again, so the row that already errored would sit
+    ///     beside the successful one.
+    /// </summary>
+    private static void FailExtraction(string taskId, string error)
+    {
+        if (Archives.IsPasswordFailure(error))
+            TaskCenter.Instance.Dismiss(taskId);
+        else
+            TaskCenter.Instance.Fail(taskId, error);
     }
 
     private static Task<List<PlaceEntry>> GetPlacesAsync() => Task.Run(GetPlaces);

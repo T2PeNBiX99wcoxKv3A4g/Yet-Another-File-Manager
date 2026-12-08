@@ -24,17 +24,24 @@ internal static class ElevatedOperation
     public static bool IsHelper { get; private set; }
 
     public static Task<ElevatedOperationResult> CopyAsync(string[] sources, string target, bool move,
-        Action<ElevatedOperationProgress>? onProgress = null) =>
-        RunAsync(new ElevatedOperationRequest("copy", sources, target, Move: move), onProgress);
+        Action<ElevatedOperationProgress>? onProgress = null, CancellationToken cancellationToken = default) =>
+        RunAsync(new ElevatedOperationRequest("copy", sources, target, Move: move), onProgress, cancellationToken);
 
     public static Task<ElevatedOperationResult> DeleteAsync(string[] paths, bool permanent,
-        Action<ElevatedOperationProgress>? onProgress = null) =>
-        RunAsync(new ElevatedOperationRequest("delete", paths, Permanent: permanent), onProgress);
+        Action<ElevatedOperationProgress>? onProgress = null, CancellationToken cancellationToken = default) =>
+        RunAsync(new ElevatedOperationRequest("delete", paths, Permanent: permanent), onProgress,
+            cancellationToken);
+
+    /// <summary>Permanently deletes recycle-bin records with the administrator token.</summary>
+    public static Task<ElevatedOperationResult> DeleteRecycleAsync(string[] ids,
+        Action<ElevatedOperationProgress>? onProgress = null, CancellationToken cancellationToken = default) =>
+        RunAsync(new ElevatedOperationRequest("deleteRecycle", ids), onProgress, cancellationToken);
 
     public static Task<ElevatedOperationResult> ExtractArchiveAsync(string archive, string target, int codePage,
-        string? password, Action<ElevatedOperationProgress>? onProgress = null) =>
+        string? password, Action<ElevatedOperationProgress>? onProgress = null,
+        CancellationToken cancellationToken = default) =>
         RunAsync(new ElevatedOperationRequest("extractArchive", [archive], target, CodePage: codePage,
-            Password: password), onProgress);
+            Password: password), onProgress, cancellationToken);
 
     public static Task<ElevatedOperationResult> RenameAsync(string path, string name) =>
         RunAsync(new ElevatedOperationRequest("rename", [path], Name: name));
@@ -64,7 +71,7 @@ internal static class ElevatedOperation
         RunAsync(new ElevatedOperationRequest("writeFile", [source], directory, name));
 
     private static async Task<ElevatedOperationResult> RunAsync(ElevatedOperationRequest request,
-        Action<ElevatedOperationProgress>? onProgress = null)
+        Action<ElevatedOperationProgress>? onProgress = null, CancellationToken cancellationToken = default)
     {
         if (!OperatingSystem.IsWindows())
             return Failed("Elevation is only available on Windows.");
@@ -83,10 +90,16 @@ internal static class ElevatedOperation
         var requestPath = Path.Combine(Path.GetTempPath(), $"yafm-op-{id}.json");
         var resultPath = Path.Combine(Path.GetTempPath(), $"yafm-op-{id}.result.json");
         var progressPath = Path.Combine(Path.GetTempPath(), $"yafm-op-{id}.progress.json");
-        request = request with { ProgressPath = progressPath };
+        var cancelPath = Path.Combine(Path.GetTempPath(), $"yafm-op-{id}.cancel");
+        request = request with { ProgressPath = progressPath, CancelPath = cancelPath };
 
         using var stop = new CancellationTokenSource();
         Task? poll = null;
+
+        // A signed helper cannot receive a message, so stopping is a file it polls: that lets it
+        // finish the entry it is on instead of leaving a tree half unlinked.
+        using var registration = cancellationToken.Register(() =>
+            Try.Run(() => File.WriteAllText(cancelPath, "")));
 
         try
         {
@@ -111,6 +124,8 @@ internal static class ElevatedOperation
             if (!File.Exists(resultPath))
                 return Denied();
 
+            cancellationToken.ThrowIfCancellationRequested();
+
             return JsonSerializer.Deserialize(await File.ReadAllTextAsync(resultPath),
                        AppJsonContext.Default.ElevatedOperationResult)
                    ?? Failed("The elevated copy returned nothing.");
@@ -118,6 +133,10 @@ internal static class ElevatedOperation
         catch (Win32Exception exception) when (exception.NativeErrorCode == ErrorCancelledByUser)
         {
             return Denied();
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
         }
         catch (Exception exception)
         {
@@ -134,6 +153,7 @@ internal static class ElevatedOperation
             Try.Run(() => File.Delete(requestPath));
             Try.Run(() => File.Delete(resultPath));
             Try.Run(() => File.Delete(progressPath));
+            Try.Run(() => File.Delete(cancelPath));
         }
     }
 
@@ -192,7 +212,18 @@ internal static class ElevatedOperation
                 ? new Timer(_ => WriteProgress(progressPath), null, 0, 200)
                 : null;
 
-            var result = Execute(request);
+            // The waiting window cannot hand this process a cancellation token; it writes the file
+            // instead, and every long step of the work checks the token this produces.
+            using var cancellation = new CancellationTokenSource();
+            using var cancelTimer = request.CancelPath is { Length: > 0 } cancelPath
+                ? new Timer(_ =>
+                {
+                    if (File.Exists(cancelPath))
+                        Try.Run(cancellation.Cancel);
+                }, null, 0, 200)
+                : null;
+
+            var result = Execute(request, cancellation.Token);
             File.WriteAllText(resultPath,
                 JsonSerializer.Serialize(result, AppJsonContext.Default.ElevatedOperationResult));
 
@@ -208,24 +239,45 @@ internal static class ElevatedOperation
         }
     }
 
-    private static ElevatedOperationResult Execute(ElevatedOperationRequest request)
+    private static ElevatedOperationResult Execute(ElevatedOperationRequest request, CancellationToken token)
     {        switch (request.Kind)
         {
             case "copy":
             {
-                var (ok, error, created) = FileTransfer
-                    .RunAsync(request.Paths, request.Target!, request.Move)
+                var (ok, error, created, cancelled) = FileTransfer
+                    .RunAsync(request.Paths, request.Target!, request.Move, cancellationToken: token)
                     .GetAwaiter().GetResult();
+
+                if (cancelled)
+                    throw new OperationCanceledException(token);
 
                 return new(ok, error, [.. created], null);
             }
 
             case "delete":
             {
-                var payload = FileOperations.DeleteAsync(request.Paths, request.Permanent)
+                var payload = FileOperations.DeleteAsync(request.Paths, request.Permanent,
+                        cancellationToken: token)
                     .GetAwaiter().GetResult();
 
                 return new(payload.Ok, payload.Error, [], null);
+            }
+
+            case "deleteRecycle":
+            {
+                var failed = new List<string>();
+
+                foreach (var id in request.Paths)
+                {
+                    token.ThrowIfCancellationRequested();
+
+                    if (!RecycleBin.Delete(id))
+                        failed.Add(id);
+                }
+
+                return failed.Count == 0
+                    ? new(true, null, [], null)
+                    : new(false, Localization.Get("some_items_could_not_be_deleted"), [], null);
             }
 
             case "rename":
@@ -303,7 +355,8 @@ internal static class ElevatedOperation
 
             case "extractArchive":
             {
-                Archives.Extract(request.Paths[0], request.Target!, request.CodePage ?? 0, request.Password);
+                Archives.Extract(request.Paths[0], request.Target!, request.CodePage ?? 0, request.Password,
+                    token);
                 return new(true, null, [], null);
             }
 
