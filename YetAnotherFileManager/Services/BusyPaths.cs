@@ -170,8 +170,12 @@ internal static class BusyPaths
         if (ElevatedOperation.IsHelper)
             return;
 
+        // The event carries the set itself: the page's ping journal only runs listeners for an event
+        // that has a payload, so an empty notification would never reach the window.
+        var entries = Snapshot();
+
         // A unit test has no window to tell; a failed announcement must not break the operation.
-        Try.Run(() => WindowManager.Instance.Notify("fs.busy.changed", new OkPayload()));
+        Try.Run(() => WindowManager.Instance.Notify("fs.busy.changed", new BusyPathsPayload(entries)));
     }
 
     private sealed class Scope(List<string> paths) : IDisposable

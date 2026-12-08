@@ -65,7 +65,7 @@ import {
     undoFileOperation,
 } from "./api/operations";
 import {cancelTask, clearTasks, finishWaitingTask, listTasks, startWaitingTask, type TaskInfo} from "./api/tasks";
-import {listBusyPaths, type BusyPaths} from "./api/busy";
+import {listBusyPaths, toBusyPaths, type BusyPath, type BusyPaths} from "./api/busy";
 import {FileList} from "./components/FileList";
 import {GitStatusButton} from "./components/GitPanel";
 import {BackgroundTasksButton} from "./components/BackgroundTasksButton";
@@ -2464,7 +2464,13 @@ export default function App() {
         };
 
         reload();
-        return onPing("fs.busy.changed", reload);
+        return onPing<{entries?: BusyPath[]}>("fs.busy.changed", (data) => {
+            // The event carries the current set, so marking a row does not need a second call.
+            if (data?.entries)
+                setBusyPaths(toBusyPaths(data.entries));
+            else
+                reload();
+        });
     }, []);
 
     // The clipboard section mirrors the system clipboard: copying files in Explorer or in another

@@ -17,9 +17,14 @@ export async function listBusyPaths(): Promise<BusyPaths> {
     if (!Native.available) return {};
 
     const data = await Native.request<{entries?: BusyPath[]}>("fs.busy");
+    return toBusyPaths(data.entries ?? []);
+}
+
+/** Normalizes the host's list into the map a row looks itself up in. */
+export function toBusyPaths(entries: BusyPath[]): BusyPaths {
     const busy: BusyPaths = {};
 
-    for (const entry of data.entries ?? [])
+    for (const entry of entries)
         busy[normalizePath(entry.path)] = entry.kind;
 
     return busy;

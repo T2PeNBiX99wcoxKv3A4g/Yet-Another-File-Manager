@@ -11,7 +11,6 @@ import {
 } from "../api/files";
 import {fetchGalleryPage} from "../api/listing";
 import {Native} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
-import {onPing} from "../api/notifications";
 import type {ShortcutMap} from "../shortcuts";
 import {appLocale, formatBytes, formatDate, plural} from "../utils/format";
 import {MenuIcon, RefreshIcon} from "./Icons";
@@ -162,7 +161,12 @@ export function GalleryView({
     useEffect(() => {
         if (!Native.available) return;
 
-        return onPing("app.gallery.changed", () => void load(false));
+        // The host announces this with an empty notification, so it is read from the raw event
+        // rather than the payload journal; the same shape `app.tasks.changed` uses.
+        return Native.on((event) => {
+            if ((event as { type?: string }).type === "app.gallery.changed")
+                void load(false);
+        });
     }, [load]);
 
     /**
