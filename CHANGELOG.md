@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.77.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.77.0..v0.77.1) - 2026-12-08
+
+### 🐛 Bug Fixes
+
+- *(ui)* Deliver the busy-path event so rows show their badge - ([5e74190](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/5e741907c5a2d38cf43c758f59b0e0e106e2dd43))
+
+### ⚡ Performance
+
+- *(delete)* Read process images without opening every module - ([f063326](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/f0633265a92c66f465d55f734ba3b01ad84c0baf))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([402f076](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/402f07611479d3521c1117b6d297db075f536adb))
+
+
 ## [0.77.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.76.0..v0.77.0) - 2026-12-08
 
 ### ⛰️  Features
