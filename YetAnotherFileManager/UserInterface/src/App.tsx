@@ -3332,7 +3332,16 @@ export default function App() {
     useEffect(() => {
         if (!Native.available) return;
 
-        Native.send({type: "fs.watch", payload: {paths: watchFolders, owner: "app"}});
+        const publish = () => Native.send({type: "fs.watch", payload: {paths: watchFolders, owner: "app"}});
+
+        publish();
+
+        // The host cannot check this list: it is the only thing that says which folders are on screen,
+        // and one push that never arrives would leave a tab without a watcher until its folder happens
+        // to change again. Repeating it costs a few hundred bytes and makes a missed push transient.
+        const timer = window.setInterval(publish, 15_000);
+
+        return () => window.clearInterval(timer);
     }, [watchKey, activeId]);
 
     // The index follows the tab on screen: the folder the user is looking at has its index read

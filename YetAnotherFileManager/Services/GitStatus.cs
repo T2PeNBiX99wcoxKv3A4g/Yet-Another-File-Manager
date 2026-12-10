@@ -148,7 +148,12 @@ internal partial class GitStatus
     ///     The repository around <paramref name="directory" /> and the status of each of its direct
     ///     children, or null when the folder is not inside a working tree.
     /// </summary>
-    public async Task<GitListingPayload?> ListingAsync(string directory)
+    /// <param name="grace">
+    ///     How long the caller is willing to wait for a status that is not answered yet. When it runs
+    ///     out, null is returned and the folder is asked to be read again once the run lands, so a
+    ///     listing never waits for git to walk a large working tree.
+    /// </param>
+    public async Task<GitListingPayload?> ListingAsync(string directory, TimeSpan? grace = null)
     {
         if (string.IsNullOrEmpty(directory) || _missing || Archives.TrySplit(directory, out _, out _))
             return null;
@@ -157,9 +162,39 @@ internal partial class GitStatus
         if (root is null)
             return null;
 
-        var repository = await StatusAsync(root);
+        var status = StatusAsync(root);
 
-        return repository?.Listing(directory);
+        // A repository whose status is already known answers at once; one that still has to be read
+        // gets the caller's grace and is then left to land on its own.
+        if (grace is { } wait && !status.IsCompleted)
+        {
+            try
+            {
+                return (await status.WaitAsync(wait))?.Listing(directory);
+            }
+            catch (TimeoutException)
+            {
+                _ = status.ContinueWith(_ => AskToReadAgain(directory), TaskScheduler.Default);
+
+                return null;
+            }
+        }
+
+        return (await status)?.Listing(directory);
+    }
+
+    /// <summary>
+    ///     Asks the interface to read a folder again once its repository's status arrived, so the
+    ///     badges follow the rows instead of holding them back. The status is deliberately left in
+    ///     the cache: dropping it here would start the run all over again.
+    /// </summary>
+    private static void AskToReadAgain(string directory)
+    {
+        ListingSource.Invalidate(directory);
+
+        Try.Run(() => WindowManager.Instance.RunOnMainWindow(() =>
+                WindowManager.Instance.Notify("fs.changed", new FsChangedPayload(directory))))
+            .OnFailure(ex => Serilog.Log.Debug(ex, "Could not report the git status of {Directory}", directory));
     }
 
     /// <summary>

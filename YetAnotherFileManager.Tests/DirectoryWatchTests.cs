@@ -20,6 +20,8 @@ public sealed class DirectoryWatchTests : IDisposable
     public void Dispose()
     {
         DirectoryWatcher.Instance.Watch([], "test");
+        DirectoryWatcher.Instance.Watch([], "app");
+        DirectoryWatcher.Instance.Watch([], "focus");
         IndexFocus.Set(null);
 
         foreach (var path in Directory.EnumerateFiles(_root, "*", SearchOption.AllDirectories))
@@ -29,8 +31,7 @@ public sealed class DirectoryWatchTests : IDisposable
     }
 
     [Fact]
-    public async Task A_file_created_while_the_folder_is_busy_reaches_the_listing()
-    {
+    public async Task A_file_created_while_the_folder_is_busy_reaches_the_listing()    {
         var busy = Path.Combine(_root, "busy.txt");
         var created = Path.Combine(_root, "created.txt");
 
@@ -123,5 +124,77 @@ public sealed class DirectoryWatchTests : IDisposable
 
         Assert.True(everyRound, "The folder on screen was left out of an audit round.");
         Assert.Equal(folders.Count, checkedFolders.Count);
+    }
+
+    [Fact]
+    public async Task A_deleted_file_leaves_the_listing()
+    {
+        var keep = Path.Combine(_root, "keep.txt");
+        var gone = Path.Combine(_root, "gone.txt");
+
+        await File.WriteAllTextAsync(keep, "x");
+        await File.WriteAllTextAsync(gone, "x");
+
+        DirectoryWatcher.Instance.Watch([_root], "test");
+        var first = await ListingSource.Instance.RefreshAsync(_root, false, false, CancellationToken.None);
+        Assert.Contains(first.Entries, entry => entry.Name == "gone.txt");
+
+        Assert.NotNull(await ListingSource.Instance.PayloadAsync(_root, CancellationToken.None));
+
+        File.Delete(gone);
+
+        var removed = false;
+
+        for (var attempt = 0; attempt < 60 && !removed; attempt++)
+        {
+            var payload = await ListingSource.Instance.PayloadAsync(_root, CancellationToken.None);
+            removed = payload.Entries.All(entry => entry.Name != "gone.txt");
+
+            if (!removed)
+                await Task.Delay(100);
+        }
+
+        Assert.True(removed, "The deleted file stayed in the listing.");
+    }
+
+    /// <summary>
+    ///     The list the interface pushes for its tabs is a snapshot it has no way to check, so a
+    ///     folder can drop out of it while its tab is still on screen. The folder the window says it
+    ///     shows is watched on its own account, which is what keeps an external delete visible.
+    /// </summary>
+    [Fact]
+    public async Task A_folder_the_tab_list_drops_stays_watched()
+    {
+        var shown = Path.Combine(_root, "shown");
+        var other = Path.Combine(_root, "other");
+
+        Directory.CreateDirectory(shown);
+        Directory.CreateDirectory(other);
+
+        var gone = Path.Combine(shown, "gone.txt");
+        await File.WriteAllTextAsync(gone, "x");
+
+        DirectoryWatcher.Instance.Watch([shown, other], "app");
+        DirectoryWatcher.Instance.Watch([shown], "focus");
+
+        // The tab list moves on without naming the folder the window is still showing.
+        DirectoryWatcher.Instance.Watch([other], "app");
+
+        await ListingSource.Instance.RefreshAsync(shown, false, false, CancellationToken.None);
+
+        File.Delete(gone);
+
+        var removed = false;
+
+        for (var attempt = 0; attempt < 60 && !removed; attempt++)
+        {
+            var payload = await ListingSource.Instance.PayloadAsync(shown, CancellationToken.None);
+            removed = payload.Entries.All(entry => entry.Name != "gone.txt");
+
+            if (!removed)
+                await Task.Delay(100);
+        }
+
+        Assert.True(removed, "The folder on screen was dropped by the tab list and never watched again.");
     }
 }

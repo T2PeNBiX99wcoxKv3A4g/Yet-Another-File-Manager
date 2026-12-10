@@ -214,6 +214,12 @@ internal partial class FileSystemService : INativeMessageHandler
                 var focus = context.Payload<FsListRequest>()?.Path;
                 DirectoryIndex.Focus(focus);
 
+                // The folder on screen is watched on its own account. The list the interface pushes
+                // for its tabs is a snapshot it cannot check, and one message that never arrives
+                // used to leave the folder being looked at without a watcher, a poll and an audit,
+                // so every change made outside the app stayed invisible for the rest of the session.
+                DirectoryWatcher.Instance.Watch(IndexFocus.Current is { } shown ? [shown] : [], "focus");
+
                 // What the folder just left in the slow lane is not thrown away: switching back to it
                 // promotes that work into the fast lane at once.
                 FolderMeasureService.Instance.Promote(focus);
@@ -1615,8 +1621,10 @@ internal partial class FileSystemService : INativeMessageHandler
             request?.Refresh ?? false, CancellationToken.None);
 
         // The repository status is read while the folder is walked; it is usually cached and must
-        // never make the folder itself wait longer than the walk already does.
-        var git = GitStatus.Instance.ListingAsync(path);
+        // never make the folder itself wait longer than the walk already does. A repository whose
+        // status still has to be read holds the reply for the grace only: the badges arrive with
+        // the read that run asks for, instead of a folder that takes as long as `git status` does.
+        var git = GitStatus.Instance.ListingAsync(path, GitGrace);
 
         var payload = await listing;
 
@@ -1710,6 +1718,9 @@ internal partial class FileSystemService : INativeMessageHandler
         left.IsDirectory == right.IsDirectory
             ? StringComparer.OrdinalIgnoreCase.Compare(left.Name, right.Name)
             : left.IsDirectory ? -1 : 1;
+
+    /// <summary>How long a listing waits for a repository status that is not answered yet.</summary>
+    private static readonly TimeSpan GitGrace = TimeSpan.FromMilliseconds(80);
 
     /// <summary>
     ///     The listing a data-plane page is cut from. Measuring child folders and counting hard links
