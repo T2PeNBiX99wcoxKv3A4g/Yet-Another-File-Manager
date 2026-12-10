@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.77.2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.77.1..v0.77.2) - 2026-12-10
+
+### 🐛 Bug Fixes
+
+- *(listing)* Keep the folder on screen watched and stop waiting for git - ([43ec00b](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/43ec00bde3649ee5af3760cd1dd3e96054a0754a))
+
+### 🎨 Styling
+
+- *(tests)* Put the opening brace of the busy-folder test on its own line - ([42b4123](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/42b4123171fd7803fcd11c155eef29e0c7bfba61))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([8741093](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/874109384389a771a23fad808171a1845ee70c75))
+
+
 ## [0.77.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.77.0..v0.77.1) - 2026-12-08
 
 ### 🐛 Bug Fixes
