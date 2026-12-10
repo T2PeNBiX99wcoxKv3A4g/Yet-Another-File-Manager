@@ -31,7 +31,8 @@ public sealed class DirectoryWatchTests : IDisposable
     }
 
     [Fact]
-    public async Task A_file_created_while_the_folder_is_busy_reaches_the_listing()    {
+    public async Task A_file_created_while_the_folder_is_busy_reaches_the_listing()
+    {
         var busy = Path.Combine(_root, "busy.txt");
         var created = Path.Combine(_root, "created.txt");
 
