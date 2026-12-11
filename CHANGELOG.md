@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.78.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.77.4..v0.78.0) - 2026-12-11
+
+### ⛰️  Features
+
+- *(tabs)* Reorder a collapsed group from its hover list - ([b30c3f3](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/b30c3f303113f5183e71fbbefde3fd5689f8fee5))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([4289fe4](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/4289fe4231694d4a64052f1344b73b7bb13bd974))
+
+
 ## [0.77.4](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.77.3..v0.77.4) - 2026-12-11
 
 ### 🐛 Bug Fixes
