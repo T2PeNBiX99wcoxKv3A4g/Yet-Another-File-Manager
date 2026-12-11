@@ -24,6 +24,12 @@ internal sealed class FocusedLane<T>
     /// <summary>Takes the next item of the folder on screen alone, leaving the backlog where it is.</summary>
     public bool TryDequeueFocused([MaybeNullWhen(false)] out T item) => _focused.TryDequeue(out item);
 
+    /// <summary>The work of the folder on screen that has not started, in the order it will run.</summary>
+    public List<T> SnapshotFocused() => [.. _focused];
+
+    /// <summary>The work queued for the folders behind the one on screen.</summary>
+    public List<T> SnapshotBacklog() => [.. _background];
+
     /// <summary>
     ///     Takes the next item of the backlog alone, leaving the work of the folder on screen where it
     ///     is. Used to throw away what nobody is waiting for any more, and by the slow lane.

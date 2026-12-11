@@ -45,6 +45,24 @@ public sealed class FolderMeasureTests : IDisposable
     }
 
     [Fact]
+    public void The_panel_reads_both_queues_and_keeps_them_apart()
+    {
+        var lane = new FocusedLane<string>();
+
+        lane.Enqueue("screen 1", true);
+        lane.Enqueue("backlog 1", false);
+        lane.Enqueue("screen 2", true);
+
+        Assert.Equal(["screen 1", "screen 2"], lane.SnapshotFocused());
+        Assert.Equal(["backlog 1"], lane.SnapshotBacklog());
+
+        Assert.True(lane.TryDequeueFocused(out var first));
+        Assert.Equal("screen 1", first);
+        Assert.Equal(["screen 2"], lane.SnapshotFocused());
+        Assert.Equal(["backlog 1"], lane.SnapshotBacklog());
+    }
+
+    [Fact]
     public void Work_queued_before_the_folder_came_on_screen_is_promoted_and_keeps_its_order()
     {
         var lane = new FocusedLane<string>();

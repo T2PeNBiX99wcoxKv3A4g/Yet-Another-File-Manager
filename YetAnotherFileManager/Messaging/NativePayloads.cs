@@ -229,7 +229,11 @@ internal sealed record FsVisitsPayload(IReadOnlyList<VisitEntry> Entries);
 /// <summary>Body for <c>app.background.tasks</c>: the folders waiting for background work.</summary>
 internal sealed record BackgroundTasksPayload(
     List<string> Indexing,
-    List<string> Encryption);
+    List<string> Encryption,
+    List<string> Focused,
+    List<string> Backlog,
+    List<string> Running,
+    List<string> Recent);
 
 /// <summary>Body for <c>fs.frequent</c>: the folders opened most often.</summary>
 internal sealed record FsFrequentPayload(IReadOnlyList<FrequentEntry> Entries);

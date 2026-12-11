@@ -669,13 +669,21 @@ export async function setHiddenFiles(show: boolean | null): Promise<{
 
 /** The work the app is doing besides the folder on screen, newest state first. */
 export interface BackgroundTasks {
-    /** Folders waiting for a size/index walk. */
+    /** Every folder the walk holds: both queues and the ones being walked. */
     indexing: string[];
     /** Folders whose archives are being checked for a password. */
     encryption: string[];
+    /** Children of the folder on screen, which the walk serves first. */
+    focused: string[];
+    /** Folders queued behind the one on screen. */
+    backlog: string[];
+    /** Folders a worker is walking right now. */
+    running: string[];
+    /** The burst that just finished, kept for a moment so it is not missed. */
+    recent: string[];
 }
 
 export async function listBackgroundTasks(): Promise<BackgroundTasks> {
-    if (!Native.available) return {indexing: [], encryption: []};
+    if (!Native.available) return {indexing: [], encryption: [], focused: [], backlog: [], running: [], recent: []};
     return await Native.request<BackgroundTasks>("app.background.tasks");
 }

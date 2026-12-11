@@ -75,6 +75,9 @@ internal partial class FolderMeasureService
     /// <summary>Children already queued or being walked; listing the folder again queues nothing new.</summary>
     private readonly ConcurrentDictionary<string, byte> _queued = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>The child folders a worker is walking right now, so the panel can say what is moving.</summary>
+    private readonly ConcurrentDictionary<string, long> _running = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>
     ///     The newest results per folder. A ping only names the folder; the page reads the numbers
     ///     from here over the data plane, which is what keeps a burst of measurements off the
@@ -115,19 +118,24 @@ internal partial class FolderMeasureService
         _ = Task.Run(() => WorkAsync(slow: true));
     }
 
-    /// <summary>The folders queued for a size/index walk, or the burst that just finished.</summary>
-    public List<string> SnapshotDirectories()
+    /// <summary>
+    ///     Both lanes of the walk as the panel draws them: the children of the folder on screen, the
+    ///     backlog behind them, the walks that are running, and the burst that just finished.
+    /// </summary>
+    public MeasureQueueSnapshot Snapshot()
     {
-        var queued = _queued.Keys.Order(StringComparer.OrdinalIgnoreCase).ToList();
+        var focused = _queue.SnapshotFocused().Select(item => item.Path).ToList();
+        var backlog = _queue.SnapshotBacklog().Select(item => item.Path).ToList();
+        var running = _running.Keys.Order(StringComparer.OrdinalIgnoreCase).ToList();
 
         lock (_recentGate)
         {
-            if (queued.Count > 0)
-                RememberLocked(queued);
+            if (focused.Count + backlog.Count + running.Count > 0)
+                RememberLocked([.. focused, .. backlog, .. running]);
             else if (Environment.TickCount64 - _lastActive > VisibleMilliseconds)
                 _recent = [];
 
-            return queued.Count > 0 ? queued : [.. _recent];
+            return new MeasureQueueSnapshot(focused, backlog, running, [.. _recent]);
         }
     }
 
@@ -300,6 +308,8 @@ internal partial class FolderMeasureService
             if (!taken)
                 continue;
 
+            _running[item.Path] = Environment.TickCount64;
+
             try
             {
                 // A folder renamed or deleted while it waited has nothing left to walk, and the
@@ -325,6 +335,7 @@ internal partial class FolderMeasureService
             }
             finally
             {
+                _running.TryRemove(item.Path, out _);
                 _queued.TryRemove(item.Path, out _);
             }
         }
@@ -619,3 +630,13 @@ internal partial class FolderMeasureService
         return batch;
     }
 }
+
+/// <summary>
+///     The walk as one moment: the children of the folder on screen, the backlog behind them, the
+///     folders a worker is walking, and the burst that finished a moment ago.
+/// </summary>
+internal sealed record MeasureQueueSnapshot(
+    List<string> Focused,
+    List<string> Backlog,
+    List<string> Running,
+    List<string> Recent);

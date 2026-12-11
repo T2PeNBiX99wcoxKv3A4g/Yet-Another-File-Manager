@@ -899,9 +899,17 @@ internal partial class FileSystemService : INativeMessageHandler
                 return context.Reply("fs.busy.result", new BusyPathsPayload(BusyPaths.Snapshot()));
 
             case "app.background.tasks":
+            {
+                var walk = FolderMeasureService.Instance.Snapshot();
+
                 return context.Reply("app.background.tasks.result", new BackgroundTasksPayload(
-                    FolderMeasureService.Instance.SnapshotDirectories(),
-                    ArchiveEncryptionService.Snapshot().Directories));
+                    [.. walk.Focused, .. walk.Backlog, .. walk.Running],
+                    ArchiveEncryptionService.Snapshot().Directories,
+                    walk.Focused,
+                    walk.Backlog,
+                    walk.Running,
+                    walk.Recent));
+            }
 
             case "app.tasks.clear":
                 TaskCenter.Instance.ClearFinished();

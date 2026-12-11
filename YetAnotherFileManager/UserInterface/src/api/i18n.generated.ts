@@ -454,6 +454,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "java_script_file": true;
         "json_file": true;
         "jumps_to_the_user_s_home_folder": true;
+        "just_finished_queue": true;
         "keeps_the_tabs_and_the_folder_each_one_shows_so_they_come_back_after_a_restart_a_folder_passed_on_the_command_line_takes_over_instead": true;
         "keep_a_index_in_every_folder": true;
         "korean_cp949": true;
@@ -638,6 +639,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "other": true;
         "other_apps": true;
         "other_files": true;
+        "other_folders_queue": true;
         "other_profile": true;
         "overview": true;
         "overwrite": true;
@@ -1026,6 +1028,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "this_folder_is_already_shared": true;
         "this_folder_is_empty": true;
         "this_folder_only": true;
+        "this_folder_queue": true;
         "this_is_the_same_path": true;
         "this_item": true;
         "this_item_is_being_deleted_and_cannot_be_used": true;
@@ -1082,6 +1085,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "view": true;
         "view_only": true;
         "violet": true;
+        "walking_now": true;
         "wallpaper": true;
         "web": true;
         "web_server_port": true;
