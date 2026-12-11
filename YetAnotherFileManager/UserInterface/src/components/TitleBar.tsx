@@ -1,4 +1,5 @@
 import {
+    type DragEvent as ReactDragEvent,
     type MouseEvent as ReactMouseEvent,
     useCallback,
     useEffect,
@@ -382,6 +383,33 @@ export function TitleBar({
         </Tab>
     );
 
+    /**
+     * Dropping on the empty run of the strip. A tab lands at the end outside every group, which is
+     * the only way out of a group when no ungrouped tab is left to drop it on.
+     */
+    const endDrop = {
+        onDragOver: (event: ReactDragEvent<HTMLDivElement>) => {
+            if (dragging || draggingGroup) event.preventDefault();
+        },
+        onDrop: (event: ReactDragEvent<HTMLDivElement>) => {
+            if (!dragging && !draggingGroup) return;
+
+            event.preventDefault();
+
+            if (draggingGroup) {
+                onReorderGroupToEnd?.(draggingGroup);
+                setDraggingGroup(null);
+                return;
+            }
+
+            if (!dragging) return;
+
+            onReorderToEnd?.(dragging);
+            setDragging(null);
+            cancelTabHover();
+        },
+    };
+
     return (
         <Bar>
             <Mark><AppIcon size={19}/></Mark>
@@ -487,24 +515,7 @@ export function TitleBar({
                     <PlusIcon size={13}/>
                 </NewTab>
 
-                <Tail
-                    onDragOver={(event) => {
-                        if (dragging || draggingGroup) event.preventDefault();
-                    }}
-                    onDrop={(event) => {
-                        if (!dragging && !draggingGroup) return;
-
-                        event.preventDefault();
-
-                        if (draggingGroup) {
-                            onReorderGroupToEnd?.(draggingGroup);
-                            setDraggingGroup(null);
-                        } else if (dragging) {
-                            onReorderToEnd?.(dragging);
-                            setDragging(null);
-                        }
-                    }}
-                />
+                <Tail {...endDrop} />
             </Tabs>
 
             {groupPopup && (() => {
@@ -538,7 +549,7 @@ export function TitleBar({
                 );
             })()}
 
-            <DragArea {...drag}/>
+            <DragArea {...drag} {...endDrop}/>
 
             <Controls>
                 <UtilityButton

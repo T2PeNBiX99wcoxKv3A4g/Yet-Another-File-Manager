@@ -1,0 +1,33 @@
+import{A as e,C as t,E as n,N as r,P as i,S as ee,j as a}from"./dist-CYaT4qoF.js";import{h as te,k as o,o as s,p as ne,w as re}from"./theme-DZeTjFF1.js";import{E as ie,Ft as ae,Wt as oe,k as c,n as l,nn as u,r as se,tn as ce}from"./main-B4o41o-X.js";import{N as le,ot as d}from"./ConfirmDialog-Dh7L_SSM.js";var f=r({GalleryView:()=>_}),p=i(a(),1),ue=o(),m=t(),h=300,g=4e3,de=3,fe=600,pe=2e4;function _({openOnSingleClick:e=!1,showCheckboxes:t=!0,confirmDelete:r=!1,shortcuts:i,view:a,find:o,selectMatchesToken:s,onSearchMatches:f,onPick:_,onSelectionChange:b,onAddToTray:be,onAddFavorite:xe,onRemoveFavorite:Se,favoritePaths:Ce,onExtractArchive:x,onOpenAsArchive:we,onAddToStartMenu:Te,onPreviewChange:S,platform:Ee,toolbarSlot:C,onStatusChange:w}){let T=ee(),E=c(`gallery`),[D,O]=(0,p.useState)([]),[k,A]=(0,p.useState)(0),[j,M]=(0,p.useState)(!0),[N,P]=(0,p.useState)(null),[De,F]=(0,p.useState)(!1),[I,Oe]=(0,p.useState)([]),L=(0,p.useRef)([]),R=(0,p.useRef)(0),z=(0,p.useRef)(!1),B=(0,p.useRef)(!0),V=(0,p.useRef)(0),H=(0,p.useRef)(null),U=(0,p.useRef)(0),W=(0,p.useCallback)(async e=>{let t=++V.current;M(!0),B.current=!0,P(null);try{let n=await d(0,h,e);if(t!==V.current)return;L.current=n.entries,R.current=n.total,O(n.entries),A(n.total)}catch(e){t===V.current&&P(e instanceof Error?e.message:String(e))}finally{t===V.current&&(B.current=!1,M(!1))}},[]);(0,p.useEffect)(()=>{W(!1)},[W]),(0,p.useEffect)(()=>{if(n.available)return n.on(e=>{e.type===`app.gallery.changed`&&W(!1)})},[W]);let G=(0,p.useCallback)(async()=>{if(B.current||z.current||L.current.length>=R.current)return;let e=V.current;z.current=!0;try{let t=L.current,n=R.current;for(let r=0;r<de&&t.length<n;r++){let r=await d(t.length,h,!1);if(e!==V.current)return;if(r.entries.length===0){n=t.length;break}if(t=[...t,...r.entries],n=r.total,r.entries.length<h)break}if(e!==V.current)return;L.current=t,R.current=n,(0,p.startTransition)(()=>{O(t),A(n)})}catch{}finally{z.current=!1}},[]),ke=(0,p.useCallback)(e=>{U.current||=window.requestAnimationFrame(()=>{U.current=0,e.scrollHeight-e.scrollTop-e.clientHeight<g&&G()})},[G]);(0,p.useEffect)(()=>{let e=H.current;if(!e)return;let t=new IntersectionObserver(e=>{e.some(e=>e.isIntersecting)&&G()},{root:e.parentElement,rootMargin:`${g}px 0px`});return t.observe(e),()=>t.disconnect()},[G]),(0,p.useEffect)(()=>{if(D.length>=k||D.length>=pe)return;let e=window.setTimeout(()=>void G(),D.length===0?0:180);return()=>window.clearTimeout(e)},[D.length,k,G]);let Ae=(0,p.useMemo)(()=>({path:``,parent:null,total:D.length,signature:0,entries:D.map(me),folderSizes:{},view:null,tags:{},tagColors:{},allTags:[],counts:{}}),[D]),je=(0,p.useMemo)(()=>({...a,mode:`grid`,sort:`modified`,sortDescending:!0,columns:[]}),[a]),K=(0,p.useCallback)(e=>{_?_(e):le(e)},[_]),Me=(0,p.useCallback)(e=>{let t=he(e.modified);return{id:t,label:t}},[]),q=()=>{F(!0),W(!0).finally(()=>F(!1))},Ne=D.length<k,J=(0,p.useMemo)(()=>!o?.open||o.query.trim().length===0?[]:D.filter(e=>u(e.name,o)||u(e.path,o)),[D,o?.open,o?.query,o?.matchCase,o?.regex]),Pe=(0,p.useMemo)(()=>o?.open?{query:o.query,matchCase:o.matchCase,regex:o.regex,mode:o.mode,currentPath:J[Math.min(o.index,Math.max(0,J.length-1))]?.path??null}:ce,[o?.open,o?.query,o?.matchCase,o?.regex,o?.mode,o?.index,J]);(0,p.useEffect)(()=>{f?.(J.length)},[J.length,f]);let Fe=(0,p.useCallback)(e=>{Oe(e),b?.(e)},[b]),Y=I.length>0?D.find(e=>e.path===I[0])??null:null,Ie=Y?.name.includes(`.`)?Y.name.slice(Y.name.lastIndexOf(`.`)+1).toUpperCase():`—`,Le=Y&&/\.(mp4|webm|mkv|mov|m4v|avi|wmv|ogv)$/i.test(Y.name)?T(`video_2`):T(`picture`),Re=Y?Y.path.slice(0,Math.max(Y.path.lastIndexOf(`\\`),Y.path.lastIndexOf(`/`))):``,X=Y?{name:Y.name,path:Y.path,isDirectory:!1,size:Y.size,modified:Y.modified,fields:[{label:T(`type`),value:Le},{label:T(`extension`),value:Ie},{label:T(`location`),value:Re},{label:T(`full_path`),value:Y.path},{label:T(`size`),value:ne(Y.size)},{label:T(`modified`),value:te(Y.modified)},{label:T(`created`),value:`—`}]}:null,Z=I.length>1?re(T,I.length,`k_1_item_selected`,`count_items_selected`):void 0,Q=(0,p.useRef)(``);(0,p.useEffect)(()=>{let e=`${X?.path??``}|${X?.modified??0}|${Z??``}`;Q.current!==e&&(Q.current=e,S?.(X,Z))},[X,Z,S]);let $=j?T(`scanning`):T(`shown_of_total_pictures`,{shown:D.length,total:k});return(0,p.useEffect)(()=>{w?.($)},[$,w]),(0,m.jsxs)(ge,{children:[C&&(0,ue.createPortal)((0,m.jsxs)(m.Fragment,{children:[(0,m.jsx)(se,{}),(0,m.jsx)(l,{onClick:q,title:T(`scan_the_folders_again`),type:`button`,children:(0,m.jsx)(v,{$spinning:De,children:(0,m.jsx)(oe,{size:16})})}),E.available&&(0,m.jsx)(l,{onClick:e=>E.open(e.clientX,e.clientY),title:T(`selection_menu`),type:`button`,children:(0,m.jsx)(ae,{size:16})})]}),C),N&&(0,m.jsx)(y,{children:N}),!N&&!j&&k===0&&(0,m.jsx)(y,{children:T(`no_pictures_found`)}),!N&&(j||k>0)&&(0,m.jsx)(_e,{children:(0,m.jsx)(ve,{children:(0,m.jsx)(ie,{platform:Ee,confirmDelete:r,find:Pe,selectMatchesToken:s,listing:j&&D.length===0?null:Ae,loading:j,error:null,view:je,showImages:!1,showDetails:!1,showCheckboxes:t,openOnSingleClick:e,shortcuts:i,onSelectionChange:Fe,selectionMenuId:`gallery`,onSort:()=>void 0,onOpen:K,onOpenFile:K,onRefresh:q,onAddToTray:be,onAddFavorite:xe,onRemoveFavorite:Se,favoritePaths:Ce,onExtractArchive:x,onOpenAsArchive:we,onAddToStartMenu:Te,groupOf:Me,onGridScroll:ke,gridFooter:(0,m.jsx)(ye,{$space:Ne?fe:1,ref:H}),allowBackgroundMenu:!1})})})]})}function me(e){return{name:e.name,fullPath:e.path,isDirectory:!1,size:e.size,modified:e.modified,created:e.modified,isHidden:!1,isSystem:!1,iconSource:null,linkTarget:null,linkValid:null,linkCount:0}}function he(e){let t=new Date(e),n=new Date,r=e=>new Date(e.getFullYear(),e.getMonth(),e.getDate()).getTime(),i=Math.round((r(n)-r(t))/864e5);return i===0?`Today`:i===1?`Yesterday`:i<7?t.toLocaleDateString(s(),{weekday:`long`}):t.toLocaleDateString(s(),{year:`numeric`,month:`long`,day:`numeric`})}var ge=e.div`
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+`,_e=e.div`
+    display: flex;
+    flex: 1;
+    min-height: 0;
+`,ve=e.div`
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+`,v=e.span`
+    display: grid;
+    place-items: center;
+    animation: ${({$spinning:e})=>e?`yafm-gallery-spin 900ms linear infinite`:`none`};
+
+    @keyframes yafm-gallery-spin {
+        to {
+            transform: rotate(360deg);
+        }
+    }
+`,ye=e.div`
+    height: ${({$space:e})=>e}px;
+`,y=e.p`
+    padding: 42px 24px;
+    font-size: 13px;
+    color: var(--text-muted);
+    text-align: center;
+`;export{f as n,_ as t};
