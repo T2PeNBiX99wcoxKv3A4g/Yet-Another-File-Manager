@@ -1205,19 +1205,13 @@ export default function App() {
         }
     }, [encryptEntries, patch]);
 
-    /** Bumped after a backfill, so a select-all covers the rows that just arrived. */
-    const [selectAllToken, setSelectAllToken] = useState(0);
-
     /**
      * A select-all on a folder that is not fully loaded fetches the rest and then selects it all:
-     * silently selecting 400 of 10 000 items would be worse than a short pause.
+     * silently selecting 400 of 10 000 items would be worse than a short pause. The list watches the
+     * rows arrive and finishes the select-all itself.
      */
     const ensureComplete = useCallback(async (id: string) => {
-        const before = stateRef.current.tabs.find((item) => item.id === id)?.listing?.entries.length ?? 0;
         await loadAll(id);
-        const after = stateRef.current.tabs.find((item) => item.id === id)?.listing?.entries.length ?? 0;
-
-        if (after > before) setSelectAllToken((token) => token + 1);
     }, [loadAll]);
 
     // A search looks at the whole folder, so opening the bar (or typing in it) fetches the rest.
@@ -3693,7 +3687,6 @@ export default function App() {
                 onLoadMore={() => void loadMore(tab.id)}
                 onLoadRest={() => void loadAll(tab.id)}
                 onEnsureComplete={() => void ensureComplete(tab.id)}
-                selectAllToken={tab.id === focusedTab.id ? selectAllToken : 0}
                 onRename={renameInListings}
                 onSelectionCountChange={primary ? reportPrimarySelection : reportSecondarySelection}
                 onSetTags={(name, tags, colors) => setEntryTagsFor(tab.id, name, tags, colors)}

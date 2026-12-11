@@ -61,6 +61,9 @@ import {type LocalizationKey, type Translate, useTranslation} from "@t2penbix99w
  */
 const PreviewPage = 200;
 
+/** How long a select-all waits for the rest of the folder before it takes what is loaded. */
+const SelectAllGraceMs = 3000;
+
 /** The columns the list can show besides the name. `linkTarget` is drawn inside the name cell. */
 export const ViewColumns: { id: string; label: LocalizationKey; width: number }[] = [
     {id: "type", label: "type", width: 150},
@@ -109,8 +112,6 @@ interface FileListProps {
     onLoadRest?: () => void;
     /** Selects every entry of the folder, fetching the pages that are not loaded yet. */
     onEnsureComplete?: () => void;
-    /** Bumped after that backfill, so the select-all covers the rows that just arrived. */
-    selectAllToken?: number;
     /** Applies a successful rename to the owner's listing, so a stale row cannot be renamed again. */
     onRename?: (from: string, to: string) => void;
     /** Called after a copy or cut put files on the system clipboard. */
@@ -270,13 +271,15 @@ export function FileList({
                              onLoadMore,
                              onLoadRest,
                              onEnsureComplete,
-                             selectAllToken = 0,
                              busyPaths = NoBusy,
                          }: FileListProps) {
     const t = useTranslation();
     const quick = useQuickAccess();
     const currentRow = useRef<HTMLDivElement | null>(null);
     const pendingSelect = useRef<string[] | null>(null);
+    /** The select-all waiting for the rest of the folder; the rows that arrive then finish it. */
+    const pendingAll = useRef<"rows" | "previews" | null>(null);
+    const pendingAllTimer = useRef(0);
     const head = useRef<HTMLDivElement | null>(null);
     const body = useRef<HTMLDivElement | null>(null);
     /** The scroll position waiting for the next frame, and the node it was read from. */
@@ -681,13 +684,6 @@ export function FileList({
 
     // The find bar's "select all matches" button asks the list to take every row the search matched,
     // including the ones dimmed rather than hidden.
-    // The rest of the folder arrived for a select-all: take every row, not only the first page.
-    useEffect(() => {
-        if (selectAllToken === 0) return;
-
-        setSelected(new Set(rowsRef.current.map((row) => row.entry.fullPath)));
-    }, [selectAllToken]);
-
     useEffect(() => {
         if (selectMatchesToken === 0)
             return;
@@ -1096,6 +1092,8 @@ export function FileList({
     // A folder the strip has not seen starts at its first page again.
     useEffect(() => {
         setPreviewLimit(PreviewPage);
+        pendingAll.current = null;
+        window.clearTimeout(pendingAllTimer.current);
     }, [listing?.path]);
 
     // A strip that is not drawn never sends the pointer-leave that hands Ctrl+A back to the list.
@@ -1116,16 +1114,64 @@ export function FileList({
     );
     const allSelected = rows.length > 0 && selected.size >= rows.length;
     const someSelected = selected.size > 0 && !allSelected;
+
+    /**
+     * Whether the whole folder is here, not only the pages that are loaded. A select-all that stops
+     * at the page boundary lets a delete take 400 rows and leave the rest behind.
+     */
+    const selectAllReady = !onEnsureComplete || searching
+        || (listing?.entries.length ?? 0) >= (listing?.total ?? 0);
+
+    /** Selects the whole folder; when pages are missing, the rest is fetched first. */
+    const selectWholeFolder = (what: "rows" | "previews") => {
+        if (singleSelect)
+            return;
+
+        if (!selectAllReady) {
+            pendingAll.current = what;
+            onEnsureComplete?.();
+
+            // A backfill that never lands must not leave the shortcut with nothing to show for it.
+            window.clearTimeout(pendingAllTimer.current);
+            pendingAllTimer.current = window.setTimeout(() => {
+                if (!pendingAll.current) return;
+
+                pendingAll.current = null;
+                setSelected(new Set(rowsRef.current.map((row) => row.entry.fullPath)));
+            }, SelectAllGraceMs);
+            return;
+        }
+
+        const paths = what === "rows" ? allPaths : previewPaths;
+
+        window.clearTimeout(pendingAllTimer.current);
+        pendingAll.current = null;
+        setSelected(new Set(paths));
+        anchor.current = paths[0] ?? null;
+    };
+
+    // The rows the select-all waited for are here, so it takes them now.
+    useEffect(() => {
+        const what = pendingAll.current;
+
+        if (!what || !selectAllReady)
+            return;
+
+        window.clearTimeout(pendingAllTimer.current);
+        pendingAll.current = null;
+
+        const paths = what === "rows" ? rows.map((row) => row.entry.fullPath) : previewPaths;
+
+        setSelected(new Set(paths));
+        anchor.current = paths[0] ?? null;
+    }, [previewPaths, rows, selectAllReady]);
+
     const toggleAll = () => {
         if (singleSelect)
             return;
 
         if (allSelected) clearSelection();
-        else {
-            setSelected(new Set(allPaths));
-            // Only the loaded pages are here: the owner fetches the rest and selects it.
-            onEnsureComplete?.();
-        }
+        else selectWholeFolder("rows");
     };
     /** Adds or removes the given rows; the per-group and the strip checkboxes share it. */
     const togglePaths = useCallback((paths: string[], select: boolean) => {
@@ -1224,6 +1270,8 @@ export function FileList({
         anchor.current = null;
         // Clicking the empty space of either pane hands the arrow keys back to the list.
         stripFocused.current = false;
+        pendingAll.current = null;
+        window.clearTimeout(pendingAllTimer.current);
         setSelected(new Set());
     }, []);
 
@@ -1769,15 +1817,9 @@ export function FileList({
                 run(() => {
                     // Over the preview strip, the shortcut takes every previewable file, not only
                     // the tiles the strip has drawn so far; the rest of the folder belongs to the list.
-                    const paths = stripHover.current && showImages && previewPaths.length > 0
-                        ? previewPaths
-                        : allPaths;
-
-                    setSelected(new Set(paths));
-
-                    // Only the loaded pages are here: the owner fetches the rest and selects it.
-                    onEnsureComplete?.();
-                    anchor.current = paths[0] ?? null;
+                    selectWholeFolder(stripHover.current && showImages && previewPaths.length > 0
+                        ? "previews"
+                        : "rows");
                 });
             }
 
@@ -2295,7 +2337,14 @@ export function FileList({
                                         disabled={singleSelect}
                                         onClick={(event) => {
                                             event.stopPropagation();
-                                            togglePaths(previewPaths, !stripAll);
+
+                                            if (!stripAll) {
+                                                selectWholeFolder("previews");
+                                                return;
+                                            }
+
+                                            pendingAll.current = null;
+                                            togglePaths(previewPaths, false);
                                         }}
                                         title={stripAll ? t("select_none") : t("select_all")}
                                         type="button"
