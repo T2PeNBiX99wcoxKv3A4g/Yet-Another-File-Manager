@@ -54,8 +54,12 @@ import {downloadSharedFile, isShareLocation} from "../api/share";
 import {setSelectionMenu} from "../ui/selectionMenu";
 import {type LocalizationKey, type Translate, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
-/** The strip is a glance, not a gallery; thousands of thumbnails would stall the window. */
-const PreviewLimit = 60;
+/**
+ * How many preview tiles the strip mounts at once. A huge folder would stall the window if every
+ * tile existed at the same time, so the strip starts with a page and grows as it scrolls; the count
+ * beside its title says how much of the folder is drawn.
+ */
+const PreviewPage = 200;
 
 /** The columns the list can show besides the name. `linkTarget` is drawn inside the name cell. */
 export const ViewColumns: { id: string; label: LocalizationKey; width: number }[] = [
@@ -292,6 +296,8 @@ export function FileList({
     const stripPane = useRef<HTMLDivElement>(null);
     const [tagTarget, setTagTarget] = useState<{ entry: FileEntry; x: number; y: number } | null>(null);
     const [stripHeight, setStripHeight] = useState(imageStripHeight);
+    /** How much of the strip's folder is drawn; it grows by a page when the strip reaches its end. */
+    const [previewLimit, setPreviewLimit] = useState(PreviewPage);
     const [selected, setSelected] = useState<Set<string>>(() => new Set());
     // Column widths the user dragged, by column id; a column without an entry keeps its default.
     const [widths, setWidths] = useState<Record<string, number>>(
@@ -1072,7 +1078,9 @@ export function FileList({
         [rows, showImages]
     );
     const previewTotal = previews.length;
-    const shownPreviews = useMemo(() => previews.slice(0, PreviewLimit), [previews]);
+    /** Every previewable file, drawn or not: the strip's checkbox and Ctrl+A take this whole set. */
+    const previewPaths = useMemo(() => previews.map((row) => row.entry.fullPath), [previews]);
+    const shownPreviews = useMemo(() => previews.slice(0, previewLimit), [previews, previewLimit]);
     const previewGroups = useMemo(
         () => showImages ? groupRows(shownPreviews, PreviewKindRules) : [],
         [shownPreviews, showImages]
@@ -1081,9 +1089,20 @@ export function FileList({
         () => previewGroups.flatMap((group) => group.rows.map((row) => row.entry.fullPath)),
         [previewGroups]
     );
-    const stripSelected = stripPaths.filter((path) => selected.has(path)).length;
-    const stripAll = stripPaths.length > 0 && stripSelected === stripPaths.length;
+    const stripSelected = previewPaths.filter((path) => selected.has(path)).length;
+    const stripAll = previewPaths.length > 0 && stripSelected === previewPaths.length;
     const stripSome = stripSelected > 0 && !stripAll;
+
+    // A folder the strip has not seen starts at its first page again.
+    useEffect(() => {
+        setPreviewLimit(PreviewPage);
+    }, [listing?.path]);
+
+    // A strip that is not drawn never sends the pointer-leave that hands Ctrl+A back to the list.
+    useEffect(() => {
+        if (!showImages || view.mode !== "list")
+            stripHover.current = false;
+    }, [showImages, view.mode]);
 
     const allPaths = useMemo(() => rows.map((row) => row.entry.fullPath), [rows]);
 
@@ -1102,7 +1121,11 @@ export function FileList({
             return;
 
         if (allSelected) clearSelection();
-        else setSelected(new Set(allPaths));
+        else {
+            setSelected(new Set(allPaths));
+            // Only the loaded pages are here: the owner fetches the rest and selects it.
+            onEnsureComplete?.();
+        }
     };
     /** Adds or removes the given rows; the per-group and the strip checkboxes share it. */
     const togglePaths = useCallback((paths: string[], select: boolean) => {
@@ -1744,10 +1767,10 @@ export function FileList({
 
             if (comboMatches(shortcuts, "selectAll", combo)) {
                 run(() => {
-                    // Over the preview strip, the shortcut takes the files the strip shows, which
-                    // are the ones on screen there; the rest of the folder belongs to the list.
-                    const paths = stripHover.current && showImages && shownPreviews.length > 0
-                        ? shownPreviews.map((row) => row.entry.fullPath)
+                    // Over the preview strip, the shortcut takes every previewable file, not only
+                    // the tiles the strip has drawn so far; the rest of the folder belongs to the list.
+                    const paths = stripHover.current && showImages && previewPaths.length > 0
+                        ? previewPaths
                         : allPaths;
 
                     setSelected(new Set(paths));
@@ -1795,7 +1818,8 @@ export function FileList({
         window.addEventListener("keydown", onKey);
         return () => window.removeEventListener("keydown", onKey);
     }, [allPaths, busyPaths, copy, createEntry, currentDirectory, enableShortcuts, menu, onOpen, onOpenFile,
-        panePaths, paste, readOnly, remove, rename, rows, selected, shortcuts, stepSelection]);
+        panePaths, paste, previewPaths, readOnly, remove, rename, rows, selected, shortcuts, showImages,
+        stepSelection]);
 
     const confirmDialog = pendingConfirm?.running ? (
         <RunningProgramsDialog
@@ -2263,7 +2287,7 @@ export function FileList({
                             style={{height: stripHeight}}
                         >
                             <StripHead>
-                                {showCheckboxes && !singleSelect && stripPaths.length > 0 && (
+                                {showCheckboxes && !singleSelect && previewPaths.length > 0 && (
                                     <SelectAll
                                         $checked={stripAll}
                                         $partial={stripSome}
@@ -2271,7 +2295,7 @@ export function FileList({
                                         disabled={singleSelect}
                                         onClick={(event) => {
                                             event.stopPropagation();
-                                            togglePaths(stripPaths, !stripAll);
+                                            togglePaths(previewPaths, !stripAll);
                                         }}
                                         title={stripAll ? t("select_none") : t("select_all")}
                                         type="button"
@@ -2281,7 +2305,7 @@ export function FileList({
                                 )}
                                 {t("preview")}
                                 <StripCount>
-                                    {previewTotal > PreviewLimit
+                                    {previewTotal > previewLimit
                                         ? `${shownPreviews.length} / ${previewTotal}`
                                         : previewTotal}
                                 </StripCount>
@@ -2293,6 +2317,17 @@ export function FileList({
                                         clearSelection();
                                 }}
                                 onContextMenu={(event) => openMenu(event)}
+                                onScroll={(event) => {
+                                    // The strip draws a page at a time; reaching its end draws the next one.
+                                    const element = event.currentTarget;
+
+                                    if (element.scrollLeft + element.clientWidth < element.scrollWidth - 480)
+                                        return;
+
+                                    setPreviewLimit((limit) => limit < previewTotal
+                                        ? Math.min(previewTotal, limit + PreviewPage)
+                                        : limit);
+                                }}
                             >
                                 <GridContent
                                     busyPaths={busyPaths}
