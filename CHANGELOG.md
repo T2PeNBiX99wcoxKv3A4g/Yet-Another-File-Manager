@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.77.3](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.77.2..v0.77.3) - 2026-12-11
+
+### 🐛 Bug Fixes
+
+- *(preview)* Draw the whole strip and select every previewable file - ([7746861](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/774686144c04980643b7aea57327c20b8b0395cb))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([af6b805](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/af6b8053123b1a41a297ce18fde93a6f28aac9fd))
+
+
 ## [0.77.2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.77.1..v0.77.2) - 2026-12-10
 
 ### 🐛 Bug Fixes
