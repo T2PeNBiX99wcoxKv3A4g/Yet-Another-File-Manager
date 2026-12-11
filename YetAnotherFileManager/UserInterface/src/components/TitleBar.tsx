@@ -168,6 +168,9 @@ export function TitleBar({
     const [dropTab, setDropTab] = useState<string | null>(null);
     /** Which side of the tab under the pointer a dragged tab or group will land on. */
     const [dropSide, setDropSide] = useState<"before" | "after">("before");
+    /** The tab dragged inside a collapsed group's list, and where it will land in that list. */
+    const [popupDrag, setPopupDrag] = useState<string | null>(null);
+    const [popupDrop, setPopupDrop] = useState<{ id: string; after: boolean } | null>(null);
     const tabHover = useRef<{ id: string; timer: number } | null>(null);
     const scroller = useRef<HTMLDivElement | null>(null);
     const activeTab = useRef<HTMLButtonElement | null>(null);
@@ -217,8 +220,10 @@ export function TitleBar({
         setGroupPopup(null);
     };
 
-    /** Keeps the list open while the pointer travels from the chip into it. */
+    /** Keeps the list open while the pointer travels from the chip into it, or reorders inside it. */
     const closeGroupPopupLater = () => {
+        if (popupDrag) return;
+
         window.clearTimeout(popupTimer.current);
         popupTimer.current = window.setTimeout(() => setGroupPopup(null), 160);
     };
@@ -532,11 +537,48 @@ export function TitleBar({
                         {members.map((tab) => (
                             <GroupPopupItem
                                 key={tab.id}
+                                $drop={popupDrop?.id === tab.id ? (popupDrop.after ? "after" : "before") : null}
+                                $dragging={popupDrag === tab.id}
+                                draggable
                                 onClick={() => {
                                     hideGroupPopup();
                                     // The group stays collapsed: the chosen tab becomes the page,
                                     // while the strip keeps showing only the chip.
                                     onSelect(tab.id);
+                                }}
+                                onDragEnd={() => {
+                                    setPopupDrag(null);
+                                    setPopupDrop(null);
+                                }}
+                                onDragOver={(event) => {
+                                    if (!popupDrag || popupDrag === tab.id) return;
+
+                                    event.preventDefault();
+                                    const rect = event.currentTarget.getBoundingClientRect();
+                                    const after = event.clientY > rect.top + rect.height / 2;
+
+                                    if (popupDrop?.id !== tab.id || popupDrop.after !== after)
+                                        setPopupDrop({id: tab.id, after});
+
+                                    keepGroupPopup();
+                                }}
+                                onDragStart={(event) => {
+                                    setPopupDrag(tab.id);
+                                    event.dataTransfer.effectAllowed = "move";
+                                    keepGroupPopup();
+                                }}
+                                onDrop={(event) => {
+                                    if (!popupDrag || popupDrag === tab.id) return;
+
+                                    event.preventDefault();
+                                    const rect = event.currentTarget.getBoundingClientRect();
+
+                                    // The list is the group's own order, so the tab stays in it.
+                                    onReorder(popupDrag, tab.id,
+                                        event.clientY > rect.top + rect.height / 2, group.id);
+                                    setPopupDrag(null);
+                                    setPopupDrop(null);
+                                    keepGroupPopup();
                                 }}
                                 type="button"
                             >
@@ -839,7 +881,7 @@ const GroupPopup = styled.div`
     ${menuInStyle}
 `;
 
-const GroupPopupItem = styled.button`
+const GroupPopupItem = styled.button<{ $dragging: boolean; $drop: "before" | "after" | null }>`
     display: flex;
     align-items: center;
     gap: 8px;
@@ -854,6 +896,12 @@ const GroupPopupItem = styled.button`
     font-size: 12px;
     text-align: left;
     cursor: pointer;
+    opacity: ${({$dragging}) => $dragging ? 0.45 : 1};
+    ${({$drop}) => $drop === "before"
+        ? "box-shadow: inset 0 2px 0 var(--accent-primary);"
+        : $drop === "after"
+            ? "box-shadow: inset 0 -2px 0 var(--accent-primary);"
+            : ""}
 
     svg {
         flex-shrink: 0;
