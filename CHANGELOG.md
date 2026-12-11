@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.77.4](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.77.3..v0.77.4) - 2026-12-11
+
+### 🐛 Bug Fixes
+
+- *(tabs)* Drop a tab on the empty strip to leave its group - ([8d2fc18](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/8d2fc187733f0714de2267c3097dc79883467d61))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([7eea646](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/7eea646f3e211a33269de5b68a4e74f0e7f445ba))
+
+
 ## [0.77.3](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.77.2..v0.77.3) - 2026-12-11
 
 ### 🐛 Bug Fixes
