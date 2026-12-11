@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.79.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.78.0..v0.79.0) - 2026-12-11
+
+### ⛰️  Features
+
+- *(panel)* Show both index queues and what is walking now - ([d32a46a](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/d32a46aa20fc1e97020f4b6c19b41c835241bb71))
+
+### 🐛 Bug Fixes
+
+- *(list)* Select the whole folder, not the first page - ([d6cf999](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/d6cf999c50eb81988a8b328388c98fa75e835c2b))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([326479e](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/326479ea260bba7d93375d278abb1c92c5e822cc))
+
+
 ## [0.78.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.77.4..v0.78.0) - 2026-12-11
 
 ### ⛰️  Features
