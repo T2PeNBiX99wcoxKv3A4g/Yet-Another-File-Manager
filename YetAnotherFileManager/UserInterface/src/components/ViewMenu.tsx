@@ -3,8 +3,9 @@ import styled from "styled-components";
 import type {DirectoryView, ResolvedView} from "../api/files";
 import {GlobalTag} from "./GlobalTag";
 import {elevatedPanel} from "../ui/panel";
+import {panelInStyle} from "../ui/motion";
 import {ViewColumns, ResetColumnWidthsEvent} from "./FileList";
-import {EyeIcon, GridIcon, ListIcon, PanelIcon, SplitIcon} from "./Icons";
+import {CrossIcon, EyeIcon, GridIcon, ListIcon, PanelIcon, SplitIcon} from "./Icons";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 interface ViewMenuProps {
@@ -83,87 +84,116 @@ export function ViewMenu({view, onChange, onColumns, showImages, onShowImages, d
 
             {open && (
                 <Panel>
-                    <SectionTitle><PanelIcon size={11}/>{t("view")}</SectionTitle>
-                    <Segmented>
-                        <Choice $on={view.mode === "list"} onClick={() => onChange({mode: "list"})} type="button">
-                            <ListIcon size={12}/> {t("list")}
-                        </Choice>
-                        <Choice $on={view.mode === "grid"} onClick={() => onChange({mode: "grid"})} type="button">
-                            <GridIcon size={12}/> {t("grid")}
-                        </Choice>
-                    </Segmented>
+                    <Head>
+                        <Title><PanelIcon size={12}/>{t("view")}</Title>
+                        <Close onClick={() => setOpen(false)} title={t("close")} type="button">
+                            <CrossIcon size={10}/>
+                        </Close>
+                    </Head>
 
-                    <SectionTitle><ListIcon size={11}/>{t("list_icon_size")}</SectionTitle>
-                    <SliderRow>
-                        <input
-                            aria-label={t("list_icon_size")}
-                            max={48}
-                            min={16}
-                            onChange={(event) => onChange({iconSize: Number(event.target.value)})}
-                            step={2}
-                            type="range"
-                            value={view.iconSize}
-                        />
-                        <SizeValue>{view.iconSize}px</SizeValue>
-                    </SliderRow>
+                    <Body>
+                        <Segmented>
+                            <Choice $on={view.mode === "list"} onClick={() => onChange({mode: "list"})} type="button">
+                                <ListIcon size={12}/> {t("list")}
+                            </Choice>
+                            <Choice $on={view.mode === "grid"} onClick={() => onChange({mode: "grid"})} type="button">
+                                <GridIcon size={12}/> {t("grid")}
+                            </Choice>
+                        </Segmented>
 
-                    <SectionTitle><GridIcon size={11}/>{t("grid_size")}</SectionTitle>
-                    <SliderRow>
-                        <input
-                            aria-label={t("grid_size")}
-                            max={260}
-                            min={100}
-                            onChange={(event) => onChange({gridSize: Number(event.target.value)})}
-                            step={4}
-                            type="range"
-                            value={view.gridSize}
-                        />
-                        <SizeValue>{view.gridSize}px</SizeValue>
-                    </SliderRow>
+                        <Group>
+                            <Slider>
+                                <FieldLabel>
+                                    <ListIcon size={11}/>{t("list_icon_size")}
+                                    <SizeValue>{view.iconSize}px</SizeValue>
+                                </FieldLabel>
+                                <Range
+                                    $fill={trackFill(view.iconSize, 16, 48)}
+                                    aria-label={t("list_icon_size")}
+                                    max={48}
+                                    min={16}
+                                    onChange={(event) => onChange({iconSize: Number(event.target.value)})}
+                                    step={2}
+                                    type="range"
+                                    value={view.iconSize}
+                                />
+                            </Slider>
+                            <Slider>
+                                <FieldLabel>
+                                    <GridIcon size={11}/>{t("grid_size")}
+                                    <SizeValue>{view.gridSize}px</SizeValue>
+                                </FieldLabel>
+                                <Range
+                                    $fill={trackFill(view.gridSize, 100, 260)}
+                                    aria-label={t("grid_size")}
+                                    max={260}
+                                    min={100}
+                                    onChange={(event) => onChange({gridSize: Number(event.target.value)})}
+                                    step={4}
+                                    type="range"
+                                    value={view.gridSize}
+                                />
+                            </Slider>
+                        </Group>
 
-                    <SectionTitle>
-                        <SplitIcon size={11}/>{t("columns")}<GlobalTag/>
-                        <ResetButton
-                            onClick={() => window.dispatchEvent(new Event(ResetColumnWidthsEvent))}
-                            title={t("reset_column_widths")}
-                            type="button"
-                        >
-                            {t("reset_widths")}
-                        </ResetButton>
-                    </SectionTitle>
-                    {ViewColumns.map((column) => (
-                        <Check key={column.id}>
-                            <input
-                                checked={columns.includes(column.id)}
-                                onChange={() => toggleColumn(column.id)}
-                                type="checkbox"
-                            />
-                            <span>{t(column.label)}</span>
-                        </Check>
-                    ))}
-                    <Check>
-                        <input
-                            checked={columns.includes("linkTarget")}
-                            onChange={() => toggleColumn("linkTarget")}
-                            type="checkbox"
-                        />
-                        <span>{t("link_target_after_the_name")}</span>
-                    </Check>
+                        <Group>
+                            <GroupHead>
+                                <GroupTitle><SplitIcon size={11}/>{t("columns")}</GroupTitle>
+                                <GlobalTag/>
+                                <ResetButton
+                                    onClick={() => window.dispatchEvent(new Event(ResetColumnWidthsEvent))}
+                                    title={t("reset_column_widths")}
+                                    type="button"
+                                >
+                                    {t("reset_widths")}
+                                </ResetButton>
+                            </GroupHead>
+                            <Checks>
+                                {ViewColumns.map((column) => (
+                                    <Check key={column.id}>
+                                        <input
+                                            checked={columns.includes(column.id)}
+                                            onChange={() => toggleColumn(column.id)}
+                                            type="checkbox"
+                                        />
+                                        <span>{t(column.label)}</span>
+                                    </Check>
+                                ))}
+                                <Check $wide>
+                                    <input
+                                        checked={columns.includes("linkTarget")}
+                                        onChange={() => toggleColumn("linkTarget")}
+                                        type="checkbox"
+                                    />
+                                    <span>{t("link_target_after_the_name")}</span>
+                                </Check>
+                            </Checks>
+                        </Group>
 
-                    <SectionTitle><EyeIcon size={11}/>{t("preview_panel")}<GlobalTag/></SectionTitle>
-                    <Check>
-                        <input
-                            checked={showImages}
-                            onChange={() => onShowImages(!showImages)}
-                            type="checkbox"
-                        />
-                        <span>{t("preview_under_the_list")}</span>
-                    </Check>
+                        <Group>
+                            <GroupHead>
+                                <GroupTitle><EyeIcon size={11}/>{t("preview_panel")}</GroupTitle>
+                                <GlobalTag/>
+                            </GroupHead>
+                            <Check>
+                                <input
+                                    checked={showImages}
+                                    onChange={() => onShowImages(!showImages)}
+                                    type="checkbox"
+                                />
+                                <span>{t("preview_under_the_list")}</span>
+                            </Check>
+                        </Group>
+                    </Body>
                 </Panel>
             )}
         </Root>
     );
 }
+
+/** Where the thumb sits on its track, so the filled part of the slider matches the value. */
+const trackFill = (value: number, min: number, max: number) =>
+    Math.min(100, Math.max(0, ((value - min) / (max - min)) * 100));
 
 const Root = styled.div`
     position: relative;
@@ -174,7 +204,7 @@ const Root = styled.div`
 const Trigger = styled.button<{ $active: boolean }>`
     display: grid;
     place-items: center;
-    width: 42px;
+    width: 38px;
     height: 100%;
     border: 0;
     background: ${({$active}) => $active ? "rgba(var(--accent-rgb), 0.12)" : "transparent"};
@@ -199,38 +229,39 @@ const Panel = styled.div`
     top: calc(100% + 8px);
     right: 0;
     z-index: 60;
-    width: 244px;
-    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    width: 320px;
+    max-height: min(600px, calc(100vh - 60px));
+    overflow: hidden;
     ${elevatedPanel}
-    animation: yafm-view-in 150ms cubic-bezier(0.22, 1, 0.36, 1);
-
-    @keyframes yafm-view-in {
-        from {
-            opacity: 0;
-            transform: translateY(-6px) scale(0.985);
-        }
-        to {
-            opacity: 1;
-            transform: translateY(0) scale(1);
-        }
-    }
+    ${panelInStyle}
 `;
 
-const SectionTitle = styled.div`
+const Head = styled.div`
     display: flex;
     align-items: center;
-    gap: 6px;
-    margin: 12px 0 6px;
+    justify-content: space-between;
+    padding: 11px 12px;
+    border-bottom: 1px solid var(--border-color);
+    background: rgba(var(--accent-rgb), 0.05);
+    flex-shrink: 0;
+`;
+
+const Title = styled.span`
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--text-secondary);
     font-size: 10px;
     font-weight: 600;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     text-transform: uppercase;
-    color: var(--text-muted);
 
     &::before {
         content: "";
         width: 2px;
-        height: 9px;
+        height: 10px;
         flex-shrink: 0;
         border-radius: 2px;
         background: var(--accent-gradient);
@@ -240,32 +271,43 @@ const SectionTitle = styled.div`
         flex-shrink: 0;
         color: var(--accent-primary);
     }
+`;
 
-    &:first-child {
-        margin-top: 2px;
+const Close = styled.button`
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+
+    &:hover {
+        background: var(--bg-card-hover);
+        color: var(--text-primary);
     }
 `;
 
-/** Sits at the right end of the Columns title, so resetting is one click from where widths are set. */
-const ResetButton = styled.button`
-    margin-left: auto;
-    padding: 2px 7px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--text-secondary);
-    font: inherit;
-    font-size: 10px;
-    letter-spacing: 0;
-    text-transform: none;
-    cursor: pointer;
-    transition: border-color 130ms ease, background 130ms ease, color 130ms ease;
+const Body = styled.div`
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 10px 12px 12px;
+`;
 
-    &:hover {
-        border-color: var(--border-color-hover);
-        background: rgba(var(--accent-rgb), 0.10);
-        color: var(--text-primary);
-    }
+/** One block of related settings, drawn as the same card the share and history panels use. */
+const Group = styled.div`
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 9px 10px;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-md);
+    background: rgba(var(--bg-rgb), 0.34);
 `;
 
 const Segmented = styled.div`
@@ -281,7 +323,7 @@ const Choice = styled.button<{ $on: boolean }>`
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 4px;
+    gap: 5px;
     flex: 1;
     padding: 5px 6px;
     border: 1px solid ${({$on}) => $on ? "rgba(var(--accent-rgb), 0.55)" : "transparent"};
@@ -294,50 +336,207 @@ const Choice = styled.button<{ $on: boolean }>`
     cursor: pointer;
     transition: background 130ms ease, border-color 130ms ease, color 130ms ease;
 
+    svg {
+        flex-shrink: 0;
+        color: ${({$on}) => $on ? "var(--accent-primary)" : "currentColor"};
+    }
+
     &:hover {
         border-color: var(--border-color-hover);
         color: var(--text-primary);
     }
 `;
 
-const SliderRow = styled.div`
+const GroupHead = styled.div`
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
+    margin-bottom: 1px;
+`;
 
-    input {
-        flex: 1;
-        accent-color: var(--accent-primary);
+const GroupTitle = styled.span`
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-muted);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+
+    svg {
+        flex-shrink: 0;
+        color: var(--accent-primary);
+    }
+`;
+
+/** Sits at the right end of the Columns title, so resetting is one click from where widths are set. */
+const ResetButton = styled.button`
+    margin-left: auto;
+    padding: 2px 8px;
+    border: 1px solid var(--border-color);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 10px;
+    letter-spacing: 0;
+    text-transform: none;
+    cursor: pointer;
+    transition: border-color 130ms ease, background 130ms ease, color 130ms ease;
+
+    &:hover {
+        border-color: var(--border-color-hover);
+        background: rgba(var(--accent-rgb), 0.10);
+        color: var(--text-primary);
+    }
+`;
+
+const Slider = styled.div`
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+`;
+
+const FieldLabel = styled.span`
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-secondary);
+    font-size: 11px;
+
+    svg {
+        flex-shrink: 0;
+        color: var(--accent-primary);
     }
 `;
 
 const SizeValue = styled.span`
-    min-width: 34px;
+    margin-left: auto;
+    color: var(--text-secondary);
     font-family: var(--font-mono);
     font-size: 10px;
-    color: var(--text-muted);
-    text-align: right;
 `;
 
-const Check = styled.label`
+/**
+ * A range input drawn like the rest of the panel: a thin track that fills with the accent and a
+ * round thumb, instead of the engine's own slider, which ignores the theme.
+ */
+const Range = styled.input<{ $fill: number }>`
+    width: 100%;
+    height: 14px;
+    margin: 0;
+    background: transparent;
+    cursor: pointer;
+    appearance: none;
+    -webkit-appearance: none;
+
+    &::-webkit-slider-runnable-track {
+        height: 4px;
+        border-radius: 999px;
+        background: linear-gradient(
+            to right,
+            var(--accent-primary) 0%,
+            var(--accent-primary) ${({$fill}) => $fill}%,
+            rgba(var(--accent-rgb), 0.26) ${({$fill}) => $fill}%,
+            rgba(var(--accent-rgb), 0.26) 100%
+        );
+    }
+
+    &::-webkit-slider-thumb {
+        appearance: none;
+        -webkit-appearance: none;
+        width: 12px;
+        height: 12px;
+        margin-top: -4px;
+        border: 0;
+        border-radius: 50%;
+        background: var(--accent-primary);
+        box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.18), 0 1px 3px rgba(2, 6, 23, 0.5);
+        transition: box-shadow 130ms ease;
+    }
+
+    &:hover::-webkit-slider-thumb {
+        box-shadow: 0 0 0 4px rgba(var(--accent-rgb), 0.24), 0 1px 3px rgba(2, 6, 23, 0.5);
+    }
+
+    &:focus-visible {
+        outline: none;
+
+        &::-webkit-slider-thumb {
+            box-shadow: 0 0 0 4px rgba(var(--accent-rgb), 0.32);
+        }
+    }
+`;
+
+/** The column list reads faster in two columns; the long entries take a row of their own. */
+const Checks = styled.div`
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 2px 6px;
+`;
+
+const Check = styled.label<{ $wide?: boolean }>`
     display: flex;
     align-items: center;
-    gap: 7px;
-    padding: 4px 6px;
-    margin: 0 -6px;
+    gap: 6px;
+    min-width: 0;
+    padding: 4px 5px;
     border-radius: var(--radius-sm);
-    font-size: 11px;
     color: var(--text-secondary);
+    font-size: 11px;
     cursor: pointer;
-    transition: background 130ms ease, color 130ms ease;
+    transition: background 120ms ease, color 120ms ease;
+    ${({$wide}) => $wide ? "grid-column: 1 / -1;" : ""}
+
+    span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
 
     input {
+        display: grid;
+        flex-shrink: 0;
+        place-items: center;
+        width: 14px;
+        height: 14px;
         margin: 0;
-        accent-color: var(--accent-primary);
+        border: 1px solid var(--border-color-hover);
+        border-radius: 4px;
+        background: rgba(var(--bg-rgb), 0.55);
+        cursor: pointer;
+        transition: background 120ms ease, border-color 120ms ease;
+        appearance: none;
+        -webkit-appearance: none;
+
+        &::after {
+            content: "";
+            width: 7px;
+            height: 4px;
+            border-bottom: 1.7px solid var(--selection-ink, #fff);
+            border-left: 1.7px solid var(--selection-ink, #fff);
+            opacity: 0;
+            transform: rotate(-45deg) translateY(-1px);
+        }
+
+        &:checked {
+            border-color: var(--accent-primary);
+            background: var(--accent-primary);
+
+            &::after {
+                opacity: 1;
+            }
+        }
+
+        &:focus-visible {
+            outline: 2px solid var(--border-color-focus);
+            outline-offset: 1px;
+        }
     }
 
     &:hover {
-        background: rgba(var(--accent-rgb), 0.08);
+        background: rgba(var(--accent-rgb), 0.10);
         color: var(--text-primary);
     }
 `;
