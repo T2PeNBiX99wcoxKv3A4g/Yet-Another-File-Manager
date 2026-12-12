@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.79.2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.79.1..v0.79.2) - 2026-12-12
+
+### 🎨 Styling
+
+- *(view)* Draw the view menu like the other title bar panels - ([5dc074b](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/5dc074b2678e8a93ea6db25458fdc31a1f3aac79))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([411d52c](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/411d52cb927d165bf916fa55184335d9703b67b3))
+
+
 ## [0.79.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.79.0..v0.79.1) - 2026-12-12
 
 ### Action
