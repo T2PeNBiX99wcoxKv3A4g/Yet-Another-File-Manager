@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.79.3](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.79.2..v0.79.3) - 2026-12-12
+
+### 🐛 Bug Fixes
+
+- *(linux)* Start the tray once the window owns the toolkit - ([921699e](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/921699e7943b877756930eae45a3eccc476d5edf))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([9114e58](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/9114e58d9ba62ee5788ade9f42e0ecb97aef100d))
+
+
 ## [0.79.2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.79.1..v0.79.2) - 2026-12-12
 
 ### 🎨 Styling
