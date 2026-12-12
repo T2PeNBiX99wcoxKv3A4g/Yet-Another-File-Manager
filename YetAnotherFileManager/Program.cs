@@ -397,6 +397,13 @@ internal static partial class Program
                 // The message loop is about to start, so windows can now be created safely.
                 singleInstance?.StartServer(paths => DispatchPaths(manager, paths));
                 Log.Information("The window was created after {Ms} ms", StartupClock.ElapsedMilliseconds);
+
+                // The tray icon is a toolkit object, so it is only built once the window owns the
+                // toolkit. Asked for any earlier, the request is merely queued and the answer can
+                // only say that nothing exists yet - which is the answer that closes the window for
+                // real instead of hiding it.
+                if (OperatingSystem.IsLinux())
+                    StartTray(tray);
             };
 
             // The helper is needed from the first folder walk, but loading it does not have to hold
@@ -417,7 +424,10 @@ internal static partial class Program
             foreach (var path in startupPaths)
                 manager.ShowPath(path, true);
 
-            StartTray(tray);
+            // The tray is built here on Windows, where it is a window-message object, and from
+            // MainWindowCreated on Linux, where it is a toolkit object.
+            if (!OperatingSystem.IsLinux())
+                StartTray(tray);
 
             manager.Run();
 
@@ -909,46 +919,28 @@ internal static partial class Program
     ///     Starts the tray icon and records whether it exists, so closing the window only hides it when
     ///     there is really something to restore it from.
     /// </summary>
+    /// <remarks>
+    ///     The icon is native, so it has to be built on the thread that owns the window: it reports
+    ///     clicks through that window's message queue. Call it once that window exists — a request
+    ///     made while the toolkit is still starting is only queued, and its answer says the icon is
+    ///     not there yet. The answer can be kept because the icon is built exactly once and never
+    ///     changes afterwards, so the state it reports is the state the close handler will see.
+    /// </remarks>
     private static void StartTray(ITrayIcon tray)
     {
-        if (!OperatingSystem.IsLinux())
-        {
-            var manager = WindowManager.Instance;
-            var started = tray.Start();
-            manager.CloseToTray = started;
+        var manager = WindowManager.Instance;
+        var started = tray.Start();
+        manager.CloseToTray = started;
 
-            // Starting hidden is only safe when the tray can bring the window back.
-            if (!started && !manager.ShowMainWindowOnStartup)
-                manager.ShowMainWindow();
+        if (started)
+            Log.Information("Tray icon shown");
+        else
+            Log.Warning("The tray icon could not be created; closing the window closes the app");
 
-            return;
-        }
-
-        StartLinuxTrayWhenReady(tray);
+        // Starting hidden is only safe when the tray can bring the window back.
+        if (!started && !manager.ShowMainWindowOnStartup)
+            manager.ShowMainWindow();
     }
-
-    /// <summary>
-    ///     On GTK the tray can only be built on the UI thread and only once the toolkit has a display
-    ///     connection, which appears when the message loop starts. libayatana-appindicator aborts the
-    ///     process if it is asked any earlier, so it waits for the toolkit to report ready.
-    /// </summary>
-    [SupportedOSPlatform("linux")]
-    private static void StartLinuxTrayWhenReady(ITrayIcon tray) =>
-        _ = Task.Run(async () =>
-        {
-            for (var attempt = 0; attempt < 100 && !TrayIconFactory.IsToolkitReady; attempt++)
-                await Task.Delay(100);
-
-            WindowManager.Instance.RunOnMainWindow(() =>
-            {
-                var manager = WindowManager.Instance;
-                var started = tray.Start();
-                manager.CloseToTray = started;
-
-                if (!started && !manager.ShowMainWindowOnStartup)
-                    manager.ShowMainWindow();
-            });
-        });
 
     /// <summary>The platform's tray icon, or a no-op stand-in when there is none.</summary>
     private static ITrayIcon CreateTray(string? iconPath)
