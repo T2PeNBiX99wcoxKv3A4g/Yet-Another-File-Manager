@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.79.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.79.0..v0.79.1) - 2026-12-12
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([2dda7e9](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/2dda7e91be08296560fbb3a9674c7415c4ba340d))
+
+
 ## [0.79.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.78.0..v0.79.0) - 2026-12-11
 
 ### ⛰️  Features
