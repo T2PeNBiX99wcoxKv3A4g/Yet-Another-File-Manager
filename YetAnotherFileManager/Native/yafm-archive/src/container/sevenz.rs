@@ -1,0 +1,2108 @@
+//! 7z: a folder of solid blocks, and a header that is itself compressed.
+//!
+//! Opening reads the signature header, decodes the next header (which is a small 7z stream of its
+//! own), and then knows every folder, coder and member. A member's bytes are found by decoding its
+//! folder; the folders are what makes a solid archive pageable only per block, which is a property of
+//! the format rather than of this reader.
+//!
+//! A folder is a small graph: coders with one input and one output each, joined by bind pairs, with
+//! the leftover input coming from the archive and the leftover output being the folder's data. That
+//! is why the reader walks it recursively instead of assuming "decompress then decrypt": the order a
+//! writer picked is in the header, and an encrypted folder happens to list the cipher first.
+//!
+//! Only the last decoded folder is kept, because consecutive members almost always share one.
+//!
+//! Writing produces a plain (unencoded) header with one folder per member, Copy or LZMA2, and the
+//! AES-256 coder 7-Zip defines when a password is asked for. A folder per member is not as compact as
+//! one block for a whole tree, but it is what keeps the writer streaming — a member goes through the
+//! compressor into the file as it arrives, instead of being held in memory until a block fills — and
+//! every member ends up readable on its own, which is what a file manager pages through.
+
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::Path;
+
+use aes::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit};
+use sha2::{Digest, Sha256};
+
+use super::{Archive, ArchiveWriter, CreateOptions, Encryption, Entry, Method, OpenOptions};
+use crate::codec;
+use crate::error::{Error, Result};
+use crate::format::Format;
+
+/// The magic a 7z file starts with.
+const SIGNATURE: [u8; 6] = *b"7z\xBC\xAF\x27\x1C";
+
+/// The signature header: magic, versions, a CRC over the rest, then where the next header is.
+const SIGNATURE_HEADER: usize = 32;
+
+/// The largest header this reader will load. A real header is a few kilobytes; anything past this is
+/// a length field that has to be a lie.
+const HEADER_LIMIT: u64 = 1 << 30;
+
+/// How many members, folders or coders a header may claim before the file is called damaged.
+const ITEM_LIMIT: u64 = 1 << 24;
+
+/// The most coders one folder may chain, which is also how deep the decode can recurse.
+const CODER_LIMIT: u64 = 64;
+
+/// AES-256's block, in bytes.
+const AES_BLOCK: usize = 16;
+
+/// The key rounds 7-Zip writes for a fresh archive (2^19) and the most its reader accepts.
+const AES_ROUNDS: u8 = 19;
+const AES_ROUNDS_LIMIT: u8 = 24;
+
+/// The header section names.
+mod nid {
+    pub const END: u64 = 0x00;
+    pub const HEADER: u64 = 0x01;
+    pub const ARCHIVE_PROPERTIES: u64 = 0x02;
+    pub const ADDITIONAL_STREAMS: u64 = 0x03;
+    pub const MAIN_STREAMS: u64 = 0x04;
+    pub const FILES_INFO: u64 = 0x05;
+    pub const PACK_INFO: u64 = 0x06;
+    pub const UNPACK_INFO: u64 = 0x07;
+    pub const SUBSTREAMS_INFO: u64 = 0x08;
+    pub const SIZE: u64 = 0x09;
+    pub const CRC: u64 = 0x0A;
+    pub const FOLDER: u64 = 0x0B;
+    pub const CODERS_UNPACK_SIZE: u64 = 0x0C;
+    pub const NUM_UNPACK_STREAM: u64 = 0x0D;
+    pub const EMPTY_STREAM: u64 = 0x0E;
+    pub const EMPTY_FILE: u64 = 0x0F;
+    pub const NAME: u64 = 0x11;
+    pub const CTIME: u64 = 0x12;
+    pub const MTIME: u64 = 0x14;
+    pub const ATTRIBUTES: u64 = 0x15;
+    pub const ENCODED_HEADER: u64 = 0x17;
+}
+
+/// The coder numbers. They are read as one big-endian number and 7-Zip writes the shortest form, so
+/// LZMA2 is the single byte `0x21` in its own archives while other writers spell it `0x030301`; both
+/// have to name the same coder here.
+mod coder_id {
+    pub const COPY: u64 = 0x00;
+    pub const DELTA: u64 = 0x03;
+    pub const LZMA: u64 = 0x030101;
+    pub const LZMA2: u64 = 0x21;
+    pub const LZMA2_LONG: u64 = 0x030301;
+    pub const BCJ_X86: u64 = 0x0303_0103;
+    pub const BCJ2: u64 = 0x0303_011B;
+    pub const PPMD: u64 = 0x03_0401;
+    pub const DEFLATE: u64 = 0x04_0108;
+    pub const DEFLATE64: u64 = 0x04_0109;
+    pub const AES: u64 = 0x06F1_0701;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reading
+// ---------------------------------------------------------------------------------------------
+
+/// Which coder a folder entry names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CoderKind {
+    Copy,
+    Lzma,
+    Lzma2,
+    Ppmd,
+    Deflate,
+    Deflate64,
+    Delta,
+    BcjX86,
+    Bcj2,
+    Aes,
+    Other(u64),
+}
+
+fn coder_kind(id: u64) -> CoderKind {
+    match id {
+        coder_id::COPY => CoderKind::Copy,
+        coder_id::LZMA => CoderKind::Lzma,
+        coder_id::LZMA2 | coder_id::LZMA2_LONG => CoderKind::Lzma2,
+        coder_id::PPMD => CoderKind::Ppmd,
+        coder_id::DEFLATE => CoderKind::Deflate,
+        coder_id::DEFLATE64 => CoderKind::Deflate64,
+        coder_id::DELTA => CoderKind::Delta,
+        coder_id::BCJ_X86 => CoderKind::BcjX86,
+        coder_id::BCJ2 => CoderKind::Bcj2,
+        coder_id::AES => CoderKind::Aes,
+        other => CoderKind::Other(other),
+    }
+}
+
+/// One step of a folder: what it does, and the properties the writer stored for it.
+#[derive(Clone, Debug)]
+struct Coder {
+    kind: CoderKind,
+    props: Vec<u8>,
+}
+
+/// A block of the archive: coders joined into a graph, one packed stream in, one folder's data out.
+#[derive(Clone, Debug)]
+struct Folder {
+    coders: Vec<Coder>,
+    /// `(input stream, coder that produces it)`.
+    binds: Vec<(usize, usize)>,
+    /// The one input stream that comes from the archive.
+    packed_in: usize,
+    /// One unpack size per coder.
+    unpack_sizes: Vec<u64>,
+    /// The folder's own CRC over its unpacked data.
+    crc: Option<u32>,
+    /// The coder whose output is the folder's data.
+    main: usize,
+    /// Where the packed stream starts, worked out from PackInfo.
+    offset: u64,
+    packed_size: u64,
+    substreams: Vec<Substream>,
+}
+
+/// One member's slice of a folder.
+#[derive(Clone, Copy, Debug)]
+struct Substream {
+    size: u64,
+    crc: Option<u32>,
+}
+
+impl Folder {
+    fn unpack_size(&self) -> u64 {
+        self.unpack_sizes.get(self.main).copied().unwrap_or(0)
+    }
+
+    fn encrypted(&self) -> bool {
+        self.coders.iter().any(|coder| coder.kind == CoderKind::Aes)
+    }
+
+    fn method(&self) -> Method {
+        match self.coders.get(self.main).map(|coder| coder.kind) {
+            Some(CoderKind::Copy) => Method::Store,
+            Some(CoderKind::Lzma) => Method::Lzma,
+            Some(CoderKind::Lzma2) => Method::Lzma2,
+            Some(CoderKind::Ppmd) => Method::Ppmd,
+            Some(CoderKind::Deflate) => Method::Deflate,
+            Some(CoderKind::Deflate64) => Method::Deflate64,
+            Some(CoderKind::Other(id)) => Method::Unknown(id as u16),
+            _ => Method::Store,
+        }
+    }
+
+    /// Decodes the whole folder, checking its CRC and naming the failure the way a caller can act on.
+    fn decode(&self, packed: Vec<u8>, password: Option<&[u8]>) -> Result<Vec<u8>> {
+        let mut sources: Vec<Option<Vec<u8>>> = (0..self.coders.len()).map(|_| None).collect();
+        if let Some(slot) = sources.get_mut(self.packed_in) {
+            *slot = Some(packed);
+        }
+
+        let mut busy = vec![false; self.coders.len()];
+        let data = match self.pull(self.main, &mut sources, &mut busy, password) {
+            Ok(data) => data,
+            Err(error) => return Err(self.explain(error, password.is_some())),
+        };
+
+        if let Some(expected) = self.crc {
+            if crc32fast::hash(&data) != expected {
+                return Err(self.explain(
+                    Error::Damaged("a 7z folder does not match its checksum".to_string()),
+                    password.is_some(),
+                ));
+            }
+        }
+
+        Ok(data)
+    }
+
+    /// A 7z AES stream carries no password verifier, so a wrong password only shows up as a stream
+    /// that does not decode or does not match its checksum. Naming it as such is more useful than
+    /// calling the archive of a correct password damaged.
+    fn explain(&self, error: Error, password_given: bool) -> Error {
+        match error {
+            // The coders work on bytes already in hand, so an I/O error inside a folder is a decoder
+            // rejecting its input, not the file going away.
+            Error::Damaged(_) | Error::Io(_) if password_given && self.encrypted() => {
+                Error::WrongPassword
+            }
+            other => other,
+        }
+    }
+
+    /// Walks the coder graph and returns the output of `coder`.
+    fn pull(
+        &self,
+        coder: usize,
+        sources: &mut [Option<Vec<u8>>],
+        busy: &mut [bool],
+        password: Option<&[u8]>,
+    ) -> Result<Vec<u8>> {
+        if busy.get(coder).copied().unwrap_or(true) {
+            return Err(Error::Damaged(
+                "a 7z folder binds its coders into a loop".to_string(),
+            ));
+        }
+
+        if let Some(flag) = busy.get_mut(coder) {
+            *flag = true;
+        }
+
+        let info = self.coders.get(coder).ok_or_else(|| {
+            Error::Damaged("a 7z folder names a coder it does not have".to_string())
+        })?;
+
+        let input = match self.binds.iter().find(|(input, _)| *input == coder) {
+            Some((_, producer)) => self.pull(*producer, sources, busy, password)?,
+            None => sources.get_mut(coder).and_then(Option::take).ok_or_else(|| {
+                Error::Damaged("a 7z folder has no packed stream for one of its coders".to_string())
+            })?,
+        };
+
+        let size = self.unpack_sizes.get(coder).copied().unwrap_or(0);
+        run_coder(info, input, size, password)
+    }
+}
+
+/// Runs one coder over the bytes its input stream holds.
+fn run_coder(coder: &Coder, input: Vec<u8>, size: u64, password: Option<&[u8]>) -> Result<Vec<u8>> {
+    let bytes = match coder.kind {
+        CoderKind::Copy => input,
+        CoderKind::Lzma => {
+            let reader = codec::lzma::decoder_with_props(
+                Box::new(io::Cursor::new(input)),
+                &coder.props,
+                Some(size),
+            )?;
+            read_all(reader, size)?
+        }
+        CoderKind::Lzma2 => {
+            let reader =
+                codec::lzma2::decoder_with_props(Box::new(io::Cursor::new(input)), &coder.props, Some(size))?;
+            read_all(reader, size)?
+        }
+        CoderKind::Delta => {
+            let distance = coder.props.first().copied().unwrap_or(0).wrapping_add(1);
+            let reader = codec::filters::delta(Box::new(io::Cursor::new(input)), distance)?;
+            read_all(reader, size)?
+        }
+        CoderKind::BcjX86 => {
+            let reader = codec::filters::bcj_x86(Box::new(io::Cursor::new(input)))?;
+            read_all(reader, size)?
+        }
+        CoderKind::Aes => decrypt_aes(&coder.props, input, password)?,
+        other => {
+            return Err(Error::Unsupported(format!(
+                "the 7z coder {other:?}, which this reader does not implement"
+            )))
+        }
+    };
+
+    truncate(bytes, size)
+}
+
+/// Reads what a coder produced, never past the size the header declared for it.
+fn read_all(reader: codec::Reader, size: u64) -> Result<Vec<u8>> {
+    let mut buffer = Vec::with_capacity(size.min(1 << 20) as usize);
+    reader.take(size).read_to_end(&mut buffer)?;
+    Ok(buffer)
+}
+
+/// Clips a coder's output to the size the header declared, which is what makes the zero padding of an
+/// encrypted stream harmless.
+fn truncate(mut bytes: Vec<u8>, size: u64) -> Result<Vec<u8>> {
+    let size = usize::try_from(size).map_err(|_| {
+        Error::Damaged("a 7z stream claims a size this machine cannot address".to_string())
+    })?;
+
+    if bytes.len() < size {
+        return Err(Error::Damaged(format!(
+            "a 7z coder produced {} bytes where {size} were declared",
+            bytes.len()
+        )));
+    }
+
+    bytes.truncate(size);
+    Ok(bytes)
+}
+
+/// A cursor over the header bytes: every read is bounded, and running off the end is damage rather
+/// than a panic.
+struct Bytes<'a> {
+    data: &'a [u8],
+    position: usize,
+}
+
+impl<'a> Bytes<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, position: 0 }
+    }
+
+    fn byte(&mut self) -> Result<u8> {
+        let byte = *self.data.get(self.position).ok_or_else(|| {
+            Error::Damaged("the 7z header ends in the middle of a field".to_string())
+        })?;
+        self.position += 1;
+        Ok(byte)
+    }
+
+    fn bytes(&mut self, len: usize) -> Result<&'a [u8]> {
+        let end = self
+            .position
+            .checked_add(len)
+            .ok_or_else(|| Error::Damaged("a 7z length field overflows".to_string()))?;
+        let slice = self.data.get(self.position..end).ok_or_else(|| {
+            Error::Damaged("the 7z header ends in the middle of a field".to_string())
+        })?;
+        self.position = end;
+        Ok(slice)
+    }
+
+    fn u16_le(&mut self) -> Result<u16> {
+        let bytes = self.bytes(2)?;
+        Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
+    }
+
+    fn u32_le(&mut self) -> Result<u32> {
+        let bytes = self.bytes(4)?;
+        Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    }
+
+    fn u64_le(&mut self) -> Result<u64> {
+        let bytes = self.bytes(8)?;
+        let mut value = [0u8; 8];
+        value.copy_from_slice(bytes);
+        Ok(u64::from_le_bytes(value))
+    }
+
+    /// The 7z variable-length number: the high bits of the first byte say how many follow.
+    fn number(&mut self) -> Result<u64> {
+        let first = self.byte()?;
+        let mut value = 0u64;
+        let mut mask = 0x80u8;
+
+        for index in 0..8 {
+            if first & mask == 0 {
+                value |= u64::from(first & (mask - 1)) << (index * 8);
+                return Ok(value);
+            }
+
+            value |= u64::from(self.byte()?) << (index * 8);
+            mask >>= 1;
+        }
+
+        Ok(value)
+    }
+
+    fn skip(&mut self, len: usize) -> Result<()> {
+        self.bytes(len).map(|_| ())
+    }
+}
+
+fn read_bits(field: &mut Bytes, count: usize) -> Result<Vec<bool>> {
+    let bytes = field.bytes(count.div_ceil(8))?;
+    Ok((0..count)
+        .map(|index| bytes[index / 8] >> (7 - index % 8) & 1 == 1)
+        .collect())
+}
+
+fn read_numbers(field: &mut Bytes, count: usize) -> Result<Vec<u64>> {
+    let mut values = Vec::with_capacity(count.min(1 << 16));
+    for _ in 0..count {
+        values.push(field.number()?);
+    }
+    Ok(values)
+}
+
+/// `AllAreDefined`, an optional bit vector, then a value for every defined item.
+fn read_digests(field: &mut Bytes, count: usize) -> Result<Vec<Option<u32>>> {
+    let all = field.byte()?;
+    let defined = if all != 0 {
+        vec![true; count]
+    } else {
+        read_bits(field, count)?
+    };
+
+    let mut values = Vec::with_capacity(count);
+    for flag in defined {
+        values.push(if flag { Some(field.u32_le()?) } else { None });
+    }
+    Ok(values)
+}
+
+/// A folder's coders, binds and unpack sizes.
+fn parse_folder(field: &mut Bytes) -> Result<Folder> {
+    let count = field.number()?;
+    if count == 0 || count > CODER_LIMIT {
+        return Err(Error::Unsupported(format!("a 7z folder with {count} coders")));
+    }
+    let count = count as usize;
+
+    let mut coders = Vec::with_capacity(count);
+    for _ in 0..count {
+        let flags = field.byte()?;
+        if flags & 0xC0 != 0 {
+            return Err(Error::Unsupported(
+                "a 7z coder with a flag this reader does not know".to_string(),
+            ));
+        }
+
+        let id_size = usize::from(flags & 0x0F);
+        if id_size == 0 || id_size > 8 {
+            return Err(Error::Damaged("a 7z coder has no usable method id".to_string()));
+        }
+
+        let mut id = 0u64;
+        for byte in field.bytes(id_size)? {
+            id = (id << 8) | u64::from(*byte);
+        }
+
+        if flags & 0x10 != 0 {
+            let inputs = field.number()?;
+            let outputs = field.number()?;
+            if inputs != 1 || outputs != 1 {
+                return Err(Error::Unsupported(
+                    "a 7z coder with more than one stream".to_string(),
+                ));
+            }
+        }
+
+        let props = if flags & 0x20 != 0 {
+            let len = field.number()?;
+            if len > 64 {
+                return Err(Error::Damaged(
+                    "a 7z coder carries more properties than one can".to_string(),
+                ));
+            }
+            field.bytes(len as usize)?.to_vec()
+        } else {
+            Vec::new()
+        };
+
+        coders.push(Coder {
+            kind: coder_kind(id),
+            props,
+        });
+    }
+
+    // Every coder has one input and one output, so a folder of `count` coders has `count` outputs, of
+    // which all but one are bound to another coder's input.
+    let mut binds = Vec::with_capacity(count.saturating_sub(1));
+    for _ in 0..count - 1 {
+        let input = field.number()?;
+        let producer = field.number()?;
+        if input >= count as u64 || producer >= count as u64 {
+            return Err(Error::Damaged(
+                "a 7z bind pair names a stream the folder does not have".to_string(),
+            ));
+        }
+        binds.push((input as usize, producer as usize));
+    }
+
+    let packed_in = (0..count)
+        .find(|input| !binds.iter().any(|(bound, _)| bound == input))
+        .ok_or_else(|| Error::Damaged("a 7z folder has no packed stream".to_string()))?;
+
+    let main = (0..count)
+        .find(|coder| !binds.iter().any(|(_, producer)| producer == coder))
+        .ok_or_else(|| Error::Damaged("a 7z folder has no output".to_string()))?;
+
+    Ok(Folder {
+        coders,
+        binds,
+        packed_in,
+        unpack_sizes: vec![0; count],
+        crc: None,
+        main,
+        offset: 0,
+        packed_size: 0,
+        substreams: Vec::new(),
+    })
+}
+
+/// Everything the StreamsInfo section says: where the packed bytes are, how to decode them, and how
+/// they are cut into members.
+#[derive(Default)]
+struct Streams {
+    folders: Vec<Folder>,
+}
+
+fn parse_streams(field: &mut Bytes, base: u64) -> Result<Streams> {
+    let mut pack_position = 0u64;
+    let mut pack_sizes: Vec<u64> = Vec::new();
+    let mut folders: Vec<Folder> = Vec::new();
+    let mut folder_crcs: Vec<Option<u32>> = Vec::new();
+    let mut counts: Option<Vec<usize>> = None;
+    let mut sizes: Option<Vec<Vec<u64>>> = None;
+    let mut digests: Option<Vec<Option<u32>>> = None;
+
+    loop {
+        match field.number()? {
+            nid::END => break,
+            nid::PACK_INFO => {
+                pack_position = field.number()?;
+                let count = field.number()?;
+                if count > ITEM_LIMIT {
+                    return Err(Error::Damaged(
+                        "a 7z archive claims too many packed streams".to_string(),
+                    ));
+                }
+
+                loop {
+                    match field.number()? {
+                        nid::END => break,
+                        nid::SIZE => pack_sizes = read_numbers(field, count as usize)?,
+                        // The packed CRCs check bytes this reader checks again after decoding.
+                        nid::CRC => {
+                            read_digests(field, count as usize)?;
+                        }
+                        _ => {
+                            return Err(Error::Damaged(
+                                "unknown field in the 7z pack info".to_string(),
+                            ))
+                        }
+                    }
+                }
+            }
+            nid::UNPACK_INFO => {
+                if field.number()? != nid::FOLDER {
+                    return Err(Error::Damaged(
+                        "the 7z unpack info does not start with a folder".to_string(),
+                    ));
+                }
+
+                let count = field.number()?;
+                if count > ITEM_LIMIT {
+                    return Err(Error::Damaged("a 7z archive claims too many folders".to_string()));
+                }
+
+                if field.byte()? != 0 {
+                    return Err(Error::Unsupported(
+                        "a 7z archive whose folders live in another stream".to_string(),
+                    ));
+                }
+
+                for _ in 0..count {
+                    folders.push(parse_folder(field)?);
+                }
+
+                if field.number()? != nid::CODERS_UNPACK_SIZE {
+                    return Err(Error::Damaged("the 7z unpack info has no unpack sizes".to_string()));
+                }
+
+                for folder in &mut folders {
+                    folder.unpack_sizes = read_numbers(field, folder.coders.len())?;
+                }
+
+                loop {
+                    match field.number()? {
+                        nid::END => break,
+                        nid::CRC => folder_crcs = read_digests(field, folders.len())?,
+                        _ => {
+                            return Err(Error::Damaged(
+                                "unknown field in the 7z unpack info".to_string(),
+                            ))
+                        }
+                    }
+                }
+            }
+            nid::SUBSTREAMS_INFO => loop {
+                match field.number()? {
+                    nid::END => break,
+                    nid::NUM_UNPACK_STREAM => {
+                        let numbers = read_numbers(field, folders.len())?;
+                        let mut total = 0u64;
+                        for number in &numbers {
+                            total = total.saturating_add(*number);
+                        }
+                        if total > ITEM_LIMIT {
+                            return Err(Error::Damaged(
+                                "a 7z archive claims more members than folders can hold".to_string(),
+                            ));
+                        }
+                        counts = Some(numbers.into_iter().map(|number| number as usize).collect());
+                    }
+                    nid::SIZE => {
+                        sizes = Some(read_substream_sizes(field, &folders, counts.as_deref())?);
+                    }
+                    nid::CRC => {
+                        let needed = digest_count(&folders, counts.as_deref(), &folder_crcs);
+                        digests = Some(read_digests(field, needed)?);
+                    }
+                    _ => {
+                        return Err(Error::Damaged(
+                            "unknown field in the 7z substream info".to_string(),
+                        ))
+                    }
+                }
+            },
+            _ => return Err(Error::Damaged("unknown field in the 7z streams info".to_string())),
+        }
+    }
+
+    if folders.is_empty() {
+        return Ok(Streams::default());
+    }
+
+    // Each folder has exactly one packed stream, and the folders are laid out in pack order.
+    if pack_sizes.len() != folders.len() {
+        return Err(Error::Damaged(
+            "the 7z pack info does not describe every folder".to_string(),
+        ));
+    }
+
+    let mut offset = base
+        .checked_add(pack_position)
+        .ok_or_else(|| Error::Damaged("a 7z pack position overflows".to_string()))?;
+
+    for (index, folder) in folders.iter_mut().enumerate() {
+        folder.offset = offset;
+        folder.packed_size = pack_sizes[index];
+        folder.crc = folder_crcs.get(index).copied().flatten();
+        offset = offset
+            .checked_add(pack_sizes[index])
+            .ok_or_else(|| Error::Damaged("a 7z pack position overflows".to_string()))?;
+    }
+
+    let mut assigned = Vec::with_capacity(folders.len());
+    for (index, folder) in folders.iter().enumerate() {
+        let count = counts.as_deref().and_then(|list| list.get(index)).copied().unwrap_or(1);
+        let folder_sizes = match &sizes {
+            Some(list) => list.get(index).cloned().unwrap_or_default(),
+            None if count <= 1 => vec![folder.unpack_size(); count],
+            None => {
+                return Err(Error::Damaged(
+                    "a 7z folder holds several members but the header does not say how big they are"
+                        .to_string(),
+                ))
+            }
+        };
+
+        if folder_sizes.len() != count {
+            return Err(Error::Damaged(
+                "the 7z substream sizes do not add up".to_string(),
+            ));
+        }
+
+        // A folder CRC covers its member when that member is the whole folder; the rest come from
+        // the substream digests, in folder order.
+        let covered = count == 1 && folder.crc.is_some();
+        let mut members = Vec::with_capacity(count);
+        let mut cursors = Vec::with_capacity(count);
+        for size in folder_sizes {
+            members.push(Substream { size, crc: None });
+            cursors.push(covered);
+        }
+        assigned.push((members, cursors));
+    }
+
+    let values = digests.unwrap_or_default();
+    let mut next = 0usize;
+    for (index, (members, covered)) in assigned.iter_mut().enumerate() {
+        let folder_crc = folders[index].crc;
+        for (member, is_covered) in members.iter_mut().zip(covered.iter()) {
+            if *is_covered {
+                member.crc = folder_crc;
+            } else {
+                member.crc = values.get(next).copied().flatten();
+                next += 1;
+            }
+        }
+        folders[index].substreams = std::mem::take(members);
+    }
+
+    Ok(Streams { folders })
+}
+
+/// How many substream digests the header stores: one for every member a folder CRC does not cover.
+fn digest_count(folders: &[Folder], counts: Option<&[usize]>, folder_crcs: &[Option<u32>]) -> usize {
+    (0..folders.len())
+        .map(|index| {
+            let count = counts.and_then(|list| list.get(index)).copied().unwrap_or(1);
+            if count != 1 || folder_crcs.get(index).copied().flatten().is_none() {
+                count
+            } else {
+                0
+            }
+        })
+        .sum()
+}
+
+/// Reads the member sizes of every folder: all but the last are stored, the last is the remainder.
+fn read_substream_sizes(
+    field: &mut Bytes,
+    folders: &[Folder],
+    counts: Option<&[usize]>,
+) -> Result<Vec<Vec<u64>>> {
+    let mut all = Vec::with_capacity(folders.len());
+
+    for (index, folder) in folders.iter().enumerate() {
+        let count = counts.and_then(|list| list.get(index)).copied().unwrap_or(1);
+        if count == 0 {
+            all.push(Vec::new());
+            continue;
+        }
+
+        let mut sizes = Vec::with_capacity(count);
+        let mut sum = 0u64;
+        for _ in 1..count {
+            let size = field.number()?;
+            sum = sum
+                .checked_add(size)
+                .ok_or_else(|| Error::Damaged("the 7z member sizes overflow".to_string()))?;
+            sizes.push(size);
+        }
+
+        let unpack = folder.unpack_size();
+        if unpack < sum {
+            return Err(Error::Damaged(
+                "the 7z member sizes exceed their folder".to_string(),
+            ));
+        }
+        sizes.push(unpack - sum);
+        all.push(sizes);
+    }
+
+    Ok(all)
+}
+
+/// The FilesInfo section: names, which entries have no data, times and attributes.
+#[derive(Default)]
+struct FileList {
+    names: Vec<String>,
+    empty_stream: Vec<bool>,
+    empty_file: Vec<bool>,
+    modified: Vec<Option<i64>>,
+    created: Vec<Option<i64>>,
+    attributes: Vec<Option<u32>>,
+}
+
+fn parse_files(field: &mut Bytes) -> Result<FileList> {
+    let count = field.number()?;
+    if count > ITEM_LIMIT {
+        return Err(Error::Damaged("a 7z archive claims too many files".to_string()));
+    }
+    let count = count as usize;
+
+    let mut list = FileList::default();
+    let mut empty_count = 0usize;
+
+    loop {
+        let id = field.number()?;
+        if id == nid::END {
+            break;
+        }
+
+        let size = field.number()?;
+        if size > HEADER_LIMIT {
+            return Err(Error::Damaged(
+                "a 7z file property claims to be huge".to_string(),
+            ));
+        }
+        let data = field.bytes(size as usize)?;
+        let mut property = Bytes::new(data);
+
+        match id {
+            nid::NAME => list.names = read_names(&mut property, count)?,
+            nid::EMPTY_STREAM => {
+                list.empty_stream = read_bits(&mut property, count)?;
+                empty_count = list.empty_stream.iter().filter(|flag| **flag).count();
+            }
+            nid::EMPTY_FILE => list.empty_file = read_bits(&mut property, empty_count)?,
+            nid::MTIME => list.modified = read_times(&mut property, count)?,
+            nid::CTIME => list.created = read_times(&mut property, count)?,
+            nid::ATTRIBUTES => list.attributes = read_attributes(&mut property, count)?,
+            // Anti files, creation and access times, start positions and padding change nothing this
+            // engine reports, and each property's size is enough to step over it.
+            _ => {}
+        }
+    }
+
+    if list.names.len() != count {
+        return Err(Error::Damaged("the 7z header has no names for its files".to_string()));
+    }
+
+    Ok(list)
+}
+
+fn read_names(field: &mut Bytes, count: usize) -> Result<Vec<String>> {
+    if field.byte()? != 0 {
+        return Err(Error::Unsupported(
+            "a 7z archive whose names live in another stream".to_string(),
+        ));
+    }
+
+    let mut names = Vec::with_capacity(count.min(1 << 16));
+    for _ in 0..count {
+        let mut units = Vec::new();
+        loop {
+            let unit = field.u16_le()?;
+            if unit == 0 {
+                break;
+            }
+            units.push(unit);
+        }
+        names.push(String::from_utf16_lossy(&units));
+    }
+
+    Ok(names)
+}
+
+fn read_times(field: &mut Bytes, count: usize) -> Result<Vec<Option<i64>>> {
+    let all = field.byte()?;
+    let defined = if all != 0 {
+        vec![true; count]
+    } else {
+        read_bits(field, count)?
+    };
+
+    if field.byte()? != 0 {
+        return Err(Error::Unsupported(
+            "a 7z archive whose times live in another stream".to_string(),
+        ));
+    }
+
+    let mut times = Vec::with_capacity(count);
+    for flag in defined {
+        times.push(if flag { Some(from_filetime(field.u64_le()?)) } else { None });
+    }
+    Ok(times)
+}
+
+fn read_attributes(field: &mut Bytes, count: usize) -> Result<Vec<Option<u32>>> {
+    let all = field.byte()?;
+    let defined = if all != 0 {
+        vec![true; count]
+    } else {
+        read_bits(field, count)?
+    };
+
+    if field.byte()? != 0 {
+        return Err(Error::Unsupported(
+            "a 7z archive whose attributes live in another stream".to_string(),
+        ));
+    }
+
+    let mut attributes = Vec::with_capacity(count);
+    for flag in defined {
+        attributes.push(if flag { Some(field.u32_le()?) } else { None });
+    }
+    Ok(attributes)
+}
+
+/// Skips the archive properties, which are a name and a sized blob each.
+fn skip_properties(field: &mut Bytes) -> Result<()> {
+    loop {
+        if field.number()? == nid::END {
+            return Ok(());
+        }
+
+        let size = field.number()?;
+        if size > HEADER_LIMIT {
+            return Err(Error::Damaged(
+                "a 7z archive property claims to be huge".to_string(),
+            ));
+        }
+        field.skip(size as usize)?;
+    }
+}
+
+/// One member's place in the archive: which folder holds it, and where inside that folder it starts.
+#[derive(Clone, Copy, Debug)]
+struct Member {
+    folder: usize,
+    offset: u64,
+    size: u64,
+    crc: Option<u32>,
+}
+
+/// Turns the header's file list and folders into the index the window sees, and the place each
+/// member's bytes live.
+fn assemble(files: &FileList, streams: &Streams) -> Result<(Vec<Entry>, Vec<Option<Member>>)> {
+    let empty_stream = files.empty_stream.iter().filter(|flag| **flag).count();
+    let with_stream = files.names.len().saturating_sub(empty_stream);
+    let described: usize = streams.folders.iter().map(|folder| folder.substreams.len()).sum();
+
+    if with_stream != described {
+        return Err(Error::Damaged(format!(
+            "the 7z header names {with_stream} members but describes {described}"
+        )));
+    }
+
+    let mut entries = Vec::with_capacity(files.names.len());
+    let mut members = Vec::with_capacity(files.names.len());
+    let mut folder_index = 0usize;
+    let mut substream_index = 0usize;
+    let mut offset_in_folder = 0u64;
+    let mut empty_index = 0usize;
+
+    for (index, name) in files.names.iter().enumerate() {
+        let empty = files.empty_stream.get(index).copied().unwrap_or(false);
+
+        if empty {
+            let is_file = files.empty_file.get(empty_index).copied().unwrap_or(false);
+            empty_index += 1;
+
+            entries.push(Entry {
+                index,
+                name: name.replace('\\', "/"),
+                is_directory: !is_file,
+                size: 0,
+                compressed: 0,
+                crc32: 0,
+                method: Method::Store,
+                encrypted: false,
+                modified: time_of(files, index),
+                attributes: files.attributes.get(index).copied().flatten().unwrap_or(0),
+            });
+            members.push(None);
+            continue;
+        }
+
+        while folder_index < streams.folders.len()
+            && substream_index >= streams.folders[folder_index].substreams.len()
+        {
+            folder_index += 1;
+            substream_index = 0;
+            offset_in_folder = 0;
+        }
+
+        let folder = streams.folders.get(folder_index).ok_or_else(|| {
+            Error::Damaged("the 7z header describes more members than folders".to_string())
+        })?;
+        let substream = folder.substreams.get(substream_index).ok_or_else(|| {
+            Error::Damaged("the 7z header describes more members than substreams".to_string())
+        })?;
+
+        let single = folder.substreams.len() == 1;
+        entries.push(Entry {
+            index,
+            name: name.replace('\\', "/"),
+            is_directory: false,
+            size: substream.size,
+            compressed: if single { folder.packed_size } else { 0 },
+            crc32: substream.crc.unwrap_or(0),
+            method: folder.method(),
+            encrypted: folder.encrypted(),
+            modified: time_of(files, index),
+            attributes: files.attributes.get(index).copied().flatten().unwrap_or(0),
+        });
+
+        members.push(Some(Member {
+            folder: folder_index,
+            offset: offset_in_folder,
+            size: substream.size,
+            crc: substream.crc,
+        }));
+
+        offset_in_folder += substream.size;
+        substream_index += 1;
+    }
+
+    Ok((entries, members))
+}
+
+/// The time the window should show: the modification time, and the creation time for an archive that
+/// stores only that. Access times are read past, because an index has nowhere to put them.
+fn time_of(files: &FileList, index: usize) -> Option<i64> {
+    files
+        .modified
+        .get(index)
+        .copied()
+        .flatten()
+        .or_else(|| files.created.get(index).copied().flatten())
+}
+
+/// A Windows file time (100 ns steps from 1601) as Unix milliseconds.
+fn from_filetime(value: u64) -> i64 {
+    (value / 10_000) as i64 - 11_644_473_600_000
+}
+
+/// Unix milliseconds as a Windows file time.
+fn to_filetime(value: i64) -> u64 {
+    let milliseconds = i128::from(value) + 11_644_473_600_000i128;
+    if milliseconds < 0 {
+        return 0;
+    }
+    (milliseconds * 10_000).min(i128::from(u64::MAX)) as u64
+}
+
+/// An opened 7z archive.
+pub struct SevenZipArchive {
+    file: File,
+    entries: Vec<Entry>,
+    members: Vec<Option<Member>>,
+    folders: Vec<Folder>,
+    password: Option<String>,
+    /// The folder decoded last, so reading a solid block member by member decodes it once.
+    cache: Option<CachedFolder>,
+}
+
+struct CachedFolder {
+    index: usize,
+    data: Vec<u8>,
+}
+
+impl SevenZipArchive {
+    /// Reads a folder, reusing the last one when it is the same.
+    fn folder_data(&mut self, index: usize) -> Result<&[u8]> {
+        let cached = matches!(&self.cache, Some(cache) if cache.index == index);
+
+        if !cached {
+            let folder = self
+                .folders
+                .get(index)
+                .ok_or_else(|| {
+                    Error::Damaged("a 7z member names a folder that is not there".to_string())
+                })?
+                .clone();
+
+            let packed = read_packed(&mut self.file, &folder)?;
+            let secret = self.password.as_deref().map(password_bytes);
+            let data = folder.decode(packed, secret.as_deref())?;
+            self.cache = Some(CachedFolder { index, data });
+        }
+
+        Ok(&self.cache.as_ref().expect("the folder was just decoded").data)
+    }
+
+    /// The member's slice of its folder.
+    fn member_data(&mut self, index: usize) -> Result<&[u8]> {
+        let member = match self.members.get(index) {
+            Some(Some(member)) => *member,
+            Some(None) => {
+                return Err(Error::Other(
+                    "this 7z member holds no data of its own".to_string(),
+                ))
+            }
+            None => return Err(Error::Damaged(format!("there is no member {index} in this archive"))),
+        };
+
+        let data = self.folder_data(member.folder)?;
+        let start = usize::try_from(member.offset).map_err(|_| {
+            Error::Damaged("a 7z member starts past the end of its folder".to_string())
+        })?;
+        let length = usize::try_from(member.size).map_err(|_| {
+            Error::Damaged("a 7z member is larger than this machine can address".to_string())
+        })?;
+        let end = start.checked_add(length).ok_or_else(|| {
+            Error::Damaged("a 7z member runs past the end of its folder".to_string())
+        })?;
+
+        data.get(start..end).ok_or_else(|| {
+            Error::Damaged("a 7z member runs past the end of its folder".to_string())
+        })
+    }
+}
+
+/// Reads a folder's packed stream out of the file.
+fn read_packed(file: &mut File, folder: &Folder) -> Result<Vec<u8>> {
+    file.seek(SeekFrom::Start(folder.offset))?;
+
+    let size = usize::try_from(folder.packed_size).map_err(|_| {
+        Error::Damaged("a 7z packed stream is larger than this machine can address".to_string())
+    })?;
+
+    let mut buffer = Vec::with_capacity(size.min(1 << 24));
+    let read = (&mut *file).take(folder.packed_size).read_to_end(&mut buffer)?;
+
+    if read != size {
+        return Err(Error::Damaged(
+            "a 7z packed stream runs past the end of the archive".to_string(),
+        ));
+    }
+
+    Ok(buffer)
+}
+
+impl Archive for SevenZipArchive {
+    fn format(&self) -> Format {
+        Format::SevenZip
+    }
+
+    fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    fn extract(&mut self, index: usize, out: &mut dyn Write) -> Result<()> {
+        // An entry with no data of its own — a folder, or a file of zero length — is written as
+        // nothing at all, which is what it is.
+        let member = match self.members.get(index) {
+            Some(Some(member)) => *member,
+            Some(None) => return Ok(()),
+            None => return Err(Error::Damaged(format!("there is no member {index} in this archive"))),
+        };
+
+        // Everything the checksum verdict needs is taken before the folder is borrowed for its bytes.
+        let encrypted = self
+            .folders
+            .get(member.folder)
+            .is_some_and(Folder::encrypted);
+        let password_given = self.password.is_some();
+        let name = self
+            .entries
+            .get(index)
+            .map(|entry| entry.name.clone())
+            .unwrap_or_default();
+
+        let slice = self.member_data(index)?;
+        if let Some(expected) = member.crc {
+            if crc32fast::hash(slice) != expected {
+                return Err(if encrypted && password_given {
+                    Error::WrongPassword
+                } else {
+                    Error::Damaged(format!("{name} in this 7z archive does not match its checksum"))
+                });
+            }
+        }
+
+        out.write_all(slice)?;
+        Ok(())
+    }
+
+    fn extract_range(&mut self, index: usize, offset: u64, len: usize, out: &mut dyn Write) -> Result<()> {
+        let member = match self.members.get(index) {
+            Some(Some(member)) => *member,
+            Some(None) => return Ok(()),
+            None => return Err(Error::Damaged(format!("there is no member {index} in this archive"))),
+        };
+
+        // A solid block can only be entered at its start; a member that begins at the start of its
+        // folder can then be read from any offset, because the folder is decoded in full either way.
+        let cached = matches!(&self.cache, Some(cache) if cache.index == member.folder);
+        if !cached && member.offset > 0 {
+            return Err(Error::Unsupported(
+                "this 7z member starts in the middle of a solid block".to_string(),
+            ));
+        }
+
+        let slice = self.member_data(index)?;
+        let start = usize::try_from(offset).unwrap_or(usize::MAX).min(slice.len());
+        let stop = start.saturating_add(len).min(slice.len());
+        out.write_all(&slice[start..stop])?;
+        Ok(())
+    }
+}
+
+/// Reads the signature header: where the next header is, how big it is, and its checksum.
+fn read_signature(file: &mut File) -> Result<(u64, u64, u32)> {
+    let mut header = [0u8; SIGNATURE_HEADER];
+    file.read_exact(&mut header)
+        .map_err(|_| Error::Damaged("the file is too short to be a 7z archive".to_string()))?;
+
+    if header[..6] != SIGNATURE {
+        return Err(Error::Damaged("the file is not a 7z archive".to_string()));
+    }
+
+    if header[6] != 0 {
+        return Err(Error::Unsupported(format!(
+            "a 7z archive of version {}.{}",
+            header[6], header[7]
+        )));
+    }
+
+    let start = u32::from_le_bytes([header[8], header[9], header[10], header[11]]);
+    if crc32fast::hash(&header[12..32]) != start {
+        return Err(Error::Damaged(
+            "the 7z signature header does not match its checksum".to_string(),
+        ));
+    }
+
+    let offset = u64::from_le_bytes(header[12..20].try_into().expect("eight bytes"));
+    let size = u64::from_le_bytes(header[20..28].try_into().expect("eight bytes"));
+    let crc = u32::from_le_bytes(header[28..32].try_into().expect("four bytes"));
+
+    if size > HEADER_LIMIT {
+        return Err(Error::Damaged("the 7z header claims to be huge".to_string()));
+    }
+
+    Ok((offset, size, crc))
+}
+
+/// Reads the next header, which sits after the packed data.
+fn read_next_header(file: &mut File, offset: u64, size: u64) -> Result<Vec<u8>> {
+    file.seek(SeekFrom::Start(SIGNATURE_HEADER as u64 + offset))?;
+
+    let mut header = Vec::with_capacity(size.min(1 << 20) as usize);
+    let read = (&mut *file).take(size).read_to_end(&mut header)?;
+    if read as u64 != size {
+        return Err(Error::Damaged(
+            "the 7z header runs past the end of the archive".to_string(),
+        ));
+    }
+
+    Ok(header)
+}
+
+/// Parses a header, decoding it first when the writer stored it compressed.
+fn parse_header(
+    file: &mut File,
+    data: &[u8],
+    password: Option<&[u8]>,
+    depth: usize,
+) -> Result<(FileList, Streams)> {
+    if depth > 2 {
+        return Err(Error::Damaged("the 7z headers are nested too deeply".to_string()));
+    }
+
+    let mut field = Bytes::new(data);
+    match field.number()? {
+        nid::HEADER => parse_body(&mut field),
+        nid::ENCODED_HEADER => {
+            let streams = parse_streams(&mut field, SIGNATURE_HEADER as u64)?;
+            let folder = streams
+                .folders
+                .first()
+                .ok_or_else(|| {
+                    Error::Damaged("the 7z header stream has no folder".to_string())
+                })?
+                .clone();
+
+            let packed = read_packed(file, &folder)?;
+            let decoded = folder.decode(packed, password)?;
+            parse_header(file, &decoded, password, depth + 1)
+        }
+        _ => Err(Error::Damaged(
+            "the 7z header does not start with a header marker".to_string(),
+        )),
+    }
+}
+
+fn parse_body(field: &mut Bytes) -> Result<(FileList, Streams)> {
+    let mut files = FileList::default();
+    let mut streams = Streams::default();
+
+    loop {
+        match field.number()? {
+            nid::END => break,
+            nid::ARCHIVE_PROPERTIES => skip_properties(field)?,
+            nid::ADDITIONAL_STREAMS => {
+                return Err(Error::Unsupported("a 7z archive with additional streams".to_string()))
+            }
+            nid::MAIN_STREAMS => streams = parse_streams(field, SIGNATURE_HEADER as u64)?,
+            nid::FILES_INFO => files = parse_files(field)?,
+            _ => return Err(Error::Damaged("unknown section in the 7z header".to_string())),
+        }
+    }
+
+    Ok((files, streams))
+}
+
+/// Opens a 7z archive.
+pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
+    let mut file = File::open(path)?;
+    let (offset, size, crc) = read_signature(&mut file)?;
+    let password = options.password;
+
+    let (files, streams) = if size == 0 {
+        if offset != 0 || crc != 0 {
+            return Err(Error::Damaged(
+                "the 7z signature header points at a header that is not there".to_string(),
+            ));
+        }
+        (FileList::default(), Streams::default())
+    } else {
+        let header = read_next_header(&mut file, offset, size)?;
+        if crc32fast::hash(&header) != crc {
+            return Err(Error::Damaged(
+                "the 7z header does not match its checksum".to_string(),
+            ));
+        }
+
+        let secret = password.as_deref().map(password_bytes);
+        parse_header(&mut file, &header, secret.as_deref(), 0)?
+    };
+
+    let (entries, members) = assemble(&files, &streams)?;
+
+    Ok(Box::new(SevenZipArchive {
+        file,
+        entries,
+        members,
+        folders: streams.folders,
+        password,
+        cache: None,
+    }))
+}
+
+// ---------------------------------------------------------------------------------------------
+// AES-256, as 7-Zip defines it
+// ---------------------------------------------------------------------------------------------
+
+type Aes256CbcDecrypt = cbc::Decryptor<aes::Aes256>;
+type Aes256CbcEncrypt = cbc::Encryptor<aes::Aes256>;
+
+/// The bytes 7-Zip hashes for a password: the wide string, not its UTF-8 form, which is why an
+/// ASCII password is twice as long on the way into the key.
+fn password_bytes(password: &str) -> Vec<u8> {
+    password.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+/// Splits the AES coder's properties into the key rounds, the salt and the initialisation vector.
+fn aes_properties(props: &[u8]) -> Result<(u8, Vec<u8>, [u8; AES_BLOCK])> {
+    let first = *props
+        .first()
+        .ok_or_else(|| Error::Damaged("a 7z AES coder has no properties".to_string()))?;
+    let rounds = first & 0x3F;
+
+    let mut salt = Vec::new();
+    let mut iv = [0u8; AES_BLOCK];
+
+    if first & 0xC0 == 0 {
+        if props.len() != 1 {
+            return Err(Error::Damaged(
+                "a 7z AES coder has properties this reader cannot read".to_string(),
+            ));
+        }
+        return Ok((rounds, salt, iv));
+    }
+
+    let second = *props
+        .get(1)
+        .ok_or_else(|| Error::Damaged("a 7z AES coder has half its properties".to_string()))?;
+
+    let salt_size = usize::from(first >> 7 & 1) + usize::from(second >> 4);
+    let iv_size = usize::from(first >> 6 & 1) + usize::from(second & 0x0F);
+
+    if salt_size > AES_BLOCK || iv_size > AES_BLOCK || props.len() != 2 + salt_size + iv_size {
+        return Err(Error::Damaged(
+            "a 7z AES coder has properties this reader cannot read".to_string(),
+        ));
+    }
+
+    salt.extend_from_slice(&props[2..2 + salt_size]);
+    iv[..iv_size].copy_from_slice(&props[2 + salt_size..]);
+
+    Ok((rounds, salt, iv))
+}
+
+/// The properties 7-Zip's writer produces: 2^19 rounds, no salt, a random initialisation vector.
+fn aes_write_properties(iv: &[u8; AES_BLOCK]) -> Vec<u8> {
+    let mut props = Vec::with_capacity(2 + AES_BLOCK);
+    props.push(AES_ROUNDS | 0x40);
+    props.push((AES_BLOCK - 1) as u8);
+    props.extend_from_slice(iv);
+    props
+}
+
+/// 7-Zip's key derivation: a SHA-256 chain over the salt, the password and a counter, one round per
+/// key cycle. It is not PBKDF2 — the counter rides in the tail of the hashed block — so it has to be
+/// spelled out rather than borrowed from a crate.
+fn aes_key(password: &[u8], salt: &[u8], rounds: u8) -> Result<[u8; 32]> {
+    let mut key = [0u8; 32];
+
+    if rounds == 0x3F {
+        // The "no rounds" form is the salt and password laid straight into the key.
+        for (slot, byte) in key.iter_mut().zip(salt.iter().chain(password)) {
+            *slot = *byte;
+        }
+        return Ok(key);
+    }
+
+    if rounds > AES_ROUNDS_LIMIT {
+        return Err(Error::Unsupported(format!(
+            "a 7z AES coder with 2^{rounds} key rounds"
+        )));
+    }
+
+    let mut buffer = Vec::with_capacity(8 + salt.len() + password.len());
+    buffer.extend_from_slice(salt);
+    buffer.extend_from_slice(password);
+    buffer.extend_from_slice(&[0u8; 8]);
+    let counter = buffer.len() - 8;
+
+    let mut hasher = Sha256::new();
+    for round in 0..1u64 << rounds {
+        hasher.update(&buffer);
+        buffer[counter..].copy_from_slice(&round.wrapping_add(1).to_le_bytes());
+    }
+
+    Ok(hasher.finalize().into())
+}
+
+fn decrypt_aes(props: &[u8], input: Vec<u8>, password: Option<&[u8]>) -> Result<Vec<u8>> {
+    let password = password.ok_or(Error::PasswordRequired)?;
+    let (rounds, salt, iv) = aes_properties(props)?;
+    let key = aes_key(password, &salt, rounds)?;
+
+    if !input.len().is_multiple_of(AES_BLOCK) {
+        return Err(Error::Damaged(
+            "a 7z AES stream is not a whole number of blocks".to_string(),
+        ));
+    }
+
+    let mut cipher = Aes256CbcDecrypt::new_from_slices(&key, &iv)
+        .map_err(|_| Error::Other("the AES key has the wrong length".to_string()))?;
+
+    let mut output = input;
+    let (blocks, _) = output.as_chunks_mut::<AES_BLOCK>();
+    for block in blocks {
+        cipher.decrypt_block_mut(aes::Block::from_mut_slice(block));
+    }
+
+    Ok(output)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Writing
+// ---------------------------------------------------------------------------------------------
+
+/// One member as the writer remembers it.
+struct WrittenFile {
+    name: String,
+    is_directory: bool,
+    modified: Option<i64>,
+    /// Absent for a directory or a file of zero length, which the format stores without a stream.
+    folder: Option<usize>,
+}
+
+/// One folder as the writer remembers it: how big its parts are, and how to describe it.
+struct WrittenFolder {
+    pack_size: u64,
+    /// The size of the stream the cipher encoded, which is what the folder unpacks to.
+    inner_size: u64,
+    unpack_size: u64,
+    crc: u32,
+    iv: Option<[u8; AES_BLOCK]>,
+}
+
+impl WrittenFolder {
+    /// The unpack size of each coder, in the order the folder lists them.
+    fn coder_sizes(&self) -> Vec<u64> {
+        match self.iv {
+            Some(_) => vec![self.inner_size, self.unpack_size],
+            None => vec![self.unpack_size],
+        }
+    }
+}
+
+/// An archive being written.
+pub struct SevenZipWriter {
+    file: File,
+    password: Option<String>,
+    level: u8,
+    store: bool,
+    encrypt: bool,
+    /// Where the next folder's bytes go, counted from the start of the file.
+    position: u64,
+    files: Vec<WrittenFile>,
+    folders: Vec<WrittenFolder>,
+    /// Set when a member failed half way through: the bytes are already in the file, so the header
+    /// could no longer describe them, and finishing would hand back a broken archive.
+    half_written: bool,
+}
+
+/// Starts a 7z archive, leaving room for the signature header the writer fills in at the end.
+pub fn create(path: &Path, options: CreateOptions) -> Result<Box<dyn ArchiveWriter>> {
+    let mut file = File::create(path)?;
+    file.write_all(&[0u8; SIGNATURE_HEADER])?;
+
+    let encrypt = options.encryption == Encryption::Aes256 && options.password.is_some();
+
+    Ok(Box::new(SevenZipWriter {
+        file,
+        password: options.password,
+        level: options.level.min(9),
+        store: options.method == Method::Store,
+        encrypt,
+        position: SIGNATURE_HEADER as u64,
+        files: Vec::new(),
+        folders: Vec::new(),
+        half_written: false,
+    }))
+}
+
+impl SevenZipWriter {
+    /// Compresses one member's bytes into the archive and returns the folder it became.
+    fn write_folder(&mut self, source: &mut dyn Read, size: u64) -> Result<usize> {
+        match self.write_folder_inner(source, size) {
+            Ok(index) => Ok(index),
+            Err(error) => {
+                self.half_written = true;
+                Err(error)
+            }
+        }
+    }
+
+    fn write_folder_inner(&mut self, source: &mut dyn Read, size: u64) -> Result<usize> {
+        let offset = self.position;
+        let iv = if self.encrypt { Some(random_iv()) } else { None };
+
+        let mut counter = Counting::new(&mut self.file);
+        let mut source = CrcReader::new(source.take(size));
+
+        let inner_size = match (&iv, &self.password) {
+            (Some(iv), Some(password)) => {
+                let key = aes_key(&password_bytes(password), &[], AES_ROUNDS)?;
+                let mut cipher = AesWriter::new(&mut counter, key, *iv)?;
+                compress_into(self.store, self.level, &mut source, &mut cipher)?;
+                let inner = cipher.input();
+                cipher.finish()?;
+                inner
+            }
+            _ => {
+                compress_into(self.store, self.level, &mut source, &mut counter)?;
+                counter.count
+            }
+        };
+
+        let read = source.count();
+        let crc = source.finish();
+        if read != size {
+            return Err(Error::Other(format!(
+                "{read} of the {size} bytes of a member were readable"
+            )));
+        }
+
+        let pack_size = counter.count;
+        let index = self.folders.len();
+        self.folders.push(WrittenFolder {
+            pack_size,
+            inner_size,
+            unpack_size: size,
+            crc,
+            iv,
+        });
+        self.position = offset + pack_size;
+
+        Ok(index)
+    }
+
+    /// The archive's header: where every folder is, how to decode it, and what the members are.
+    fn header(&self) -> Vec<u8> {
+        let mut header = Builder::default();
+        header.number(nid::HEADER);
+
+        if !self.folders.is_empty() {
+            header.number(nid::MAIN_STREAMS);
+
+            header.number(nid::PACK_INFO);
+            header.number(0);
+            header.number(self.folders.len() as u64);
+            header.number(nid::SIZE);
+            for folder in &self.folders {
+                header.number(folder.pack_size);
+            }
+            header.number(nid::END);
+
+            header.number(nid::UNPACK_INFO);
+            header.number(nid::FOLDER);
+            header.number(self.folders.len() as u64);
+            header.byte(0);
+            for folder in &self.folders {
+                self.define_folder(folder, &mut header);
+            }
+            header.number(nid::CODERS_UNPACK_SIZE);
+            for folder in &self.folders {
+                for size in folder.coder_sizes() {
+                    header.number(size);
+                }
+            }
+            header.number(nid::CRC);
+            header.byte(1);
+            for folder in &self.folders {
+                header.bytes(&folder.crc.to_le_bytes());
+            }
+            header.number(nid::END);
+
+            // Every folder holds exactly one member, so the substream sizes and digests that section
+            // would carry are the folder's own, and leaving it out means "one member per folder".
+            header.number(nid::END);
+        }        header.number(nid::FILES_INFO);
+        header.number(self.files.len() as u64);
+
+        let empty_stream = self
+            .files
+            .iter()
+            .map(|file| file.folder.is_none())
+            .collect::<Vec<_>>();
+
+        if empty_stream.iter().any(|flag| *flag) {
+            header.number(nid::EMPTY_STREAM);
+            let bits = pack_bits(&empty_stream);
+            header.number(bits.len() as u64);
+            header.bytes(&bits);
+
+            let empty_file = self
+                .files
+                .iter()
+                .filter(|file| file.folder.is_none())
+                .map(|file| !file.is_directory)
+                .collect::<Vec<_>>();
+
+            if empty_file.iter().any(|flag| *flag) {
+                header.number(nid::EMPTY_FILE);
+                let bits = pack_bits(&empty_file);
+                header.number(bits.len() as u64);
+                header.bytes(&bits);
+            }
+        }
+
+        header.number(nid::NAME);
+        let mut names = vec![0u8];
+        for file in &self.files {
+            for unit in file.name.encode_utf16() {
+                names.extend_from_slice(&unit.to_le_bytes());
+            }
+            names.extend_from_slice(&[0, 0]);
+        }
+        header.number(names.len() as u64);
+        header.bytes(&names);
+
+        if self.files.iter().any(|file| file.modified.is_some()) {
+            let all = self.files.iter().all(|file| file.modified.is_some());
+            let mut times = vec![u8::from(all)];
+
+            if !all {
+                let bits = pack_bits(
+                    &self
+                        .files
+                        .iter()
+                        .map(|file| file.modified.is_some())
+                        .collect::<Vec<_>>(),
+                );
+                times.extend_from_slice(&bits);
+            }
+
+            times.push(0);
+            for file in &self.files {
+                if let Some(modified) = file.modified {
+                    times.extend_from_slice(&to_filetime(modified).to_le_bytes());
+                }
+            }
+
+            header.number(nid::MTIME);
+            header.number(times.len() as u64);
+            header.bytes(&times);
+        }
+
+        let mut attributes = vec![1u8, 0];
+        for file in &self.files {
+            attributes.extend_from_slice(&attributes_of(file).to_le_bytes());
+        }
+        header.number(nid::ATTRIBUTES);
+        header.number(attributes.len() as u64);
+        header.bytes(&attributes);
+
+        header.number(nid::END);
+        header.number(nid::END);
+
+        header.into_bytes()
+    }
+
+    /// One folder definition: its coders, in the order the reader has to run them backwards.
+    fn define_folder(&self, folder: &WrittenFolder, header: &mut Builder) {
+        match folder.iv {
+            Some(iv) => {
+                // The cipher comes first because the compression coder's input is what it produces.
+                header.number(2);
+                header.byte(0x04 | 0x20);
+                header.bytes(&[0x06, 0xF1, 0x07, 0x01]);
+                let props = aes_write_properties(&iv);
+                header.number(props.len() as u64);
+                header.bytes(&props);
+
+                self.write_compressor(header);
+                header.number(1);
+                header.number(0);
+            }
+            None => {
+                header.number(1);
+                self.write_compressor(header);
+            }
+        }
+    }
+
+    fn write_compressor(&self, header: &mut Builder) {
+        if self.store {
+            header.byte(0x01);
+            header.byte(coder_id::COPY as u8);
+            return;
+        }
+
+        let props = codec::lzma2::properties(self.level);
+        header.byte(0x01 | 0x20);
+        header.byte(coder_id::LZMA2 as u8);
+        header.number(1);
+        header.byte(props);
+    }
+}
+
+impl ArchiveWriter for SevenZipWriter {
+    fn add_file(
+        &mut self,
+        name: &str,
+        source: &mut dyn Read,
+        size: u64,
+        modified: Option<i64>,
+    ) -> Result<()> {
+        let name = archive_name(name)?;
+
+        if size == 0 {
+            self.files.push(WrittenFile {
+                name,
+                is_directory: false,
+                modified,
+                folder: None,
+            });
+            return Ok(());
+        }
+
+        let folder = self.write_folder(source, size)?;
+        self.files.push(WrittenFile {
+            name,
+            is_directory: false,
+            modified,
+            folder: Some(folder),
+        });
+        Ok(())
+    }
+
+    fn add_directory(&mut self, name: &str) -> Result<()> {
+        self.files.push(WrittenFile {
+            name: archive_name(name)?,
+            is_directory: true,
+            modified: None,
+            folder: None,
+        });
+        Ok(())
+    }
+
+    fn finish(mut self: Box<Self>) -> Result<()> {
+        if self.half_written {
+            return Err(Error::Other(
+                "a member was only partly written, so this 7z archive cannot be finished".to_string(),
+            ));
+        }
+
+        let header = self.header();
+        let offset = self.position - SIGNATURE_HEADER as u64;
+
+        self.file.write_all(&header)?;
+
+        let mut signature = [0u8; SIGNATURE_HEADER];
+        signature[..6].copy_from_slice(&SIGNATURE);
+        signature[6] = 0;
+        signature[7] = 4;
+        signature[12..20].copy_from_slice(&offset.to_le_bytes());
+        signature[20..28].copy_from_slice(&(header.len() as u64).to_le_bytes());
+        signature[28..32].copy_from_slice(&crc32fast::hash(&header).to_le_bytes());
+
+        let start = crc32fast::hash(&signature[12..32]);
+        signature[8..12].copy_from_slice(&start.to_le_bytes());
+
+        self.file.seek(SeekFrom::Start(0))?;
+        self.file.write_all(&signature)?;
+        self.file.flush()?;
+        Ok(())
+    }
+}
+
+/// The attribute word 7-Zip writes: DOS attributes in the low half, the Unix mode above them.
+fn attributes_of(file: &WrittenFile) -> u32 {
+    const UNIX_EXTENSION: u32 = 0x8000;
+    const DIRECTORY: u32 = 0x10;
+    const ARCHIVE: u32 = 0x20;
+
+    let (dos, mode) = if file.is_directory {
+        (DIRECTORY, 0o040755)
+    } else {
+        (ARCHIVE, 0o100644)
+    };
+
+    UNIX_EXTENSION | dos | (mode << 16)
+}
+
+/// A name as the archive stores it: forward slashes, relative, and no way out of its own tree.
+fn archive_name(name: &str) -> Result<String> {
+    if name.is_empty() || name.contains('\0') || name.starts_with('/') || name.starts_with('\\') {
+        return Err(Error::InvalidName(name.to_string()));
+    }
+
+    let name = name.replace('\\', "/");
+    for part in name.split('/') {
+        if part.is_empty() || part == "." || part == ".." {
+            return Err(Error::InvalidName(name));
+        }
+    }
+
+    Ok(name)
+}
+
+/// Packs booleans the way 7z stores them: most significant bit first.
+fn pack_bits(flags: &[bool]) -> Vec<u8> {
+    let mut bytes = vec![0u8; flags.len().div_ceil(8)];
+    for (index, flag) in flags.iter().enumerate() {
+        if *flag {
+            bytes[index / 8] |= 0x80 >> (index % 8);
+        }
+    }
+    bytes
+}
+
+/// The header bytes being built.
+#[derive(Default)]
+struct Builder {
+    bytes: Vec<u8>,
+}
+
+impl Builder {
+    fn byte(&mut self, value: u8) {
+        self.bytes.push(value);
+    }
+
+    fn bytes(&mut self, values: &[u8]) {
+        self.bytes.extend_from_slice(values);
+    }
+
+    /// The 7z variable-length number, in the shortest form the reader understands.
+    fn number(&mut self, value: u64) {
+        let mut first = 0u8;
+        let mut mask = 0x80u8;
+        let mut extra = 0;
+
+        while extra < 8 {
+            if value < 1u64 << (7 * (extra + 1)) {
+                first |= (value >> (8 * extra)) as u8;
+                break;
+            }
+
+            first |= mask;
+            mask >>= 1;
+            extra += 1;
+        }
+
+        let mut rest = value;
+        self.bytes.push(first);
+        for _ in 0..extra {
+            self.bytes.push(rest as u8);
+            rest >>= 8;
+        }
+    }
+
+    fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+}
+
+/// Counts what a writer put where, so the header can describe it.
+struct Counting<W> {
+    inner: W,
+    count: u64,
+}
+
+impl<W> Counting<W> {
+    fn new(inner: W) -> Self {
+        Self { inner, count: 0 }
+    }
+}
+
+impl<W: Write> Write for Counting<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let written = self.inner.write(buf)?;
+        self.count += written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Checksums the bytes on their way into the compressor, so a member's CRC costs one pass.
+struct CrcReader<R> {
+    inner: R,
+    hasher: crc32fast::Hasher,
+    count: u64,
+}
+
+impl<R> CrcReader<R> {
+    fn new(inner: R) -> Self {
+        Self {
+            inner,
+            hasher: crc32fast::Hasher::new(),
+            count: 0,
+        }
+    }
+
+    fn count(&self) -> u64 {
+        self.count
+    }
+
+    fn finish(self) -> u32 {
+        self.hasher.finalize()
+    }
+}
+
+impl<R: Read> Read for CrcReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.inner.read(buf)?;
+        self.hasher.update(&buf[..read]);
+        self.count += read as u64;
+        Ok(read)
+    }
+}
+
+fn compress_into(store: bool, level: u8, source: &mut dyn Read, out: &mut dyn Write) -> Result<()> {
+    if store {
+        io::copy(source, out)?;
+        return Ok(());
+    }
+
+    codec::lzma2::compress(level, source, out)
+}
+
+/// The AES coder as a writer. It has no padding of its own, so the last block is filled with zeroes
+/// and the coder that reads it stops at the end of its own stream.
+struct AesWriter<W: Write> {
+    inner: W,
+    cipher: Aes256CbcEncrypt,
+    pending: Vec<u8>,
+    input: u64,
+}
+
+impl<W: Write> AesWriter<W> {
+    fn new(inner: W, key: [u8; 32], iv: [u8; AES_BLOCK]) -> Result<Self> {
+        let cipher = Aes256CbcEncrypt::new_from_slices(&key, &iv)
+            .map_err(|_| Error::Other("the AES key has the wrong length".to_string()))?;
+
+        Ok(Self {
+            inner,
+            cipher,
+            pending: Vec::with_capacity(AES_BLOCK),
+            input: 0,
+        })
+    }
+
+    /// How many bytes were handed to the cipher, which is the length of the stream inside it.
+    fn input(&self) -> u64 {
+        self.input
+    }
+
+    fn finish(mut self) -> Result<W> {
+        if !self.pending.is_empty() {
+            self.pending.resize(AES_BLOCK, 0);
+            encrypt_blocks(&mut self.cipher, &mut self.pending);
+            self.inner.write_all(&self.pending)?;
+            self.pending.clear();
+        }
+
+        self.inner.flush()?;
+        Ok(self.inner)
+    }
+}
+
+impl<W: Write> Write for AesWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.input += buf.len() as u64;
+        self.pending.extend_from_slice(buf);
+
+        let whole = self.pending.len() - self.pending.len() % AES_BLOCK;
+        if whole > 0 {
+            encrypt_blocks(&mut self.cipher, &mut self.pending[..whole]);
+            self.inner.write_all(&self.pending[..whole])?;
+            self.pending.drain(..whole);
+        }
+
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+fn encrypt_blocks(cipher: &mut Aes256CbcEncrypt, data: &mut [u8]) {
+    let (blocks, _) = data.as_chunks_mut::<AES_BLOCK>();
+    for block in blocks {
+        cipher.encrypt_block_mut(aes::Block::from_mut_slice(block));
+    }
+}
+
+/// Sixteen bytes that no other folder of this archive gets.
+///
+/// An initialisation vector only has to be unique, and a 7z AES stream carries no salt by default, so
+/// the key is the same for every folder; a repeated vector would make two identical members encrypt
+/// to identical bytes. The process's own randomly keyed hasher stands in for an entropy source the
+/// crate does not otherwise carry.
+fn random_iv() -> [u8; AES_BLOCK] {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos() as u64)
+        .unwrap_or(0);
+    let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+
+    let mut out = [0u8; AES_BLOCK];
+    for (index, chunk) in out.chunks_mut(8).enumerate() {
+        let mut hasher = RandomState::new().build_hasher();
+        hasher.write_u64(nanos);
+        hasher.write_u64(counter);
+        hasher.write_usize(index);
+        chunk.copy_from_slice(&hasher.finish().to_le_bytes()[..chunk.len()]);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_round_trip_through_the_shortest_form() {
+        for value in [
+            0u64,
+            1,
+            0x7F,
+            0x80,
+            0x3FFF,
+            0x4000,
+            0x1F_FFFF,
+            0x20_0000,
+            0x0FFF_FFFF,
+            0x1_0000_0000,
+            0xFFFF_FFFF_FFFF_FFFF,
+        ] {
+            let mut builder = Builder::default();
+            builder.number(value);
+            let bytes = builder.into_bytes();
+
+            let mut field = Bytes::new(&bytes);
+            assert_eq!(field.number().expect("a number"), value);
+        }
+    }
+
+    #[test]
+    fn one_byte_numbers_stay_one_byte() {
+        let mut builder = Builder::default();
+        builder.number(0x21);
+        assert_eq!(builder.into_bytes(), vec![0x21]);
+    }
+
+    #[test]
+    fn bit_vectors_are_most_significant_bit_first() {
+        assert_eq!(pack_bits(&[true, false, false]), vec![0x80]);
+
+        // 7-Zip stores the three empty entries of a six-member archive as 0xE0.
+        let flags = [true, true, true, false, false, false];
+        assert_eq!(pack_bits(&flags), vec![0xE0]);
+
+        let packed = pack_bits(&flags);
+        let mut field = Bytes::new(&packed);
+        assert_eq!(read_bits(&mut field, 6).expect("bits"), flags.to_vec());
+    }
+
+    #[test]
+    fn a_number_cut_short_is_damage_not_a_panic() {
+        let mut field = Bytes::new(&[0x80]);
+        assert!(field.number().is_err());
+    }
+
+    #[test]
+    fn file_times_survive_the_round_trip() {
+        let stamp = 1_700_000_000_123i64;
+        assert_eq!(from_filetime(to_filetime(stamp)), stamp);
+    }
+}

@@ -1,0 +1,40 @@
+[package]
+name = "yafm-archive"
+version = "0.1.0"
+edition = "2021"
+description = "The archive engine behind Yet Another File Manager: containers written here, codecs borrowed."
+license = "MIT"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+thiserror = "2"
+crc32fast = "1"
+flate2 = "1"
+bzip2 = "0.6"
+xz2 = "0.1"
+zstd = "0.13"
+lzma-rs = "0.3"
+ppmd-rust = "1"
+deflate64 = "0.1"
+encoding_rs = "0.8"
+chardetng = "0.1"
+aes = "0.8"
+cbc = "0.1"
+hmac = "0.12"
+pbkdf2 = "0.12"
+sha1 = "0.10"
+sha2 = "0.10"
+zeroize = "1"
+rayon = "1"
+ms-compress = "0.2.1"
+lzma-rust2 = "0.26.1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
