@@ -50,9 +50,15 @@ $exe = Join-Path $root 'YetAnotherFileManager/bin/Debug/net11.0/YetAnotherFileMa
 
 if ($Build) {
     Write-Host 'Building the debug configuration...'
-    & dotnet build $project -c Debug
+
+    # Debug is not self-contained in the project, but the apphost beside the exe looks for the
+    # runtime in its own folder (the debug output is not the shared framework). A plain build leaves
+    # the folder without those files, and switching between a RID build and a plain one deletes
+    # them, so the debug build is published with its runtime instead.
+    & dotnet publish $project -c Debug -r win-x64 -p:SelfContained=true -p:PublishSingleFile=false `
+        -p:PublishTrimmed=false -o (Split-Path $exe -Parent)
     if ($LASTEXITCODE -ne 0) {
-        throw "dotnet build failed with $LASTEXITCODE"
+        throw "dotnet publish failed with $LASTEXITCODE"
     }
 }
 
