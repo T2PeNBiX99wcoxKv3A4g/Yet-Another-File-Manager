@@ -1,15 +1,4 @@
 {
   "format": "json",
-  "extras": [
-    {
-      "name": "7-Zip",
-      "version": "25.01",
-      "license": "LGPL-2.1-or-later with unRAR restriction",
-      "file": "../Native/licenses/7-Zip.txt"
-    }
-  ],
-  "licences": {
-    "SevenZipExtractor": "https://raw.githubusercontent.com/adoconnection/SevenZipExtractor/master/LICENSE",
-    "ZstdSharp.Port": "https://raw.githubusercontent.com/oleg-st/ZstdSharp/master/LICENSE"
-  }
+  "extras": []
 }

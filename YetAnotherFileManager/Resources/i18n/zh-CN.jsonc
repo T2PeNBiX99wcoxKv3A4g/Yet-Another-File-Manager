@@ -856,6 +856,7 @@
   "there_is_nothing_to_compress": "没有可压缩的项目。",
   "the_destination_folder_is_no_longer_there": "目标文件夹已不存在。",
   "that_archive_format_is_not_supported": "不支持此压缩格式。",
+  "this_zip_was_split_by_another_tool_and_its_parts_cannot_be_read_as_one_archive": "这个 ZIP 是由其他工具分割的。跨卷分割的各部分无法作为一个压缩包读取，请用分割它的工具解包。",
   "that_archive_name_is_not_valid": "压缩包名称无效。",
   "that_format_cannot_be_encrypted_or_split": "此格式无法加密或分卷。",
   "there_is_nothing_to_delete": "没有可删除的项目。",

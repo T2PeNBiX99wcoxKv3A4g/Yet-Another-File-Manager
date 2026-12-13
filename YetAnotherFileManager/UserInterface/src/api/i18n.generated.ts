@@ -1046,6 +1046,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "this_pc": true;
         "this_platform_cannot_create_a_per_user_startup_entry": true;
         "this_waits_seconds_s_before_the_button_works": true;
+        "this_zip_was_split_by_another_tool_and_its_parts_cannot_be_read_as_one_archive": true;
         "tide": true;
         "time_format": true;
         "titles": true;

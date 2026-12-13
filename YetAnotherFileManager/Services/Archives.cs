@@ -1,22 +1,13 @@
 using System.Collections.Concurrent;
 using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text;
 using PhotinoNetUtils.Extensions;
 using PhotinoNetUtils.Localization;
 using PhotinoNetUtils.Utils;
-using SharpCompress.Archives;
-using SharpCompress.Common;
-using SharpCompress.Compressors.BZip2;
-using SharpCompress.Compressors.Xz;
-using SharpCompress.Readers;
-using SharpCompress.Writers.Tar;
 using Serilog;
-using YetAnotherFileManager.Interop;
 using YetAnotherFileManager.Messaging;
 using YetAnotherFileManager.Models;
-using ZstdSharp;
-using CompressionMode = SharpCompress.Compressors.CompressionMode;
-using GZipStream = SharpCompress.Compressors.Deflate.GZipStream;
 
 namespace YetAnotherFileManager.Services;
 
@@ -67,43 +58,6 @@ internal static class Archives
         IsForced(path) || Extensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    ///     Formats the managed reader does not understand. 7z.dll reads these through the bundled
-    ///     SevenZipExtractor, so the rest of the archive code can treat them as ordinary archives.
-    /// </summary>
-    private static readonly HashSet<string> SevenZipExtensions =
-    [
-        with(StringComparer.OrdinalIgnoreCase),
-        ".lzh",
-        ".lha",
-        ".cab",
-        ".iso",
-        ".wim",
-        ".swm",
-        ".esd",
-        ".chm",
-        ".zipx",
-        ".udf",
-        ".dmg",
-        ".vhd",
-        ".vmdk",
-        ".xar",
-        ".z",
-        ".lzma",
-        ".lzma86",
-        ".cpio",
-        ".cramfs",
-        ".rpm",
-        ".deb",
-        ".ar",
-        ".apm",
-        ".nsis",
-        ".squashfs",
-        ".qcow2",
-        ".vdi",
-        ".001"
-    ];
-
-    /// <summary>
     ///     Legacy code pages tried when the archive does not say how its names are encoded. The order
     ///     matters: a tie keeps the earlier page, and the first page whose names read as clean text of
     ///     one script ends the search. The pages most archives use come first; CP866, the Russian DOS
@@ -129,14 +83,6 @@ internal static class Archives
     /// <summary>Where everything an archive needed staged goes; the engine's joined sets land here too.</summary>
     internal static readonly string TempRoot = Path.Combine(Path.GetTempPath(), "YetAnotherFileManager", "Archives");
 
-    /// <summary>The native 7z.dll the package copies beside the executable.</summary>
-    private static readonly Lazy<string> SevenZipLibrary = new(() =>
-    {
-        var arch = Environment.Is64BitProcess ? "x64" : "x86";
-        var besideArch = Path.Combine(AppContext.BaseDirectory, arch, "7z.dll");
-        return File.Exists(besideArch) ? besideArch : Path.Combine(AppContext.BaseDirectory, "7z.dll");
-    });
-
     private static readonly ConcurrentDictionary<string, (long Length, long Ticks, bool Encrypted)>
         EncryptionCache = new(StringComparer.OrdinalIgnoreCase);
 
@@ -151,12 +97,6 @@ internal static class Archives
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         AppDomain.CurrentDomain.ProcessExit += (_, _) => CleanupTemporary();
     }
-
-    internal static string SevenZipLibraryPath => SevenZipLibrary.Value;
-
-    private static bool UseSevenZip(string archivePath) =>
-        (IsForced(archivePath) || SevenZipExtensions.Contains(Path.GetExtension(archivePath)))
-        && (OperatingSystem.IsWindows() ? File.Exists(SevenZipLibrary.Value) : SevenZipCli.Available);
 
     /// <summary>
     ///     The encryption answer already cached for an archive, or null when it was never checked.
@@ -201,30 +141,7 @@ internal static class Archives
         {
             // The engine's index already says whether a member is protected, so a lock costs one
             // index read instead of a decompression attempt.
-            if (ArchiveEngine.IsSupported(archivePath))
-            {
-                try
-                {
-                    return ArchiveEngine.List(archivePath).Encrypted;
-                }
-                catch (ArchiveEngineException fault) when (ArchiveEngine.MayFallBack(archivePath, fault))
-                {
-                    Log.Debug("The archive engine hands {Path} to the older reader: {Reason}", archivePath,
-                        fault.Message);
-                }
-            }
-
-            if (UseSevenZip(archivePath))
-            {
-                if (!OperatingSystem.IsWindows())
-                    return SevenZipCli.List(archivePath).Any(entry => entry.Encrypted);
-
-                using var sevenZip = ArchiveVolumes.Open(archivePath, SevenZipLibrary.Value);
-                return sevenZip.File.Entries.Any(entry => entry.IsEncrypted);
-            }
-
-            using var archive = ArchiveFactory.OpenArchive(archivePath, new());
-            return archive.IsEncrypted || archive.Entries.Any(entry => entry.IsEncrypted);
+            return ArchiveEngine.IsSupported(archivePath) && ArchiveEngine.List(archivePath).Encrypted;
         }
         catch (Exception ex) when (ex is CryptographicException ||
                                    ex.Message.Contains("password", StringComparison.OrdinalIgnoreCase) ||
@@ -363,75 +280,17 @@ internal static class Archives
 
         try
         {
-            if (ArchiveEngine.IsSupported(archivePath))
-            {
-                try
-                {
-                    var opened = ArchiveEngine.ExtractEntry(archivePath, normalized,
-                        SafeDestination(root, Path.GetFileName(normalized)), password,
-                        EngineCodePage(archivePath, codePage, password));
+            EnsureReadable(archivePath);
 
-                    if (opened is not null)
-                        return opened;
+            var opened = ArchiveEngine.ExtractEntry(archivePath, normalized,
+                SafeDestination(root, Path.GetFileName(normalized)), password,
+                EngineCodePage(archivePath, codePage, password));
 
-                    Directory.Delete(root, true);
-                    return null;
-                }
-                catch (ArchiveEngineException fault) when (ArchiveEngine.MayFallBack(archivePath, fault))
-                {
-                    Log.Debug("The archive engine hands {Path} to the older reader: {Reason}", archivePath,
-                        fault.Message);
-                }
-            }
+            if (opened is not null)
+                return opened;
 
-            if (UseSevenZip(archivePath))
-            {
-                if (!OperatingSystem.IsWindows())
-                {
-                    var listed = SevenZipCli.List(archivePath, password, codePage);
-                    var found = listed.Any(entry => !entry.IsDirectory
-                                                    && string.Equals(NormalizeKey(entry.Key), normalized,
-                                                        StringComparison.OrdinalIgnoreCase));
-
-                    if (!found)
-                    {
-                        Directory.Delete(root, true);
-                        return null;
-                    }
-
-                    return SevenZipExtractEntry(archivePath, normalized, root, password, codePage);
-                }
-
-                using var archive = ArchiveVolumes.Open(archivePath, SevenZipLibrary.Value);
-                var entry = archive.File.Entries.FirstOrDefault(candidate =>
-                    !candidate.IsFolder
-                    && string.Equals(NormalizeKey(candidate.FileName), normalized, StringComparison.OrdinalIgnoreCase));
-
-                if (entry is null)
-                {
-                    Directory.Delete(root, true);
-                    return null;
-                }
-
-                return SevenZipExtractEntry(archivePath, normalized, root, password, codePage);
-            }
-
-            using var managed = Open(archivePath, ResolveCodePage(archivePath, codePage, password), password);
-            var file = managed.Entries.FirstOrDefault(candidate =>
-                !candidate.IsDirectory
-                && string.Equals(NormalizeKey(candidate.Key), normalized, StringComparison.OrdinalIgnoreCase));
-
-            if (file is null)
-            {
-                Directory.Delete(root, true);
-                return null;
-            }
-
-            var destination = SafeDestination(root, Path.GetFileName(normalized));
-            using var input = file.OpenEntryStream();
-            using var output = File.Create(destination);
-            input.CopyTo(output);
-            return destination;
+            Directory.Delete(root, true);
+            return null;
         }
         catch
         {
@@ -458,116 +317,26 @@ internal static class Archives
         var (physicalArchive, physicalInner) = ResolveNested(archivePath, inner, codePage, password);
 
         // The engine reads the container's own index, which is the same index its extraction walks.
-        // Only a format it genuinely cannot read yet falls through to an older reader; anything else
-        // it refuses is reported as it is, so a broken engine path is visible instead of hidden.
-        if (ArchiveEngine.IsSupported(physicalArchive))
-        {
-            try
-            {
-                return EngineList(archivePath, inner, physicalInner,
-                    ArchiveEngine.List(physicalArchive, password,
-                        EngineCodePage(physicalArchive, codePage, password)));
-            }
-            catch (ArchiveEngineException fault) when (ArchiveEngine.MayFallBack(physicalArchive, fault))
-            {
-                Log.Debug("The archive engine hands {Path} to the older reader: {Reason}", physicalArchive,
-                    fault.Message);
-            }
-        }
+        EnsureReadable(physicalArchive);
 
-        if (UseSevenZip(physicalArchive))
-            return OperatingSystem.IsWindows()
-                ? SevenZipList(archivePath, inner, physicalArchive, physicalInner)
-                : SevenZipCliList(archivePath, inner, physicalArchive, physicalInner, codePage, password);
-
-        var prefix = physicalInner.Trim(Path.DirectorySeparatorChar).Replace('\\', '/');
-        var folders = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-        var files = new List<FileEntry>();
-
-        using var archive = Open(physicalArchive, ResolveCodePage(physicalArchive, codePage, password), password);
-        var encrypted = archive.IsEncrypted;
-
-        foreach (var entry in archive.Entries)
-        {
-            encrypted |= entry.IsEncrypted;
-            var key = (entry.Key ?? "").Replace('\\', '/').Trim('/');
-
-            // Tar tools commonly prefix every entry with "./"; that is not a traversal.
-            while (key.StartsWith("./", StringComparison.Ordinal))
-                key = key[2..];
-
-            if (key.Length == 0 || Path.IsPathRooted(key)
-                                || key.Split('/').Any(part => part is ".." or "."))
-                continue;
-
-            if (prefix.Length > 0)
-            {
-                if (!key.StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                key = key[(prefix.Length + 1)..];
-            }
-
-            var slash = key.IndexOf('/');
-            if (slash >= 0)
-            {
-                folders.TryAdd(key[..slash], Modified(entry.LastModifiedTime));
-                continue;
-            }
-
-            if (entry.IsDirectory)
-            {
-                folders.TryAdd(key, Modified(entry.LastModifiedTime));
-                continue;
-            }
-
-            files.Add(new(
-                key,
-                VirtualPath(archivePath, inner, key),
-                false,
-                entry.Size,
-                Modified(entry.LastModifiedTime),
-                false,
-                false,
-                null));
-        }
-
-        var entries = folders
-            .Select(folder => new FileEntry(
-                folder.Key,
-                VirtualPath(archivePath, inner, folder.Key),
-                true,
-                0,
-                folder.Value,
-                false,
-                false,
-                null))
-            // An archive may hold a zero-byte entry named like a folder it also holds children for;
-            // it is that folder, not a second entry with the same name.
-            .Concat(files.Where(file => file.Size > 0 || !folders.ContainsKey(file.Name)))
-            .OrderByDescending(entry => entry.IsDirectory)
-            .ThenBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        var parentInner = Path.GetDirectoryName(inner) ?? "";
-
-        return new(
-            VirtualPath(archivePath, inner, ""),
-            inner.Length == 0 ? Path.GetDirectoryName(archivePath) : VirtualPath(archivePath, parentInner, ""),
-            entries,
-            new(),
-            null,
-            new(),
-            new(),
-            [],
-            new(),
-            encrypted);
+        return EngineList(archivePath, inner, physicalInner,
+            ArchiveEngine.List(physicalArchive, password, EngineCodePage(physicalArchive, codePage, password)));
     }
 
     /// <summary>
-    ///     Shapes the engine's index into the listing the interface draws, one folder at a time. The
-    ///     rules are the ones the managed reader follows: a name that would leave the folder is not
-    ///     shown, folders come first, and a zero-byte file entry with a folder's name is that folder.
+    ///     Refuses a container the window offers but the engine has no reader for, which is a name the
+    ///     two lists disagree on rather than anything the user did.
+    /// </summary>
+    private static void EnsureReadable(string archivePath)
+    {
+        if (!ArchiveEngine.IsSupported(archivePath))
+            throw new NotSupportedException($"The archive engine does not read {Path.GetFileName(archivePath)}.");
+    }
+
+    /// <summary>
+    ///     Shapes the engine's index into the listing the interface draws, one folder at a time. A name
+    ///     that would leave the folder is not shown, folders come first, and a zero-byte file entry
+    ///     with a folder's name is that folder.
     /// </summary>
     private static FsListPayload EngineList(string archivePath, string inner, string physicalInner,
         ArchiveListing listing)
@@ -647,58 +416,10 @@ internal static class Archives
         var root = Path.GetFullPath(target).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         Directory.CreateDirectory(root);
 
-        if (ArchiveEngine.IsSupported(archivePath))
-        {
-            try
-            {
-                ArchiveEngine.Extract(archivePath, null, root, password,
-                    EngineCodePage(archivePath, codePage, password), null, cancellationToken);
-                return;
-            }
-            catch (ArchiveEngineException fault) when (ArchiveEngine.MayFallBack(archivePath, fault))
-            {
-                Log.Debug("The archive engine hands {Path} to the older reader: {Reason}", archivePath,
-                    fault.Message);
-            }
-        }
+        EnsureReadable(archivePath);
 
-        if (UseSevenZip(archivePath))
-        {
-            if (!OperatingSystem.IsWindows())
-            {
-                SevenZipCli.Extract(archivePath, root, password, codePage, cancellationToken);
-                return;
-            }
-
-            cancellationToken.ThrowIfCancellationRequested();
-
-            using var sevenZip = ArchiveVolumes.Open(archivePath, SevenZipLibrary.Value);
-            sevenZip.File.Extract(root, true, password);
-            return;
-        }
-
-        using var archive = Open(archivePath, ResolveCodePage(archivePath, codePage, password), password);
-        var folders = FolderEntries(archive.Entries);
-
-        // Only solid archives and 7z can be walked sequentially; a ZIP is read entry by entry.
-        if (archive.IsSolid || archive.Type == ArchiveType.SevenZip)
-        {
-            using var reader = archive.ExtractAllEntries();
-
-            while (reader.MoveToNextEntry())
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                WriteEntry(root, reader.Entry, reader.OpenEntryStream, folders);
-            }
-
-            return;
-        }
-
-        foreach (var entry in archive.Entries)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            WriteEntry(root, entry, entry.OpenEntryStream, folders);
-        }
+        ArchiveEngine.Extract(archivePath, null, root, password,
+            EngineCodePage(archivePath, codePage, password), null, cancellationToken);
     }
 
     /// <summary>
@@ -710,44 +431,11 @@ internal static class Archives
         message is { Length: > 0 }
         && (message.Contains("password", StringComparison.OrdinalIgnoreCase)
             || message.Contains("encrypt", StringComparison.OrdinalIgnoreCase)
-            || message.Contains("cannot determine compressed stream", StringComparison.OrdinalIgnoreCase)
             || message.Contains("cryptographic", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Drops a cached encryption answer, so a moved or replaced archive is checked again.</summary>
     public static void ForgetEncryption(string archivePath) =>
         EncryptionCache.TryRemove(Path.GetFullPath(archivePath), out _);
-
-    /// <summary>
-    ///     Every folder path the entries imply, including folders that only exist as the prefix of
-    ///     another entry. An archive can also carry a zero-byte file entry with a folder's name
-    ///     (<c>gta3.img</c> beside <c>gta3.img/hjphill.txd</c>); 7-Zip and the other tools extract
-    ///     that as one folder, so the folder wins over the file of the same name.
-    /// </summary>
-    private static HashSet<string> FolderEntries(IEnumerable<IEntry> entries)
-    {
-        var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var entry in entries)
-        {
-            var key = NormalizeKey(entry.Key);
-            if (key.Length == 0)
-                continue;
-
-            // A directory entry names a folder itself; a file entry names the folders above it.
-            if (entry.IsDirectory)
-                folders.Add(key);
-
-            for (var slash = key.LastIndexOf('/'); slash > 0; slash = key.LastIndexOf('/'))
-            {
-                key = key[..slash];
-
-                if (!folders.Add(key))
-                    break;
-            }
-        }
-
-        return folders;
-    }
 
     /// <summary>Extracts one virtual file to a private temporary folder and returns its real path.</summary>
     public static string ExtractEntry(string virtualPath, int codePage = 0, string? password = null)
@@ -783,192 +471,12 @@ internal static class Archives
         var normalized = inner.Replace('\\', '/').TrimStart('/');
         var destination = SafeDestination(root, Path.GetFileName(normalized));
 
-        if (ArchiveEngine.IsSupported(archivePath))
-        {
-            try
-            {
-                return ArchiveEngine.ExtractEntry(archivePath, normalized, destination, password,
-                           EngineCodePage(archivePath, codePage, password))
-                       ?? throw new FileNotFoundException(
-                           Localization.Get("the_file_is_no_longer_in_the_archive"), inner);
-            }
-            catch (ArchiveEngineException fault) when (ArchiveEngine.MayFallBack(archivePath, fault))
-            {
-                Log.Debug("The archive engine hands {Path} to the older reader: {Reason}", archivePath,
-                    fault.Message);
-            }
-        }
+        EnsureReadable(archivePath);
 
-        if (UseSevenZip(archivePath))
-            return SevenZipExtractEntry(archivePath, inner, root, password, codePage);
-
-        var resolved = ResolveCodePage(archivePath, codePage, password);
-        using var archive = Open(archivePath, resolved, password);
-        var entry = archive.Entries.FirstOrDefault(candidate =>
-            string.Equals((candidate.Key ?? "").Replace('\\', '/').TrimStart('/'), normalized,
-                StringComparison.OrdinalIgnoreCase));
-
-        if (entry is null || entry.IsDirectory)
-            throw new FileNotFoundException(Localization.Get("the_file_is_no_longer_in_the_archive"), inner);
-
-        using (var input = entry.OpenEntryStream())
-        using (var output = File.Create(destination))
-            input.CopyTo(output);
-
-        return destination;
-    }
-
-    /// <summary>Lists through 7z.dll for the formats the managed reader cannot open.</summary>
-    private static FsListPayload SevenZipList(string archivePath, string inner,
-        string physicalArchive, string physicalInner)
-    {
-        var prefix = physicalInner.Trim(Path.DirectorySeparatorChar).Replace('\\', '/');
-        var folders = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-        var files = new List<FileEntry>();
-
-        using var archive = ArchiveVolumes.Open(physicalArchive, SevenZipLibrary.Value);
-        var encrypted = false;
-
-        foreach (var entry in archive.File.Entries)
-        {
-            encrypted |= entry.IsEncrypted;
-            var key = (entry.FileName ?? "").Replace('\\', '/').Trim('/');
-            if (key.Length == 0)
-                continue;
-
-            if (prefix.Length > 0)
-            {
-                if (!key.StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                key = key[(prefix.Length + 1)..];
-            }
-
-            var slash = key.IndexOf('/');
-            if (slash >= 0)
-            {
-                folders.TryAdd(key[..slash], Modified(entry.LastWriteTime));
-                continue;
-            }
-
-            if (entry.IsFolder)
-            {
-                folders.TryAdd(key, Modified(entry.LastWriteTime));
-                continue;
-            }
-
-            files.Add(new(key, VirtualPath(archivePath, inner, key), false, (long)entry.Size,
-                Modified(entry.LastWriteTime), false, false, null));
-        }
-
-        var entries = folders
-            .Select(folder => new FileEntry(folder.Key, VirtualPath(archivePath, inner, folder.Key), true,
-                0, folder.Value, false, false, null))
-            .Concat(files.Where(file => file.Size > 0 || !folders.ContainsKey(file.Name)))
-            .OrderByDescending(entry => entry.IsDirectory)
-            .ThenBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        var parentInner = Path.GetDirectoryName(inner) ?? "";
-        return new(
-            VirtualPath(archivePath, inner, ""),
-            inner.Length == 0
-                ? Path.GetDirectoryName(archivePath)
-                : VirtualPath(archivePath, parentInner, ""),
-            entries, new(), null, new(),
-            new(), [], new(), encrypted);
-    }
-
-    /// <summary>Lists through the console tool, for the platforms without the native library.</summary>
-    private static FsListPayload SevenZipCliList(string archivePath, string inner, string physicalArchive,
-        string physicalInner, int codePage, string? password)
-    {
-        var prefix = physicalInner.Trim(Path.DirectorySeparatorChar).Replace('\\', '/');
-        var folders = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-        var files = new List<FileEntry>();
-        var encrypted = false;
-
-        foreach (var entry in SevenZipCli.List(physicalArchive, password, codePage))
-        {
-            encrypted |= entry.Encrypted;
-            var key = entry.Key.Replace('\\', '/').Trim('/');
-            if (key.Length == 0)
-                continue;
-
-            if (prefix.Length > 0)
-            {
-                if (!key.StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                key = key[(prefix.Length + 1)..];
-            }
-
-            var slash = key.IndexOf('/');
-            if (slash >= 0)
-            {
-                folders.TryAdd(key[..slash], Modified(entry.Modified));
-                continue;
-            }
-
-            if (entry.IsDirectory)
-            {
-                folders.TryAdd(key, Modified(entry.Modified));
-                continue;
-            }
-
-            files.Add(new(key, VirtualPath(archivePath, inner, key), false, entry.Size,
-                Modified(entry.Modified), false, false, null));
-        }
-
-        var entries = folders
-            .Select(folder => new FileEntry(folder.Key, VirtualPath(archivePath, inner, folder.Key), true,
-                0, folder.Value, false, false, null))
-            .Concat(files.Where(file => file.Size > 0 || !folders.ContainsKey(file.Name)))
-            .OrderByDescending(entry => entry.IsDirectory)
-            .ThenBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        var parentInner = Path.GetDirectoryName(inner) ?? "";
-        return new(
-            VirtualPath(archivePath, inner, ""),
-            inner.Length == 0
-                ? Path.GetDirectoryName(archivePath)
-                : VirtualPath(archivePath, parentInner, ""),
-            entries, new(), null, new(),
-            new(), [], new(), encrypted);
-    }
-
-    /// <summary>Extracts one entry through 7z.dll, or through the console tool off Windows.</summary>
-    private static string SevenZipExtractEntry(string archivePath, string inner, string root, string? password,
-        int codePage = 0)
-    {
-        var normalized = inner.Replace('\\', '/').TrimStart('/');
-        var destination = SafeDestination(root, Path.GetFileName(normalized));
-
-        if (!OperatingSystem.IsWindows())
-        {
-            SevenZipCli.ExtractEntry(archivePath, normalized, destination, password, codePage);
-            return destination;
-        }
-
-        using var archive = ArchiveVolumes.Open(archivePath, SevenZipLibrary.Value);
-
-        var entry = archive.File.Entries.FirstOrDefault(candidate =>
-            string.Equals((candidate.FileName ?? "").Replace('\\', '/').TrimStart('/'), normalized,
-                StringComparison.OrdinalIgnoreCase));
-
-        if (entry is null || entry.IsFolder)
-            throw new FileNotFoundException(Localization.Get("the_file_is_no_longer_in_the_archive"), inner);
-
-        if (password is { Length: > 0 })
-        {
-            using var output = File.Create(destination);
-            entry.Extract(output, password);
-        }
-        else
-            entry.Extract(destination, false);
-
-        return destination;
+        return ArchiveEngine.ExtractEntry(archivePath, normalized, destination, password,
+                   EngineCodePage(archivePath, codePage, password))
+               ?? throw new FileNotFoundException(
+                   Localization.Get("the_file_is_no_longer_in_the_archive"), inner);
     }
 
     /// <summary>Maps an archive's virtual directory to a writable temporary workspace.</summary>
@@ -1281,7 +789,7 @@ internal static class Archives
         // other archive's leftovers around.
         foreach (var area in new[]
                  {
-                     "opened", "nested", "edit", "streams", "copied", "volumes"
+                     "opened", "nested", "edit", "copied", "volumes"
                  })
         {
             var root = Path.Combine(TempRoot, area);
@@ -1309,44 +817,6 @@ internal static class Archives
         {
             if (File.Exists(path)) File.Delete(path);
         });
-
-    private static void WriteEntry(string root, IEntry entry, Func<Stream> open, HashSet<string> folders)
-    {
-        var name = (entry.Key ?? "").Replace('/', Path.DirectorySeparatorChar)
-            .TrimStart(Path.DirectorySeparatorChar);
-        if (name.Length == 0)
-            return;
-
-        var destination = Path.GetFullPath(Path.Combine(root, name));
-        var prefix = root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        if (!destination.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-            return;
-
-        // The entry is a zero-byte stand-in for a folder other entries live in: writing it as a file
-        // would make every one of those entries fail, so it is that folder instead.
-        var key = NormalizeKey(entry.Key);
-        if (entry.IsDirectory || (entry.Size == 0 && key.Length > 0 && folders.Contains(key)))
-        {
-            // A real file already holds that name, so it stays a file.
-            if (!File.Exists(destination))
-                Directory.CreateDirectory(destination);
-
-            return;
-        }
-
-        Directory.CreateDirectory(Path.GetDirectoryName(destination) ?? root);
-
-        // A second extraction must never replace a file the user already has there.
-        if (File.Exists(destination))
-            return;
-
-        using (var source = open())
-        using (var file = File.Create(destination))
-            source.CopyTo(file);
-
-        if (entry.LastModifiedTime is { } modified)
-            File.SetLastWriteTime(destination, modified);
-    }
 
     /// <summary>
     ///     Picks the code page for an archive. A chosen code page always wins; "Auto" reads the
@@ -1380,16 +850,13 @@ internal static class Archives
     {
         // Only names with non-ASCII characters say anything about the code page; ASCII names
         // decode the same under every candidate. Reading them all stops at 400 matches.
-        static List<string> Names(IArchive archive) => archive.Entries
-            .Select(entry => entry.Key ?? "")
+        static List<string> Names(ArchiveListing listing) => listing.Entries
+            .Select(entry => entry.Name)
             .Where(name => name.Any(character => character > 0x7F))
             .Take(400)
             .ToList();
 
-        List<string> names;
-
-        using (var archive = Open(archivePath, 0, password))
-            names = Names(archive);
+        var names = Names(ArchiveEngine.List(archivePath, password, 0));
 
         if (names.Count == 0)
             return 0;
@@ -1407,11 +874,7 @@ internal static class Archives
         foreach (var candidate in DetectCodePages)
         {
             // A code page that cannot read the archive is simply not the right one.
-            var attempt = Try.Run(() =>
-            {
-                using var archive = Open(archivePath, candidate, password);
-                return Quality(Names(archive));
-            });
+            var attempt = Try.Run(() => Quality(Names(ArchiveEngine.List(archivePath, password, candidate))));
 
             if (!attempt.TryGet(out var quality) || !IsBetter(quality, best))
                 continue;
@@ -1504,218 +967,6 @@ internal static class Archives
 
         return new(EncodingDetection.Badness(names), counted == 0 ? 0 : total / counted);
     }
-
-    /// <summary>Decompresses a compressed tar's outer stream with the native 7z library.</summary>
-    private static bool TryExpandWithSevenZip(string archivePath, string destination)
-    {
-        if (!OperatingSystem.IsWindows() || !File.Exists(SevenZipLibrary.Value))
-            return false;
-
-        try
-        {
-            using var archive = ArchiveVolumes.Open(archivePath, SevenZipLibrary.Value);
-            var entry = archive.File.Entries.FirstOrDefault(candidate => !candidate.IsFolder);
-            if (entry is null)
-                return false;
-
-            entry.Extract(destination, false);
-            return File.Exists(destination);
-        }
-        catch
-        {
-            TryDeleteFile(destination);
-            return false;
-        }
-    }
-
-    private static IArchive Open(string archivePath, int codePage, string? password = null)
-    {
-        var options = new ReaderOptions();
-
-        if (password is { Length: > 0 })
-            options.Password = password;
-
-        if (codePage > 0)
-        {
-            var encoding = Encoding.GetEncoding(codePage);
-            options.ArchiveEncoding = new ArchiveEncoding
-            {
-                Default = encoding,
-                Forced = encoding
-            };
-        }
-
-        var tarCompression = Path.GetFileName(archivePath).ToLowerInvariant() switch
-        {
-            var name when name.EndsWith(".tar.gz") || name.EndsWith(".tgz") => "gz",
-            var name when name.EndsWith(".tar.bz2") || name.EndsWith(".tbz") || name.EndsWith(".tbz2") => "bz2",
-            var name when name.EndsWith(".tar.xz") || name.EndsWith(".txz") => "xz",
-            // Arch packages and most other tar.zst files: a tar inside a zstd stream, which 7z.dll
-            // does not read, so the managed decompressor expands it here.
-            var name when name.EndsWith(".tar.zst") || name.EndsWith(".tzst") => "zst",
-            _ => ""
-        };
-
-        if (tarCompression.Length > 0)
-        {
-            // 7z.dll decompresses the outer gz/bz2/xz stream much faster than the managed streams,
-            // so the tar reader only has to walk the expanded file. It has no zstd support at all.
-            var streamDirectory = Path.Combine(TempRoot, "streams");
-            Directory.CreateDirectory(streamDirectory);
-            var expandedPath = Path.Combine(streamDirectory, $"{Guid.NewGuid():N}.tar");
-
-            if (tarCompression != "zst" && TryExpandWithSevenZip(archivePath, expandedPath))
-            {
-                var stream = new FileStream(expandedPath, FileMode.Open, FileAccess.Read, FileShare.Read,
-                    131072, FileOptions.DeleteOnClose | FileOptions.RandomAccess);
-                options.ExtensionHint = ".tar";
-                try
-                {
-                    return ArchiveFactory.OpenArchive(stream, options);
-                }
-                catch
-                {
-                    stream.Dispose();
-                    throw;
-                }
-            }
-
-            var input = File.OpenRead(archivePath);
-            Stream decompressed = tarCompression switch
-            {
-                "gz" => new GZipStream(input,
-                    CompressionMode.Decompress, options),
-                "bz2" => BZip2Stream.Create(input,
-                    CompressionMode.Decompress, true),
-                "xz" => new XZStream(input),
-                "zst" => new DecompressionStream(input),
-                _ => throw new InvalidOperationException("Unsupported tar compression.")
-            };
-
-            FileStream? expanded = null;
-            try
-            {
-                var temp = Path.Combine(TempRoot, "streams");
-                Directory.CreateDirectory(temp);
-                expanded = new(Path.Combine(temp, $"{Guid.NewGuid():N}.tar"),
-                    FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read, 131072,
-                    FileOptions.DeleteOnClose | FileOptions.RandomAccess);
-                decompressed.CopyTo(expanded);
-                decompressed.Dispose();
-                input.Dispose();
-                expanded.Position = 0;
-                options.ExtensionHint = ".tar";
-                return ArchiveFactory.OpenArchive(expanded, options);
-            }
-            catch
-            {
-                decompressed.Dispose();
-                input.Dispose();
-                expanded?.Dispose();
-                throw;
-            }
-        }
-
-        // A plain .zst holds one file rather than a tar: pack the payload into a one-entry tar so the
-        // archive reader can list and extract it exactly like the file inside a .gz.
-        if (archivePath.EndsWith(".zst", StringComparison.OrdinalIgnoreCase))
-            return OpenSingleFileZstd(archivePath, options);
-
-        return ArchiveFactory.OpenArchive(archivePath, options);
-    }
-
-    /// <summary>
-    ///     Opens a .zst that compresses one file: the payload is written into a temporary tar, which
-    ///     is then read like any other tar. A tar that simply lost its ".tar" part keeps its folders.
-    /// </summary>
-    private static IArchive OpenSingleFileZstd(string archivePath, ReaderOptions options)
-    {
-        var streamDirectory = Path.Combine(TempRoot, "streams");
-        Directory.CreateDirectory(streamDirectory);
-
-        var payloadPath = Path.Combine(streamDirectory, $"{Guid.NewGuid():N}.zst-payload");
-
-        try
-        {
-            long length;
-
-            using (var input = File.OpenRead(archivePath))
-            using (var zstd = new DecompressionStream(input))
-            using (var payload = File.Create(payloadPath))
-            {
-                zstd.CopyTo(payload);
-                length = payload.Length;
-            }
-
-            options.ExtensionHint = ".tar";
-
-            // A tar that lost its ".tar" part keeps its folders; the opened reader keeps the stream
-            // alive, so the payload is removed when the archive is closed instead of here.
-            if (IsTar(payloadPath))
-            {
-                var tar = new FileStream(payloadPath, FileMode.Open, FileAccess.Read, FileShare.Read,
-                    131072, FileOptions.DeleteOnClose | FileOptions.RandomAccess);
-
-                try
-                {
-                    return ArchiveFactory.OpenArchive(tar, options);
-                }
-                catch
-                {
-                    tar.Dispose();
-                    throw;
-                }
-            }
-
-            var tarPath = Path.Combine(streamDirectory, $"{Guid.NewGuid():N}.tar");
-            // "photo.png.zst" holds "photo.png"; the name without the suffix is what the reader shows.
-            var inner = Path.GetFileName(archivePath)[..^4];
-
-            using (var tar = File.Create(tarPath))
-            using (var writer = new TarWriter(tar, new TarWriterOptions(CompressionType.None, true)))
-            using (var payload = File.OpenRead(payloadPath))
-                writer.Write(inner, payload, File.GetLastWriteTime(archivePath), length);
-
-            var stream = new FileStream(tarPath, FileMode.Open, FileAccess.Read, FileShare.Read,
-                131072, FileOptions.DeleteOnClose | FileOptions.RandomAccess);
-
-            try
-            {
-                return ArchiveFactory.OpenArchive(stream, options);
-            }
-            catch
-            {
-                stream.Dispose();
-                throw;
-            }
-        }
-        finally
-        {
-            TryDeleteFile(payloadPath);
-        }
-    }
-
-    /// <summary>Whether a file starts with a tar header; the magic sits 257 bytes in.</summary>
-    private static bool IsTar(string path)
-    {
-        try
-        {
-            using var stream = File.OpenRead(path);
-            var header = new byte[512];
-
-            return stream.ReadAtLeast(header, header.Length, false) == header.Length
-                   && header.AsSpan(257, 5).SequenceEqual("ustar"u8);
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private static long Modified(DateTime? value) =>
-        value is { } time
-            ? new DateTimeOffset(DateTime.SpecifyKind(time, DateTimeKind.Local)).ToUnixTimeMilliseconds()
-            : 0;
 
     private sealed class Workspace(string root)
     {

@@ -78,10 +78,6 @@
         <PackageReference Include="Serilog" Version="4.*" />
         <PackageReference Include="Serilog.Sinks.Console" Version="6.*" />
         <PackageReference Include="Serilog.Sinks.File" Version="7.*" />
-        <PackageReference Include="SevenZipExtractor" Version="1.*" />
-        <PackageReference Include="Squid-Box.SevenZipSharp" Version="1.*" />
-        <PackageReference Include="SharpCompress" Version="0.50.*"/>
-    <PackageReference Include="ZstdSharp.Port" Version="0.9.*"/>
         <!-- Enumerates the installed font families for the settings page (Windows only). -->
         <PackageReference Include="System.Drawing.Common" Version="11.*" />
     </ItemGroup>
@@ -154,12 +150,6 @@
         <None Include="..\installer\windows\yafm.cmd" Link="yafm.cmd" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     </ItemGroup>
 
-    <ItemGroup>
-        <!-- 7z.dll is redistributed under the LGPL, so its license ships beside it. -->
-        <None Include="Native\licenses\**" Link="licenses\%(RecursiveDir)%(Filename)%(Extension)"
-              CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    </ItemGroup>
-
     <!-- Rust handles bulk filesystem work: the gallery scan, ZIP creation, measuring and deleting
          trees. The library is required, so the build stops when cargo is missing or the crate does
          not compile, and the library is embedded in the assembly. -->
@@ -198,28 +188,9 @@
         <Copy SourceFiles="$(RustReleaseDir)/yafm-shellmenu.exe" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
     </Target>
 
-    <!-- The vendored 7z.dll is newer than the one SevenZipExtractor brings, and both are copied to
-         the same place; this runs after the package's copy so ours is the one that stays. Only the
-         64-bit library ships: every Windows build here is win-x64, so the x86 copy the app picks by
-         process bitness would never be loaded. Native/7z/update.ps1 refreshes the pair. -->
-    <Target Name="CopyBundled7Zip" AfterTargets="CopyFilesToOutputDirectory" Condition="'$(OS)' == 'Windows_NT'">
-        <Copy SourceFiles="Native\7z\x64\7z.dll" DestinationFolder="$(OutDir)x64" />
-    </Target>
-
-    <!-- Publish carries the same native library, or the extra archive formats cannot be opened. The
-         condition follows the target runtime, so publishing linux-x64 from Windows stays clean. -->
-    <Target Name="CopySevenZipOnPublish" AfterTargets="Publish" Condition="$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win'))">
-        <Copy SourceFiles="Native\7z\x64\7z.dll" DestinationFolder="$(PublishDir)x64" />
-    </Target>
-
     <!-- Photino.Native.Rs carries runtimes/<rid>/native/, and NuGet submits those as native publish
          items, so IncludeNativeLibrariesForSelfExtract packs them without an embedded copy. The
          resolver in Interop/EmbeddedNative finds no resource and leaves the host to load it. -->
-
-    <!-- Linux has no 7z.dll to load, so it runs the console tool that 7-Zip publishes for it. -->
-    <Target Name="CopySevenZipToolOnPublish" AfterTargets="Publish" Condition="'$(RuntimeIdentifier)' == 'linux-x64'">
-        <Copy SourceFiles="Native\7z\linux-x64\7zz" DestinationFolder="$(PublishDir)" />
-    </Target>
 
     <Target Name="CopyRustShellMenuOnPublish" AfterTargets="Publish" Condition="'$(OS)' == 'Windows_NT' and Exists('$(RustReleaseDir)/yafm-shellmenu.exe')">
         <Copy SourceFiles="$(RustReleaseDir)/yafm-shellmenu.exe" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />

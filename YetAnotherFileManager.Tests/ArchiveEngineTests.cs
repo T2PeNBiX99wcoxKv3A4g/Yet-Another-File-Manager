@@ -16,6 +16,14 @@ public sealed class ArchiveEngineTests : IDisposable
 {
     private const string Text = "the archive engine reads this text back";
     private const string Note = "a file below a folder";
+    private const string FirstRarText = "the first member\n";
+    private const long SecondRarLength = 14;
+
+    /// <summary>RAR 4 holding <c>first.txt</c>, the folder <c>docs</c> and <c>second.bin</c>.</summary>
+    private const string Rar4 =
+        "UmFyIRoHAM+QcwAADQAAAAAAAAAewXQAgCkAEQAAABEAAAACXDstLQU5plgUMAkAIAAAAGZpcnN0LnR4dHRo" +
+        "ZSBmaXJzdCBtZW1iZXIKbAd04IAkAAAAAAAAAAAAAgAAAAAFOaZYFDAEABAAAABkb2NzvxF0AIAqAA4AAAAO" +
+        "AAAAAlhtdRwFOaZYFDAKACAAAABzZWNvbmQuYmluAAH//goNf4AgdGFpbArEPXsAQAcA";
 
     private readonly string _root = Path.Combine(
         Path.GetTempPath(), "yafm-archive-engine-tests", Guid.NewGuid().ToString("N"));
@@ -204,7 +212,7 @@ public sealed class ArchiveEngineTests : IDisposable
     }
 
     [Fact]
-    public void A_zip_another_tool_spanned_keeps_the_reader_that_walks_its_parts()
+    public void A_zip_another_tool_spanned_is_refused_with_its_own_reason()
     {
         // A spanned ZIP repeats the container's headers in every part, so joining it would not
         // rebuild one archive: it starts with the spanning signature instead of a local header.
@@ -212,47 +220,75 @@ public sealed class ArchiveEngineTests : IDisposable
         File.WriteAllBytes(first, [(byte)'P', (byte)'K', 7, 8, 0, 0, 0, 0]);
         File.WriteAllBytes(Path.Combine(_root, "spanned.zip.002"), [0, 0, 0, 0]);
 
-        Assert.False(ArchiveEngine.IsSupported(first));
-        Assert.True(ArchiveEngine.MayFallBack(first, new ArchiveEngineException("Unsupported", "unsupported")));
+        Assert.True(ArchiveEngine.IsSupported(first));
+
+        // The parts cannot be read as one archive, and no older reader is left to pretend otherwise.
+        var fault = Assert.Throws<ArchiveEngineException>(() => Archives.List(first, ""));
+        Assert.True(fault.Unsupported);
+        Assert.Contains("split", fault.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
-    public void Only_what_the_engine_cannot_read_hands_the_file_to_an_older_reader()
+    public void Every_offered_extension_is_one_the_engine_opens()
     {
-        var unsupported = new ArchiveEngineException("Unsupported", "unsupported format");
-
-        // Everything the engine now covers is read through it, so a refusal there is its own failure
-        // and is reported instead of being hidden behind a second reader.
-        foreach (var name in new[]
-                 {
-                     "a.zip", "a.7z", "a.tar.gz", "a.iso", "a.cab", "a.wim", "a.swm", "a.esd", "a.chm",
-                     "a.udf", "a.dmg", "a.vhd", "a.vmdk", "a.qcow2", "a.vdi", "a.squashfs", "a.cramfs",
-                     "a.xar", "a.nsis", "a.arj"
-                 })
+        foreach (var extension in ArchiveFormats.Extensions.Except([".001"], StringComparer.OrdinalIgnoreCase))
         {
+            var name = $"a{extension}";
+
             Assert.True(ArchiveEngine.IsSupported(Path.Combine(_root, name)), name);
-            Assert.False(ArchiveEngine.MayFallBack(Path.Combine(_root, name), unsupported), name);
+            Assert.True(Archives.IsArchive(Path.Combine(_root, name)), name);
         }
 
-        // RAR waits for its codec to be wired in and ACE has no reader at all, so both stay with the
-        // older path, also when that archive is what a split set was cut from.
-        var rar = Path.Combine(_root, "set.rar.001");
-        File.WriteAllBytes(rar, [(byte)'R', (byte)'a', (byte)'r', (byte)'!', 0x1A, 7, 0, 0]);
-        File.WriteAllBytes(Path.Combine(_root, "set.rar.002"), [0, 0]);
+        // A set is the archive it holds, cut into numbered parts.
+        var set = Path.Combine(_root, "a.tar.001");
+        File.WriteAllBytes(set, [0]);
 
-        foreach (var name in new[] { "a.rar", "a.ace", "set.rar.001" })
-            Assert.True(ArchiveEngine.MayFallBack(Path.Combine(_root, name), unsupported), name);
+        Assert.True(ArchiveEngine.IsSupported(set));
+        Assert.True(Archives.IsArchive(set));
 
-        // A set named only by its numbers claims no format, so its refusal proves nothing about the
-        // engine and the older path may still open it.
-        var plain = Path.Combine(_root, "plain.001");
-        File.Copy(_archive, plain);
+        // A name the window does not offer is not an archive either.
+        Assert.False(Archives.IsArchive(Path.Combine(_root, "a.txt")));
+        Assert.False(ArchiveEngine.IsSupported(Path.Combine(_root, "a.txt")));
+    }
 
-        Assert.True(ArchiveEngine.MayFallBack(plain, unsupported));
+    [Fact]
+    public void The_engine_reads_a_seven_zip_it_wrote()
+    {
+        var archive = Path.Combine(_root, "bundle.7z");
+        var source = Path.Combine(_root, "source", "readme.txt");
 
-        // Any other failure is the engine's own and is never turned into a second attempt.
-        Assert.False(ArchiveEngine.MayFallBack(Path.Combine(_root, "a.rar"),
-            new ArchiveEngineException("Damaged", "the archive is damaged")));
+        ArchiveEngine.Create(archive, ArchiveFormat.SevenZip, new("lzma2", 5, "none", null),
+            [ArchiveMember.File("readme.txt", source)]);
+
+        var listing = Archives.List(archive, "");
+
+        Assert.Contains(listing.Entries, entry => entry.Name == "readme.txt" && entry.Size == Text.Length);
+
+        var target = Path.Combine(_root, "seven-out");
+        Archives.Extract(archive, target);
+
+        Assert.Equal(Text, File.ReadAllText(Path.Combine(target, "readme.txt")));
+    }
+
+    [Fact]
+    public void The_engine_reads_a_rar()
+    {
+        // The RAR 4 fixture the engine's own tests use: `first.txt`, the folder `docs` and
+        // `second.bin`. Nothing on this machine writes RAR, so the bytes are checked in as text.
+        var archive = Path.Combine(_root, "legacy.rar");
+        File.WriteAllBytes(archive, Convert.FromBase64String(Rar4));
+
+        var listing = Archives.List(archive, "");
+
+        Assert.Equal("docs", listing.Entries[0].Name);
+        Assert.True(listing.Entries[0].IsDirectory);
+        Assert.Contains(listing.Entries, entry => entry.Name == "first.txt" && entry.Size == FirstRarText.Length);
+
+        var target = Path.Combine(_root, "rar-out");
+        Archives.Extract(archive, target);
+
+        Assert.Equal(FirstRarText, File.ReadAllText(Path.Combine(target, "first.txt")));
+        Assert.Equal(SecondRarLength, new FileInfo(Path.Combine(target, "second.bin")).Length);
     }
 
     [Fact]
