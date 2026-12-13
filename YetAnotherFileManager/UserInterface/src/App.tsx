@@ -158,6 +158,18 @@ import {applyTheme, normalizeThemeMode} from "./theme";
 import {applyFonts} from "./fonts";
 import {readStoredJson, readStoredNumber, writeStoredJson, writeStoredNumber} from "./storage";
 import {
+    readRecycleColumns,
+    readRecycleGridSize,
+    readRecycleMode,
+    readRecyclePreview,
+    RecycleColumns,
+    writeRecycleColumns,
+    writeRecycleGridSize,
+    writeRecycleMode,
+    writeRecyclePreview,
+    type RecycleViewMode,
+} from "./ui/recycleView";
+import {
     isShareLocation,
     listSharedDirectory,
     openSharedFile,
@@ -585,6 +597,35 @@ export default function App() {
     const [closedTabList, setClosedTabList] = useState<string[]>([]);
     const [clipboardItems, setClipboardItems] = useState<TrayItem[]>([]);
     const [clipboardMove, setClipboardMove] = useState(false);
+
+    /** The recycle bin is one page, so its columns and its strip are its own settings. */
+    const [recycleColumns, setRecycleColumns] = useState<string[]>(readRecycleColumns);
+    const [recyclePreview, setRecyclePreview] = useState<boolean>(readRecyclePreview);
+    const [recycleMode, setRecycleMode] = useState<RecycleViewMode>(readRecycleMode);
+    const [recycleGridSize, setRecycleGridSize] = useState<number>(readRecycleGridSize);
+
+    const changeRecycleColumns = useCallback((columns: string[]) => {
+        setRecycleColumns(columns);
+        writeRecycleColumns(columns);
+    }, []);
+
+    const changeRecyclePreview = useCallback((value: boolean) => {
+        setRecyclePreview(value);
+        writeRecyclePreview(value);
+    }, []);
+
+    /** The bin has no list icon size of its own: its rows always draw the shell's 18px glyph. */
+    const changeRecycleView = useCallback((change: Partial<DirectoryView>) => {
+        if (change.mode) {
+            setRecycleMode(change.mode);
+            writeRecycleMode(change.mode);
+        }
+
+        if (change.gridSize !== undefined) {
+            setRecycleGridSize(change.gridSize);
+            writeRecycleGridSize(change.gridSize);
+        }
+    }, []);
 
     // Rows that were cut carry a badge, the way the link and archive hints sit beside a name.
     const cutPaths = useMemo(
@@ -4050,6 +4091,39 @@ export default function App() {
             ?? quickName(quickAccess, location, folderName(location) || t("files"));
     };
 
+    /** The bin's own view: list or grid and the tile height, with no list icon size of its own. */
+    const recycleView: ResolvedView = useMemo(() => ({
+        columns: recycleColumns,
+        gridSize: recycleGridSize,
+        iconSize: 18,
+        mode: recycleMode,
+        sort: "name",
+        sortDescending: false,
+    }), [recycleColumns, recycleGridSize, recycleMode]);
+
+    /** The view menu follows the tab: a folder shapes its list, the bin only picks its columns. */
+    const viewMenu = useMemo(() => kind === "recycle"
+        ? {
+            columnList: RecycleColumns,
+            columns: recycleColumns,
+            global: false,
+            listIconSize: false,
+            onChange: changeRecycleView,
+            onColumns: changeRecycleColumns,
+            onShowImages: changeRecyclePreview,
+            resetWidths: false,
+            showImages: recyclePreview,
+            view: recycleView,
+        }
+        : {
+            onChange: changeView,
+            onColumns: setColumns,
+            onShowImages: setShowImages,
+            showImages,
+            view,
+        }, [kind, recycleColumns, recyclePreview, recycleView, changeRecycleColumns,
+        changeRecyclePreview, changeRecycleView, view, changeView, setColumns, showImages, setShowImages]);
+
     return (
         <QuickAccessProvider value={quickAccess}>
             <Root $rounded={corners}>
@@ -4082,10 +4156,7 @@ export default function App() {
                     onToggleGroup={toggleGroup}
                     onTransferToTab={transferTo}
                     onSelect={setActiveId}
-                    onViewChange={changeView}
-                    onColumns={setColumns}
-                    onShowImages={setShowImages}
-                    showImages={showImages}
+                    viewMenu={viewMenu}
                     tasks={tasks}
                     onClearTasks={clearFinishedTasks}
                     onCancelTask={cancelRunningTask}
@@ -4104,7 +4175,6 @@ export default function App() {
                     onToggleDetails={() => setDetailsVisible((visible) => !visible)}
                     currentFolder={kind === "files" && !isShareLocation(activeFolder) ? activeFolder : ""}
                     shortcuts={shortcuts}
-                    view={view}
                     tabs={tabs.filter((tab) => !tab.hidden).map((tab) => {
                         const tabKind = kindOf(tab);
                         const folder = folderOf(tab);
@@ -4473,11 +4543,17 @@ export default function App() {
                                 <RecycleView
                                     find={pageFind}
                                     toolbarSlot={pageActions}
+                                    columns={recycleColumns}
+                                    gridSize={recycleGridSize}
+                                    imageStripHeight={imageStripHeight}
+                                    mode={recycleMode}
+                                    onImageStripHeight={setImageStripHeight}
                                     onStatusChange={setPageStatus}
                                     onOpenLocation={navigate}
                                     onShowDetails={() => setDetailsVisible(true)}
                                     platform={appInfo?.platform}
                                     selectMatchesToken={selectMatchesToken}
+                                    showPreview={recyclePreview}
                                     onPreviewChange={reportRecyclePreview}
                                 />
                             )}

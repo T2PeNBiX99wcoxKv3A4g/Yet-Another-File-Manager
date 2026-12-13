@@ -1,0 +1,292 @@
+import styled from "styled-components";
+
+/**
+ * The tile pieces the folder list and the recycle bin share: the grid of square tiles, the sections
+ * that group them, the caption over each tile, and the preview strip below a list. They were copied
+ * into the bin once and started to drift; keeping one definition is what keeps the two pages looking
+ * the same. Only the looks live here — the folder list layers its own selection and drag behaviour
+ * on top, and so does the bin.
+ */
+
+/** The divider above a strip, which the pointer drags to change its height. */
+export const Splitter = styled.div`
+    height: 6px;
+    flex-shrink: 0;
+    border-top: 1px solid var(--border-color);
+    cursor: row-resize;
+    transition: background 120ms ease;
+
+    &:hover {
+        background: rgba(var(--accent-rgb), 0.35);
+    }
+`;
+
+/** The strip itself, sitting under the list and above the status bar. */
+export const Strip = styled.div`
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    min-height: 0;
+    background: rgba(var(--bg-rgb), 0.42);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+`;
+
+export const StripHead = styled.div`
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 12px 0;
+    margin-bottom: 5px;
+    flex-shrink: 0;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+`;
+
+export const StripCount = styled.span`
+    font-family: var(--font-mono);
+    font-size: 9px;
+`;
+
+/** The scrolling box of a grid or a strip. */
+export const GridBody = styled.div`
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    /* The window is placed by the grid itself; the browser must not move it a second time. */
+    overflow-anchor: none;
+    padding: 12px 14px 24px;
+`;
+
+export const GridSection = styled.section`
+    & + & {
+        margin-top: 22px;
+    }
+`;
+
+export const GridHeader = styled.h3`
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+`;
+
+export const GridCount = styled.span`
+    font-family: var(--font-mono);
+    font-size: 9px;
+    color: var(--text-muted);
+`;
+
+export const GridRule = styled.span`
+    flex: 1;
+    height: 1px;
+    background: linear-gradient(to right, var(--border-color), transparent);
+`;
+
+/** The tiles of one section; `$size` is the tile height the view asks for. */
+export const Tiles = styled.div<{ $size: number }>`
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(${({$size}) => $size + 42}px, 1fr));
+    grid-auto-rows: ${({$size}) => $size}px;
+    gap: 10px;
+    align-content: start;
+`;
+
+export const Tile = styled.div<{ $dim: boolean; $current: boolean; $selected: boolean; $image: boolean; $busy?: boolean }>`
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    overflow: hidden;
+    border: 1px solid ${({$current, $selected}) => $current
+            ? "rgba(var(--accent-rgb), 0.5)"
+            : $selected ? "rgba(var(--accent-rgb), 0.4)" : "var(--border-color)"};
+    border-radius: var(--radius-lg);
+    /* A picture tile has no surface of its own, so a transparent image shows the wallpaper. The
+       other tiles only carry a tint: over the wallpaper an opaque card reads as a hole in the
+       window, while a tinted one blends the way a list row does. */
+    background: ${({$image, $current, $selected}) => $current
+            ? "rgba(var(--accent-rgb), 0.14)"
+            : $selected
+                ? "rgba(var(--accent-rgb), 0.1)"
+                : $image ? "transparent" : "rgba(var(--bg-rgb), 0.24)"};
+    opacity: ${({$dim, $busy}) => $busy ? 0.55 : $dim ? 0.3 : 1};
+    cursor: default;
+    user-select: none;
+    content-visibility: auto;
+    transition: background 120ms ease, border-color 120ms ease, opacity 120ms ease,
+    transform 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 140ms ease;
+
+    &:hover {
+        background: ${({$image}) => $image ? "rgba(var(--bg-rgb), 0.2)" : "rgba(var(--bg-rgb), 0.45)"};
+        border-color: var(--border-color-hover);
+        box-shadow: 0 8px 20px rgba(0, 0, 0, 0.25);
+        transform: translateY(-1px);
+    }
+`;
+
+export const TileMedia = styled.div`
+    position: relative;
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+
+    img {
+        display: block;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+    }
+`;
+
+/** A directory's or file's glyph, aligned to the top-left of the tile like a file-manager icon. */
+export const TileIcon = styled.span`
+    display: grid;
+    place-items: start;
+    width: 100%;
+    height: 100%;
+    padding: 6px;
+    overflow: hidden;
+
+    svg {
+        color: var(--text-muted);
+    }
+
+    img {
+        display: block;
+        object-fit: contain;
+    }
+`;
+
+/** The name sits over the tile, on a scrim, the way the gallery draws its captions. The name and
+    its editor share the tile's font, so the editor lands on the same line. */
+export const TileCaption = styled.div`
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 18px 8px 6px;
+    font-size: 11px;
+    background: linear-gradient(to top, rgba(var(--bg-rgb), 0.92), rgba(var(--bg-rgb), 0));
+    overflow: hidden;
+`;
+
+export const TileName = styled.span<{ $broken?: boolean }>`
+    width: 100%;
+    overflow: hidden;
+    color: ${({$broken}) => $broken ? "#f87171" : "var(--text-secondary)"};
+    text-align: left;
+    text-decoration: ${({$broken}) => $broken ? "line-through" : "none"};
+    text-overflow: ellipsis;
+    white-space: nowrap;
+`;
+
+export const TileMeta = styled.span`
+    font-family: var(--font-mono);
+    font-size: 9px;
+    color: var(--text-muted);
+`;
+
+/** The icon inside a grid tile follows the tile height, the same in the grid and the strip. */
+export function gridIconSize(gridSize: number): number {
+    return Math.max(24, Math.min(gridSize - 56, 160));
+}
+
+/** The header checkbox: one click selects every entry, or clears the selection again. */
+export const SelectAll = styled.button<{ $checked: boolean; $partial: boolean }>`
+    display: grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    padding: 0;
+    border: 1px solid ${({$checked, $partial}) => $checked || $partial
+            ? "var(--border-color-focus)"
+            : "var(--border-color-hover)"};
+    border-radius: 4px;
+    background: ${({$checked, $partial}) => $checked || $partial
+            ? "rgba(var(--accent-rgb), 0.8)"
+            : "transparent"};
+    color: #fff;
+    cursor: pointer;
+    transition: background 100ms ease, border-color 100ms ease;
+
+    &:hover {
+        border-color: var(--border-color-focus);
+        background: ${({$checked, $partial}) => $checked || $partial
+                ? "rgba(var(--accent-rgb), 0.9)"
+                : "rgba(148, 163, 184, 0.16)"};
+    }
+
+    &:disabled {
+        opacity: 0.32;
+        cursor: default;
+
+        &:hover {
+            border-color: var(--border-color-hover);
+            background: transparent;
+        }
+    }
+`;
+
+/** The mark a partly selected folder shows instead of a check. */
+export const Dash = styled.span`
+    width: 7px;
+    height: 2px;
+    border-radius: 1px;
+    background: #fff;
+`;
+
+/** The bar the grid keeps at the top of its scroll box, holding the same select-all check. */
+export const GridSelectAll = styled.div`
+    position: sticky;
+    top: -12px;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: -12px -14px 10px;
+    padding: 9px 14px;
+    background: var(--bg-primary);
+    color: var(--text-muted);
+    font-size: 11px;
+
+    html.has-wallpaper & {
+        background: rgba(var(--bg-rgb), 0.65);
+        backdrop-filter: blur(8px);
+        -webkit-backdrop-filter: blur(8px);
+    }
+`;
+
+/** The one check a row or a tile carries when the list draws checkboxes. */
+export const SelectionBox = styled.button<{ $checked: boolean }>`
+    display: grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    padding: 0;
+    border: 1px solid ${({$checked}) => $checked ? "var(--border-color-focus)" : "var(--border-color-hover)"};
+    border-radius: 4px;
+    background: ${({$checked}) => $checked ? "rgba(var(--accent-rgb), 0.8)" : "transparent"};
+    color: #fff;
+    cursor: pointer;
+    transition: background 100ms ease, border-color 100ms ease;
+
+    &:hover {
+        border-color: var(--border-color-focus);
+        background: ${({$checked}) => $checked ? "rgba(var(--accent-rgb), 0.9)" : "rgba(148, 163, 184, 0.16)"};
+    }
+`;

@@ -1,4 +1,4 @@
-import {type MouseEvent as ReactMouseEvent, useCallback, useEffect, useMemo, useRef, useState} from "react";
+import {type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject, useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {
@@ -12,8 +12,31 @@ import {
     restoreRecycleEntries,
     showRecycleProperties,
 } from "../api/files";
-import {useIcon} from "../api/icons";
+import {useIcon, useThumbnail} from "../api/icons";
 import {showMessage} from "../api/dialogs";
+import {canPreview, PreviewKindLabels, previewKindOf} from "../preview";
+import {
+    Dash,
+    GridBody,
+    GridCount,
+    gridIconSize,
+    GridHeader,
+    GridRule,
+    GridSection,
+    GridSelectAll,
+    SelectAll,
+    SelectionBox,
+    Splitter,
+    Strip,
+    StripCount,
+    StripHead,
+    Tile,
+    TileCaption,
+    TileIcon,
+    TileMedia,
+    TileName,
+    Tiles,
+} from "./EntryTiles";
 import {setSelectionMenu, useSelectionMenu} from "../ui/selectionMenu";
 import {matchesName} from "../find";
 import {type PageFind, useTextSearch} from "../ui/textSearch";
@@ -41,12 +64,60 @@ import {type LocalizationKey, Native, useTranslation} from "@t2penbix99wcoxkv3a4
 
 type SortColumn = "name" | "original" | "deleted" | "size" | "type";
 
+/** One section of the grid or the strip; the label is a translation key like every other one. */
+interface EntryGroupRule {
+    id: string;
+    label: LocalizationKey;
+    match: (entry: RecycleEntry) => boolean;
+}
+
+/** The bin's grid groups its entries the way a folder's grid does. */
+const GridRules: EntryGroupRule[] = [
+    {id: "folders", label: "folders", match: (entry) => entry.isDirectory},
+    {id: "image", label: "images", match: (entry) => previewKindOf(entry.name) === "image"},
+    {id: "video", label: "videos", match: (entry) => previewKindOf(entry.name) === "video"},
+    {id: "files", label: "other_files", match: () => true},
+];
+
+/** The strip repeats the rows, so only the kinds the shell can draw belong in it. */
+const PreviewRules: EntryGroupRule[] = PreviewKindLabels.map(({kind, label}) => ({
+    id: kind,
+    label: label as LocalizationKey,
+    match: (entry: RecycleEntry) => !entry.isDirectory && previewKindOf(entry.name) === kind,
+}));
+
+/** Splits entries into the first matching section, dropping the sections that stay empty. */
+function groupEntries(entries: RecycleEntry[], rules: EntryGroupRule[]) {
+    const groups = rules.map((rule) => ({id: rule.id, label: rule.label, entries: [] as RecycleEntry[]}));
+
+    for (const entry of entries) {
+        const index = rules.findIndex((rule) => rule.match(entry));
+        if (index >= 0) groups[index].entries.push(entry);
+    }
+
+    return groups.filter((group) => group.entries.length > 0);
+}
+
 /** Every row is this tall, so the windowed list can place the slice without measuring it. */
 const RowHeight = 38;
+
+/** The picture strip keeps the same bounds the folder list gives its own. */
+const DefaultStripHeight = 190;
+const MinStripHeight = 120;
 
 interface RecycleViewProps {
     /** Navigates to the folder that held the selected entry, when it still exists. */
     onOpenLocation: (path: string) => void;
+    /** The columns drawn beside the name; the bin's own, kept by the window. */
+    columns: string[];
+    /** List or grid, and how tall a grid tile is; the folder list's own two values, kept apart. */
+    mode: "list" | "grid";
+    gridSize: number;
+    /** Draws the picture strip under the list. */
+    showPreview: boolean;
+    /** The strip's height, and where a drag of the divider above it is remembered. */
+    imageStripHeight: number;
+    onImageStripHeight: (height: number) => void;
     /** The page search; matching rows stay and are highlighted. */
     find?: PageFind | null;
     /** Reports how many rows matched, for the find bar's counter. */
@@ -73,6 +144,12 @@ interface RecycleViewProps {
 export function RecycleView({
                                 onOpenLocation,
                                 find,
+                                columns,
+                                mode,
+                                gridSize,
+                                showPreview,
+                                imageStripHeight,
+                                onImageStripHeight,
                                 onSearchMatches,
                                 selectMatchesToken,
                                 onShowDetails,
@@ -106,8 +183,47 @@ export function RecycleView({
     const [confirm, setConfirm] = useState<"delete" | "empty" | "purge" | null>(null);
     const [scrollTop, setScrollTop] = useState(0);
     const [viewHeight, setViewHeight] = useState(600);
+    const [stripHeight, setStripHeight] = useState(imageStripHeight);
+    const stripDrag = useRef<{ y: number; height: number } | null>(null);
     const root = useRef<HTMLDivElement | null>(null);
     const bodyRef = useRef<HTMLDivElement | null>(null);
+
+    /** The grid of the header and of every row: the name stays, the rest follows the menu. */
+    const template = useMemo(() => [
+        "24px",
+        "minmax(0, 1.2fr)",
+        ...(columns.includes("original") ? ["minmax(0, 1.6fr)"] : []),
+        ...(columns.includes("deleted") ? ["150px"] : []),
+        ...(columns.includes("size") ? ["90px"] : []),
+        ...(columns.includes("type") ? ["80px"] : []),
+        "58px",
+    ].join(" "), [columns]);
+
+    const startStripDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+        stripDrag.current = {y: event.clientY, height: stripHeight};
+        event.currentTarget.setPointerCapture(event.pointerId);
+    };
+
+    const dragStrip = (event: ReactPointerEvent<HTMLDivElement>) => {
+        const start = stripDrag.current;
+        if (!start) return;
+
+        const tallest = Math.max(MinStripHeight, Math.round(window.innerHeight * 0.7));
+        setStripHeight(Math.min(tallest, Math.max(MinStripHeight, start.height + start.y - event.clientY)));
+    };
+
+    const endStripDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+        if (!stripDrag.current) return;
+
+        stripDrag.current = null;
+        event.currentTarget.releasePointerCapture(event.pointerId);
+        onImageStripHeight(stripHeight);
+    };
+
+    const resetStripHeight = () => {
+        setStripHeight(DefaultStripHeight);
+        onImageStripHeight(DefaultStripHeight);
+    };
 
     const reload = useCallback(async () => {
         setLoading(true);
@@ -225,6 +341,42 @@ export function RecycleView({
 
     // The columns and the details pane stay visible, so the empty note lives inside the row area.
     const noRows = find?.open && find.query.trim().length > 0 ? visibleRows.length === 0 : rows.length === 0;
+
+    /** Adds every id, or takes them all away when they were all selected: one box, two directions. */
+    const toggleIds = useCallback((ids: string[]) => {
+        setSelected((current) => {
+            const next = new Set(current);
+            const all = ids.length > 0 && ids.every((id) => current.has(id));
+
+            for (const id of ids) {
+                if (all) next.delete(id);
+                else next.add(id);
+            }
+
+            return next;
+        });
+    }, []);
+
+    /** Whether one section's box is full, partly full, or empty. */
+    const boxOf = (ids: string[]) => {
+        const count = ids.reduce((total, id) => total + (selected.has(id) ? 1 : 0), 0);
+
+        return {checked: ids.length > 0 && count === ids.length, partial: count > 0 && count < ids.length};
+    };
+
+    /** What the strip can draw: files whose stored copy is still there and whose kind has a picture. */
+    const previewable = useMemo(
+        () => showPreview
+            ? rows.filter((entry) => !entry.isDirectory && entry.hasContent && canPreview(entry.name))
+            : [],
+        [rows, showPreview],
+    );
+
+    /** The grid's sections, and the strip's, each drawn with the folder list's own tiles. */
+    const gridGroups = useMemo(() => groupEntries(rows, GridRules), [rows]);
+    const stripGroups = useMemo(() => groupEntries(previewable, PreviewRules), [previewable]);
+    const previewIds = useMemo(() => previewable.map((entry) => entry.id), [previewable]);
+    const previewBox = boxOf(previewIds);
 
     const listRef = useRef<HTMLDivElement | null>(null);
 
@@ -546,6 +698,7 @@ export function RecycleView({
     const renderRow = (entry: RecycleEntry) => (
         <Row
             $checked={selected.has(entry.id)}
+            $columns={template}
             $orphan={entry.isOrphan}
             data-search-block="true"
             key={entry.id}
@@ -560,9 +713,18 @@ export function RecycleView({
             }}
             title={[entry.originalPath || entry.contentPath, entry.owner].filter(Boolean).join(" · ")}
         >
-            <CheckBox $checked={selected.has(entry.id)}>
-                {selected.has(entry.id) && <CheckIcon size={9}/>}
-            </CheckBox>
+            <SelectionBox
+                $checked={selected.has(entry.id)}
+                onClick={(event) => {
+                    event.stopPropagation();
+                    toggleIds([entry.id]);
+                }}
+                onDoubleClick={(event) => event.stopPropagation()}
+                title={selected.has(entry.id) ? t("deselect") : t("select")}
+                type="button"
+            >
+                {selected.has(entry.id) && <CheckIcon size={10}/>}
+            </SelectionBox>
             <NameCell>
                 <EntryIcon entry={entry}/>
                 <span>{entry.name}</span>
@@ -571,10 +733,10 @@ export function RecycleView({
                 )}
                 {entry.owner && <Tag $other>{t("other_profile")}</Tag>}
             </NameCell>
-            <Origin>{entry.originalPath || "—"}</Origin>
-            <Deleted>{formatDate(entry.deleted)}</Deleted>
-            <Size>{entry.isDirectory ? "—" : formatBytes(entry.size)}</Size>
-            <Type>{t(typeOf(entry) as LocalizationKey)}</Type>
+            {columns.includes("original") && <Origin>{entry.originalPath || "—"}</Origin>}
+            {columns.includes("deleted") && <Deleted>{formatDate(entry.deleted)}</Deleted>}
+            {columns.includes("size") && <Size>{entry.isDirectory ? "—" : formatBytes(entry.size)}</Size>}
+            {columns.includes("type") && <Type>{t(typeOf(entry) as LocalizationKey)}</Type>}
             <RowActions>
                 {entry.removable && !entry.isOrphan && (
                     <RowButton
@@ -606,6 +768,23 @@ export function RecycleView({
                 )}
             </RowActions>
         </Row>
+    );
+
+    /** The same entry in the grid or in the strip: one tile, drawn like the folder list's. */
+    const renderTile = (entry: RecycleEntry) => (
+        <RecycleTile
+            entry={entry}
+            gridSize={gridSize}
+            key={entry.id}
+            onMenu={(event) => openMenu(event, entry)}
+            onSelect={(event) => select(entry, event)}
+            onShow={() => {
+                setSelected(new Set([entry.id]));
+                setAnchor(entry.id);
+                onShowDetails?.();
+            }}
+            selected={selected.has(entry.id)}
+        />
     );
 
     return (
@@ -691,66 +870,205 @@ export function RecycleView({
             {error && <Message>{error}</Message>}
 
             {!error && (
-                <SplitPane>
-                    <Table ref={listRef}>
-                        <Head>
-                            <SelectAll
-                                $checked={allSelected}
-                                $partial={!allSelected && selected.size > 0}
-                                onClick={() => allSelected ? setSelected(new Set()) : selectAll()}
-                                title={allSelected ? t("select_none") : t("select_all")}
-                                type="button"
+                <>
+                    <SplitPane ref={listRef}>
+                        {mode === "grid" ? (
+                            <GridBody
+                                onClick={(event) => {
+                                    if (event.target === event.currentTarget)
+                                        setSelected(new Set());
+                                }}
                             >
-                                {allSelected ? <CheckIcon size={9}/> : selected.size > 0 && <Dash/>}
-                            </SelectAll>
-                            <SortButton onClick={() => toggleSort("name")} type="button">
-                                {t("name")}{mark(sort, "name")}
-                            </SortButton>
-                            <SortButton onClick={() => toggleSort("original")} type="button">
-                                {t("original_location")}{mark(sort, "original")}
-                            </SortButton>
-                            <SortButton onClick={() => toggleSort("deleted")} type="button">
-                                {t("date_deleted")}{mark(sort, "deleted")}
-                            </SortButton>
-                            <SortButton onClick={() => toggleSort("size")} type="button">
-                                {t("size")}{mark(sort, "size")}
-                            </SortButton>
-                            <SortButton onClick={() => toggleSort("type")} type="button">
-                                {t("type")}{mark(sort, "type")}
-                            </SortButton>
-                            <span/>
-                        </Head>
-                        <Body
-                            onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
-                            onClick={(event) => {
-                                if (event.target === event.currentTarget)
-                                    setSelected(new Set());
-                            }}
-                            ref={bodyRef}
-                        >
-                            {!loading && noRows && (
-                                <Message>
-                                    {find?.open && find.query.trim().length > 0
-                                        ? t("no_matching_items")
-                                        : t("the_recycle_bin_is_empty")}
-                                </Message>
-                            )}
-                            {windowed ? (
-                                <VirtualSpace
-                                    onClick={(event) => {
-                                        if (event.target === event.currentTarget)
-                                            setSelected(new Set());
-                                    }}
-                                    style={{height: rows.length * RowHeight}}
+                                {rows.length > 0 && (
+                                    <GridSelectAll>
+                                        <SelectAll
+                                            $checked={allSelected}
+                                            $partial={!allSelected && selected.size > 0}
+                                            aria-label={allSelected ? t("select_none") : t("select_all")}
+                                            onClick={(event) => {
+                                                // The grid clears the selection on a click that misses a
+                                                // tile; without this the select-all click is undone at once.
+                                                event.stopPropagation();
+                                                if (allSelected) setSelected(new Set());
+                                                else selectAll();
+                                            }}
+                                            title={allSelected ? t("select_none") : t("select_all")}
+                                            type="button"
+                                        >
+                                            {allSelected ? <CheckIcon size={10}/> : selected.size > 0 ? <Dash/> : null}
+                                        </SelectAll>
+                                        <span>{allSelected ? t("select_none") : t("select_all")}</span>
+                                    </GridSelectAll>
+                                )}
+                                {!loading && noRows && (
+                                    <Message>
+                                        {find?.open && find.query.trim().length > 0
+                                            ? t("no_matching_items")
+                                            : t("the_recycle_bin_is_empty")}
+                                    </Message>
+                                )}
+                                {gridGroups.map((group) => {
+                                    const ids = group.entries.map((entry) => entry.id);
+                                    const box = boxOf(ids);
+
+                                    return (
+                                        <GridSection key={group.id}>
+                                            <GridHeader>
+                                                <SelectAll
+                                                    $checked={box.checked}
+                                                    $partial={box.partial}
+                                                    aria-label={box.checked ? t("select_none") : t("select_all")}
+                                                    onClick={() => toggleIds(ids)}
+                                                    title={box.checked ? t("select_none") : t("select_all")}
+                                                    type="button"
+                                                >
+                                                    {box.checked ? <CheckIcon size={10}/> : box.partial ? <Dash/> : null}
+                                                </SelectAll>
+                                                {t(group.label)}
+                                                <GridCount>{group.entries.length}</GridCount>
+                                                <GridRule/>
+                                            </GridHeader>
+                                            <Tiles $size={gridSize}>
+                                                {group.entries.map(renderTile)}
+                                            </Tiles>
+                                        </GridSection>
+                                    );
+                                })}
+                            </GridBody>
+                        ) : (
+                        <Table>
+                            <Head $columns={template}>
+                                <SelectAll
+                                    $checked={allSelected}
+                                    $partial={!allSelected && selected.size > 0}
+                                    onClick={() => allSelected ? setSelected(new Set()) : selectAll()}
+                                    title={allSelected ? t("select_none") : t("select_all")}
+                                    type="button"
                                 >
-                                    <VirtualSlice style={{transform: `translateY(${start * RowHeight}px)`}}>
-                                        {shownRows.map(renderRow)}
-                                    </VirtualSlice>
-                                </VirtualSpace>
-                            ) : shownRows.map(renderRow)}
-                        </Body>
-                    </Table>
-                </SplitPane>
+                                    {allSelected ? <CheckIcon size={10}/> : selected.size > 0 && <Dash/>}
+                                </SelectAll>
+                                <SortButton onClick={() => toggleSort("name")} type="button">
+                                    {t("name")}{mark(sort, "name")}
+                                </SortButton>
+                                {columns.includes("original") && (
+                                    <SortButton onClick={() => toggleSort("original")} type="button">
+                                        {t("original_location")}{mark(sort, "original")}
+                                    </SortButton>
+                                )}
+                                {columns.includes("deleted") && (
+                                    <SortButton onClick={() => toggleSort("deleted")} type="button">
+                                        {t("date_deleted")}{mark(sort, "deleted")}
+                                    </SortButton>
+                                )}
+                                {columns.includes("size") && (
+                                    <SortButton onClick={() => toggleSort("size")} type="button">
+                                        {t("size")}{mark(sort, "size")}
+                                    </SortButton>
+                                )}
+                                {columns.includes("type") && (
+                                    <SortButton onClick={() => toggleSort("type")} type="button">
+                                        {t("type")}{mark(sort, "type")}
+                                    </SortButton>
+                                )}
+                                <span/>
+                            </Head>
+                            <Body
+                                onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+                                onClick={(event) => {
+                                    if (event.target === event.currentTarget)
+                                        setSelected(new Set());
+                                }}
+                                ref={bodyRef}
+                            >
+                                {!loading && noRows && (
+                                    <Message>
+                                        {find?.open && find.query.trim().length > 0
+                                            ? t("no_matching_items")
+                                            : t("the_recycle_bin_is_empty")}
+                                    </Message>
+                                )}
+                                {windowed ? (
+                                    <VirtualSpace
+                                        onClick={(event) => {
+                                            if (event.target === event.currentTarget)
+                                                setSelected(new Set());
+                                        }}
+                                        style={{height: rows.length * RowHeight}}
+                                    >
+                                        <VirtualSlice style={{transform: `translateY(${start * RowHeight}px)`}}>
+                                            {shownRows.map(renderRow)}
+                                        </VirtualSlice>
+                                    </VirtualSpace>
+                                ) : shownRows.map(renderRow)}
+                            </Body>
+                        </Table>
+                        )}
+                    </SplitPane>
+
+                    {showPreview && mode === "list" && previewable.length > 0 && (
+                        <>
+                            <Splitter
+                                onDoubleClick={resetStripHeight}
+                                onPointerDown={startStripDrag}
+                                onPointerMove={dragStrip}
+                                onPointerUp={endStripDrag}
+                                title={t("drag_to_resize_double_click_to_reset")}
+                            />
+                            <Strip style={{height: stripHeight}}>
+                                <StripHead>
+                                    {previewIds.length > 0 && (
+                                        <SelectAll
+                                            $checked={previewBox.checked}
+                                            $partial={previewBox.partial}
+                                            aria-label={previewBox.checked ? t("select_none") : t("select_all")}
+                                            onClick={(event) => {
+                                                event.stopPropagation();
+                                                toggleIds(previewIds);
+                                            }}
+                                            title={previewBox.checked ? t("select_none") : t("select_all")}
+                                            type="button"
+                                        >
+                                            {previewBox.checked
+                                                ? <CheckIcon size={10}/>
+                                                : previewBox.partial ? <Dash/> : null}
+                                        </SelectAll>
+                                    )}
+                                    {t("preview")}
+                                    <StripCount>{previewable.length}</StripCount>
+                                </StripHead>
+                                <GridBody>
+                                    {stripGroups.map((group) => {
+                                        const ids = group.entries.map((entry) => entry.id);
+                                        const box = boxOf(ids);
+
+                                        return (
+                                            <GridSection key={group.id}>
+                                                <GridHeader>
+                                                    <SelectAll
+                                                        $checked={box.checked}
+                                                        $partial={box.partial}
+                                                        aria-label={box.checked ? t("select_none") : t("select_all")}
+                                                        onClick={() => toggleIds(ids)}
+                                                        title={box.checked ? t("select_none") : t("select_all")}
+                                                        type="button"
+                                                    >
+                                                        {box.checked ? <CheckIcon size={10}/> : box.partial ? <Dash/> : null}
+                                                    </SelectAll>
+                                                    {t(group.label)}
+                                                    <GridCount>{group.entries.length}</GridCount>
+                                                    <GridRule/>
+                                                </GridHeader>
+                                                <Tiles $size={gridSize}>
+                                                    {group.entries.map(renderTile)}
+                                                </Tiles>
+                                            </GridSection>
+                                        );
+                                    })}
+                                </GridBody>
+                            </Strip>
+                        </>
+                    )}
+                </>
             )}
 
             {menu && <ContextMenu items={menuItems} onClose={() => setMenu(null)} x={menu.x} y={menu.y}/>}
@@ -817,18 +1135,107 @@ function typeOf(entry: RecycleEntry): string {
     return dot > 0 && dot < entry.name.length - 1 ? entry.name.slice(dot + 1).toUpperCase() : "file";
 }
 
-function EntryIcon({entry}: { entry: RecycleEntry }) {
-    // The stored file no longer exists, so the shell answers from the extension.
-    const icon = useIcon(entry.originalPath, entry.isDirectory);
+function EntryIcon({entry, size = 18}: { entry: RecycleEntry; size?: number }) {
+    // The stored file no longer exists, so the shell answers from the extension. A tile asks for
+    // the large variant, the way the folder list's own tiles do.
+    const icon = useIcon(entry.originalPath, entry.isDirectory, size > 32);
 
     return (
-        <IconSlot>
+        <IconSlot $size={size}>
             {icon
-                ? <img alt="" height={18} src={icon} width={18}/>
-                : entry.isDirectory ? <FolderIcon/> : <FileIcon/>}
+                ? <img alt="" height={size} src={icon} width={size}/>
+                : entry.isDirectory ? <FolderIcon size={size}/> : <FileIcon size={size}/>}
         </IconSlot>
     );
 }
+
+/** True once a tile came near the screen; a bin can hold thousands of pictures. */
+function useNearScreen(node: RefObject<Element | null>) {
+    const [near, setNear] = useState(false);
+
+    useEffect(() => {
+        const element = node.current;
+        if (!element || near) return;
+
+        if (!("IntersectionObserver" in window)) {
+            setNear(true);
+            return;
+        }
+
+        const observer = new IntersectionObserver((records) => {
+            if (!records.some((record) => record.isIntersecting)) return;
+
+            setNear(true);
+            observer.disconnect();
+        }, {rootMargin: "300px"});
+
+        observer.observe(element);
+        return () => observer.disconnect();
+    }, [near]);
+
+    return near;
+}
+
+/**
+ * One entry in the bin's grid or in its strip, drawn with the folder list's own tile. The shell
+ * reads the stored `$R` copy, so a deleted picture still shows what it looked like.
+ */
+function RecycleTile({entry, gridSize, selected, onSelect, onShow, onMenu}: {
+    entry: RecycleEntry;
+    gridSize: number;
+    selected: boolean;
+    onSelect: (event: ReactMouseEvent) => void;
+    onShow: () => void;
+    onMenu: (event: ReactMouseEvent) => void;
+}) {
+    const tile = useRef<HTMLDivElement | null>(null);
+    const near = useNearScreen(tile);
+    const [failed, setFailed] = useState(false);
+    const source = !entry.isDirectory && entry.hasContent && near
+        ? entry.contentPath || entry.originalPath
+        : null;
+    const preview = useThumbnail(source, 192, entry.deleted);
+    const image = preview !== null && !failed;
+
+    return (
+        <Tile
+            $busy={false}
+            $current={false}
+            $dim={false}
+            $image={image}
+            $selected={selected}
+            data-search-block="true"
+            onClick={onSelect}
+            onContextMenu={onMenu}
+            onDoubleClick={onShow}
+            ref={tile}
+            title={entry.originalPath || entry.name}
+        >
+            <TileMedia>
+                {image
+                    ? (
+                        <img
+                            alt=""
+                            decoding="async"
+                            loading="lazy"
+                            onError={() => setFailed(true)}
+                            src={preview}
+                        />
+                    )
+                    : (
+                        <TileIcon>
+                            <EntryIcon entry={entry} size={gridIconSize(gridSize)}/>
+                        </TileIcon>
+                    )}
+            </TileMedia>
+            <TileCaption>
+                <TileName>{entry.name}</TileName>
+            </TileCaption>
+        </Tile>
+    );
+}
+
+
 
 const Page = styled.div`
     display: flex;
@@ -862,11 +1269,9 @@ const Table = styled.div`
     min-height: 0;
 `;
 
-const Columns = `24px minmax(0, 1.2fr) minmax(0, 1.6fr) 150px 90px 80px 58px`;
-
-const Head = styled.div`
+const Head = styled.div<{ $columns: string }>`
     display: grid;
-    grid-template-columns: ${Columns};
+    grid-template-columns: ${({$columns}) => $columns};
     gap: 14px;
     padding: 8px 22px;
     border-bottom: 1px solid var(--border-color);
@@ -914,9 +1319,9 @@ const VirtualSlice = styled.div`
     flex-direction: column;
 `;
 
-const Row = styled.div<{ $orphan: boolean; $checked: boolean }>`
+const Row = styled.div<{ $orphan: boolean; $checked: boolean; $columns: string }>`
     display: grid;
-    grid-template-columns: ${Columns};
+    grid-template-columns: ${({$columns}) => $columns};
     gap: 14px;
     align-items: center;
     height: ${RowHeight}px;
@@ -949,58 +1354,17 @@ const Cell = styled.span`
     white-space: nowrap;
 `;
 
-const CheckBox = styled.span<{ $checked: boolean }>`
-    display: grid;
-    place-items: center;
-    width: 15px;
-    height: 15px;
-    border: 1px solid ${({$checked}) => $checked ? "var(--border-color-focus)" : "var(--border-color-hover)"};
-    border-radius: 4px;
-    background: ${({$checked}) => $checked ? "var(--accent-primary)" : "transparent"};
-    color: #fff;
-`;
-
-/** The header's select-all box; a dash means only some rows are selected. */
-const SelectAll = styled.button<{ $checked: boolean; $partial: boolean }>`
-    display: grid;
-    place-items: center;
-    width: 15px;
-    height: 15px;
-    padding: 0;
-    border: 1px solid ${({$checked, $partial}) => $checked || $partial
-            ? "var(--border-color-focus)"
-            : "var(--border-color-hover)"};
-    border-radius: 4px;
-    background: ${({$checked, $partial}) => $checked || $partial
-            ? "var(--accent-primary)"
-            : "transparent"};
-    color: #fff;
-    cursor: pointer;
-    transition: border-color 120ms ease, background 120ms ease;
-
-    &:hover {
-        border-color: var(--border-color-focus);
-    }
-`;
-
-const Dash = styled.span`
-    width: 7px;
-    height: 1.5px;
-    border-radius: 1px;
-    background: #fff;
-`;
-
 const NameCell = styled(Cell)`
     display: flex;
     align-items: center;
     gap: 9px;
 `;
 
-const IconSlot = styled.span`
+const IconSlot = styled.span<{ $size?: number }>`
     display: grid;
     place-items: center;
-    width: 18px;
-    height: 18px;
+    width: ${({$size = 18}) => $size}px;
+    height: ${({$size = 18}) => $size}px;
     flex-shrink: 0;
 
     svg {

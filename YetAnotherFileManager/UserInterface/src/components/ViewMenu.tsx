@@ -6,14 +6,32 @@ import {elevatedPanel} from "../ui/panel";
 import {panelInStyle} from "../ui/motion";
 import {ViewColumns, ResetColumnWidthsEvent} from "./FileList";
 import {CrossIcon, EyeIcon, GridIcon, ListIcon, PanelIcon, SplitIcon} from "./Icons";
-import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
+import {type LocalizationKey, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
-interface ViewMenuProps {
-    view: ResolvedView;
-    onChange: (change: Partial<DirectoryView>) => void;
+/** One column the menu can tick; the label is a translation key like every other one. */
+export interface ViewMenuColumn {
+    id: string;
+    label: LocalizationKey;
+}
+
+export interface ViewMenuProps {
+    /** The list/grid layout of a folder; a page without one leaves it out, dropping those groups. */
+    view?: ResolvedView;
+    onChange?: (change: Partial<DirectoryView>) => void;
+    /** The columns the page shows; a page with its own list passes it as {@link columnList}. */
+    columns?: string[];
+    /** The columns this page can show, in menu order; the file list's when absent. */
+    columnList?: ViewMenuColumn[];
     onColumns: (columns: string[]) => void;
-    showImages: boolean;
-    onShowImages: (value: boolean) => void;
+    /** The preview strip under the list; a page without one leaves it out. */
+    showImages?: boolean;
+    onShowImages?: (value: boolean) => void;
+    /** Off for a page that exists once, where no setting can reach other folders. */
+    global?: boolean;
+    /** Off where the columns keep fixed widths, so there is nothing to reset. */
+    resetWidths?: boolean;
+    /** Off for a page whose rows keep the shell's icon size, which cannot be dragged bigger. */
+    listIconSize?: boolean;
     disabled?: boolean;
     /** The window may drive the panel, so a shortcut can open it; the picker leaves it local. */
     open?: boolean;
@@ -22,8 +40,29 @@ interface ViewMenuProps {
     shortcut?: string;
 }
 
+/** The file list's columns, the link target included: it is drawn inside the name cell. */
+const FileColumns: ViewMenuColumn[] = [
+    ...ViewColumns,
+    {id: "linkTarget", label: "link_target_after_the_name"},
+];
+
 /** The capture-style view button that sits with the window controls, and the panel it opens. */
-export function ViewMenu({view, onChange, onColumns, showImages, onShowImages, disabled, open: controlledOpen, onOpenChange, shortcut = ""}: ViewMenuProps) {
+export function ViewMenu({
+                             view,
+                             onChange,
+                             columns,
+                             columnList,
+                             onColumns,
+                             showImages,
+                             onShowImages,
+                             global = true,
+                             resetWidths = true,
+                             listIconSize = true,
+                             disabled,
+                             open: controlledOpen,
+                             onOpenChange,
+                             shortcut = "",
+                         }: ViewMenuProps) {
     const t = useTranslation();
     const [localOpen, setLocalOpen] = useState(false);
     const open = controlledOpen ?? localOpen;
@@ -55,18 +94,18 @@ export function ViewMenu({view, onChange, onColumns, showImages, onShowImages, d
         if (disabled) setOpen(false);
     }, [disabled]);
 
-    const columns = view.columns;
+    const listed = columnList ?? FileColumns;
+    const visible = columns ?? view?.columns ?? [];
+    /** A page without a grid has no mode to switch and no sizes to drag. */
+    const layout = view !== undefined && onChange !== undefined;
 
     const toggleColumn = (id: string) => {
-        const wanted = new Set(columns);
+        const wanted = new Set(visible);
         if (wanted.has(id)) wanted.delete(id);
         else wanted.add(id);
 
         // Keep the menu's order no matter which box was ticked last.
-        const ordered = ViewColumns.map((column) => column.id).filter((column) => wanted.has(column));
-        if (wanted.has("linkTarget")) ordered.push("linkTarget");
-
-        onColumns(ordered);
+        onColumns(listed.map((column) => column.id).filter((column) => wanted.has(column)));
     };
 
     return (
@@ -79,7 +118,7 @@ export function ViewMenu({view, onChange, onColumns, showImages, onShowImages, d
                 title={t("view")}
                 type="button"
             >
-                {view.mode === "grid" ? <GridIcon size={14}/> : <ListIcon size={14}/>}
+                {view?.mode === "grid" ? <GridIcon size={14}/> : <ListIcon size={14}/>}
             </Trigger>
 
             {open && (
@@ -92,98 +131,100 @@ export function ViewMenu({view, onChange, onColumns, showImages, onShowImages, d
                     </Head>
 
                     <Body>
-                        <Segmented>
-                            <Choice $on={view.mode === "list"} onClick={() => onChange({mode: "list"})} type="button">
-                                <ListIcon size={12}/> {t("list")}
-                            </Choice>
-                            <Choice $on={view.mode === "grid"} onClick={() => onChange({mode: "grid"})} type="button">
-                                <GridIcon size={12}/> {t("grid")}
-                            </Choice>
-                        </Segmented>
+                        {layout && (
+                            <>
+                                <Segmented>
+                                    <Choice $on={view.mode === "list"} onClick={() => onChange!({mode: "list"})} type="button">
+                                        <ListIcon size={12}/> {t("list")}
+                                    </Choice>
+                                    <Choice $on={view.mode === "grid"} onClick={() => onChange!({mode: "grid"})} type="button">
+                                        <GridIcon size={12}/> {t("grid")}
+                                    </Choice>
+                                </Segmented>
 
-                        <Group>
-                            <Slider>
-                                <FieldLabel>
-                                    <ListIcon size={11}/>{t("list_icon_size")}
-                                    <SizeValue>{view.iconSize}px</SizeValue>
-                                </FieldLabel>
-                                <Range
-                                    $fill={trackFill(view.iconSize, 16, 48)}
-                                    aria-label={t("list_icon_size")}
-                                    max={48}
-                                    min={16}
-                                    onChange={(event) => onChange({iconSize: Number(event.target.value)})}
-                                    step={2}
-                                    type="range"
-                                    value={view.iconSize}
-                                />
-                            </Slider>
-                            <Slider>
-                                <FieldLabel>
-                                    <GridIcon size={11}/>{t("grid_size")}
-                                    <SizeValue>{view.gridSize}px</SizeValue>
-                                </FieldLabel>
-                                <Range
-                                    $fill={trackFill(view.gridSize, 100, 260)}
-                                    aria-label={t("grid_size")}
-                                    max={260}
-                                    min={100}
-                                    onChange={(event) => onChange({gridSize: Number(event.target.value)})}
-                                    step={4}
-                                    type="range"
-                                    value={view.gridSize}
-                                />
-                            </Slider>
-                        </Group>
+                                <Group>
+                                    {listIconSize && (
+                                        <Slider>
+                                            <FieldLabel>
+                                                <ListIcon size={11}/>{t("list_icon_size")}
+                                                <SizeValue>{view.iconSize}px</SizeValue>
+                                            </FieldLabel>
+                                            <Range
+                                                $fill={trackFill(view.iconSize, 16, 48)}
+                                                aria-label={t("list_icon_size")}
+                                                max={48}
+                                                min={16}
+                                                onChange={(event) => onChange!({iconSize: Number(event.target.value)})}
+                                                step={2}
+                                                type="range"
+                                                value={view.iconSize}
+                                            />
+                                        </Slider>
+                                    )}
+                                    <Slider>
+                                        <FieldLabel>
+                                            <GridIcon size={11}/>{t("grid_size")}
+                                            <SizeValue>{view.gridSize}px</SizeValue>
+                                        </FieldLabel>
+                                        <Range
+                                            $fill={trackFill(view.gridSize, 100, 260)}
+                                            aria-label={t("grid_size")}
+                                            max={260}
+                                            min={100}
+                                            onChange={(event) => onChange!({gridSize: Number(event.target.value)})}
+                                            step={4}
+                                            type="range"
+                                            value={view.gridSize}
+                                        />
+                                    </Slider>
+                                </Group>
+                            </>
+                        )}
 
                         <Group>
                             <GroupHead>
                                 <GroupTitle><SplitIcon size={11}/>{t("columns")}</GroupTitle>
-                                <GlobalTag/>
-                                <ResetButton
-                                    onClick={() => window.dispatchEvent(new Event(ResetColumnWidthsEvent))}
-                                    title={t("reset_column_widths")}
-                                    type="button"
-                                >
-                                    {t("reset_widths")}
-                                </ResetButton>
+                                {global && <GlobalTag/>}
+                                {resetWidths && (
+                                    <ResetButton
+                                        onClick={() => window.dispatchEvent(new Event(ResetColumnWidthsEvent))}
+                                        title={t("reset_column_widths")}
+                                        type="button"
+                                    >
+                                        {t("reset_widths")}
+                                    </ResetButton>
+                                )}
                             </GroupHead>
                             <Checks>
-                                {ViewColumns.map((column) => (
+                                {listed.map((column) => (
                                     <Check key={column.id}>
                                         <input
-                                            checked={columns.includes(column.id)}
+                                            checked={visible.includes(column.id)}
                                             onChange={() => toggleColumn(column.id)}
                                             type="checkbox"
                                         />
                                         <span>{t(column.label)}</span>
                                     </Check>
                                 ))}
-                                <Check $wide>
-                                    <input
-                                        checked={columns.includes("linkTarget")}
-                                        onChange={() => toggleColumn("linkTarget")}
-                                        type="checkbox"
-                                    />
-                                    <span>{t("link_target_after_the_name")}</span>
-                                </Check>
                             </Checks>
                         </Group>
 
-                        <Group>
-                            <GroupHead>
-                                <GroupTitle><EyeIcon size={11}/>{t("preview_panel")}</GroupTitle>
-                                <GlobalTag/>
-                            </GroupHead>
-                            <Check>
-                                <input
-                                    checked={showImages}
-                                    onChange={() => onShowImages(!showImages)}
-                                    type="checkbox"
-                                />
-                                <span>{t("preview_under_the_list")}</span>
-                            </Check>
-                        </Group>
+                        {showImages !== undefined && onShowImages !== undefined && (
+                            <Group>
+                                <GroupHead>
+                                    <GroupTitle><EyeIcon size={11}/>{t("preview_panel")}</GroupTitle>
+                                    {global && <GlobalTag/>}
+                                </GroupHead>
+                                <Check>
+                                    <input
+                                        checked={showImages}
+                                        onChange={() => onShowImages(!showImages)}
+                                        type="checkbox"
+                                    />
+                                    <span>{t("preview_under_the_list")}</span>
+                                </Check>
+                            </Group>
+                        )}
                     </Body>
                 </Panel>
             )}

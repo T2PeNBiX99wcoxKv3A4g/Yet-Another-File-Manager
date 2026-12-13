@@ -13,7 +13,6 @@ import type {TabGroupInfo, TabInfo} from "../tabs";
 import {menuInStyle} from "../ui/motion";
 import {ClosedTabsPanel} from "./ClosedTabsPanel";
 import {TabsPanel, type SavedGroupInfo} from "./TabsPanel";
-import type {DirectoryView, ResolvedView} from "../api/files";
 import {prettyShortcuts, type ShortcutMap} from "../shortcuts";
 import {isPathDrag, readDraggedPaths} from "./FileTray";
 import {PlaceIcon} from "./PlaceIcon";
@@ -21,7 +20,7 @@ import {StatusCenter} from "./StatusCenter";
 import {HistoryPanel} from "./HistoryPanel";
 import {SharePanel} from "./SharePanel";
 import {CountBadge} from "./CountBadge";
-import {ViewMenu} from "./ViewMenu";
+import {ViewMenu, type ViewMenuProps} from "./ViewMenu";
 import type {TaskInfo} from "../api/tasks";
 import {isArchiveLocation, isZipArchiveLocation} from "../utils/format";
 import {
@@ -52,11 +51,8 @@ interface TitleBarProps {
     /** Moves a tab; the group it lands in, or null to take it out of its group. */
     onReorder: (id: string, beforeId: string, after?: boolean, group?: string | null) => void;
     onTransferToTab: (paths: string[], target: string, move: boolean) => void;
-    view: ResolvedView;
-    onViewChange: (change: Partial<DirectoryView>) => void;
-    onColumns: (columns: string[]) => void;
-    showImages: boolean;
-    onShowImages: (value: boolean) => void;
+    /** What the view menu offers for the active tab: a folder passes its layout, a page its columns. */
+    viewMenu: Omit<ViewMenuProps, "disabled" | "open" | "onOpenChange" | "shortcut">;
     tasks: TaskInfo[];
     onClearTasks: () => void;
     /** Stops one running operation from its status-center row. */
@@ -121,11 +117,7 @@ export function TitleBar({
                              onNewTab,
                              onReorder,
                              onTransferToTab,
-                             view,
-                             onViewChange,
-                             onColumns,
-                             showImages,
-                             onShowImages,
+                             viewMenu,
                              tasks,
                              onClearTasks,
                              onCancelTask,
@@ -174,6 +166,10 @@ export function TitleBar({
     const tabHover = useRef<{ id: string; timer: number } | null>(null);
     const scroller = useRef<HTMLDivElement | null>(null);
     const activeTab = useRef<HTMLButtonElement | null>(null);
+
+    // The view menu covers the pages whose listing can be shaped: the folder list and the bin.
+    const activeKind = tabs.find((tab) => tab.id === activeId)?.kind;
+    const viewMenuAvailable = activeKind === "files" || activeKind === "recycle";
 
     const measure = useCallback(() => {
         const element = scroller.current;
@@ -661,12 +657,8 @@ export function TitleBar({
                     shortcut={prettyShortcuts(shortcuts.statusCenter)}
                 />
                 <ViewMenu
-                    disabled={tabs.find((tab) => tab.id === activeId)?.kind !== "files"}
-                    onChange={onViewChange}
-                    onColumns={onColumns}
-                    onShowImages={onShowImages}
-                    showImages={showImages}
-                    view={view}
+                    {...viewMenu}
+                    disabled={!viewMenuAvailable}
                     open={panel === "view"}
                     onOpenChange={(open) => onPanelChange(open ? "view" : null)}
                     shortcut={prettyShortcuts(shortcuts.viewMenu)}
