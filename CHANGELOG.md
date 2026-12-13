@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.81.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.80.0..v0.81.0) - 2026-12-13
+
+### ⛰️  Features
+
+- *(ui)* Glide the wheel and animate the split view - ([13e6411](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/13e64117e2a4b1c247884e7482852e7403d8c66d))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([0ff891f](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/0ff891ffef799a6b38fda7f8a24bdbeba1369d96))
+
+
 ## [0.80.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.79.3..v0.80.0) - 2026-12-13
 
 ### ⛰️  Features
