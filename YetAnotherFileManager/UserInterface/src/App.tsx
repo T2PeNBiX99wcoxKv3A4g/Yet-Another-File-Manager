@@ -160,11 +160,13 @@ import {readStoredJson, readStoredNumber, writeStoredJson, writeStoredNumber} fr
 import {
     readRecycleColumns,
     readRecycleGridSize,
+    readRecycleIconSize,
     readRecycleMode,
     readRecyclePreview,
     RecycleColumns,
     writeRecycleColumns,
     writeRecycleGridSize,
+    writeRecycleIconSize,
     writeRecycleMode,
     writeRecyclePreview,
     type RecycleViewMode,
@@ -603,6 +605,7 @@ export default function App() {
     const [recyclePreview, setRecyclePreview] = useState<boolean>(readRecyclePreview);
     const [recycleMode, setRecycleMode] = useState<RecycleViewMode>(readRecycleMode);
     const [recycleGridSize, setRecycleGridSize] = useState<number>(readRecycleGridSize);
+    const [recycleIconSize, setRecycleIconSize] = useState<number>(readRecycleIconSize);
 
     const changeRecycleColumns = useCallback((columns: string[]) => {
         setRecycleColumns(columns);
@@ -614,7 +617,7 @@ export default function App() {
         writeRecyclePreview(value);
     }, []);
 
-    /** The bin has no list icon size of its own: its rows always draw the shell's 18px glyph. */
+    /** The bin draws its rows and its grid at its own sizes, kept with the rest of its view. */
     const changeRecycleView = useCallback((change: Partial<DirectoryView>) => {
         if (change.mode) {
             setRecycleMode(change.mode);
@@ -624,6 +627,11 @@ export default function App() {
         if (change.gridSize !== undefined) {
             setRecycleGridSize(change.gridSize);
             writeRecycleGridSize(change.gridSize);
+        }
+
+        if (change.iconSize !== undefined) {
+            setRecycleIconSize(change.iconSize);
+            writeRecycleIconSize(change.iconSize);
         }
     }, []);
 
@@ -4091,15 +4099,15 @@ export default function App() {
             ?? quickName(quickAccess, location, folderName(location) || t("files"));
     };
 
-    /** The bin's own view: list or grid and the tile height, with no list icon size of its own. */
+    /** The bin's own view: list or grid, the tile height and the row icon, kept with its columns. */
     const recycleView: ResolvedView = useMemo(() => ({
         columns: recycleColumns,
         gridSize: recycleGridSize,
-        iconSize: 18,
+        iconSize: recycleIconSize,
         mode: recycleMode,
         sort: "name",
         sortDescending: false,
-    }), [recycleColumns, recycleGridSize, recycleMode]);
+    }), [recycleColumns, recycleGridSize, recycleIconSize, recycleMode]);
 
     /** The view menu follows the tab: a folder shapes its list, the bin only picks its columns. */
     const viewMenu = useMemo(() => kind === "recycle"
@@ -4107,7 +4115,6 @@ export default function App() {
             columnList: RecycleColumns,
             columns: recycleColumns,
             global: false,
-            listIconSize: false,
             onChange: changeRecycleView,
             onColumns: changeRecycleColumns,
             onShowImages: changeRecyclePreview,
@@ -4545,6 +4552,7 @@ export default function App() {
                                     toolbarSlot={pageActions}
                                     columns={recycleColumns}
                                     gridSize={recycleGridSize}
+                                    iconSize={recycleIconSize}
                                     imageStripHeight={imageStripHeight}
                                     mode={recycleMode}
                                     onImageStripHeight={setImageStripHeight}

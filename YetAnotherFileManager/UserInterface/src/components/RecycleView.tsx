@@ -113,6 +113,8 @@ interface RecycleViewProps {
     /** List or grid, and how tall a grid tile is; the folder list's own two values, kept apart. */
     mode: "list" | "grid";
     gridSize: number;
+    /** The glyph a list row draws; the rows grow with it, the way a folder's do. */
+    iconSize: number;
     /** Draws the picture strip under the list. */
     showPreview: boolean;
     /** The strip's height, and where a drag of the divider above it is remembered. */
@@ -147,6 +149,7 @@ export function RecycleView({
                                 columns,
                                 mode,
                                 gridSize,
+                                iconSize,
                                 showPreview,
                                 imageStripHeight,
                                 onImageStripHeight,
@@ -684,12 +687,15 @@ export function RecycleView({
         onStatusChange?.(status);
     }, [status, onStatusChange]);
 
+    /** A taller glyph makes a taller row, the same way a folder's list grows its rows. */
+    const rowHeight = Math.max(RowHeight, iconSize + 20);
+
     // Only the rows near the viewport exist; a search needs every row in the DOM to highlight it.
     const searching = Boolean(find?.open && find.query.trim().length > 0);
     const windowed = !searching && rows.length > 80;
-    const visibleCount = Math.max(1, Math.ceil(Math.max(viewHeight, RowHeight * 8) / RowHeight));
+    const visibleCount = Math.max(1, Math.ceil(Math.max(viewHeight, rowHeight * 8) / rowHeight));
     const start = windowed
-        ? Math.min(Math.max(0, Math.floor(scrollTop / RowHeight) - 4), Math.max(0, rows.length - visibleCount))
+        ? Math.min(Math.max(0, Math.floor(scrollTop / rowHeight) - 4), Math.max(0, rows.length - visibleCount))
         : 0;
     const shownRows = windowed
         ? rows.slice(start, Math.min(rows.length, start + visibleCount + 8))
@@ -699,6 +705,7 @@ export function RecycleView({
         <Row
             $checked={selected.has(entry.id)}
             $columns={template}
+            $height={rowHeight}
             $orphan={entry.isOrphan}
             data-search-block="true"
             key={entry.id}
@@ -726,7 +733,7 @@ export function RecycleView({
                 {selected.has(entry.id) && <CheckIcon size={10}/>}
             </SelectionBox>
             <NameCell>
-                <EntryIcon entry={entry}/>
+                <EntryIcon entry={entry} size={iconSize}/>
                 <span>{entry.name}</span>
                 {entry.isOrphan && (
                     <Tag>{t((entry.hasContent ? "record_missing" : "metadata_only") as LocalizationKey)}</Tag>
@@ -993,9 +1000,9 @@ export function RecycleView({
                                             if (event.target === event.currentTarget)
                                                 setSelected(new Set());
                                         }}
-                                        style={{height: rows.length * RowHeight}}
+                                        style={{height: rows.length * rowHeight}}
                                     >
-                                        <VirtualSlice style={{transform: `translateY(${start * RowHeight}px)`}}>
+                                        <VirtualSlice style={{transform: `translateY(${start * rowHeight}px)`}}>
                                             {shownRows.map(renderRow)}
                                         </VirtualSlice>
                                     </VirtualSpace>
@@ -1319,12 +1326,12 @@ const VirtualSlice = styled.div`
     flex-direction: column;
 `;
 
-const Row = styled.div<{ $orphan: boolean; $checked: boolean; $columns: string }>`
+const Row = styled.div<{ $orphan: boolean; $checked: boolean; $columns: string; $height: number }>`
     display: grid;
     grid-template-columns: ${({$columns}) => $columns};
     gap: 14px;
     align-items: center;
-    height: ${RowHeight}px;
+    height: ${({$height}) => $height}px;
     padding: 8px 12px;
     border: 1px solid ${({$checked}) => $checked ? "rgba(var(--accent-rgb), 0.38)" : "transparent"};
     border-radius: var(--radius-sm);

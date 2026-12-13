@@ -16,6 +16,7 @@ const ColumnsKey = "yafm.recycle.columns";
 const PreviewKey = "yafm.recycle.preview";
 const ModeKey = "yafm.recycle.mode";
 const GridSizeKey = "yafm.recycle.gridSize";
+const IconSizeKey = "yafm.recycle.iconSize";
 
 /** The bin draws a list or a grid, the same two the folder list offers. */
 export type RecycleViewMode = "list" | "grid";
@@ -56,4 +57,13 @@ export function readRecycleGridSize(): number {
 
 export function writeRecycleGridSize(size: number) {
     writeStoredNumber(GridSizeKey, size);
+}
+
+/** The glyph a list row draws; a taller icon makes the rows taller, as in a folder. */
+export function readRecycleIconSize(): number {
+    return readStoredNumber(IconSizeKey, 18);
+}
+
+export function writeRecycleIconSize(size: number) {
+    writeStoredNumber(IconSizeKey, size);
 }
