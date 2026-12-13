@@ -121,7 +121,7 @@ import {BuiltinIcon} from "../icons/fileTypes";
 import {ThemePresets} from "../themePresets";
 import {DurationInput} from "./DurationInput";
 import {GlobalTag} from "./GlobalTag";
-import {ViewColumns} from "./FileList";
+import {ViewColumns} from "../ui/viewColumns";
 import {ContextMenuScopes, contextMenuEntriesFor, contextMenuLabel} from "./contextMenuEntries";
 import {BuiltInBackgrounds, BuiltInVideos} from "../backgrounds/concepts";
 import {isVideoPath} from "./Wallpaper";

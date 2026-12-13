@@ -18,7 +18,13 @@ internal static class SharePaths
         if (combined.Equals(fullRoot, comparison))
             return combined;
 
-        return combined.StartsWith(fullRoot + Path.DirectorySeparatorChar, comparison) ? combined : null;
+        // A drive root ("N:\") already ends with the separator, so appending another one would build
+        // "N:\\" and refuse every child of a share that is a whole drive.
+        var prefix = fullRoot.EndsWith(Path.DirectorySeparatorChar)
+            ? fullRoot
+            : fullRoot + Path.DirectorySeparatorChar;
+
+        return combined.StartsWith(prefix, comparison) ? combined : null;
     }
 
     /// <summary>The parent of a share-relative path, for breadcrumbs; null at the share root.</summary>

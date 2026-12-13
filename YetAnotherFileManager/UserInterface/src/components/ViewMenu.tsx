@@ -1,14 +1,13 @@
 import {useEffect, useRef, useState} from "react";
 import styled from "styled-components";
-import type {DirectoryView, ResolvedView} from "../api/files";
-import {defaultViewSettings} from "../api/files";
+import {type DirectoryView, type ResolvedView} from "../api/files";
 import {GlobalTag} from "./GlobalTag";
 import {cardSurface} from "../ui/panel";
 import {Range, rangeFill} from "../ui/inputs";
 import {useDismissable} from "../ui/dismiss";
 import {PanelBody, PanelClose, PanelHead, PanelSurface, PanelTitle, PanelTrigger} from "../ui/panelChrome";
 import {LayoutPreview} from "../ui/layoutPreview";
-import {ViewColumns, ResetColumnWidthsEvent} from "./FileList";
+import {ResetColumnWidthsEvent, ViewColumns} from "../ui/viewColumns";
 import {CrossIcon, EyeIcon, GridIcon, ListIcon, PanelIcon, RefreshIcon, SplitIcon} from "./Icons";
 import {type LocalizationKey, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
@@ -42,6 +41,11 @@ export interface ViewMenuProps {
     columnsPanel?: boolean;
     /** Where a size's reset goes; the app's own defaults unless a page was born with another. */
     resetSizes?: { iconSize?: number; gridSize?: number };
+    /**
+     * What the reset buttons of the two sliders go back to. The window passes the defaults the
+     * host configured; a page that has no settings to read falls back to the menu's own numbers.
+     */
+    defaults?: { iconSize: number; gridSize: number };
     disabled?: boolean;
     /** The window may drive the panel, so a shortcut can open it; the picker leaves it local. */
     open?: boolean;
@@ -71,6 +75,7 @@ export function ViewMenu({
                              modeSwitch = true,
                              columnsPanel = true,
                              resetSizes,
+                             defaults,
                              disabled,
                              open: controlledOpen,
                              onOpenChange,
@@ -93,10 +98,10 @@ export function ViewMenu({
     /** A page without a grid has no mode to switch and no sizes to drag. */
     const layout = view !== undefined && onChange !== undefined;
 
-    // What a reset goes back to: the app's defaults, or the ones the page was born with.
-    const defaults = defaultViewSettings();
-    const resetIconSize = resetSizes?.iconSize ?? defaults.iconSize;
-    const resetGridSize = resetSizes?.gridSize ?? defaults.gridSize;
+    // What a reset goes back to: the page's own numbers, the defaults the window passed, or the
+    // menu's own pair — the last one for a page that has no settings to read, such as the share.
+    const resetIconSize = resetSizes?.iconSize ?? defaults?.iconSize ?? 16;
+    const resetGridSize = resetSizes?.gridSize ?? defaults?.gridSize ?? 120;
 
     const toggleColumn = (id: string) => {
         const wanted = new Set(visible);

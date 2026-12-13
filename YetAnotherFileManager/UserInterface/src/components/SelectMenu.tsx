@@ -1,4 +1,4 @@
-import {type ReactNode, useRef, useState} from "react";
+import {type ReactNode, useLayoutEffect, useRef, useState} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {menuInStyle} from "../ui/motion";
@@ -39,7 +39,21 @@ export function SelectMenu({value, options, onChange, disabled, width, icon, too
         bottom?: number;
     } | null>(null);
     const button = useRef<HTMLButtonElement | null>(null);
+    const list = useRef<HTMLDivElement | null>(null);
+    const [listLeft, setListLeft] = useState<number | null>(null);
     const current = options.find((option) => option.value === value) ?? options[0];
+
+    // The list is as wide as its longest label, so a trigger near the right edge (the share page's
+    // globe) would push it out of the window. Its own layout width is measured once it is open and
+    // the left edge is pulled back just enough to keep it inside.
+    useLayoutEffect(() => {
+        const element = list.current;
+
+        if (!anchor || !element)
+            return;
+
+        setListLeft(Math.max(8, Math.min(anchor.left, window.innerWidth - element.offsetWidth - 8)));
+    }, [anchor]);
 
     // The list is in a portal, so the button alone does not cover it; the list carries its marker.
     useDismissable(button, () => setAnchor(null), {
@@ -64,6 +78,7 @@ export function SelectMenu({value, options, onChange, disabled, width, icon, too
         // list would land outside the viewport.
         const needed = options.length * 31 + 10;
         const openUp = rect.bottom + 4 + needed > window.innerHeight;
+        setListLeft(null);
         setAnchor({
             left: rect.left,
             width: rect.width,
@@ -95,8 +110,9 @@ export function SelectMenu({value, options, onChange, disabled, width, icon, too
                     aria-label={t("options")}
                     data-select-menu="true"
                     $menuZIndex={zIndex}
+                    ref={list}
                     role="listbox"
-                    style={{bottom: anchor.bottom, left: anchor.left, minWidth: anchor.width, top: anchor.top}}
+                    style={{bottom: anchor.bottom, left: listLeft ?? anchor.left, minWidth: anchor.width, top: anchor.top}}
                 >
                     {options.map((option) => (
                         <Option

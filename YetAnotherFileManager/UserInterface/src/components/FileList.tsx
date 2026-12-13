@@ -81,6 +81,7 @@ import {Pill, Spinner} from "../ui/atoms";
 import {type LocalizationKey, type Translate, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {type EntryGroup, groupEntries, GridRules, PreviewKindRules} from "../ui/grouping";
 import {DefaultStripHeight, useImageStrip} from "../ui/imageStrip";
+import {ResetColumnWidthsEvent, ViewColumns} from "../ui/viewColumns";
 
 /**
  * How many preview tiles the strip mounts at once. A huge folder would stall the window if every
@@ -91,18 +92,6 @@ const PreviewPage = 200;
 
 /** How long a select-all waits for the rest of the folder before it takes what is loaded. */
 const SelectAllGraceMs = 3000;
-
-/** The columns the list can show besides the name. `linkTarget` is drawn inside the name cell. */
-export const ViewColumns: { id: string; label: LocalizationKey; width: number }[] = [
-    {id: "type", label: "type", width: 150},
-    {id: "size", label: "size", width: 100},
-    {id: "modified", label: "modified", width: 150},
-    {id: "created", label: "created", width: 150},
-    {id: "items", label: "items", width: 70},
-    {id: "linkCount", label: "links", width: 70},
-    {id: "linkStatus", label: "link", width: 90},
-    {id: "tags", label: "tags", width: 150},
-];
 
 interface FileListProps {
     listing: DirectoryListing | null;
@@ -236,9 +225,6 @@ const NoBusy: BusyPaths = {};
 
 /** Where the dragged column widths live, and how narrow or wide one may become. */
 const ColumnWidthKey = "yafm.columnWidths";
-
-/** Fired by the view menu's reset button, so every list in the window drops its widths. */
-export const ResetColumnWidthsEvent = "yafm.reset-column-widths";
 
 const MinColumnWidth = 64;
 const MaxColumnWidth = 720;

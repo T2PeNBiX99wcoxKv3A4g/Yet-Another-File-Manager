@@ -4147,11 +4147,16 @@ export default function App() {
         mode: "grid",
     }), [view]);
 
-    /** The view menu follows the tab: a folder shapes its list, the bin only picks its columns. */
+    /**
+     * The view menu follows the tab: a folder shapes its list, the bin only picks its columns.
+     * The menu no longer reads the host's defaults itself — that would put the window's settings
+     * behind a component the public share page also draws — so they are passed in here.
+     */
     const viewMenu = useMemo(() => kind === "recycle"
         ? {
             columnList: RecycleColumns,
             columns: recycleColumns,
+            defaults: defaultViewSettings(),
             global: false,
             onChange: changeRecycleView,
             onColumns: changeRecycleColumns,
@@ -4164,12 +4169,14 @@ export default function App() {
         : kind === "gallery"
             ? {
                 columnsPanel: false,
+                defaults: defaultViewSettings(),
                 listIconSize: false,
                 modeSwitch: false,
                 onChange: changeGalleryView,
                 view: galleryView,
             }
             : {
+                defaults: defaultViewSettings(),
                 onChange: changeView,
                 onColumns: setColumns,
                 onShowImages: setShowImages,

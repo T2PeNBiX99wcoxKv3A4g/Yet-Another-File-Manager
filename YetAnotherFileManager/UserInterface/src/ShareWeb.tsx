@@ -1,17 +1,43 @@
 import {type FormEvent, useEffect, useMemo, useRef, useState} from "react";
 import styled, {createGlobalStyle} from "styled-components";
-import {useTheme} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
+import {TranslationContext, type LocalizationKey, useTheme} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
+import type {ResolvedView} from "./api/files";
+import {SelectMenu} from "./components/SelectMenu";
+import {ViewMenu} from "./components/ViewMenu";
+import {
+    Dash,
+    GridBody,
+    SelectAll,
+    SelectionBox,
+    Strip,
+    StripCount,
+    StripHead,
+    Tile,
+    TileCaption,
+    TileIcon,
+    TileMedia,
+    TileMeta,
+    TileName,
+    Tiles,
+    gridIconSize,
+} from "./components/EntryTiles";
+import {CheckIcon} from "./components/Icons";
+import {DefaultStripHeight} from "./ui/imageStrip";
+import {ViewColumns} from "./ui/viewColumns";
+import {PrimaryButton} from "./ui/buttons";
 import {applyTheme} from "./theme";
-import {errorText, formatBytes} from "./utils/format";
+import {errorText, formatBytes, ImageExtensions} from "./utils/format";
 import {shareProof} from "./share-crypto";
 import {
     detectShareLanguage,
     hasSavedShareLanguage,
     normalizeShareLanguage,
     rememberShareLanguage,
+    shareStrings,
+    shareTranslator,
     type ShareLanguage,
     ShareLanguages,
-    shareStrings,
+    type ShareStrings,
 } from "./share-i18n";
 
 interface ShareWebConfig {
@@ -78,12 +104,41 @@ const Page = createGlobalStyle`
 
 /** The browser-facing file server: one page that lists the web shares and lets visitors browse,
  *  download and upload, drawn with the same theme tokens as the desktop app. */
-type SortColumn = "name" | "size" | "modified";
+type SortColumn = "name" | "type" | "size" | "modified";
 
 interface SortState {
     column: SortColumn;
     descending: boolean;
 }
+
+/** The visitor's list or grid, kept beside the sort and the visibility flags, in this browser. */
+interface ShareView {
+    mode: "list" | "grid";
+    iconSize: number;
+    gridSize: number;
+    columns: string[];
+    showImages: boolean;
+}
+
+/**
+ * The three columns the share data can fill — a web listing carries a name, a size and a time and
+ * nothing else. They are the app's own definitions, taken from the same table the view menu draws,
+ * so the page cannot drift from the window it mirrors.
+ */
+const ShareColumns: { id: SortColumn; label: LocalizationKey; width: number }[] =
+    ViewColumns.filter((column): column is { id: SortColumn; label: LocalizationKey; width: number } =>
+        column.id === "type" || column.id === "size" || column.id === "modified");
+
+const SortableColumns = ["name", "type", "size", "modified"] as const;
+
+/** A page that has never been shown a view starts where the app starts: a list, no strip. */
+const DefaultView: ShareView = {
+    columns: ShareColumns.map((column) => column.id),
+    gridSize: 120,
+    iconSize: 16,
+    mode: "list",
+    showImages: false,
+};
 
 function readFlag(key: string): boolean {
     try {
@@ -101,9 +156,42 @@ function writeFlag(key: string, value: boolean): void {
     }
 }
 
+/** The saved view, with every field a visitor's browser could have handed back untrusted. */
+function readView(): ShareView {
+    try {
+        const saved = JSON.parse(localStorage.getItem("yafm.share.view") ?? "null") as Partial<ShareView> | null;
+        if (!saved)
+            return {...DefaultView};
+
+        const known = ShareColumns.map((column) => column.id);
+
+        return {
+            columns: Array.isArray(saved.columns)
+                ? known.filter((id) => saved.columns!.includes(id))
+                : [...DefaultView.columns],
+            gridSize: typeof saved.gridSize === "number" ? saved.gridSize : DefaultView.gridSize,
+            iconSize: typeof saved.iconSize === "number" ? saved.iconSize : DefaultView.iconSize,
+            mode: saved.mode === "grid" ? "grid" : "list",
+            showImages: saved.showImages === true,
+        };
+    } catch {
+        return {...DefaultView};
+    }
+}
+
+function writeView(view: ShareView): void {
+    try {
+        localStorage.setItem("yafm.share.view", JSON.stringify(view));
+    } catch {
+        // The choice still applies for this visit.
+    }
+}
+
 export function ShareWeb() {
     const [language, setLanguage] = useState<ShareLanguage>(detectShareLanguage);
     const t = shareStrings(language);
+    // The app's own menus ask for the app's keys; the share table answers them.
+    const translate = useMemo(() => shareTranslator(language), [language]);
     const [config, setConfig] = useState<ShareWebConfig | null>(null);
     // A visitor's browser decides, not the machine that serves the share.
     const theme = useTheme("system");
@@ -121,10 +209,14 @@ export function ShareWeb() {
     const pageLoaded = useRef(false);
     const [showHidden, setShowHidden] = useState(() => readFlag("yafm.share.hidden"));
     const [showSystem, setShowSystem] = useState(() => readFlag("yafm.share.system"));
+    const [view, setView] = useState<ShareView>(readView);
+    const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
+    /** The row a Shift click measures its range from, exactly as the app's list keeps it. */
+    const anchor = useRef<string | null>(null);
     const [sort, setSort] = useState<SortState>(() => {
         try {
             const saved = JSON.parse(localStorage.getItem("yafm.share.sort") ?? "null") as SortState | null;
-            if (saved && ["name", "size", "modified"].includes(saved.column))
+            if (saved && SortableColumns.includes(saved.column))
                 return saved;
         } catch {
             // Fall through to the default A-Z order.
@@ -254,6 +346,9 @@ export function ShareWeb() {
     const load = async (shareId: string, path: string, hidden = showHidden, system = showSystem) => {
         setBusy(true);
         setError(null);
+        // A new folder is a new selection; nothing checked in the old one still exists here.
+        setSelected(new Set());
+        anchor.current = null;
         try {
             const data = await getJson<ShareWebListing>(
                 `/api/browse/${encodeURIComponent(shareId)}?path=${encodeURIComponent(path)}`
@@ -304,6 +399,13 @@ export function ShareWeb() {
         }
     };
 
+    /** Applies one change from the view menu and remembers it for the next visit. */
+    const changeView = (change: Partial<ShareView>) => {
+        const next = {...view, ...change};
+        setView(next);
+        writeView(next);
+    };
+
     const entries = useMemo(() => {
         const list = [...(listing?.entries ?? [])];
         const direction = sort.descending ? -1 : 1;
@@ -314,13 +416,67 @@ export function ShareWeb() {
 
             const result = sort.column === "name"
                 ? left.name.localeCompare(right.name, undefined, {numeric: true, sensitivity: "base"})
-                : sort.column === "size"
-                    ? left.size - right.size
-                    : left.modified - right.modified;
+                : sort.column === "type"
+                    ? extensionOf(left.name).localeCompare(extensionOf(right.name))
+                    : sort.column === "size"
+                        ? left.size - right.size
+                        : left.modified - right.modified;
 
             return result * direction;
         });
     }, [listing, sort]);
+
+    const paths = useMemo(() => entries.map((entry) => entry.path), [entries]);
+
+    /** Explorer's plain, Ctrl and Shift rules, the same ones the window's list applies. */
+    const selectEntry = (event: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }, path: string) => {
+        const additive = event.ctrlKey || event.metaKey;
+
+        if (event.shiftKey && anchor.current !== null) {
+            const from = paths.indexOf(anchor.current);
+            const to = paths.indexOf(path);
+
+            if (from >= 0 && to >= 0) {
+                const next = additive ? new Set(selected) : new Set<string>();
+
+                for (let index = Math.min(from, to); index <= Math.max(from, to); index++)
+                    next.add(paths[index]);
+
+                setSelected(next);
+                return;
+            }
+        }
+
+        if (additive) {
+            const next = new Set(selected);
+
+            if (!next.delete(path)) next.add(path);
+
+            anchor.current = path;
+            setSelected(next);
+            return;
+        }
+
+        anchor.current = path;
+        setSelected(new Set([path]));
+    };
+
+    /** The checkbox toggles one entry without disturbing the rest of the selection. */
+    const toggleEntry = (path: string) => {
+        const next = new Set(selected);
+
+        if (!next.delete(path)) next.add(path);
+
+        setSelected(next);
+    };
+
+    const chosen = useMemo(() => entries.filter((entry) => selected.has(entry.path)), [entries, selected]);
+    const allSelected = entries.length > 0 && chosen.length === entries.length;
+
+    const toggleAll = () => {
+        anchor.current = null;
+        setSelected(allSelected ? new Set() : new Set(paths));
+    };
 
     const uploadFiles = async (files: FileList | null) => {
         if (!active || !files || files.length === 0)
@@ -350,8 +506,54 @@ export function ShareWeb() {
         }
     };
 
+    /**
+     * The selection as one archive. The folder goes in the query and every entry repeats `name`,
+     * so the server can zip exactly what was ticked without this page knowing how to zip.
+     */
+    const downloadSelected = () => {
+        if (!active || chosen.length === 0)
+            return;
+
+        const query = new URLSearchParams({path: listing?.path ?? ""});
+        for (const entry of chosen)
+            query.append("name", entry.name);
+
+        startDownload(`/api/download/${encodeURIComponent(active)}?${query.toString()}`);
+    };
+
+    const openEntry = (entry: ShareWebEntry) => {
+        if (!active)
+            return;
+
+        if (entry.isDirectory)
+            void load(active, entry.path);
+        else
+            startDownload(fileUrl(active, entry.path));
+    };
+
     const path = listing?.path ?? "";
     const crumbs = path.split("/").filter(Boolean);
+    const visible = useMemo(
+        () => ShareColumns.filter((column) => view.columns.includes(column.id)),
+        [view.columns],
+    );
+    const template = `minmax(160px, 1fr) ${visible.map((column) => `${column.width}px`).join(" ")}`.trim();
+    const rowHeight = Math.max(40, view.iconSize + 20);
+    const previews = useMemo(
+        () => entries.filter((entry) => !entry.isDirectory && isImage(entry.name)),
+        [entries],
+    );
+    const resolvedView: ResolvedView = useMemo(() => ({
+        columns: view.columns,
+        gridSize: view.gridSize,
+        iconSize: view.iconSize,
+        mode: view.mode,
+        sort: sort.column,
+        sortDescending: sort.descending,
+    }), [view, sort]);
+
+    /** "↑"/"↓" beside the column that is sorted, the arrow the window's own header draws. */
+    const markOf = (column: SortColumn) => sort.column === column ? (sort.descending ? " ↓" : " ↑") : "";
 
     if (access?.state !== "allowed") {
         return (
@@ -409,221 +611,383 @@ export function ShareWeb() {
         );
     }
 
+    const body = busy && !listing
+        ? <Empty>{t.reading}</Empty>
+        : entries.length === 0
+            ? <Empty>{busy ? t.reading : t.empty}</Empty>
+            : null;
+
     return (
-        <Root>
-            <Page/>
-            <Header>
-                <HeaderTop>
-                    <Brand>
-                        <Logo><img alt="" src="/app-icon"/></Logo>
-                        <BrandText>
-                            <h1>{config?.device ?? t.sharedFolders}</h1>
-                            <span>{config?.app ?? "Yet Another File Manager"}{config?.version ? ` · v${config.version}` : ""}</span>
-                        </BrandText>
-                    </Brand>
+        <TranslationContext.Provider value={translate}>
+            <Root>
+                <Page/>
+                <Header>
+                    <HeaderTop>
+                        <Brand>
+                            <Logo><img alt="" src="/app-icon"/></Logo>
+                            <BrandText>
+                                <h1>{config?.device ?? t.sharedFolders}</h1>
+                                <span>{config?.app ?? "Yet Another File Manager"}{config?.version ? ` · v${config.version}` : ""}</span>
+                            </BrandText>
+                        </Brand>
 
-                    <HeaderActions>
-                        <LanguageBox title={t.language}>
-                            <GlobeGlyph size={14}/>
-                        <LanguageSelect
-                            aria-label={t.language}
-                            onChange={(event) => {
-                                const next = event.target.value as ShareLanguage;
-                                setLanguage(next);
-                                rememberShareLanguage(next);
-                            }}
-                            title={t.language}
-                            value={language}
-                        >
-                            {ShareLanguages.map((item) => (
-                                <option key={item.id} value={item.id}>{item.label}</option>
-                            ))}
-                        </LanguageSelect>
-                        </LanguageBox>
-                    </HeaderActions>
-                </HeaderTop>
+                        <HeaderActions>
+                            <LanguageBox>
+                                <SelectMenu
+                                    icon={<GlobeGlyph size={14}/>}
+                                    onChange={(value) => {
+                                        const next = value as ShareLanguage;
+                                        setLanguage(next);
+                                        rememberShareLanguage(next);
+                                    }}
+                                    options={ShareLanguages.map((item) => ({label: item.label, value: item.id}))}
+                                    tooltip={`${t.language}: ${ShareLanguages.find((item) => item.id === language)?.label ?? language}`}
+                                    value={language}
+                                />
+                            </LanguageBox>
+                        </HeaderActions>
+                    </HeaderTop>
 
-                <Tabs>
-                    {shares.map((share) => (
-                        <Tab
-                            $active={share.id === active}
-                            key={share.id}
-                            onClick={() => openShare(share.id)}
-                            type="button"
-                        >
-                            <FolderGlyph size={13}/>
-                            {share.name}
-                        </Tab>
-                    ))}
-                </Tabs>
-            </Header>
+                    <Tabs>
+                        {shares.map((share) => (
+                            <Tab
+                                $active={share.id === active}
+                                key={share.id}
+                                onClick={() => openShare(share.id)}
+                                type="button"
+                            >
+                                <FolderGlyph size={13}/>
+                                {share.name}
+                            </Tab>
+                        ))}
+                    </Tabs>
+                </Header>
 
-            <Main>
-                {error && <Notice>{error}</Notice>}
+                <Main>
+                    {error && <Notice>{error}</Notice>}
 
-                {shares.length === 0
-                    ? <Empty>{t.noShares}</Empty>
-                    : (
-                        <>
-                            <Toolbar>
-                                <Crumbs>
-                                    <Crumb
-                                        onClick={() => active && void load(active, "")}
-                                        type="button"
-                                    >
-                                        {listing?.name ?? t.sharedFolders}
-                                    </Crumb>
-                                    {crumbs.map((part, index) => (
-                                        <CrumbGroup key={`${part}-${index}`}>
-                                            <Caret>/</Caret>
-                                            <Crumb
-                                                $last={index === crumbs.length - 1}
-                                                onClick={() => active && void load(active, crumbs.slice(0, index + 1).join("/"))}
+                    {shares.length === 0
+                        ? <Empty>{t.noShares}</Empty>
+                        : (
+                            <>
+                                <Toolbar>
+                                    <Crumbs>
+                                        <Crumb
+                                            onClick={() => active && void load(active, "")}
+                                            type="button"
+                                        >
+                                            {listing?.name ?? t.sharedFolders}
+                                        </Crumb>
+                                        {crumbs.map((part, index) => (
+                                            <CrumbGroup key={`${part}-${index}`}>
+                                                <Caret>/</Caret>
+                                                <Crumb
+                                                    $last={index === crumbs.length - 1}
+                                                    onClick={() => active && void load(active, crumbs.slice(0, index + 1).join("/"))}
+                                                    type="button"
+                                                >
+                                                    {part}
+                                                </Crumb>
+                                            </CrumbGroup>
+                                        ))}
+                                    </Crumbs>
+
+                                    <Actions>
+                                        <ToggleLabel title={t.showHidden}>
+                                            <EyeGlyph size={13}/>
+                                            <input
+                                                checked={showHidden}
+                                                onChange={(event) => toggleHidden(event.currentTarget.checked)}
+                                                type="checkbox"
+                                            />
+                                            {t.showHidden}
+                                        </ToggleLabel>
+                                        <ToggleLabel title={t.showSystem}>
+                                            <GearGlyph size={13}/>
+                                            <input
+                                                checked={showSystem}
+                                                onChange={(event) => toggleSystem(event.currentTarget.checked)}
+                                                type="checkbox"
+                                            />
+                                            {t.showSystem}
+                                        </ToggleLabel>
+                                        {path.length > 0 && (
+                                            <ToolButton
+                                                onClick={() => active && void load(active, crumbs.slice(0, -1).join("/"))}
+                                                title={t.up}
                                                 type="button"
                                             >
-                                                {part}
-                                            </Crumb>
-                                        </CrumbGroup>
-                                    ))}
-                                </Crumbs>
-
-                                <Actions>
-                                    <ToggleLabel title={t.showHidden}>
-                                        <EyeGlyph size={13}/>
-                                        <input
-                                            checked={showHidden}
-                                            onChange={(event) => toggleHidden(event.currentTarget.checked)}
-                                            type="checkbox"
-                                        />
-                                        {t.showHidden}
-                                    </ToggleLabel>
-                                    <ToggleLabel title={t.showSystem}>
-                                        <GearGlyph size={13}/>
-                                        <input
-                                            checked={showSystem}
-                                            onChange={(event) => toggleSystem(event.currentTarget.checked)}
-                                            type="checkbox"
-                                        />
-                                        {t.showSystem}
-                                    </ToggleLabel>
-                                    {path.length > 0 && (
+                                                <ArrowUpGlyph size={15}/>
+                                            </ToolButton>
+                                        )}
                                         <ToolButton
-                                            onClick={() => active && void load(active, crumbs.slice(0, -1).join("/"))}
-                                            title={t.up}
+                                            disabled={busy}
+                                            onClick={() => active && void load(active, path)}
+                                            title={t.refresh}
                                             type="button"
                                         >
-                                            <ArrowUpGlyph size={15}/>
+                                            <RefreshGlyph size={15}/>
                                         </ToolButton>
-                                    )}
-                                    <ToolButton
-                                        disabled={busy}
-                                        onClick={() => active && void load(active, path)}
-                                        title={t.refresh}
-                                        type="button"
-                                    >
-                                        <RefreshGlyph size={15}/>
-                                    </ToolButton>
-                                    <UploadButton
-                                        disabled={uploading || !listing}
-                                        onClick={() => upload.current?.click()}
-                                        title={t.upload}
-                                        type="button"
-                                    >
-                                        <UploadGlyph size={14}/>
-                                        {uploading ? t.uploading : t.upload}
-                                    </UploadButton>
-                                    <input
-                                        hidden
-                                        multiple
-                                        onChange={(event) => void uploadFiles(event.currentTarget.files)}
-                                        ref={upload}
-                                        type="file"
-                                    />
-                                </Actions>
-                            </Toolbar>
-
-                            <ListCard>
-                                <SortBar>
-                                    {(["name", "size", "modified"] as const).map((column) => (
-                                        <SortChip
-                                            $active={sort.column === column}
-                                            key={column}
-                                            onClick={() => toggleSort(column)}
+                                        <ViewBox>
+                                            <ViewMenu
+                                                columnList={ShareColumns}
+                                                columns={view.columns}
+                                                defaults={{gridSize: DefaultView.gridSize, iconSize: DefaultView.iconSize}}
+                                                global={false}
+                                                onChange={changeView}
+                                                onColumns={(columns) => changeView({columns})}
+                                                onShowImages={(showImages) => changeView({showImages})}
+                                                resetWidths={false}
+                                                showImages={view.showImages}
+                                                view={resolvedView}
+                                            />
+                                        </ViewBox>
+                                        <UploadButton
+                                            disabled={uploading || !listing}
+                                            onClick={() => upload.current?.click()}
+                                            title={t.upload}
                                             type="button"
                                         >
-                                            {column === "name" ? t.name : column === "size" ? t.size : t.modified}
-                                            <SortMark>{sort.column === column ? sort.descending ? "▼" : "▲" : ""}</SortMark>
-                                        </SortChip>
-                                    ))}
-                                </SortBar>
+                                            <UploadGlyph size={14}/>
+                                            {uploading ? t.uploading : t.upload}
+                                        </UploadButton>
+                                        <input
+                                            hidden
+                                            multiple
+                                            onChange={(event) => void uploadFiles(event.currentTarget.files)}
+                                            ref={upload}
+                                            type="file"
+                                        />
+                                        {chosen.length > 0 && (
+                                            <>
+                                                <SelectedCount>
+                                                    {t.selectedCount.replace("{count}", String(chosen.length))}
+                                                </SelectedCount>
+                                                <DownloadButton onClick={downloadSelected} type="button">
+                                                    <DownloadGlyph size={14}/>
+                                                    {t.downloadSelected.replace("{count}", String(chosen.length))}
+                                                </DownloadButton>
+                                            </>
+                                        )}
+                                    </Actions>
+                                </Toolbar>
 
-                                {busy && !listing
-                                    ? <Empty>{t.reading}</Empty>
-                                    : entries.length > 0
-                                        ? (
-                                            <Table>
-                                                <thead>
-                                                <tr>
-                                                    <th>
-                                                        <SortButton onClick={() => toggleSort("name")} type="button">
-                                                            {t.name}
-                                                            <SortMark>{sort.column === "name" ? (sort.descending ? "▼" : "▲") : ""}</SortMark>
-                                                        </SortButton>
-                                                    </th>
-                                                    <th>
-                                                        <SortButton onClick={() => toggleSort("size")} type="button">
-                                                            {t.size}
-                                                            <SortMark>{sort.column === "size" ? (sort.descending ? "▼" : "▲") : ""}</SortMark>
-                                                        </SortButton>
-                                                    </th>
-                                                    <th>
-                                                        <SortButton onClick={() => toggleSort("modified")}
-                                                                    type="button">
-                                                            {t.modified}
-                                                            <SortMark>{sort.column === "modified" ? (sort.descending ? "▼" : "▲") : ""}</SortMark>
-                                                        </SortButton>
-                                                    </th>
-                                                </tr>
-                                                </thead>
-                                                <tbody>
-                                                {entries.map((entry) => (
-                                                    <tr key={entry.path}>
-                                                        <td>
-                                                            {entry.isDirectory
-                                                                ? (
-                                                                    <NameButton
-                                                                        onClick={() => active && void load(active, entry.path)}
-                                                                        type="button"
-                                                                    >
-                                                                        <FolderGlyph size={16}/>
-                                                                        <NameText>{entry.name}</NameText>
-                                                                    </NameButton>
-                                                                )
-                                                                : (
-                                                                    <Download
-                                                                        href={fileUrl(active ?? "", entry.path)}
-                                                                        title={`${t.download} ${entry.name}`}
-                                                                    >
-                                                                        <EntryGlyph name={entry.name} size={16}/>
-                                                                        <NameText>{entry.name}</NameText>
-                                                                    </Download>
-                                                                )}
-                                                        </td>
-                                                        <td data-label={t.size}>{entry.isDirectory ? "—" : formatBytes(entry.size)}</td>
-                                                        <td data-label={t.modified}>{formatDate(entry.modified, language)}</td>
-                                                    </tr>
+                                {view.mode === "list"
+                                    ? (
+                                        <ListCard>
+                                            {body ?? (
+                                                <ListScroll>
+                                                    <ListInner>
+                                                        <ListHead style={{gridTemplateColumns: template}}>
+                                                            <NameHead>
+                                                                <SelectAll
+                                                                    $checked={allSelected}
+                                                                    $partial={chosen.length > 0 && !allSelected}
+                                                                    aria-label={allSelected ? t.selectNone : t.selectAll}
+                                                                    onClick={(event) => {
+                                                                        event.stopPropagation();
+                                                                        toggleAll();
+                                                                    }}
+                                                                    title={allSelected ? t.selectNone : t.selectAll}
+                                                                    type="button"
+                                                                >
+                                                                    {allSelected ? <CheckIcon size={10}/> : chosen.length > 0 ? <Dash/> : null}
+                                                                </SelectAll>
+                                                                <HeadButton onClick={() => toggleSort("name")} type="button">
+                                                                    {t.name}{markOf("name")}
+                                                                </HeadButton>
+                                                            </NameHead>
+                                                            {visible.map((column) => (
+                                                                <HeadButton key={column.id} onClick={() => toggleSort(column.id)} type="button">
+                                                                    {columnLabel(column.id, t)}{markOf(column.id)}
+                                                                </HeadButton>
+                                                            ))}
+                                                        </ListHead>
+
+                                                        <ListBody>
+                                                            {entries.map((entry) => (
+                                                                <Row
+                                                                    $height={rowHeight}
+                                                                    $selected={selected.has(entry.path)}
+                                                                    key={entry.path}
+                                                                    onClick={(event) => selectEntry(event, entry.path)}
+                                                                    style={{gridTemplateColumns: template}}
+                                                                >
+                                                                    <NameCell>
+                                                                        <SelectionBox
+                                                                            $checked={selected.has(entry.path)}
+                                                                            aria-label={selected.has(entry.path) ? t.deselect : t.select}
+                                                                            onClick={(event) => {
+                                                                                event.stopPropagation();
+                                                                                toggleEntry(entry.path);
+                                                                            }}
+                                                                            title={selected.has(entry.path) ? t.deselect : t.select}
+                                                                            type="button"
+                                                                        >
+                                                                            {selected.has(entry.path) && <CheckIcon size={10}/>}
+                                                                        </SelectionBox>
+                                                                        {entry.isDirectory
+                                                                            ? (
+                                                                                <NameButton
+                                                                                    onClick={() => active && void load(active, entry.path)}
+                                                                                    type="button"
+                                                                                >
+                                                                                    <FolderGlyph size={view.iconSize}/>
+                                                                                    <NameText>{entry.name}</NameText>
+                                                                                </NameButton>
+                                                                            )
+                                                                            : (
+                                                                                <Download
+                                                                                    download={entry.name}
+                                                                                    href={fileUrl(active ?? "", entry.path)}
+                                                                                    onClick={(event) => {
+                                                                                        // Ctrl and Shift are selecting, not downloading; a plain
+                                                                                        // click on a name was the download before this list existed.
+                                                                                        if (event.ctrlKey || event.metaKey || event.shiftKey) {
+                                                                                            event.preventDefault();
+                                                                                            event.stopPropagation();
+                                                                                        }
+                                                                                    }}
+                                                                                    title={`${t.download} ${entry.name}`}
+                                                                                >
+                                                                                    <EntryGlyph name={entry.name} size={view.iconSize}/>
+                                                                                    <NameText>{entry.name}</NameText>
+                                                                                </Download>
+                                                                            )}
+                                                                    </NameCell>
+                                                                    {visible.map((column) => (
+                                                                        <Cell key={column.id}>{cellText(entry, column.id, t, language)}</Cell>
+                                                                    ))}
+                                                                </Row>
+                                                            ))}
+                                                        </ListBody>
+                                                    </ListInner>
+                                                </ListScroll>
+                                            )}
+                                        </ListCard>
+                                    )
+                                    : (
+                                        <ListCard>
+                                            <GridBar>
+                                                <SelectAll
+                                                    $checked={allSelected}
+                                                    $partial={chosen.length > 0 && !allSelected}
+                                                    aria-label={allSelected ? t.selectNone : t.selectAll}
+                                                    onClick={(event) => {
+                                                        event.stopPropagation();
+                                                        toggleAll();
+                                                    }}
+                                                    title={allSelected ? t.selectNone : t.selectAll}
+                                                    type="button"
+                                                >
+                                                    {allSelected ? <CheckIcon size={10}/> : chosen.length > 0 ? <Dash/> : null}
+                                                </SelectAll>
+                                                <BarCount>
+                                                    {t.selectedCount.replace("{count}", String(chosen.length))}
+                                                </BarCount>
+                                                <SortChips>
+                                                    {SortableColumns.map((column) => (
+                                                        <SortChip
+                                                            $active={sort.column === column}
+                                                            key={column}
+                                                            onClick={() => toggleSort(column)}
+                                                            type="button"
+                                                        >
+                                                            {columnLabel(column, t)}{markOf(column)}
+                                                        </SortChip>
+                                                    ))}
+                                                </SortChips>
+                                            </GridBar>
+
+                                            {body ?? (
+                                                <GridBody>
+                                                    <Tiles $size={view.gridSize}>
+                                                        {entries.map((entry) => (
+                                                            <Tile
+                                                                $dim={false}
+                                                                $current={false}
+                                                                $image={false}
+                                                                $selected={selected.has(entry.path)}
+                                                                key={entry.path}
+                                                                onClick={(event) => selectEntry(event, entry.path)}
+                                                                onDoubleClick={() => openEntry(entry)}
+                                                                title={entry.name}
+                                                            >
+                                                                <GridCheck
+                                                                    $checked={selected.has(entry.path)}
+                                                                    aria-label={selected.has(entry.path) ? t.deselect : t.select}
+                                                                    onClick={(event) => {
+                                                                        event.stopPropagation();
+                                                                        toggleEntry(entry.path);
+                                                                    }}
+                                                                    title={selected.has(entry.path) ? t.deselect : t.select}
+                                                                    type="button"
+                                                                >
+                                                                    {selected.has(entry.path) && <CheckIcon size={10}/>}
+                                                                </GridCheck>
+                                                                <TileMedia>
+                                                                    <TileIcon>
+                                                                        {entry.isDirectory
+                                                                            ? <FolderGlyph size={gridIconSize(view.gridSize)}/>
+                                                                            : <EntryGlyph name={entry.name} size={gridIconSize(view.gridSize)}/>}
+                                                                    </TileIcon>
+                                                                </TileMedia>
+                                                                <TileCaption>
+                                                                    <TileName>{entry.name}</TileName>
+                                                                    <TileMeta>{entry.isDirectory ? t.folder : formatBytes(entry.size)}</TileMeta>
+                                                                </TileCaption>
+                                                            </Tile>
+                                                        ))}
+                                                    </Tiles>
+                                                </GridBody>
+                                            )}
+                                        </ListCard>
+                                    )}
+
+                                {view.showImages && previews.length > 0 && (
+                                    <Strip style={{height: DefaultStripHeight}}>
+                                        <StripHead>
+                                            {t.preview}
+                                            <StripCount>{previews.length}</StripCount>
+                                        </StripHead>
+                                        <GridBody>
+                                            <Tiles $size={view.gridSize}>
+                                                {previews.map((entry) => (
+                                                    <Tile
+                                                        $dim={false}
+                                                        $current={false}
+                                                        $image
+                                                        $selected={selected.has(entry.path)}
+                                                        key={entry.path}
+                                                        onClick={(event) => {
+                                                            selectEntry(event, entry.path);
+
+                                                            // A picture in the strip is still a file: one click downloads it.
+                                                            if (!event.ctrlKey && !event.metaKey && !event.shiftKey)
+                                                                startDownload(fileUrl(active ?? "", entry.path));
+                                                        }}
+                                                        title={entry.name}
+                                                    >
+                                                        <TileMedia>
+                                                            <img alt="" decoding="async" loading="lazy" src={fileUrl(active ?? "", entry.path)}/>
+                                                        </TileMedia>
+                                                        <TileCaption>
+                                                            <TileName>{entry.name}</TileName>
+                                                            <TileMeta>{formatBytes(entry.size)}</TileMeta>
+                                                        </TileCaption>
+                                                    </Tile>
                                                 ))}
-                                                </tbody>
-                                            </Table>
-                                        )
-                                        : <Empty>{busy ? t.reading : t.empty}</Empty>}
-                            </ListCard>
+                                            </Tiles>
+                                        </GridBody>
+                                    </Strip>
+                                )}
 
-                            <Footnote>{t.footnote}</Footnote>
-                        </>
-                    )}
-            </Main>
-        </Root>
+                                <Footnote>{t.footnote}</Footnote>
+                            </>
+                        )}
+                </Main>
+            </Root>
+        </TranslationContext.Provider>
     );
 }
 
@@ -647,6 +1011,56 @@ async function failure(response: Response): Promise<string> {
 
 function fileUrl(shareId: string, path: string): string {
     return `/file/${encodeURIComponent(shareId)}/${path.split("/").filter(Boolean).map(encodeURIComponent).join("/")}`;
+}
+
+/** Hands a URL to the browser as a download without leaving the page. */
+function startDownload(url: string): void {
+    const link = document.createElement("a");
+    link.download = "";
+    link.href = url;
+    link.rel = "noopener";
+    document.body.append(link);
+    link.click();
+    link.remove();
+}
+
+/** The lower-case extension, or "" for a name without one. */
+function extensionOf(name: string): string {
+    const dot = name.lastIndexOf(".");
+
+    return dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toLowerCase() : "";
+}
+
+function isImage(name: string): boolean {
+    return ImageExtensions.includes(`.${extensionOf(name)}`);
+}
+
+/** The header over one column; the view menu asks for the same three through the translator. */
+function columnLabel(id: string, strings: ShareStrings): string {
+    switch (id) {
+        case "type":
+            return strings.type;
+        case "size":
+            return strings.size;
+        case "modified":
+            return strings.modified;
+        default:
+            return strings.name;
+    }
+}
+
+/** What one column says about an entry; a web listing carries a type, a size and a time. */
+function cellText(entry: ShareWebEntry, column: string, strings: ShareStrings, language: ShareLanguage): string {
+    if (column === "size")
+        return entry.isDirectory ? "—" : formatBytes(entry.size);
+
+    if (column === "modified")
+        return formatDate(entry.modified, language);
+
+    if (column === "type")
+        return entry.isDirectory ? strings.folder : extensionOf(entry.name).toUpperCase() || strings.file;
+
+    return "";
 }
 
 /** The date in the page's own language, so an English page does not show a Chinese date. */
@@ -686,8 +1100,7 @@ const GlyphByExtension: Record<string, "image" | "video" | "audio" | "archive" |
 };
 
 function EntryGlyph({name, size}: { name: string; size: number }) {
-    const extension = name.includes(".") ? name.split(".").pop()!.toLowerCase() : "";
-    const kind = GlyphByExtension[extension];
+    const kind = GlyphByExtension[extensionOf(name)];
 
     if (kind === "image")
         return <ImageGlyph size={size}/>;
@@ -831,6 +1244,17 @@ function UploadGlyph({size}: { size: number }) {
     );
 }
 
+function DownloadGlyph({size}: { size: number }) {
+    return (
+        <svg fill="none" height={size} stroke="currentColor" strokeLinecap="round" strokeLinejoin="round"
+             strokeWidth="1.6" viewBox="0 0 24 24" width={size}>
+            <path d="M12 4v12"/>
+            <path d="m7 11 5 5 5-5"/>
+            <path d="M5 16v3a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3"/>
+        </svg>
+    );
+}
+
 function ArrowUpGlyph({size}: { size: number }) {
     return (
         <svg fill="none" height={size} stroke="currentColor" strokeLinecap="round" strokeLinejoin="round"
@@ -862,6 +1286,9 @@ const GateCard = styled.section`
 `;
 
 const GateTitle = styled.h1`
+    display: flex;
+    align-items: center;
+    gap: 7px;
     margin: 0;
     font-size: 18px;
     font-weight: 600;
@@ -962,55 +1389,21 @@ const HeaderActions = styled.div`
     gap: 8px;
 `;
 
-const LanguageBox = styled.label`
+/** The globe and the language dropdown, kept in one quiet chip like the header's other actions. */
+const LanguageBox = styled.div`
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    height: 32px;
-    padding-left: 9px;
+    height: 34px;
     border: 1px solid var(--border-color);
-    border-radius: 9px;
-    background: rgba(var(--bg-rgb), 0.5);
+    border-radius: var(--radius-md);
+    background: rgba(var(--bg-rgb), 0.45);
     color: var(--text-muted);
+    transition: border-color 130ms ease, color 130ms ease;
 
     &:hover,
     &:focus-within {
         border-color: var(--border-color-hover);
         color: var(--text-primary);
-    }
-
-    select {
-        height: auto;
-        padding: 0 9px 0 0;
-        border: 0;
-        border-radius: 0;
-        background: transparent;
-        color: inherit;
-        font-size: 12px;
-        cursor: pointer;
-
-        &:focus {
-            outline: none;
-        }
-    }
-`;
-
-const LanguageSelect = styled.select`
-    height: 32px;
-    padding: 0 9px;
-    border: 1px solid var(--border-color);
-    border-radius: 9px;
-    background: rgba(var(--bg-rgb), 0.5);
-    color: var(--text-secondary);
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
-
-    &:hover,
-    &:focus {
-        border-color: var(--border-color-hover);
-        color: var(--text-primary);
-        outline: none;
     }
 `;
 
@@ -1234,6 +1627,31 @@ const UploadButton = styled.button`
     }
 `;
 
+const SelectedCount = styled.span`
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    white-space: nowrap;
+`;
+
+/**
+ * The view menu's button fills the row it is born in, which in the window is the title bar. The
+ * toolbar gives it a row of its own height, so the button lands beside the other 34px controls.
+ */
+const ViewBox = styled.div`
+    display: flex;
+    height: 34px;
+`;
+
+/** The selection's archive: the app's primary answer, sized with the toolbar's other buttons. */
+const DownloadButton = styled(PrimaryButton)`
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 34px;
+    padding: 0 14px;
+    white-space: nowrap;
+`;
+
 const ListCard = styled.section`
     overflow: hidden;
     border: 1px solid var(--border-color);
@@ -1243,134 +1661,40 @@ const ListCard = styled.section`
     backdrop-filter: blur(10px);
 `;
 
-const Table = styled.table`
-    width: 100%;
-    border-collapse: collapse;
-
-    th {
-        padding: 11px 16px;
-        border-bottom: 1px solid var(--border-color);
-        color: var(--text-muted);
-        font-size: 10px;
-        font-weight: 600;
-        letter-spacing: 0.08em;
-        text-align: left;
-        text-transform: uppercase;
-    }
-
-    td {
-        padding: 10px 16px;
-        border-bottom: 1px solid rgba(var(--border-rgb, 148, 163, 184), 0.10);
-        color: var(--text-secondary);
-        font-size: 12.5px;
-        vertical-align: middle;
-    }
-
-    tr:last-child td {
-        border-bottom: 0;
-    }
-
-    tr:hover td {
-        background: rgba(var(--accent-rgb), 0.05);
-    }
-
-    td:nth-child(2),
-    td:nth-child(3) {
-        width: 1%;
-        color: var(--text-muted);
-        font-family: var(--font-mono);
-        font-size: 10px;
-        white-space: nowrap;
-    }
-
-    @media (max-width: 680px) {
-        thead {
-            display: none;
-        }
-
-        table,
-        tbody {
-            display: block;
-            width: 100%;
-        }
-
-        /* A row becomes a line: the name on its own, then what the table header used to say. */
-        tr {
-            display: flex;
-            flex-wrap: wrap;
-            align-items: baseline;
-            gap: 3px 16px;
-            width: auto;
-            padding: 10px 14px;
-            border-top: 1px solid rgba(var(--border-rgb, 148, 163, 184), 0.10);
-        }
-
-        tr:first-child {
-            border-top: 0;
-        }
-
-        tr:hover td {
-            background: transparent;
-        }
-
-        td {
-            display: block;
-            padding: 0;
-            border: 0;
-        }
-
-        td:first-child {
-            flex: 1 1 100%;
-            min-width: 0;
-        }
-
-        td:nth-child(2),
-        td:nth-child(3) {
-            display: inline-block;
-            flex: 0 0 auto;
-            width: auto;
-            white-space: nowrap;
-        }
-
-        td:nth-child(2)::before,
-        td:nth-child(3)::before {
-            content: attr(data-label) " ";
-            color: var(--text-muted);
-            font-family: var(--font-sans, inherit);
-        }
-    }
+/** A narrow window scrolls the columns sideways rather than squeezing the name out of the row. */
+const ListScroll = styled.div`
+    overflow-x: auto;
 `;
 
-const SortBar = styled.div`
-    display: none;
+const ListInner = styled.div`
+    min-width: 460px;
+`;
+
+/** The window's own header row: the same padding, letters and muted ink the file list uses. */
+const ListHead = styled.div`
+    display: grid;
+    gap: 16px;
+    align-items: center;
+    padding: 10px 22px;
+    border-bottom: 1px solid var(--border-color);
+    color: var(--text-muted);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+`;
+
+const NameHead = styled.div`
+    display: flex;
+    align-items: center;
     gap: 8px;
-    padding: 10px 12px;
-    border-bottom: 1px solid rgba(var(--border-rgb, 148, 163, 184), 0.10);
-
-    @media (max-width: 680px) {
-        display: flex;
-        flex-wrap: wrap;
-    }
+    min-width: 0;
 `;
 
-const SortChip = styled.button<{ $active: boolean }>`
-    display: inline-flex;
+const HeadButton = styled.button`
+    display: flex;
     align-items: center;
-    gap: 5px;
-    padding: 6px 12px;
-    border: 1px solid ${({$active}) => $active ? "var(--border-color-focus)" : "var(--border-color)"};
-    border-radius: 999px;
-    background: ${({$active}) => $active ? "rgba(var(--accent-rgb), 0.16)" : "transparent"};
-    color: ${({$active}) => $active ? "var(--text-primary)" : "var(--text-secondary)"};
-    font: inherit;
-    font-size: 11.5px;
-    cursor: pointer;
-`;
-
-const SortButton = styled.button`
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
+    min-width: 0;
     padding: 0;
     border: 0;
     background: transparent;
@@ -1379,15 +1703,111 @@ const SortButton = styled.button`
     letter-spacing: inherit;
     text-transform: inherit;
     cursor: pointer;
+    transition: color 120ms ease;
 
     &:hover {
         color: var(--text-primary);
     }
 `;
 
-const SortMark = styled.span`
-    color: var(--accent-primary);
-    font-size: 8px;
+const ListBody = styled.div`
+    padding: 8px 10px 14px;
+`;
+
+/** One row at the window's metrics: the height, the padding and the accent tint of a chosen entry. */
+const Row = styled.div<{ $height: number; $selected: boolean }>`
+    display: grid;
+    gap: 16px;
+    align-items: center;
+    height: ${({$height}) => $height}px;
+    padding: 9px 12px;
+    border: 1px solid ${({$selected}) => $selected ? "rgba(var(--accent-rgb), 0.35)" : "transparent"};
+    border-radius: var(--radius-md);
+    background: ${({$selected}) => $selected ? "rgba(var(--accent-rgb), 0.09)" : "transparent"};
+    color: var(--text-secondary);
+    font-size: 13px;
+    cursor: default;
+    user-select: none;
+    overflow: hidden;
+    transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
+
+    &:hover {
+        background: var(--bg-card-hover);
+        border-color: var(--border-color);
+        color: var(--text-primary);
+    }
+`;
+
+const NameCell = styled.div`
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+`;
+
+const Cell = styled.span`
+    overflow: hidden;
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+`;
+
+/** The grid's own bar: the select-all check and the sort, where the list keeps its header row. */
+const GridBar = styled.div`
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    flex-wrap: wrap;
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--border-color);
+`;
+
+const BarCount = styled.span`
+    color: var(--text-muted);
+    font-size: 11px;
+`;
+
+const SortChips = styled.div`
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
+    flex-wrap: wrap;
+`;
+
+/** A chip of the toolbar's kind: quiet until it is the sort in force. */
+const SortChip = styled.button<{ $active: boolean }>`
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border: 1px solid ${({$active}) => $active ? "var(--border-color-focus)" : "var(--border-color)"};
+    border-radius: 999px;
+    background: ${({$active}) => $active ? "rgba(var(--accent-rgb), 0.16)" : "transparent"};
+    color: ${({$active}) => $active ? "var(--text-primary)" : "var(--text-muted)"};
+    font: inherit;
+    font-size: 11px;
+    cursor: pointer;
+    transition: border-color 130ms ease, background 130ms ease, color 130ms ease;
+
+    &:hover {
+        border-color: var(--border-color-hover);
+        color: var(--text-primary);
+    }
+`;
+
+/** The row's check, lifted onto the tile's picture the way the window floats it. */
+const GridCheck = styled(SelectionBox)`
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    z-index: 3;
+    background: ${({$checked}) => $checked ? "rgba(var(--accent-rgb), 0.9)" : "rgba(var(--bg-rgb), 0.6)"};
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
 `;
 
 const NameButton = styled.button`

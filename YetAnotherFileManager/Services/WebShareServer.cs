@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -309,6 +310,12 @@ internal partial class WebShareServer
                 return;
             }
 
+            if (path.StartsWith("/api/download/", StringComparison.OrdinalIgnoreCase))
+            {
+                await DownloadSelectionAsync(context, path["/api/download/".Length..]);
+                return;
+            }
+
             if (path.StartsWith("/file/", StringComparison.OrdinalIgnoreCase))
             {
                 await DownloadAsync(context, path["/file/".Length..]);
@@ -460,6 +467,151 @@ internal partial class WebShareServer
         context.Response.Headers.ContentDisposition =
             $"attachment; filename*=UTF-8''{Uri.EscapeDataString(Path.GetFileName(target))}";
         await context.Response.SendFileAsync(target);
+    }
+
+    /// <summary>
+    ///     Streams the entries the page has selected in one folder as a single ZIP, so a phone
+    ///     downloading a handful of files sends one request instead of one per file. The archive is
+    ///     written straight into the response body while it is built: no temporary file, and no
+    ///     copy of a multi-gigabyte folder in memory.
+    /// </summary>
+    private static async Task DownloadSelectionAsync(HttpContext context, string rest)
+    {
+        var cut = rest.IndexOf('/');
+        var id = Uri.UnescapeDataString(cut < 0 ? rest : rest[..cut]);
+        var relative = SharePaths.Clean(context.Request.Query["path"]);
+
+        var share = FindWebShare(id);
+        if (share is null)
+        {
+            await WriteErrorAsync(context, StatusCodes.Status404NotFound, "This folder is not shared.");
+            return;
+        }
+
+        var folder = SharePaths.Resolve(share.Path, relative);
+        if (folder is null || !Directory.Exists(folder))
+        {
+            await WriteErrorAsync(context, StatusCodes.Status404NotFound, "That folder no longer exists.");
+            return;
+        }
+
+        List<FileSystemInfo> selected;
+        try
+        {
+            // No name at all means "select all": the page then gets the folder's direct children.
+            var names = context.Request.Query["name"]
+                .Where(name => !string.IsNullOrWhiteSpace(name))
+                .ToList();
+
+            selected = names.Count == 0
+                ? [.. new DirectoryInfo(folder).EnumerateFileSystemInfos()]
+                : [.. names.Select(name => SelectedEntry(share.Path, relative, name!)).OfType<FileSystemInfo>()];
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            await WriteErrorAsync(context, StatusCodes.Status403Forbidden, ex.Message);
+            return;
+        }
+
+        // An archive with nothing in it would look like a success; the page shows this instead.
+        if (selected.Count == 0)
+        {
+            await WriteErrorAsync(context, StatusCodes.Status404NotFound, "Those files no longer exist.");
+            return;
+        }
+
+        var own = Path.GetFileName(folder);
+        var archive = own.Length == 0 ? share.Name : own;
+
+        context.Response.ContentType = "application/zip";
+        context.Response.Headers.ContentDisposition =
+            $"attachment; filename*=UTF-8''{Uri.EscapeDataString(archive + ".zip")}";
+
+        using var zip = new ZipArchive(context.Response.Body, ZipArchiveMode.Create, true);
+
+        var token = context.RequestAborted;
+        foreach (var entry in selected)
+        {
+            if (entry is DirectoryInfo directory)
+                await AddFolderAsync(zip, directory, directory.Name, token);
+            else if (entry is FileInfo file)
+                await AddFileAsync(zip, file, file.Name, token);
+        }
+    }
+
+    /// <summary>
+    ///     The entry a selected name points at inside the viewed folder, or null when it is gone or
+    ///     would leave the share. Resolving every selection first is what lets a download that has
+    ///     nothing left answer 404 instead of starting the response with an empty archive.
+    /// </summary>
+    private static FileSystemInfo? SelectedEntry(string root, string relative, string name)
+    {
+        var full = SharePaths.Resolve(root, relative.Length == 0 ? name : $"{relative}/{name}");
+        if (full is null)
+            return null;
+
+        if (Directory.Exists(full))
+            return new DirectoryInfo(full);
+
+        return File.Exists(full) ? new FileInfo(full) : null;
+    }
+
+    /// <summary>
+    ///     Copies one file into the archive, or leaves it out. The selection comes from a page that
+    ///     can be minutes old, so a file that was deleted, locked or still being written costs the
+    ///     download one entry rather than the whole archive. Compression is fast rather than small:
+    ///     the browser waits for these bytes as they are produced.
+    /// </summary>
+    private static async Task AddFileAsync(ZipArchive zip, FileInfo file, string name, CancellationToken token)
+    {
+        try
+        {
+            await using var source = file.OpenRead();
+
+            var entry = zip.CreateEntry(name.Replace('\\', '/'), CompressionLevel.Fastest);
+            // ZipArchive only accepts 1980-2107, which a restored or copied file can fall outside of.
+            entry.LastWriteTime = file.LastWriteTime is { Year: >= 1980 and <= 2107 } time ? time : DateTimeOffset.Now;
+
+            await using var destination = entry.Open();
+            await source.CopyToAsync(destination, token);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The class's own Log belongs to the server instance, and this helper is static.
+            Serilog.Log.Debug(ex, "Skipping {Path} in a web share download", file.FullName);
+        }
+    }
+
+    /// <summary>
+    ///     Walks one selected folder and stores everything below it under <paramref name="prefix" />,
+    ///     so the archive has the same layout the page showed. A reparse point is not entered: a
+    ///     junction pointing at one of its own parents would otherwise never let the walk finish. A
+    ///     folder that cannot be listed is skipped for the same reason a single file is.
+    /// </summary>
+    private static async Task AddFolderAsync(ZipArchive zip, DirectoryInfo folder, string prefix,
+        CancellationToken token)
+    {
+        try
+        {
+            token.ThrowIfCancellationRequested();
+
+            foreach (var child in folder.EnumerateFileSystemInfos())
+            {
+                if (child.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                    continue;
+
+                var name = $"{prefix}/{child.Name}";
+
+                if (child is DirectoryInfo sub)
+                    await AddFolderAsync(zip, sub, name, token);
+                else if (child is FileInfo file)
+                    await AddFileAsync(zip, file, name, token);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Serilog.Log.Debug(ex, "Skipping {Path} in a web share download", folder.FullName);
+        }
     }
 
     private static async Task ServeAppIconAsync(HttpContext context)

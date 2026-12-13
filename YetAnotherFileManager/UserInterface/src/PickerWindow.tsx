@@ -140,6 +140,7 @@ export function PickerWindow({mode, save = false, multiple, extensions, types, t
                 {/* Only the title drags; a bar-wide handler would swallow the view menu's clicks. */}
                 <BarTitle {...drag}>{save ? t("save_as") : mode === "file" ? t("choose_a_file") : t("choose_a_folder")}</BarTitle>
                 <ViewMenu
+                    defaults={defaultViewSettings()}
                     onChange={changeView}
                     onColumns={setColumns}
                     onShowImages={setShowImages}
