@@ -7,7 +7,8 @@ import {useIcon} from "../api/icons";
 import {readStoredJson, writeStoredJson} from "../storage";
 import {formatBytes, formatDate} from "../utils/format";
 import {FileIcon, FolderIcon} from "./Icons";
-import {fadeInStyle, popInStyle} from "../ui/motion";
+import {dialogBackdrop} from "../ui/panel";
+import {popInStyle} from "../ui/motion";
 
 type Action = "overwrite" | "rename" | "skip";
 
@@ -271,14 +272,11 @@ function ConflictIcon({path, directory}: { path?: string | null; directory: bool
 }
 
 const Overlay = styled.div`
-    position: fixed;
-    inset: 0;
+    ${dialogBackdrop}
     z-index: 3450;
     display: grid;
     place-items: center;
     padding: 24px;
-    background: rgba(var(--bg-rgb), 0.64);
-    ${fadeInStyle}
 `;
 
 const Card = styled.div`
@@ -436,6 +434,7 @@ const ChoiceButton = styled.button<{ $on: boolean }>`
     font: inherit;
     font-size: 10px;
     cursor: pointer;
+    transition: background 130ms ease, border-color 130ms ease, color 130ms ease;
 
     &:disabled {
         opacity: 0.4;
@@ -476,6 +475,7 @@ const SmallButton = styled.button`
     font: inherit;
     font-size: 10px;
     cursor: pointer;
+    transition: border-color 130ms ease, color 130ms ease;
 
     &:hover {
         border-color: var(--border-color-hover);
@@ -505,6 +505,7 @@ const Button = styled.button<{ $primary?: boolean }>`
     font: inherit;
     font-size: 12px;
     cursor: pointer;
+    transition: background 130ms ease;
 
     &:hover:not(:disabled) {
         background: var(--bg-card-hover);

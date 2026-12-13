@@ -7,7 +7,7 @@ import {
     useRef,
     useState
 } from "react";
-import styled from "styled-components";
+import styled, {css} from "styled-components";
 import {
     clearFrequent,
     clearRecent,
@@ -27,6 +27,7 @@ import {
 import {type AppSettings, configDefaults, getSettings, saveSettings} from "../api/settings";
 import {onPing} from "../api/notifications";
 import {type PageFind, useTextSearch} from "../ui/textSearch";
+import {cardSurface, toolbarSurface} from "../ui/panel";
 import {requestFile, requestFolder} from "../folder-picker";
 import {useMediaUrl} from "../api/icons";
 import {type LocalizationKey, Native, type ResolvedTheme, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
@@ -687,18 +688,13 @@ const Toolbar = styled.div<{ $overlay?: boolean }>`
     flex-wrap: wrap;
 
     ${({$overlay}) => $overlay
-            ? `
+            ? css`
             position: absolute;
             z-index: 10;
             top: 10px;
             right: 18px;
             padding: 4px;
-            border: 1px solid rgba(var(--accent-rgb), 0.14);
-            border-radius: var(--radius-md);
-            background: rgba(var(--bg-rgb), 0.42);
-            backdrop-filter: blur(14px) saturate(1.2);
-            -webkit-backdrop-filter: blur(14px) saturate(1.2);
-            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+            ${toolbarSurface}
         `
             : "padding-bottom: 14px;"}
 `;
@@ -1277,9 +1273,7 @@ const ShareGroup = styled.section`
     flex-direction: column;
     gap: 4px;
     padding: 8px 10px 10px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-md);
-    background: rgba(var(--bg-rgb), 0.28);
+    ${cardSurface}
 `;
 
 const SharePeerHead = styled.div`

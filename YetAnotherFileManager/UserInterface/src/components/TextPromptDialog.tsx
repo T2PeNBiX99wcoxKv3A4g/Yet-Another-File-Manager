@@ -2,7 +2,8 @@ import {useEffect, useRef, useState} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
-import {fadeInStyle, popInStyle} from "../ui/motion";
+import {dialogBackdrop} from "../ui/panel";
+import {popInStyle} from "../ui/motion";
 
 interface ColorOption {
     value: string;
@@ -100,16 +101,11 @@ export function TextPromptDialog({title, initial, confirmLabel, colors, initialC
 }
 
 const Overlay = styled.div`
-    position: fixed;
-    inset: 0;
+    ${dialogBackdrop}
     z-index: 3000;
     display: grid;
     place-items: center;
     padding: 24px;
-    background: rgba(var(--bg-rgb), 0.72);
-    backdrop-filter: blur(3px);
-    -webkit-backdrop-filter: blur(3px);
-    ${fadeInStyle}
 `;
 
 const Card = styled.div`
@@ -162,6 +158,7 @@ const Swatch = styled.button<{ $active: boolean; $color: string }>`
     box-shadow: ${({$active}) => $active ? "0 0 0 2px var(--bg-elevated)" : "none"};
     opacity: ${({$active}) => $active ? 1 : 0.72};
     cursor: pointer;
+    transition: opacity 120ms ease;
 
     &:hover {
         opacity: 1;
@@ -195,6 +192,7 @@ const Primary = styled(Button)`
     border-color: transparent;
     background: rgba(var(--accent-rgb), 0.18);
     color: var(--text-primary);
+    transition: background 130ms ease, border-color 130ms ease;
 
     &:hover {
         background: rgba(var(--accent-rgb), 0.28);

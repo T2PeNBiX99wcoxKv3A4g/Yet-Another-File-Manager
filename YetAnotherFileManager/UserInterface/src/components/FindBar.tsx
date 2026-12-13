@@ -2,6 +2,7 @@ import {useEffect, useRef} from "react";
 import styled from "styled-components";
 import type {FindMode} from "../find";
 import {slideDownStyle} from "../ui/motion";
+import {elevatedPanel} from "../ui/panel";
 import {CheckIcon, ChevronRightIcon, CrossIcon, EyeIcon, EyeOffIcon, SearchIcon} from "./Icons";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
@@ -142,12 +143,7 @@ const Bar = styled.div`
     align-items: center;
     gap: 4px;
     padding: 5px 6px 5px 9px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-md);
-    background: var(--bg-card);
-    box-shadow: var(--shadow-float);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
+    ${elevatedPanel}
     color: var(--text-muted);
     ${slideDownStyle}
 `;

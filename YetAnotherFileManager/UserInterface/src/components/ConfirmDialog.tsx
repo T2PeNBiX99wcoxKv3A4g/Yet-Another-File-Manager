@@ -1,7 +1,8 @@
 import {useEffect, useRef} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
-import {fadeInStyle, popInStyle} from "../ui/motion";
+import {dialogBackdrop} from "../ui/panel";
+import {popInStyle} from "../ui/motion";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 interface ConfirmDialogProps {
@@ -72,16 +73,11 @@ export function ConfirmDialog({
 }
 
 const Overlay = styled.div`
-    position: fixed;
-    inset: 0;
+    ${dialogBackdrop}
     z-index: 3000;
     display: grid;
     place-items: center;
     padding: 24px;
-    background: rgba(var(--bg-rgb), 0.72);
-    backdrop-filter: blur(3px);
-    -webkit-backdrop-filter: blur(3px);
-    ${fadeInStyle}
 `;
 
 const Card = styled.div`
@@ -127,6 +123,7 @@ const Button = styled.button<{ $danger?: boolean }>`
     font: inherit;
     font-size: 12px;
     cursor: pointer;
+    transition: border-color 130ms ease, color 130ms ease;
 
     &:hover {
         border-color: ${({$danger}) => $danger ? "rgba(248, 113, 113, 0.8)" : "var(--border-color-hover)"};

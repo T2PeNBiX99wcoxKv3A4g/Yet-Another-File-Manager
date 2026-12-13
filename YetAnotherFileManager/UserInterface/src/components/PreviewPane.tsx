@@ -3,6 +3,7 @@ import styled from "styled-components";
 import {previewText, type TextPreview} from "../api/files";
 import {useArchiveEntryPath, useIcon, useMediaUrl, usePdfPreview, useThumbnail} from "../api/icons";
 import {readStoredNumber, writeStoredNumber} from "../storage";
+import {paneSurface} from "../ui/panel";
 import {FileIcon, FolderIcon, PlayIcon} from "./Icons";
 import {Timestamp} from "./Timestamp";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
@@ -203,7 +204,7 @@ export function PreviewPane({
                     />
                 )}
 
-                <Panel ref={panelRef} style={{width: open ? width : 0}}>
+                <Panel $open={open} ref={panelRef} style={{width: open ? width : 0}}>
                     <Empty>
                         <FolderIcon size={56}/>
                         <span>{emptyNote}</span>
@@ -235,7 +236,7 @@ export function PreviewPane({
                 />
             )}
 
-            <Panel ref={panelRef} style={{width: open ? width : 0}}>
+            <Panel $open={open} ref={panelRef} style={{width: open ? width : 0}}>
                 <Media style={{height: mediaHeight}}>
                     {video && media && !videoFailed
                         ? (
@@ -401,6 +402,9 @@ const Root = styled.div<{ $open: boolean }>`
     /* A closed pane must not keep a slot of its own; only a divider divides what is left. */
     min-width: ${({$open}) => $open ? "220px" : "0"};
     min-height: 0;
+    /* The panel animates its width, so its floor has to travel with it: easing both over the same
+       curve is what keeps the list from snapping a moment before the card has moved. */
+    transition: min-width 180ms cubic-bezier(0.22, 1, 0.36, 1);
 `;
 
 /**
@@ -412,6 +416,9 @@ const Splitter = styled.div`
     width: 7px;
     flex-shrink: 0;
     cursor: col-resize;
+    /* The accent bar only exists while the pointer is on the handle, so it fades instead of
+       appearing at once; the seam should swell into a grab target, not blink. */
+    transition: background 130ms ease;
 
     &:hover {
         background: linear-gradient(
@@ -424,17 +431,24 @@ const Splitter = styled.div`
     }
 `;
 
-const Panel = styled.aside`
+/**
+ * The pane is a card floating on the page, the shape the toolbar above the list already has: the
+ * top, right and bottom gaps let the page show around it, and the splitter on its left keeps that
+ * side off the list for us. The surface's border is what keeps the card readable when the window
+ * has nothing behind it, so it is dropped only while the pane is closed: a zero-width pane still
+ * paints that border, which would leave a hairline at the window edge, and its gap would be a hole
+ * in the page rather than air around a card.
+ */
+const Panel = styled.aside<{ $open: boolean }>`
     display: flex;
     flex-direction: column;
     flex-shrink: 1;
     min-width: 0;
     min-height: 0;
     overflow: hidden;
-    border-radius: var(--radius-lg) 0 0 var(--radius-lg);
-    background: rgba(var(--bg-rgb), 0.62);
-    backdrop-filter: blur(14px) saturate(110%);
-    -webkit-backdrop-filter: blur(14px) saturate(110%);
+    ${paneSurface}
+    margin: ${({$open}) => $open ? "8px 8px 8px 0" : "0"};
+    border-width: ${({$open}) => $open ? "1px" : "0"};
     font-family: var(--font-details), var(--font-cjk);
     transition: width 180ms cubic-bezier(0.22, 1, 0.36, 1);
 `;

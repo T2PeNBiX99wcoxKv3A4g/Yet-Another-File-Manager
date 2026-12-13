@@ -301,6 +301,7 @@ const State = styled.span<{ $state: string }>`
     color: ${({$state}) => $state === "failed"
             ? "#f87171"
             : $state === "done" ? "#4ade80" : "var(--accent-primary)"};
+    transition: background 130ms ease, color 130ms ease;
 `;
 
 const Spin = styled.span`

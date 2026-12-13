@@ -3680,6 +3680,7 @@ const HeaderButton = styled.button`
     letter-spacing: inherit;
     text-transform: inherit;
     cursor: pointer;
+    transition: color 120ms ease;
 
     &:hover {
         color: var(--text-primary);
@@ -3751,7 +3752,7 @@ const Row = styled.div<{ $height: number; $hidden: boolean; $dim: boolean; $curr
     cursor: default;
     user-select: none;
     overflow: hidden;
-    transition: background 110ms ease, border-color 110ms ease, opacity 110ms ease;
+    transition: background 110ms ease, border-color 110ms ease, opacity 110ms ease, color 110ms ease, box-shadow 110ms ease;
 
     &:hover {
         background: var(--bg-card-hover);
@@ -4058,6 +4059,7 @@ const TagsButton = styled.button`
     background: transparent;
     text-align: left;
     cursor: pointer;
+    transition: border-color 120ms ease, background 120ms ease;
 
     &:hover {
         border-color: var(--border-color);

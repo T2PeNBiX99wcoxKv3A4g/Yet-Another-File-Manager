@@ -9,7 +9,7 @@ import {
     useRef,
     useState,
 } from "react";
-import styled from "styled-components";
+import styled, {css} from "styled-components";
 import {
     defaultViewSettings,
     type DirectoryListing,
@@ -182,6 +182,7 @@ import {
 } from "./api/share";
 import {SharePairDialog} from "./components/SharePairDialog";
 import {fadeInStyle, pageInStyle, splitLineInStyle} from "./ui/motion";
+import {toolbarSurface} from "./ui/panel";
 import {forgetScroll, rememberScrolled, restoreScroll} from "./ui/scrollMemory";
 import {ToolbarButton, ToolbarSeparator} from "./ui/toolbar";
 import {
@@ -4962,17 +4963,17 @@ const ViewShell = styled.div`
     ${pageInStyle}
 `;
 
+/**
+ * The bar above a page's listing in the single view. Only its layout is decided here; the card
+ * itself comes from `toolbarSurface`, because each split pane draws the same bar.
+ */
 const Toolbar = styled.header`
     display: flex;
     align-items: center;
     gap: 7px;
     margin: 8px 10px 8px;
     padding: 8px 10px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-lg);
-    background: rgba(var(--bg-rgb), 0.58);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
+    ${toolbarSurface}
 `;
 
 /** The toolbar's own buttons come from the shared definition the pages also use. */
@@ -5003,16 +5004,24 @@ const ArchiveEncrypted = styled.span`
     white-space: nowrap;
 `;
 
+/**
+ * The bar a split pane draws for itself: the single view's toolbar, one per half of the window.
+ * It therefore takes the same surface and the same padding, and only gains the pane's tint.
+ */
 const PaneToolbar = styled.div<{ $active?: boolean }>`
     display: flex;
     align-items: center;
     gap: 7px;
-    padding: 12px 18px;
-    border-bottom: 1px solid var(--border-color);
-    background: ${({$active}) => $active ? "rgba(var(--accent-rgb), 0.07)" : "rgba(var(--bg-rgb), 0.58)"};
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
+    /* The card floats inside its pane instead of spanning it, matching the single view's bar. */
+    margin: 8px;
+    padding: 8px 10px;
+    ${toolbarSurface}
     transition: background 140ms ease;
+
+    /* The pane that owns the keyboard is tinted; this comes after the surface so it wins. */
+    ${({$active}) => $active && css`
+        background: rgba(var(--accent-rgb), 0.07);
+    `}
 `;
 
 const Split = styled.div`
@@ -5103,6 +5112,9 @@ const UpdatePill = styled.button`
     font-size: 10px;
     font-weight: 600;
     cursor: pointer;
+    /* The pill keeps drawing attention with its pulse, but the pointer's own reply is a state
+       change rather than a flash, so it eases in like every other button in the bar. */
+    transition: border-color 130ms ease, background 130ms ease;
     animation: updatePulse 2.4s ease-in-out infinite;
 
     &:hover {

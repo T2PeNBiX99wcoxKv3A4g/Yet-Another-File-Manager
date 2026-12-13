@@ -681,4 +681,7 @@ const Fill = styled.span<{ $used: number; $tone: string }>`
     height: 100%;
     border-radius: 2px;
     background: ${({$tone}) => $tone};
+    /* A refreshed usage figure slides to its new length instead of snapping, so the bar reads
+       as the same bar getting longer or shorter rather than a different one being drawn. */
+    transition: width 130ms ease;
 `;

@@ -2,7 +2,8 @@ import {useEffect, useRef, useState} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {setPasswordAsker} from "../api/dialogs";
-import {fadeInStyle, popInStyle} from "../ui/motion";
+import {dialogBackdrop} from "../ui/panel";
+import {popInStyle} from "../ui/motion";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 interface Prompt {
@@ -86,16 +87,11 @@ export function PasswordDialog() {
 }
 
 const Overlay = styled.div`
-    position: fixed;
-    inset: 0;
+    ${dialogBackdrop}
     z-index: 3000;
     display: grid;
     place-items: center;
     padding: 24px;
-    background: rgba(var(--bg-rgb), 0.72);
-    backdrop-filter: blur(3px);
-    -webkit-backdrop-filter: blur(3px);
-    ${fadeInStyle}
 `;
 
 const Card = styled.div`
@@ -167,6 +163,7 @@ const Button = styled.button`
     font: inherit;
     font-size: 12px;
     cursor: pointer;
+    transition: border-color 130ms ease, color 130ms ease;
 
     &:hover:not(:disabled) {
         border-color: var(--border-color-hover);

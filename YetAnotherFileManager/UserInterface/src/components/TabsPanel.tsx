@@ -248,6 +248,7 @@ const Close = styled.button`
     background: transparent;
     color: var(--text-muted);
     cursor: pointer;
+    transition: background 120ms ease, color 120ms ease;
 
     &:hover {
         background: var(--bg-card-hover);
@@ -283,6 +284,7 @@ const Row = styled.button`
     font: inherit;
     text-align: left;
     cursor: pointer;
+    transition: background 120ms ease;
 
     &:last-child {
         border-bottom: 0;
@@ -390,6 +392,7 @@ const Footer = styled.button`
     font-size: 12px;
     text-align: left;
     cursor: pointer;
+    transition: background 120ms ease, color 120ms ease;
 
     svg {
         flex-shrink: 0;

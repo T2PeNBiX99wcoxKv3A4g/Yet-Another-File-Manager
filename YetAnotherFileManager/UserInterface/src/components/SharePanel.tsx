@@ -3,7 +3,7 @@ import styled from "styled-components";
 import {renderSVG} from "uqr";
 import {addShare, getShares, removeShare, setShareMode, type ShareList,} from "../api/share";
 import {openUrl} from "../api/system";
-import {elevatedPanel} from "../ui/panel";
+import {cardSurface, elevatedPanel} from "../ui/panel";
 import {samePath} from "../utils/format";
 import {panelInStyle} from "../ui/motion";
 import {AppIcon, CrossIcon, GlobeIcon, PlusIcon, ServerIcon, ShareIcon} from "./Icons";
@@ -187,6 +187,7 @@ const Button = styled.button<{ $active: boolean }>`
     background: ${({$active}) => $active ? "rgba(var(--accent-rgb), 0.12)" : "transparent"};
     color: ${({$active}) => $active ? "var(--accent-primary)" : "var(--text-secondary)"};
     cursor: pointer;
+    transition: background 130ms ease, color 130ms ease;
 
     &:hover {
         background: rgba(var(--accent-rgb), 0.10);
@@ -252,6 +253,7 @@ const Close = styled.button`
     background: transparent;
     color: var(--text-muted);
     cursor: pointer;
+    transition: background 120ms ease, color 120ms ease;
 
     &:hover {
         background: var(--bg-card-hover);
@@ -273,9 +275,7 @@ const Device = styled.div`
     align-items: center;
     gap: 8px;
     padding: 8px 10px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-md);
-    background: rgba(var(--bg-rgb), 0.4);
+    ${cardSurface}
 
     span {
         display: flex;
@@ -361,9 +361,7 @@ const Row = styled.div`
     flex-direction: column;
     gap: 3px;
     padding: 9px 10px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-md);
-    background: rgba(var(--bg-rgb), 0.34);
+    ${cardSurface}
 `;
 
 const RowTop = styled.div`
@@ -402,6 +400,7 @@ const Remove = styled.button`
     background: transparent;
     color: var(--text-muted);
     cursor: pointer;
+    transition: background 120ms ease, color 120ms ease;
 
     &:hover {
         background: rgba(232, 17, 35, 0.18);
@@ -427,6 +426,7 @@ const ModeButton = styled.button<{ $active: boolean }>`
     font: inherit;
     font-size: 10px;
     cursor: pointer;
+    transition: border-color 130ms ease, background 130ms ease, color 130ms ease;
 
     &:hover {
         border-color: var(--border-color-hover);
@@ -448,6 +448,7 @@ const Add = styled.button`
     font: inherit;
     font-size: 11.5px;
     cursor: pointer;
+    transition: background 120ms ease, color 120ms ease;
 
     &:hover:not(:disabled) {
         background: rgba(var(--accent-rgb), 0.08);

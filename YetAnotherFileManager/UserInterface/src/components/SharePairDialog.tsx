@@ -1,7 +1,8 @@
 import {useEffect, useRef} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
-import {fadeInStyle, popInStyle} from "../ui/motion";
+import {dialogBackdrop} from "../ui/panel";
+import {popInStyle} from "../ui/motion";
 import {ServerIcon} from "./Icons";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
@@ -52,15 +53,11 @@ export function SharePairDialog({deviceName, code, onAccept, onReject}: {
 }
 
 const Overlay = styled.div`
-    position: fixed;
-    inset: 0;
+    ${dialogBackdrop}
     z-index: 4500;
     display: grid;
     place-items: center;
     padding: 24px;
-    background: rgba(var(--bg-rgb), 0.68);
-    backdrop-filter: blur(6px);
-    ${fadeInStyle}
 `;
 
 const Card = styled.div`
@@ -130,6 +127,7 @@ const Button = styled.button`
     font: inherit;
     font-size: 12px;
     cursor: pointer;
+    transition: border-color 130ms ease, color 130ms ease;
 
     &:hover {
         border-color: var(--border-color-hover);
@@ -141,6 +139,7 @@ const Primary = styled(Button)`
     border-color: transparent;
     background: var(--accent-primary);
     color: #fff;
+    transition: border-color 130ms ease, color 130ms ease, filter 130ms ease;
 
     &:hover {
         background: var(--accent-primary);

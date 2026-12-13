@@ -2,6 +2,7 @@ import {useEffect, useState} from "react";
 import styled from "styled-components";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import attributionsUrl from "../data/attributions.json?url";
+import {dialogBackdrop} from "../ui/panel";
 import {CrossIcon} from "./Icons";
 
 /** One entry of the generated notices file. */
@@ -19,26 +20,12 @@ interface Attribution {
  * the left and the selected licence fills the right, because the texts are long.
  */
 const Backdrop = styled.div`
-    position: fixed;
-    inset: 0;
+    ${dialogBackdrop}
     z-index: 80;
     display: flex;
     align-items: center;
     justify-content: center;
     padding: 24px;
-    background: rgba(var(--bg-rgb), 0.55);
-    backdrop-filter: blur(3px);
-    -webkit-backdrop-filter: blur(3px);
-    animation: attributionFade 160ms ease;
-
-    @keyframes attributionFade {
-        from {
-            opacity: 0;
-        }
-        to {
-            opacity: 1;
-        }
-    }
 `;
 
 const Panel = styled.div`
@@ -101,6 +88,7 @@ const CloseButton = styled.button`
     background: var(--bg-input);
     color: var(--text-secondary);
     cursor: pointer;
+    transition: background 130ms ease, border-color 130ms ease, color 130ms ease;
 
     &:hover {
         border-color: rgba(248, 113, 113, 0.5);
@@ -139,6 +127,7 @@ const Item = styled.button<{ $active: boolean }>`
     font: inherit;
     text-align: left;
     cursor: pointer;
+    transition: background 130ms ease, color 130ms ease;
 
     &:hover {
         background: ${({$active}) => $active ? "rgba(var(--accent-rgb), 0.18)" : "var(--bg-card-hover)"};

@@ -3,7 +3,8 @@ import {createPortal} from "react-dom";
 import styled from "styled-components";
 import type {CompressOptions} from "../api/operations";
 import {requestFolder} from "../folder-picker";
-import {fadeInStyle, popInStyle} from "../ui/motion";
+import {dialogBackdrop} from "../ui/panel";
+import {popInStyle} from "../ui/motion";
 import {SelectMenu} from "./SelectMenu";
 import {type LocalizationKey, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
@@ -224,16 +225,11 @@ export function CompressDialog({initialDirectory, initialName, onCancel, onCompr
 }
 
 const Overlay = styled.div`
-    position: fixed;
-    inset: 0;
+    ${dialogBackdrop}
     z-index: 3600;
     display: grid;
     place-items: center;
     padding: 24px;
-    background: rgba(var(--bg-rgb), 0.72);
-    backdrop-filter: blur(4px);
-    -webkit-backdrop-filter: blur(4px);
-    ${fadeInStyle}
 `;
 
 const Card = styled.div`
@@ -328,6 +324,7 @@ const Button = styled.button`
     font: inherit;
     font-size: 11px;
     cursor: pointer;
+    transition: border-color 130ms ease, color 130ms ease;
 
     &:hover:not(:disabled) {
         border-color: var(--border-color-hover);

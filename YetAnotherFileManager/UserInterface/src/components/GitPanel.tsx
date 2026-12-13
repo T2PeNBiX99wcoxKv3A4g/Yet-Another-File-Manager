@@ -554,6 +554,7 @@ const List = styled.div`
 const Commit = styled.div`
     padding: 6px 7px;
     border-radius: var(--radius-sm);
+    transition: background 120ms ease;
 
     & + & {
         border-top: 1px solid var(--border-color);
@@ -662,6 +663,7 @@ const Retry = styled.button`
     font: inherit;
     font-size: 9.5px;
     cursor: pointer;
+    transition: background 120ms ease;
 
     &:hover {
         background: rgba(240, 113, 113, 0.18);

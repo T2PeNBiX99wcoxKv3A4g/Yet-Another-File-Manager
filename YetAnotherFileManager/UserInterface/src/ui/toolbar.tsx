@@ -16,7 +16,7 @@ export const ToolbarButton = styled.button`
     background: transparent;
     color: var(--text-secondary);
     cursor: pointer;
-    transition: color 130ms ease, border-color 130ms ease, background 130ms ease, transform 130ms ease;
+    transition: color 130ms ease, border-color 130ms ease, background 130ms ease, transform 130ms ease, opacity 130ms ease;
 
     &:hover:not(:disabled) {
         color: var(--text-primary);

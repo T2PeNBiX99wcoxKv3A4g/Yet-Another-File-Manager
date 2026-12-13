@@ -3,7 +3,7 @@ import styled from "styled-components";
 import type {DirectoryView, ResolvedView} from "../api/files";
 import {defaultViewSettings} from "../api/files";
 import {GlobalTag} from "./GlobalTag";
-import {elevatedPanel} from "../ui/panel";
+import {cardSurface, elevatedPanel} from "../ui/panel";
 import {panelInStyle} from "../ui/motion";
 import {ViewColumns, ResetColumnWidthsEvent} from "./FileList";
 import {CrossIcon, EyeIcon, GridIcon, ListIcon, PanelIcon, RefreshIcon, SplitIcon} from "./Icons";
@@ -365,6 +365,7 @@ const Close = styled.button`
     background: transparent;
     color: var(--text-muted);
     cursor: pointer;
+    transition: background 120ms ease, color 120ms ease;
 
     &:hover {
         background: var(--bg-card-hover);
@@ -387,9 +388,7 @@ const Group = styled.div`
     flex-direction: column;
     gap: 6px;
     padding: 9px 10px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-md);
-    background: rgba(var(--bg-rgb), 0.34);
+    ${cardSurface}
 `;
 
 const Segmented = styled.div`

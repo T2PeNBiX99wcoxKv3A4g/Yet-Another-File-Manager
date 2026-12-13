@@ -26,7 +26,8 @@ import {BuiltinIcon} from "../icons/fileTypes";
 import {IconPicker} from "./IconPicker";
 import {ColorPicker} from "./ColorPicker";
 import {FileIcon, FolderIcon, CopyIcon, PlusIcon, RefreshIcon, StarIcon, CheckIcon} from "./Icons";
-import {fadeInStyle, popInStyle} from "../ui/motion";
+import {dialogBackdrop} from "../ui/panel";
+import {popInStyle} from "../ui/motion";
 
 type Tab = "general" | "details" | "hashes" | "permissions";
 
@@ -856,14 +857,11 @@ function attributeName(t: Translate, attribute: string): string {
 }
 
 const Overlay = styled.div`
-    position: fixed;
-    inset: 0;
+    ${dialogBackdrop}
     z-index: 3400;
     display: grid;
     place-items: center;
     padding: 24px;
-    background: rgba(var(--bg-rgb), 0.64);
-    ${fadeInStyle}
 `;
 
 const Card = styled.div`
@@ -988,6 +986,7 @@ const TabButton = styled.button<{ $active: boolean }>`
     font: inherit;
     font-size: 11.5px;
     cursor: pointer;
+    transition: border-bottom-color 130ms ease, color 130ms ease;
 
     &:hover {
         color: var(--text-primary);
@@ -1040,6 +1039,7 @@ const IconButton = styled.button`
     background: var(--bg-input);
     color: var(--text-muted);
     cursor: pointer;
+    transition: border-color 130ms ease, color 130ms ease;
 
     &:hover {
         border-color: var(--border-color-hover);
@@ -1131,6 +1131,7 @@ const TagButton = styled.button<{ $color: string; $ink: string; $on: boolean }>`
     font: inherit;
     font-size: 10.5px;
     cursor: pointer;
+    transition: background 130ms ease, border-color 130ms ease, color 130ms ease;
 
     &:hover:not(:disabled) {
         border-color: ${({$color}) => $color};
@@ -1171,6 +1172,7 @@ const SmallButton = styled.button`
     font: inherit;
     font-size: 10.5px;
     cursor: pointer;
+    transition: background 130ms ease, border-color 130ms ease;
 
     &:hover:not(:disabled) {
         border-color: var(--border-color-hover);
@@ -1368,6 +1370,7 @@ const CopyButton = styled.button`
     background: var(--bg-input);
     color: var(--text-muted);
     cursor: pointer;
+    transition: border-color 130ms ease, color 130ms ease;
 
     &:hover {
         border-color: var(--border-color-hover);
@@ -1482,6 +1485,7 @@ const Button = styled.button`
     font: inherit;
     font-size: 12px;
     cursor: pointer;
+    transition: background 130ms ease;
 
     &:hover:not(:disabled) {
         background: var(--bg-card-hover);

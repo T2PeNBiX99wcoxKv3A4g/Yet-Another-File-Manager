@@ -604,6 +604,7 @@ const Check = styled.button<{ $checked: boolean }>`
     background: ${({$checked}) => $checked ? "var(--accent-primary)" : "transparent"};
     color: #fff;
     cursor: pointer;
+    transition: border-color 120ms ease, background 120ms ease;
 `;
 
 const Names = styled.span`

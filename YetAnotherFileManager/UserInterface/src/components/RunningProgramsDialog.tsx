@@ -3,7 +3,8 @@ import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {useIcon} from "../api/icons";
-import {fadeInStyle, popInStyle} from "../ui/motion";
+import {dialogBackdrop} from "../ui/panel";
+import {popInStyle} from "../ui/motion";
 
 /** One running program the backend reported, as the delete saw it. */
 export interface RunningProgram {
@@ -89,16 +90,11 @@ function Program({program, title}: { program: RunningProgram; title: string }) {
 }
 
 const Overlay = styled.div`
-    position: fixed;
-    inset: 0;
+    ${dialogBackdrop}
     z-index: 3600;
     display: grid;
     place-items: center;
     padding: 24px;
-    background: rgba(var(--bg-rgb), 0.76);
-    backdrop-filter: blur(4px);
-    -webkit-backdrop-filter: blur(4px);
-    ${fadeInStyle}
 `;
 
 const Card = styled.div`
@@ -205,6 +201,7 @@ const Button = styled.button<{ $primary?: boolean }>`
     font: inherit;
     font-size: 12px;
     cursor: pointer;
+    transition: border-color 130ms ease, color 130ms ease;
 
     &:hover {
         border-color: ${({$primary}) => $primary ? "rgba(248, 113, 113, 0.8)" : "var(--border-color-hover)"};
