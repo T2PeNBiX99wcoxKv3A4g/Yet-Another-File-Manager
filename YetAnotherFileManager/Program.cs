@@ -296,7 +296,13 @@ internal static partial class Program
         // Older builds took the installer formats over; put them back before the window opens. A
         // picker never touches file associations, so its short life does not wait for the repair.
         if (picker is null)
+        {
             ArchiveAssociations.RepairInstallerFormats();
+
+            // The same for formats this build cannot read: an extension a user double-clicks must
+            // lead to a handler that can open it.
+            ArchiveAssociations.RepairRetiredFormats();
+        }
 
         // Registrations are written only when the user changes them in the settings; starting a copy
         // never touches the registry, so a development build cannot take the installed one's

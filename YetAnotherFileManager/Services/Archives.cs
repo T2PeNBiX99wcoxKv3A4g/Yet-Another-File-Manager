@@ -84,7 +84,6 @@ internal static class Archives
         ".udf",
         ".dmg",
         ".vhd",
-        ".vhdx",
         ".vmdk",
         ".xar",
         ".z",

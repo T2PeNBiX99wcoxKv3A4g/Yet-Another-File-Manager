@@ -179,7 +179,12 @@ internal static class ArchiveAssociations
     ///     for .msi/.msp/.msm, so double-clicking an installer opened the file manager instead of the
     ///     Windows Installer; this puts those extensions back.
     /// </summary>
-    public static void RepairInstallerFormats()
+    public static void RepairInstallerFormats() => Retire(ArchiveFormats.InstallerExtensions);
+
+    /// <summary>Puts back the extensions a newer build no longer offers itself for.</summary>
+    public static void RepairRetiredFormats() => Retire(ArchiveFormats.RetiredExtensions);
+
+    private static void Retire(string[] extensions)
     {
         if (!OperatingSystem.IsWindows())
             return;
@@ -187,7 +192,7 @@ internal static class ArchiveAssociations
         var backups = AssociationBackupStore.Read();
         var changed = false;
 
-        foreach (var extension in ArchiveFormats.InstallerExtensions)
+        foreach (var extension in extensions)
         {
             var backup = backups.Archive.FirstOrDefault(item =>
                 string.Equals(item.Extension, extension, StringComparison.OrdinalIgnoreCase));
