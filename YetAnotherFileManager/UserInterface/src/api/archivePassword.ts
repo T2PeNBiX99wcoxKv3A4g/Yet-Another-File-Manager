@@ -19,7 +19,7 @@ export function clearArchivePassword(path: string) {
     passwords.delete(keyOf(path));
 }
 
-/** SharpCompress phrases the failure differently per encryption method. */
+/** The engine phrases a refused archive differently per encryption method. */
 export function isArchivePasswordError(message: string | null | undefined): boolean {
     return !!message && /password|encrypt|cannot determine compressed stream|unsupported|format/i.test(message);
 }
