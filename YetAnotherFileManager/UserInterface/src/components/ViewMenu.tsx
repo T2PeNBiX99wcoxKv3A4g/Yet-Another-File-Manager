@@ -1,11 +1,12 @@
 import {useEffect, useRef, useState} from "react";
 import styled from "styled-components";
 import type {DirectoryView, ResolvedView} from "../api/files";
+import {defaultViewSettings} from "../api/files";
 import {GlobalTag} from "./GlobalTag";
 import {elevatedPanel} from "../ui/panel";
 import {panelInStyle} from "../ui/motion";
 import {ViewColumns, ResetColumnWidthsEvent} from "./FileList";
-import {CrossIcon, EyeIcon, GridIcon, ListIcon, PanelIcon, SplitIcon} from "./Icons";
+import {CrossIcon, EyeIcon, GridIcon, ListIcon, PanelIcon, RefreshIcon, SplitIcon} from "./Icons";
 import {type LocalizationKey, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 /** One column the menu can tick; the label is a translation key like every other one. */
@@ -22,7 +23,7 @@ export interface ViewMenuProps {
     columns?: string[];
     /** The columns this page can show, in menu order; the file list's when absent. */
     columnList?: ViewMenuColumn[];
-    onColumns: (columns: string[]) => void;
+    onColumns?: (columns: string[]) => void;
     /** The preview strip under the list; a page without one leaves it out. */
     showImages?: boolean;
     onShowImages?: (value: boolean) => void;
@@ -32,6 +33,12 @@ export interface ViewMenuProps {
     resetWidths?: boolean;
     /** Off for a page whose rows keep the shell's icon size, which cannot be dragged bigger. */
     listIconSize?: boolean;
+    /** Off for a page that only draws a grid, where a list mode would have nothing to show. */
+    modeSwitch?: boolean;
+    /** Off for a page without columns of its own, such as the wall of pictures. */
+    columnsPanel?: boolean;
+    /** Where a size's reset goes; the app's own defaults unless a page was born with another. */
+    resetSizes?: { iconSize?: number; gridSize?: number };
     disabled?: boolean;
     /** The window may drive the panel, so a shortcut can open it; the picker leaves it local. */
     open?: boolean;
@@ -58,6 +65,9 @@ export function ViewMenu({
                              global = true,
                              resetWidths = true,
                              listIconSize = true,
+                             modeSwitch = true,
+                             columnsPanel = true,
+                             resetSizes,
                              disabled,
                              open: controlledOpen,
                              onOpenChange,
@@ -99,13 +109,18 @@ export function ViewMenu({
     /** A page without a grid has no mode to switch and no sizes to drag. */
     const layout = view !== undefined && onChange !== undefined;
 
+    // What a reset goes back to: the app's defaults, or the ones the page was born with.
+    const defaults = defaultViewSettings();
+    const resetIconSize = resetSizes?.iconSize ?? defaults.iconSize;
+    const resetGridSize = resetSizes?.gridSize ?? defaults.gridSize;
+
     const toggleColumn = (id: string) => {
         const wanted = new Set(visible);
         if (wanted.has(id)) wanted.delete(id);
         else wanted.add(id);
 
         // Keep the menu's order no matter which box was ticked last.
-        onColumns(listed.map((column) => column.id).filter((column) => wanted.has(column)));
+        onColumns?.(listed.map((column) => column.id).filter((column) => wanted.has(column)));
     };
 
     return (
@@ -133,14 +148,16 @@ export function ViewMenu({
                     <Body>
                         {layout && (
                             <>
-                                <Segmented>
-                                    <Choice $on={view.mode === "list"} onClick={() => onChange!({mode: "list"})} type="button">
-                                        <ListIcon size={12}/> {t("list")}
-                                    </Choice>
-                                    <Choice $on={view.mode === "grid"} onClick={() => onChange!({mode: "grid"})} type="button">
-                                        <GridIcon size={12}/> {t("grid")}
-                                    </Choice>
-                                </Segmented>
+                                {modeSwitch && (
+                                    <Segmented>
+                                        <Choice $on={view.mode === "list"} onClick={() => onChange!({mode: "list"})} type="button">
+                                            <ListIcon size={12}/> {t("list")}
+                                        </Choice>
+                                        <Choice $on={view.mode === "grid"} onClick={() => onChange!({mode: "grid"})} type="button">
+                                            <GridIcon size={12}/> {t("grid")}
+                                        </Choice>
+                                    </Segmented>
+                                )}
 
                                 <Group>
                                     {listIconSize && (
@@ -149,16 +166,27 @@ export function ViewMenu({
                                                 <ListIcon size={11}/>{t("list_icon_size")}
                                                 <SizeValue>{view.iconSize}px</SizeValue>
                                             </FieldLabel>
-                                            <Range
-                                                $fill={trackFill(view.iconSize, 16, 48)}
-                                                aria-label={t("list_icon_size")}
-                                                max={48}
-                                                min={16}
-                                                onChange={(event) => onChange!({iconSize: Number(event.target.value)})}
-                                                step={2}
-                                                type="range"
-                                                value={view.iconSize}
-                                            />
+                                            <Track>
+                                                <Range
+                                                    $fill={trackFill(view.iconSize, 16, 48)}
+                                                    aria-label={t("list_icon_size")}
+                                                    max={48}
+                                                    min={16}
+                                                    onChange={(event) => onChange!({iconSize: Number(event.target.value)})}
+                                                    step={2}
+                                                    type="range"
+                                                    value={view.iconSize}
+                                                />
+                                                <SizeReset
+                                                    aria-label={t("reset")}
+                                                    disabled={view.iconSize === resetIconSize}
+                                                    onClick={() => onChange!({iconSize: resetIconSize})}
+                                                    title={t("reset")}
+                                                    type="button"
+                                                >
+                                                    <RefreshIcon size={11}/>
+                                                </SizeReset>
+                                            </Track>
                                         </Slider>
                                     )}
                                     <Slider>
@@ -166,48 +194,61 @@ export function ViewMenu({
                                             <GridIcon size={11}/>{t("grid_size")}
                                             <SizeValue>{view.gridSize}px</SizeValue>
                                         </FieldLabel>
-                                        <Range
-                                            $fill={trackFill(view.gridSize, 100, 260)}
-                                            aria-label={t("grid_size")}
-                                            max={260}
-                                            min={100}
-                                            onChange={(event) => onChange!({gridSize: Number(event.target.value)})}
-                                            step={4}
-                                            type="range"
-                                            value={view.gridSize}
-                                        />
+                                        <Track>
+                                            <Range
+                                                $fill={trackFill(view.gridSize, 100, 260)}
+                                                aria-label={t("grid_size")}
+                                                max={260}
+                                                min={100}
+                                                onChange={(event) => onChange!({gridSize: Number(event.target.value)})}
+                                                step={4}
+                                                type="range"
+                                                value={view.gridSize}
+                                            />
+                                            <SizeReset
+                                                aria-label={t("reset")}
+                                                disabled={view.gridSize === resetGridSize}
+                                                onClick={() => onChange!({gridSize: resetGridSize})}
+                                                title={t("reset")}
+                                                type="button"
+                                            >
+                                                <RefreshIcon size={11}/>
+                                            </SizeReset>
+                                        </Track>
                                     </Slider>
                                 </Group>
                             </>
                         )}
 
-                        <Group>
-                            <GroupHead>
-                                <GroupTitle><SplitIcon size={11}/>{t("columns")}</GroupTitle>
-                                {global && <GlobalTag/>}
-                                {resetWidths && (
-                                    <ResetButton
-                                        onClick={() => window.dispatchEvent(new Event(ResetColumnWidthsEvent))}
-                                        title={t("reset_column_widths")}
-                                        type="button"
-                                    >
-                                        {t("reset_widths")}
-                                    </ResetButton>
-                                )}
-                            </GroupHead>
-                            <Checks>
-                                {listed.map((column) => (
-                                    <Check key={column.id}>
-                                        <input
-                                            checked={visible.includes(column.id)}
-                                            onChange={() => toggleColumn(column.id)}
-                                            type="checkbox"
-                                        />
-                                        <span>{t(column.label)}</span>
-                                    </Check>
-                                ))}
-                            </Checks>
-                        </Group>
+                        {columnsPanel && (
+                            <Group>
+                                <GroupHead>
+                                    <GroupTitle><SplitIcon size={11}/>{t("columns")}</GroupTitle>
+                                    {global && <GlobalTag/>}
+                                    {resetWidths && (
+                                        <ResetButton
+                                            onClick={() => window.dispatchEvent(new Event(ResetColumnWidthsEvent))}
+                                            title={t("reset_column_widths")}
+                                            type="button"
+                                        >
+                                            {t("reset_widths")}
+                                        </ResetButton>
+                                    )}
+                                </GroupHead>
+                                <Checks>
+                                    {listed.map((column) => (
+                                        <Check key={column.id}>
+                                            <input
+                                                checked={visible.includes(column.id)}
+                                                onChange={() => toggleColumn(column.id)}
+                                                type="checkbox"
+                                            />
+                                            <span>{t(column.label)}</span>
+                                        </Check>
+                                    ))}
+                                </Checks>
+                            </Group>
+                        )}
 
                         {showImages !== undefined && onShowImages !== undefined && (
                             <Group>
@@ -426,10 +467,25 @@ const ResetButton = styled.button`
     cursor: pointer;
     transition: border-color 130ms ease, background 130ms ease, color 130ms ease;
 
-    &:hover {
+    &:hover:not(:disabled) {
         border-color: var(--border-color-hover);
         background: rgba(var(--accent-rgb), 0.10);
         color: var(--text-primary);
+    }
+
+    &:disabled {
+        opacity: 0.4;
+        cursor: default;
+    }
+`;
+
+/** The same pill with a glyph instead of a word, for the size sliders it sits beside. */
+const SizeReset = styled(ResetButton)`
+    padding: 3px 7px;
+    line-height: 0;
+
+    svg {
+        display: block;
     }
 `;
 
@@ -437,6 +493,13 @@ const Slider = styled.div`
     display: flex;
     flex-direction: column;
     gap: 4px;
+`;
+
+/** The track and the reset that puts it back where it started. */
+const Track = styled.div`
+    display: flex;
+    align-items: center;
+    gap: 6px;
 `;
 
 const FieldLabel = styled.span`

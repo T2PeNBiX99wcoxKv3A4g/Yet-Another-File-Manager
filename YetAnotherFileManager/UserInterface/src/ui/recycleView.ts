@@ -60,8 +60,10 @@ export function writeRecycleGridSize(size: number) {
 }
 
 /** The glyph a list row draws; a taller icon makes the rows taller, as in a folder. */
+export const RecycleIconSize = 18;
+
 export function readRecycleIconSize(): number {
-    return readStoredNumber(IconSizeKey, 18);
+    return readStoredNumber(IconSizeKey, RecycleIconSize);
 }
 
 export function writeRecycleIconSize(size: number) {

@@ -164,6 +164,7 @@ import {
     readRecycleMode,
     readRecyclePreview,
     RecycleColumns,
+    RecycleIconSize,
     writeRecycleColumns,
     writeRecycleGridSize,
     writeRecycleIconSize,
@@ -2649,6 +2650,20 @@ export default function App() {
         void saveSettings(next);
     }, []);
 
+    /** The gallery draws the default tile size, so its slider edits that default. */
+    const changeGalleryView = useCallback((change: Partial<DirectoryView>) => {
+        const current = settingsRef.current;
+        if (!current || change.gridSize === undefined) return;
+
+        const next = {
+            ...current,
+            defaultView: {...(current.defaultView ?? defaultViewSettings()), gridSize: change.gridSize},
+        };
+
+        setSettings(next);
+        void saveSettings(next);
+    }, []);
+
     /** Adds or removes one entry's tags; the folder index keeps them, so this stays optimistic. */
     const setEntryTagsFor = useCallback((id: string, name: string, tags: string[],
                                          colors?: Record<string, string>) => {
@@ -4109,6 +4124,13 @@ export default function App() {
         sortDescending: false,
     }), [recycleColumns, recycleGridSize, recycleIconSize, recycleMode]);
 
+    /** The gallery always draws a grid, so its menu offers the tile size and nothing else. */
+    const galleryView: ResolvedView = useMemo(() => ({
+        ...view,
+        columns: [],
+        mode: "grid",
+    }), [view]);
+
     /** The view menu follows the tab: a folder shapes its list, the bin only picks its columns. */
     const viewMenu = useMemo(() => kind === "recycle"
         ? {
@@ -4118,18 +4140,28 @@ export default function App() {
             onChange: changeRecycleView,
             onColumns: changeRecycleColumns,
             onShowImages: changeRecyclePreview,
+            resetSizes: {iconSize: RecycleIconSize},
             resetWidths: false,
             showImages: recyclePreview,
             view: recycleView,
         }
-        : {
-            onChange: changeView,
-            onColumns: setColumns,
-            onShowImages: setShowImages,
-            showImages,
-            view,
-        }, [kind, recycleColumns, recyclePreview, recycleView, changeRecycleColumns,
-        changeRecyclePreview, changeRecycleView, view, changeView, setColumns, showImages, setShowImages]);
+        : kind === "gallery"
+            ? {
+                columnsPanel: false,
+                listIconSize: false,
+                modeSwitch: false,
+                onChange: changeGalleryView,
+                view: galleryView,
+            }
+            : {
+                onChange: changeView,
+                onColumns: setColumns,
+                onShowImages: setShowImages,
+                showImages,
+                view,
+            }, [kind, recycleColumns, recyclePreview, recycleView, changeRecycleColumns,
+        changeRecyclePreview, changeRecycleView, galleryView, changeGalleryView,
+        view, changeView, setColumns, showImages, setShowImages]);
 
     return (
         <QuickAccessProvider value={quickAccess}>

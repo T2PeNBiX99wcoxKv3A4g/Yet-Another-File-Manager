@@ -167,9 +167,10 @@ export function TitleBar({
     const scroller = useRef<HTMLDivElement | null>(null);
     const activeTab = useRef<HTMLButtonElement | null>(null);
 
-    // The view menu covers the pages whose listing can be shaped: the folder list and the bin.
+    // The view menu covers the pages whose listing can be shaped: the folder list, the bin and the
+    // gallery's wall of pictures.
     const activeKind = tabs.find((tab) => tab.id === activeId)?.kind;
-    const viewMenuAvailable = activeKind === "files" || activeKind === "recycle";
+    const viewMenuAvailable = activeKind === "files" || activeKind === "recycle" || activeKind === "gallery";
 
     const measure = useCallback(() => {
         const element = scroller.current;
