@@ -598,6 +598,12 @@ internal partial class FileSystemService : INativeMessageHandler
             case "fs.clipboard.files":
                 return context.Reply("fs.clipboard.files.result", ClipboardService.ReadPayload());
 
+            case "clipboard.read":
+                // The interface's paste menu reads the text here: the web view refuses a clipboard
+                // read without a permission the app never asks for.
+                return context.Reply("clipboard.read.result",
+                    new ClipboardTextPayload(ClipboardService.ReadText()));
+
             case "fs.paths.info":
                 return context.Reply("fs.paths.info.result",
                     FileOperations.InspectPaths(context.Payload<PathsPayload>()?.Paths ?? []));

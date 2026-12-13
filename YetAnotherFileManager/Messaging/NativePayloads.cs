@@ -509,6 +509,13 @@ internal sealed record PathOperationPayload(bool Ok, string? Path, string? Error
 internal sealed record ClipboardFilesPayload(bool HasFiles);
 
 /// <summary>
+///     Body for <c>clipboard.read</c>: the text the clipboard holds, or null when it holds none or
+///     cannot be read. The interface's own paste menu needs it, because the web view's clipboard
+///     read is refused without a permission the app does not ask for.
+/// </summary>
+internal sealed record ClipboardTextPayload(string? Text);
+
+/// <summary>
 ///     One command extracted from the shell's context menu. <paramref name="Group" /> is the
 ///     submenu label it came from, and <paramref name="Depth" /> keeps its nesting visible in the
 ///     interface's flat menu. <paramref name="GroupPath" /> is the whole chain of submenu labels,

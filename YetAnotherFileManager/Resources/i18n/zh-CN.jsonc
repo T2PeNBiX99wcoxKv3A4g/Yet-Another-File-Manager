@@ -529,6 +529,8 @@
   "files_view": "文件视图",
   "files_view_global": "文件视图 (全局)",
   "the_defaults_every_folder_starts_with_a_folder_can_still_override_them": "每个文件夹的默认值；文件夹仍可覆盖。",
+  "context_menu": "上下文菜单",
+  "the_entries_you_hide_here_leave_the_right_click_menu_of_the_file_list_copy_cut_paste_delete_rename_and_properties_always_stay_and_everything_else_keeps_its_place": "在这里隐藏的项会从文件列表的右键菜单中消失。复制、剪切、粘贴、删除、重命名和属性始终保留，其余项保持原来的位置。",
   "shortcuts": "快捷键",
   "memory": "内存",
   "what_the_process_holds_and_how_to_give_it_back": "进程占用的资源，以及如何归还。",

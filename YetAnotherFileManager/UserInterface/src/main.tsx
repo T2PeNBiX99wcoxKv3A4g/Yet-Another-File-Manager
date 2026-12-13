@@ -30,9 +30,9 @@ const supportsBackdrop = typeof CSS !== "undefined"
 
 document.documentElement.classList.toggle("backdrop-blur", supportsBackdrop);
 
-// A scrollbar is painted only while the class the controller toggles is on its element. The
-// stylesheet cannot do that on its own, because Chromium will not repaint the bar for a hover
-// change, so the state has to be set on the element from here.
+// Scrollbars are a hint, not a rail: the thumb is an overlay that is only up while the pointer is on
+// the bar's own strip or a moment after a scroll, so the page has to be told where that strip is.
+// `src/ui/scrollbars.ts` owns the pointer, scroll and drag handling, and paints the overlay.
 installScrollbars();
 
 // A resize is written 200 ms after it stops; a window that closes in between keeps the last value.

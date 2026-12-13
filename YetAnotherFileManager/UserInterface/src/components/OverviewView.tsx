@@ -1017,6 +1017,9 @@ const Card = styled.div<{ $plain: boolean; $selected?: boolean }>`
     font: inherit;
     text-align: left;
     cursor: ${({$plain}) => $plain ? "default" : "pointer"};
+    /* A card is one place, not a paragraph: dragging across the grid picks cards instead of
+       painting their names and paths blue. */
+    user-select: none;
     transition: background 130ms ease, border-color 130ms ease, transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
     box-shadow 140ms ease;
 
@@ -1088,6 +1091,9 @@ const Row = styled.button<{ $selected?: boolean; $height?: number }>`
     font: inherit;
     text-align: left;
     cursor: pointer;
+    /* The same rule as a card: a row is an entry of a list, so a drag over the panel selects
+       entries and never the words written in them. */
+    user-select: none;
 
     &:hover {
         border-color: var(--border-color);
@@ -1126,6 +1132,8 @@ const AddFolder = styled.button<{ $row?: boolean }>`
     font: inherit;
     text-align: left;
     cursor: pointer;
+    /* The placeholder entry sits in the same list, so it follows the same rule. */
+    user-select: none;
 
     strong {
         font-size: ${({$row}) => $row ? "12.5px" : "13px"};
@@ -1166,6 +1174,15 @@ const PanelTileCheck = styled(SelectionBox)`
     background: ${({$checked}) => $checked ? "rgba(var(--accent-rgb), 0.9)" : "rgba(var(--bg-rgb), 0.6)"};
     backdrop-filter: blur(4px);
     -webkit-backdrop-filter: blur(4px);
+`;
+
+/**
+ * The caption a panel tile carries. The shared tile already refuses selection, but the names and
+ * the type line are the panel's own text, so the caption keeps the rule where it is written: a
+ * drag over a folder panel picks entries and never paints their captions.
+ */
+const Caption = styled(TileCaption)`
+    user-select: none;
 `;
 
 const Scroller = styled.div`
@@ -1267,6 +1284,9 @@ const InlineEditorBox = styled.span`
         color: var(--text-primary);
         font: inherit;
         font-size: 12.5px;
+        /* The row or card around this editor refuses selection; the field itself must not, or a
+           name could not be selected while it is being corrected. */
+        user-select: text;
     }
 `;
 
@@ -3549,10 +3569,10 @@ function FolderBody({
                                         path={entry.fullPath} size={gridIconSize(gridSize)}/>}
                     </TileIcon>
                 </TileMedia>
-                <TileCaption>
+                <Caption>
                     <TileName>{place?.name || entry.name}</TileName>
                     <TileMeta>{metaOf(entry)}</TileMeta>
-                </TileCaption>
+                </Caption>
             </Tile>
         );
     };

@@ -529,6 +529,8 @@
   "files_view": "檔案檢視",
   "files_view_global": "檔案檢視 (全域)",
   "the_defaults_every_folder_starts_with_a_folder_can_still_override_them": "每個資料夾的預設值；資料夾仍可覆寫。",
+  "context_menu": "右鍵選單",
+  "the_entries_you_hide_here_leave_the_right_click_menu_of_the_file_list_copy_cut_paste_delete_rename_and_properties_always_stay_and_everything_else_keeps_its_place": "在這裡隱藏的項目會從檔案清單的右鍵選單中消失。複製、剪下、貼上、刪除、重新命名與屬性一律保留，其餘項目維持原來的位置。",
   "shortcuts": "快速鍵",
   "memory": "記憶體",
   "what_the_process_holds_and_how_to_give_it_back": "處理程序佔用的資源，以及如何歸還。",

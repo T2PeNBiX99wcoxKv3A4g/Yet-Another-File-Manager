@@ -728,7 +728,7 @@ export function FileList({
         // the list comes back. Starting the window over at the top keeps the rendered rows and the
         // scrollbar together; otherwise the old spacer stays and the list looks empty until the
         // first scroll event.
-        node.scrollTop = 0;
+        node.scrollTo({top: 0, behavior: "instant"});
         setListWindow({top: 0, height: node.clientHeight});
 
         const measure = () => setListWindow((current) =>
@@ -742,7 +742,7 @@ export function FileList({
 
     useEffect(() => {
         setListWindow((current) => ({...current, top: 0}));
-        if (body.current) body.current.scrollTop = 0;
+        if (body.current) body.current.scrollTo({top: 0, behavior: "instant"});
     }, [listing?.path]);
 
     // A search hit can be far outside the rendered window; scroll the list to its row.
@@ -944,7 +944,7 @@ export function FileList({
         const base = content.getBoundingClientRect().top - element.getBoundingClientRect().top
             + element.scrollTop;
 
-        element.scrollTop = Math.max(0, base + pending.top - element.clientHeight / 3);
+        element.scrollTo({top: Math.max(0, base + pending.top - element.clientHeight / 3), behavior: "instant"});
     }, [gridStart]);
 
     // The grid's own scroll frame: the window follows the bar, and the next page is asked for just
@@ -1037,7 +1037,7 @@ export function FileList({
     useEffect(() => {
         pendingGridScroll.current = null;
         setGridStart({section: 0, line: 0});
-        if (gridPane.current) gridPane.current.scrollTop = 0;
+        if (gridPane.current) gridPane.current.scrollTo({top: 0, behavior: "instant"});
     }, [listing?.path]);
 
     // A reload can return fewer rows than the grid was showing (the gallery is one example, with its
@@ -1047,7 +1047,7 @@ export function FileList({
 
         pendingGridScroll.current = null;
         setGridStart({section: 0, line: 0});
-        if (gridPane.current) gridPane.current.scrollTop = 0;
+        if (gridPane.current) gridPane.current.scrollTo({top: 0, behavior: "instant"});
     }, [gridSections.length, gridStart.section]);
 
     // A search hit can be anywhere in the folder; the grid scrolls to it and mounts its section.
@@ -3082,7 +3082,7 @@ const GridTile = memo(function GridTile({
                     </RepositoryMark>
                 )}
             </TileMedia>
-            <TileCaption>
+            <Caption>
                 {renaming
                     ? (
                         <RenameInput
@@ -3128,7 +3128,7 @@ const GridTile = memo(function GridTile({
                         <span>{row.entry.linkTarget}</span>
                     </LinkBadge>
                 )}
-            </TileCaption>
+            </Caption>
         </Tile>
     );
 });
@@ -3565,6 +3565,15 @@ const TileCheck = styled(SelectionBox)`
     -webkit-backdrop-filter: blur(4px);
 `;
 
+/**
+ * The name and the meta written over a tile. The tile already refuses selection, but the caption is
+ * the part that carries the entry's own words, so it says so itself: a drag across the grid picks
+ * tiles instead of painting the names blue, and a caption drawn on its own stays that way too.
+ */
+const Caption = styled(TileCaption)`
+    user-select: none;
+`;
+
 const SplitPane = styled.div`
     display: flex;
     flex: 1;
@@ -3850,6 +3859,9 @@ const RenameBox = styled.input`
     background: var(--bg-input);
     color: var(--text-primary);
     font: inherit;
+    /* The row around it refuses selection, and an editor the user cannot select in is broken; the
+       field asks for its text back so a name can still be picked apart while it is being edited. */
+    user-select: text;
     /* The border and the padding make the box six pixels taller than the line it edits. Pulling
        them back out of the flow keeps the text on the very line the name was on, instead of the
        grid sizing its row by the taller box and pushing the whole line down. */

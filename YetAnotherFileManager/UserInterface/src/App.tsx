@@ -184,6 +184,7 @@ import {SharePairDialog} from "./components/SharePairDialog";
 import {fadeInStyle, pageInStyle, splitLineInStyle} from "./ui/motion";
 import {toolbarSurface} from "./ui/panel";
 import {forgetScroll, rememberScrolled, restoreScroll} from "./ui/scrollMemory";
+import {TextMenu} from "./ui/textMenu";
 import {ToolbarButton, ToolbarSeparator} from "./ui/toolbar";
 import {
     comboMatches,
@@ -4785,6 +4786,10 @@ export default function App() {
                         title={tabPrompt.kind === "rename-group" ? t("rename_group") : t("new_group")}
                     />
                 )}
+
+                {/* The text menu watches the document rather than a trigger, so it is mounted once
+                    here and decides per right click whether it has anything to offer. */}
+                <TextMenu/>
 
                 {extractMenu && (
                     <ContextMenu

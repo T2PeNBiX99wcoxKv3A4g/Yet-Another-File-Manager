@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState} from "react";
+import {useEffect, useRef, useState, useSyncExternalStore} from "react";
 import {
     type CompressOptions,
     compressPaths,
@@ -30,6 +30,11 @@ import {copyText} from "../utils/clipboard";
 import {setLinkSource, useLinkSource} from "../ui/linkSource";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {ContextMenu, type ContextMenuItem} from "./ContextMenu";
+import {
+    type ContextMenuRow,
+    withoutHiddenContextEntries,
+} from "./contextMenuEntries";
+import {latestSettings, subscribeSettings} from "../api/settings";
 import {
     AppIcon,
     ArchiveIcon,
@@ -167,6 +172,11 @@ export function FileMenu({
     const t = useTranslation();
     const linkSource = useLinkSource();
     const archiveView = isArchiveLocation(directory);
+    // The settings page hides entries by id. The list comes from the settings the window already
+    // holds, so a click there reaches the next menu without a reload.
+    const hiddenContextEntries = new Set(
+        useSyncExternalStore(subscribeSettings, latestSettings)?.contextMenuHidden ?? [],
+    );
     // Junctions, the shell verb list and the "open with" chooser are Windows-only; the menus stay
     // on the actions the host can actually run.
     const windows = platform === "windows";
@@ -254,8 +264,18 @@ export function FileMenu({
     if (!menu)
         return null;
 
-    const items: ContextMenuItem[] = [];
+    const items: ContextMenuRow[] = [];
     const quick: ContextMenuItem[] = [];
+
+    /**
+     * The rows the menu may draw. A picker and the New button draw their own menu rather than the
+     * file list's: filtering there would leave a dialog without its way out, or a New button with
+     * nothing left to create, so only the listing's menu follows the saved hidden entries.
+     */
+    const menuRows = () => creationOnly || onSelectEntry
+        ? items
+        : withoutHiddenContextEntries(items, hiddenContextEntries);
+
     const favoriteSet = new Set((favoritePaths ?? []).map(normalizePath));
     const favoriteTargets = menu.background ? (directory ? [directory] : []) : menu.paths;
     const allFavorites = favoriteTargets.length > 0
@@ -522,6 +542,7 @@ export function FileMenu({
             }
 
             items.push({
+                id: "new",
                 label: t("new"),
                 icon: <PlusIcon size={14}/>,
                 children: newItems,
@@ -531,6 +552,7 @@ export function FileMenu({
 
         if (!archiveView) {
             items.push({
+                id: "create_link",
                 label: t("create_link"),
                 icon: <ShareIcon size={14}/>,
                 disabled: !linkSource,
@@ -540,25 +562,28 @@ export function FileMenu({
         }
 
         if (creationOnly)
-            return <ContextMenu items={items} onClose={onClose} quick={quick} x={menu.x} y={menu.y}/>;
+            return <ContextMenu items={menuRows()} onClose={onClose} quick={quick} x={menu.x} y={menu.y}/>;
 
         // The empty area belongs to the folder the view shows, so it offers the same harmless
         // folder actions as right-clicking that folder in its parent. Delete and rename stay out:
         // they would move the view itself out from under the user.
         if (!archiveView && onOpen) {
             items.push({
+                id: "open_in_new_tab",
                 label: t("open_in_new_tab"), icon: <PlusIcon size={14}/>,
                 onSelect: () => onOpen(directory, true),
             });
         }
 
         items.push({
+            id: "copy_as_path",
             label: t("copy_as_path"), icon: <CopyIcon size={14}/>,
             onSelect: () => void copyAsPath([directory]),
         });
 
         if (onAddToTray) {
             items.push({
+                id: "add_to_file_tray",
                 label: t("add_to_file_tray"), icon: <PackageIcon size={14}/>,
                 onSelect: () => onAddToTray([directory]),
             });
@@ -566,6 +591,7 @@ export function FileMenu({
 
         if (!archiveView && (allFavorites ? onRemoveFavorite : onAddFavorite)) {
             items.push({
+                id: "add_to_favorites",
                 label: allFavorites ? t("remove_from_favorites") : t("add_to_favorites"),
                 icon: allFavorites ? <HeartMinusIcon size={14}/> : <HeartIcon size={14}/>,
                 onSelect: () => allFavorites
@@ -576,6 +602,7 @@ export function FileMenu({
 
         if (!archiveView && caseState !== null) {
             items.push({
+                id: "case_sensitive_names",
                 label: t("case_sensitive_names"), icon: <CaseSensitiveIcon size={14}/>,
                 checked: caseState,
                 onSelect: () => void toggleCaseSensitivity(),
@@ -584,10 +611,12 @@ export function FileMenu({
 
         if (!archiveView && allowCompression) {
             items.push({
+                id: "open_in_terminal",
                 label: t("open_in_terminal"), icon: <TerminalIcon size={14}/>,
                 onSelect: () => void openTerminal(directory),
             });
             items.push({
+                id: "show_in_explorer",
                 label: t(windows ? "show_in_explorer" : "show_in_file_manager"), icon: <FolderIcon size={14}/>, separatorBefore: true,
                 onSelect: () => void showInExplorer(directory),
             });
@@ -624,6 +653,7 @@ export function FileMenu({
 
         if (onOpen) {
             items.push({
+                id: "open",
                 label: t("open"), icon: <ArrowRightIcon size={14}/>, onSelect: () => {
                     if (target?.isDirectory) onOpen(target.path);
                     else if (target) (onOpenExternally ?? onOpenFile)?.(target.path);
@@ -634,18 +664,21 @@ export function FileMenu({
         if (target?.isDirectory) {
             if (onOpen) {
                 items.push({
+                    id: "open_in_new_tab",
                     label: t("open_in_new_tab"), icon: <PlusIcon size={14}/>,
                     onSelect: () => onOpen(target.path, true),
                 });
             }
             if (onPaste) {
                 items.push({
+                    id: "paste_into_folder",
                     label: t("paste_into_folder"), icon: <PasteIcon size={14}/>, disabled: !canPaste,
                     onSelect: () => onPaste(target.path),
                 });
             }
             if (!archiveView)
                 items.push({
+                    id: "open_in_terminal",
                     label: t("open_in_terminal"), icon: <TerminalIcon size={14}/>,
                     onSelect: () => void openTerminal(target.path),
                 });
@@ -653,6 +686,7 @@ export function FileMenu({
 
         if (!archiveView && single && target && !target.isDirectory && onOpenAsArchive) {
             items.push({
+                id: "open_as_archive",
                 label: t("open_as_archive"),
                 icon: <ArchiveIcon size={14}/>,
                 onSelect: () => onOpenAsArchive(target.path),
@@ -694,6 +728,7 @@ export function FileMenu({
 
             if (gitItems.length > 0)
                 items.push({
+                    id: "git",
                     label: t("git"), icon: <GitBranchIcon size={14}/>,
                     separatorBefore: true,
                     children: gitItems,
@@ -703,6 +738,7 @@ export function FileMenu({
 
         if (!archiveView && extractPaths.length > 0 && onExtractArchive) {
             items.push({
+                id: "extract_archive",
                 label: t("extract_archive"),
                 icon: <ArchiveIcon size={14}/>,
                 separatorBefore: true,
@@ -743,6 +779,7 @@ export function FileMenu({
 
         if (platform === "windows" && !archiveView && single && target && onAddToStartMenu) {
             items.push({
+                id: "add_to_start_menu",
                 label: t("add_to_start_menu"),
                 icon: <StarIcon size={14}/>,
                 separatorBefore: true,
@@ -806,6 +843,7 @@ export function FileMenu({
             });
 
             items.push({
+                id: "open_with_2",
                 label: t("open_with_2"),
                 icon: <ExecutableIcon size={14}/>,
                 children,
@@ -815,6 +853,7 @@ export function FileMenu({
 
         if (!archiveView && platform === "windows" && menu.paths.length > 0) {
             items.push({
+                id: "share",
                 label: t("share"), icon: <ShareIcon size={14}/>, separatorBefore: true,
                 onSelect: () => void sharePaths(menu.paths).then((result) => {
                     if (!result.ok) void showMessage(result.error ?? t("could_not_open_the_share_sheet"));
@@ -824,6 +863,7 @@ export function FileMenu({
 
         if (!archiveView) {
             items.push({
+                id: "compress",
                 label: t("compress"), icon: <ArchiveIcon size={14}/>, separatorBefore: true,
                 children: [
                     {
@@ -899,6 +939,7 @@ export function FileMenu({
             ];
 
             items.push({
+                id: "create_link",
                 label: t("create_link"), icon: <ShareIcon size={14}/>,
                 children: links,
                 onSelect: () => undefined,
@@ -909,6 +950,7 @@ export function FileMenu({
         // sits outside "Create link" because a shortcut is a file of its own, not a link to one.
         if (!archiveView && windows && menu.paths.length > 0) {
             items.push({
+                id: "create_shortcut",
                 label: t("create_shortcut"), icon: <ShareIcon size={14}/>,
                 onSelect: () => void makeShortcuts(menu.paths),
             });
@@ -916,6 +958,7 @@ export function FileMenu({
 
         if (!archiveView && target?.isDirectory && caseState !== null) {
             items.push({
+                id: "case_sensitive_names",
                 label: t("case_sensitive_names"), icon: <CaseSensitiveIcon size={14}/>,
                 checked: caseState,
                 onSelect: () => void toggleCaseSensitivity(),
@@ -923,12 +966,14 @@ export function FileMenu({
         }
 
         items.push({
+            id: "copy_as_path",
             label: t("copy_as_path"), icon: <CopyIcon size={14}/>,
             onSelect: () => void copyAsPath(menu.paths),
         });
 
         if (onAddToTray) {
             items.push({
+                id: "add_to_file_tray",
                 label: t("add_to_file_tray"), icon: <PackageIcon size={14}/>,
                 onSelect: () => onAddToTray(menu.paths),
             });
@@ -936,6 +981,7 @@ export function FileMenu({
 
         if (!archiveView && (allFavorites ? onRemoveFavorite : onAddFavorite)) {
             items.push({
+                id: "add_to_favorites",
                 label: allFavorites ? t("remove_from_favorites") : t("add_to_favorites"),
                 icon: allFavorites ? <HeartMinusIcon size={14}/> : <HeartIcon size={14}/>,
                 onSelect: () => allFavorites
@@ -946,6 +992,7 @@ export function FileMenu({
 
         if (!archiveView)
             items.push({
+                id: "show_in_explorer",
                 label: t(windows ? "show_in_explorer" : "show_in_file_manager"), icon: <FolderIcon size={14}/>, separatorBefore: true,
                 onSelect: () => void showInExplorer(favoriteTargets[0]),
             });
@@ -988,6 +1035,7 @@ export function FileMenu({
 
     if (shell.loading) {
         items.push({
+            id: "more_actions",
             label: t("more_actions"),
             icon: <ExecutableIcon size={14}/>,
             loading: true,
@@ -1046,6 +1094,7 @@ export function FileMenu({
         ];
 
         items.push({
+            id: "more_actions",
             label: t(shell.safe ? "more_actions" : "more_actions_extensions"),
             icon: <ExecutableIcon size={14}/>,
             separatorBefore: true,
@@ -1054,7 +1103,7 @@ export function FileMenu({
         });
     }
 
-    return <ContextMenu items={items} onClose={onClose} quick={quick} x={menu.x} y={menu.y}/>;
+    return <ContextMenu items={menuRows()} onClose={onClose} quick={quick} x={menu.x} y={menu.y}/>;
 }
 
 function MenuIcon({source}: { source: string | null }) {

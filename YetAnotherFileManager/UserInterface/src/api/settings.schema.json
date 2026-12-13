@@ -632,6 +632,16 @@
         "null"
       ],
       "description": "Days a cached folder size is trusted before it is measured again; 0 trusts it forever."
+    },
+    "contextMenuHidden": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "description": "Right-click menu entries the user hid, by the id the menu and the settings page share."
     }
   },
   "additionalProperties": false

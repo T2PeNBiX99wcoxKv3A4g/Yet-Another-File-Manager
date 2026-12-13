@@ -184,6 +184,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "configuration": true;
         "confirmation_delay": true;
         "confirm_before_deleting": true;
+        "context_menu": true;
         "copies_or_moves_the_clipboard_s_files_into_the_current_folder": true;
         "copies_the_selection_so_it_can_be_pasted_elsewhere": true;
         "copy": true;
@@ -982,6 +983,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "the_destination_folder_is_no_longer_there": true;
         "the_device_is_not_paired": true;
         "the_device_is_unknown": true;
+        "the_entries_you_hide_here_leave_the_right_click_menu_of_the_file_list_copy_cut_paste_delete_rename_and_properties_always_stay_and_everything_else_keeps_its_place": true;
         "the_entry_has_no_parent_folder": true;
         "the_entry_is_no_longer_there": true;
         "the_files_could_not_be_transferred": true;

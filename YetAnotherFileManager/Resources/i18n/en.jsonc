@@ -529,6 +529,8 @@
   "files_view": "Files view",
   "files_view_global": "Files view (global)",
   "the_defaults_every_folder_starts_with_a_folder_can_still_override_them": "The defaults every folder starts with; a folder can still override them.",
+  "context_menu": "Context menu",
+  "the_entries_you_hide_here_leave_the_right_click_menu_of_the_file_list_copy_cut_paste_delete_rename_and_properties_always_stay_and_everything_else_keeps_its_place": "The entries you hide here leave the right-click menu of the file list. Copy, cut, paste, delete, rename and properties always stay, and everything else keeps its place.",
   "shortcuts": "Shortcuts",
   "memory": "Memory",
   "what_the_process_holds_and_how_to_give_it_back": "What the process holds and how to give it back.",

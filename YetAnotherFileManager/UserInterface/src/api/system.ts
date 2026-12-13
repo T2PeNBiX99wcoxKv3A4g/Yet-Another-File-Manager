@@ -63,6 +63,20 @@ export async function openCrashDumpsFolder(): Promise<void> {
     await Native.request("app.openCrashDumps");
 }
 
+/**
+ * The clipboard's text, or an empty string when it holds none. The interface's own paste menu reads
+ * it here rather than through the web view, which refuses a clipboard read without a permission the
+ * app never asks for.
+ */
+export async function readClipboard(): Promise<string> {
+    if (!Native.available)
+        return await navigator.clipboard.readText().catch(() => "");
+
+    const data = await Native.request<{ text: string | null }>("clipboard.read").catch(() => null);
+
+    return data?.text ?? "";
+}
+
 /** Whether the shell opens yafm:// links with this copy, and where the entry points. */
 export interface SchemeStatus {
     registered: boolean;

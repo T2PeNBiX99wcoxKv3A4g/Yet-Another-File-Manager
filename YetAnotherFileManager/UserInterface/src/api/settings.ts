@@ -102,6 +102,8 @@ export interface AppSettings {
     previewVideoAutoplay: boolean;
     /** Show the floating file tray when a drag starts; off leaves it to the title bar button. */
     trayAutoShow: boolean;
+    /** Right-click menu entries the user hid, by the id the menu and the settings page share. */
+    contextMenuHidden: string[];
     /** The main interactive colour, or null for the default blue. */
     accentColor: string | null;
     /** The gradient/highlight colour, or null for the default indigo. */
@@ -214,6 +216,37 @@ export interface BackgroundLook {
 let defaults: AppSettings | null = null;
 
 /**
+ * The settings the interface last loaded or stored. A reader that cannot wait for the host — the
+ * right-click menu, which draws on the click — takes one value from here instead of asking, and a
+ * save reaches it while the settings page is still open, so no surface keeps a stale copy.
+ */
+let latest: AppSettings | null = null;
+
+const listeners = new Set<() => void>();
+
+/** The value of {@link latest}, shaped for `useSyncExternalStore`. */
+export function latestSettings(): AppSettings | null {
+    return latest;
+}
+
+/** Told whenever the settings move, so the readers that hold one value redraw with the new ones. */
+export function subscribeSettings(listener: () => void): () => void {
+    listeners.add(listener);
+
+    return () => {
+        listeners.delete(listener);
+    };
+}
+
+/** Keeps {@link latest} in step with what the host answered and hands the same value back. */
+function remember(settings: AppSettings): AppSettings {
+    latest = settings;
+    for (const listener of listeners) listener();
+
+    return settings;
+}
+
+/**
  * The values a fresh install starts with. The shared bridge owns asking and remembering the
  * answer; this module only mirrors it once it arrives because {@link configDefaults} has to be
  * synchronous. There is deliberately no copy of the defaults in the interface.
@@ -239,7 +272,7 @@ export async function getSettings(): Promise<AppSettings> {
     const known = await getSettingDefaults();
     const stored = await Native.request<Partial<AppSettings> | null>("settings.get");
 
-    return fill(stored, known);
+    return remember(fill(stored, known));
 }
 
 /**
@@ -321,7 +354,7 @@ export async function unregisterArchiveHandler(): Promise<ArchiveStatus> {
 
 /** Stores the settings and answers with what the host actually kept. */
 export async function saveSettings(settings: AppSettings): Promise<AppSettings> {
-    if (!Native.available) return settings;
+    if (!Native.available) return remember(settings);
 
     const saved = await Native.request<Partial<AppSettings> | null>("settings.save", settings);
 
@@ -330,7 +363,7 @@ export async function saveSettings(settings: AppSettings): Promise<AppSettings> 
         Object.entries(saved ?? {}).filter(([, value]) => value !== null && value !== undefined),
     ) as Partial<AppSettings>;
 
-    return {...settings, ...kept};
+    return remember({...settings, ...kept});
 }
 /** Remembers the tabs that are open; the host puts them back on the next launch. */
 export async function saveOpenTabs(tabs: string[], active: number, pinned: number[],

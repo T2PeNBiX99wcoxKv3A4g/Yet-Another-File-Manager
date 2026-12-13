@@ -469,6 +469,8 @@ const Empty = styled.div`
     color: var(--text-muted);
     font-size: 12px;
     text-align: center;
+    /* The empty state is a glyph and a sentence, not something to highlight. */
+    user-select: none;
 
     svg {
         color: var(--text-muted);
@@ -485,6 +487,9 @@ const Media = styled.div`
     overflow: hidden;
     border-bottom: 1px solid var(--border-color);
     background: rgba(var(--bg-rgb), 0.34);
+    /* Only text is worth selecting in this pane. A drag that started on the picture, on its poster
+       or on a file icon used to paint the web view's image highlight over the whole box. */
+    user-select: none;
 
     /* Only a direct picture is fitted to the box. A picture in the stage below is not one of these:
        that stage gives it the full pane width and lets it grow taller than the box instead. */
@@ -494,6 +499,9 @@ const Media = styled.div`
         max-width: 100%;
         max-height: 100%;
         object-fit: contain;
+        /* A picture is not something to drag out of the pane either; the list is where a drag
+           starts. */
+        -webkit-user-drag: none;
     }
 
     audio {
@@ -525,6 +533,7 @@ const PictureStage = styled.div`
         width: 100%;
         height: auto;
         margin-block: auto;
+        -webkit-user-drag: none;
     }
 `;
 
@@ -622,6 +631,9 @@ const TextBox = styled.div`
     overflow: auto;
     padding: 10px 12px;
     background: rgba(var(--bg-rgb), 0.5);
+    /* The text preview is the one part of the media area that is meant to be read and copied, so it
+       takes selection back from the box around it. */
+    user-select: text;
 `;
 
 const Pre = styled.pre`
@@ -648,6 +660,9 @@ const Body = styled.div`
     min-height: 0;
     overflow-y: auto;
     padding: 12px 14px 18px;
+    /* The name and the metadata rows are text a reader may want to keep, so they stay selectable
+       even though the picture above them is not. */
+    user-select: text;
 `;
 
 const Name = styled.h2`

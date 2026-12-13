@@ -1179,9 +1179,9 @@ function RecycleTile({entry, gridSize, selected, onSelect, onShow, onMenu}: {
                         </TileIcon>
                     )}
             </TileMedia>
-            <TileCaption>
+            <Caption>
                 <TileName>{entry.name}</TileName>
-            </TileCaption>
+            </Caption>
         </Tile>
     );
 }
@@ -1309,6 +1309,15 @@ const NameCell = styled(Cell)`
     display: flex;
     align-items: center;
     gap: 9px;
+`;
+
+/**
+ * The name written over a bin tile. Tiles are dragged across while the user picks a run of them, so
+ * the caption refuses selection on its own instead of leaning on the tile around it: the pointer
+ * selects entries and never paints their names blue.
+ */
+const Caption = styled(TileCaption)`
+    user-select: none;
 `;
 
 const IconSlot = styled.span<{ $size?: number }>`

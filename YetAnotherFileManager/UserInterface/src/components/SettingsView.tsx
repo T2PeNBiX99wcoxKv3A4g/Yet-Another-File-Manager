@@ -67,7 +67,7 @@ import {type PageFind, useTextSearch} from "../ui/textSearch";
 import {Field, InlineInput, Range, rangeFill} from "../ui/inputs";
 import {RemoveButton, SmallButton} from "../ui/buttons";
 import {Notice, UsageBar, sectionLabel} from "../ui/atoms";
-import {cardSurface} from "../ui/panel";
+import {cardSurface, elevatedPanel} from "../ui/panel";
 import {createTag, deleteTag, listTags, renameTag, setTagColor, type TagCatalogEntry} from "../api/tags";
 import {
     ArchiveIcon,
@@ -88,6 +88,7 @@ import {
     LinkIcon,
     ListIcon,
     LockIcon,
+    MenuIcon,
     OverviewIcon,
     PackageIcon,
     PaletteIcon,
@@ -121,6 +122,7 @@ import {ThemePresets} from "../themePresets";
 import {DurationInput} from "./DurationInput";
 import {GlobalTag} from "./GlobalTag";
 import {ViewColumns} from "./FileList";
+import {ContextMenuScopes, contextMenuEntriesFor, contextMenuLabel} from "./contextMenuEntries";
 import {BuiltInBackgrounds, BuiltInVideos} from "../backgrounds/concepts";
 import {isVideoPath} from "./Wallpaper";
 import {
@@ -292,6 +294,7 @@ const SettingSections: { id: string; label: LocalizationKey }[] = [
     {id: "safety", label: "safety"},
     {id: "tags", label: "tags"},
     {id: "files-view", label: "files_view"},
+    {id: "context-menu", label: "context_menu"},
     {id: "shortcuts", label: "shortcuts"},
     {id: "memory", label: "memory"},
     {id: "overview", label: "overview"},
@@ -318,6 +321,7 @@ const SectionGlyphs: Partial<Record<LocalizationKey, ReactNode>> = {
     safety: <LockIcon size={13}/>,
     tags: <TagIcon size={13}/>,
     files_view: <ListIcon size={13}/>,
+    context_menu: <MenuIcon size={13}/>,
     shortcuts: <KeyboardIcon size={13}/>,
     memory: <DatabaseIcon size={13}/>,
     overview: <OverviewIcon size={13}/>,
@@ -347,6 +351,7 @@ const SectionSettings: Partial<Record<string, (keyof AppSettings)[]>> = {
     "files-view": ["defaultView", "showCheckboxes", "openOnSingleClick", "confirmDelete",
         "previewVideoAudio", "previewVideoAutoplay", "trayAutoShow", "conflictNameStyle",
         "conflictDefaultAction", "conflictRememberChoice"],
+    "context-menu": ["contextMenuHidden"],
     shortcuts: ["shortcuts", "globalHotkey"],
     overview: ["recentLimit"],
     memory: ["memoryAutoTrim", "memoryTrimThresholdMb", "memoryTrimIntervalSeconds", "memoryTrimOnTray"],
@@ -429,6 +434,12 @@ export function SettingsView({
     const defaultView = settings?.defaultView ?? defaultViewSettings();
     const customPresets = settings?.themePresets ?? [];
     const isWindows = appInfo?.platform === "windows";
+    // The menu and this page share one set of ids; an entry is hidden when its id is in the saved
+    // list, and the preview draws exactly the rows the file list's menu would.
+    const hiddenMenuEntries = new Set(settings?.contextMenuHidden ?? []);
+    const menuEntries = contextMenuEntriesFor(isWindows);
+    const menuPreview = menuEntries.filter((entry) =>
+        entry.scope !== "folder" && !hiddenMenuEntries.has(entry.id));
     const archiveRegistered = isWindows
         ? archiveStatus
             ? archiveStatus.registered && archiveStatus.pathMatches
@@ -511,7 +522,9 @@ export function SettingsView({
             const distance = goal - scroller.scrollTop;
 
             if (Math.abs(distance) < 0.5) {
-                scroller.scrollTop = goal;
+                // This glide is the only animator here: the global smooth rule would ease the final
+                // landing a second time and make the column drift past its target.
+                scroller.scrollTo({top: goal, behavior: "instant"});
                 aim.current = null;
                 glide.current = 0;
                 return;
@@ -519,7 +532,7 @@ export function SettingsView({
 
             // Ease towards the aim, capped so a long jump still reads as motion rather than a blur.
             const step = Math.min(Math.abs(distance) * 0.2, 140);
-            scroller.scrollTop += Math.sign(distance) * step;
+            scroller.scrollTo({top: scroller.scrollTop + Math.sign(distance) * step, behavior: "instant"});
             glide.current = requestAnimationFrame(tick);
         };
 
@@ -1093,6 +1106,20 @@ export function SettingsView({
         if (wanted.has("linkTarget")) ordered.push("linkTarget");
 
         await update({defaultView: {...defaultView, columns: ordered}});
+    };
+
+    /**
+     * Shows or hides one right-click entry. The saved list keeps the ids themselves rather than
+     * their places, so adding an entry to the menu later never hides an unrelated one.
+     */
+    const toggleMenuEntry = async (id: string) => {
+        if (!settings) return;
+
+        const hidden = settings.contextMenuHidden.includes(id)
+            ? settings.contextMenuHidden.filter((entry) => entry !== id)
+            : [...settings.contextMenuHidden, id];
+
+        await update({contextMenuHidden: hidden});
     };
 
     /// <summary>Applies the choice now and remembers it, so the next launch can put a lost entry back.</summary>
@@ -3065,6 +3092,56 @@ export function SettingsView({
                         {t("the_default_view_list_icon_size_and_grid_size_are_only_defaults_a_folder_can_still_remember_its_own_from_the_title_bar")}{" "}
                         <GlobalTag/> {t("anything_marked_as_global_always_applies_to_every_folder")}
                     </Footnote>
+                </Section>
+
+                <Section ref={anchor("context-menu")}>
+                    <Head
+                        global
+                        note="the_entries_you_hide_here_leave_the_right_click_menu_of_the_file_list_copy_cut_paste_delete_rename_and_properties_always_stay_and_everything_else_keeps_its_place"
+                        title="context_menu"
+                        onReset={() => setResetAsk({id: "context-menu", label: "context_menu"})}
+                    />
+                    <Rows>
+                        {ContextMenuScopes.map((scope) => {
+                            const entries = menuEntries.filter((entry) => entry.scope === scope.id);
+                            if (entries.length === 0) return null;
+
+                            return (
+                                <Row key={scope.id}>
+                                    <MenuGroup>
+                                        <MenuGroupLabel>{t(scope.label)}</MenuGroupLabel>
+                                        <ColumnGrid>
+                                            {entries.map((entry) => (
+                                                <ColumnCheck key={entry.id}>
+                                                    <input
+                                                        checked={!hiddenMenuEntries.has(entry.id)}
+                                                        disabled={!settings}
+                                                        onChange={() => void toggleMenuEntry(entry.id)}
+                                                        type="checkbox"
+                                                    />
+                                                    <span>{t(contextMenuLabel(entry, isWindows))}</span>
+                                                </ColumnCheck>
+                                            ))}
+                                        </ColumnGrid>
+                                    </MenuGroup>
+                                </Row>
+                            );
+                        })}
+                        <Row>
+                            <MenuGroup>
+                                <MenuGroupLabel>{t("preview")}</MenuGroupLabel>
+                                <MenuPreview>
+                                    {menuPreview.map((entry) => (
+                                        <MenuPreviewRow key={entry.id}>
+                                            <MenuPreviewIcon>{entry.icon}</MenuPreviewIcon>
+                                            <MenuPreviewLabel>{t(contextMenuLabel(entry, isWindows))}</MenuPreviewLabel>
+                                            {entry.submenu && <ChevronRightIcon size={12}/>}
+                                        </MenuPreviewRow>
+                                    ))}
+                                </MenuPreview>
+                            </MenuGroup>
+                        </Row>
+                    </Rows>
                 </Section>
 
                 <Section ref={anchor("shortcuts")}>
@@ -5542,4 +5619,62 @@ const Footnote = styled.p`
     font-size: 11px;
     line-height: 1.6;
     color: var(--text-muted);
+`;
+
+/** One group of menu entries inside a settings row: a heading and the checkboxes under it. */
+const MenuGroup = styled.div`
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    width: 100%;
+`;
+
+/** The heading of a group, named for the target whose menu those entries belong to. */
+const MenuGroupLabel = styled.span`
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+`;
+
+/**
+ * The context menu as the user will get it. The surface, the row height and the type are the ones
+ * `ContextMenu` draws, so the preview cannot read as a different list from the one the right
+ * button opens; only the hover and the flyouts are missing, because nothing here can be clicked.
+ */
+const MenuPreview = styled.div`
+    align-self: flex-start;
+    display: flex;
+    flex-direction: column;
+    min-width: 220px;
+    max-width: 300px;
+    padding: 6px;
+    ${elevatedPanel}
+`;
+
+const MenuPreviewRow = styled.div`
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    border-radius: var(--radius-sm);
+    font-size: 13px;
+    color: var(--text-secondary);
+`;
+
+const MenuPreviewIcon = styled.span`
+    display: grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    color: var(--text-muted);
+`;
+
+const MenuPreviewLabel = styled.span`
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 `;

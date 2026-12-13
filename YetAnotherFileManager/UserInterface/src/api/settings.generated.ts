@@ -162,4 +162,6 @@ export interface AppSettingsGenerated {
     savedTabGroups: unknown[] | null;
     /** Days a cached folder size is trusted before it is measured again; 0 trusts it forever. */
     directoryIndexSizeDays: number | null;
+    /** Right-click menu entries the user hid, by the id the menu and the settings page share. */
+    contextMenuHidden: string[] | null;
 }

@@ -119,8 +119,10 @@ export function restoreScroll(root: HTMLElement, key: string): () => void {
             const reachable = Math.max(0, node.scrollHeight - node.clientHeight);
             const top = Math.min(offsets.top, reachable);
 
-            if (Math.abs(node.scrollTop - top) > 1) node.scrollTop = top;
-            if (offsets.left > 0) node.scrollLeft = offsets.left;
+            // A tab coming back has to be where it was the moment it appears; the global smooth
+            // rule would otherwise glide it up from the top through its own rows.
+            if (Math.abs(node.scrollTop - top) > 1 || (offsets.left > 0 && Math.abs(node.scrollLeft - offsets.left) > 1))
+                node.scrollTo({top, left: offsets.left, behavior: "instant"});
 
             // The content is still shorter than where the tab was (a listing arriving): the rest
             // of the position does not exist yet, so look again after it has grown.

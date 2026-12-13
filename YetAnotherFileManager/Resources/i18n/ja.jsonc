@@ -529,6 +529,8 @@
   "files_view": "ファイル表示",
   "files_view_global": "ファイル表示 (グローバル)",
   "the_defaults_every_folder_starts_with_a_folder_can_still_override_them": "各フォルダーの既定値。フォルダーごとに上書きできます。",
+  "context_menu": "コンテキストメニュー",
+  "the_entries_you_hide_here_leave_the_right_click_menu_of_the_file_list_copy_cut_paste_delete_rename_and_properties_always_stay_and_everything_else_keeps_its_place": "ここで非表示にした項目は、ファイル一覧の右クリックメニューから消えます。コピー、切り取り、貼り付け、削除、名前の変更、プロパティは常に表示され、それ以外の項目は元の位置のままです。",
   "shortcuts": "ショートカット",
   "memory": "メモリ",
   "what_the_process_holds_and_how_to_give_it_back": "プロセスが保持しているものと、それを返す方法。",

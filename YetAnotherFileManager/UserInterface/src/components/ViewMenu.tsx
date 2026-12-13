@@ -7,6 +7,7 @@ import {cardSurface} from "../ui/panel";
 import {Range, rangeFill} from "../ui/inputs";
 import {useDismissable} from "../ui/dismiss";
 import {PanelBody, PanelClose, PanelHead, PanelSurface, PanelTitle, PanelTrigger} from "../ui/panelChrome";
+import {LayoutPreview} from "../ui/layoutPreview";
 import {ViewColumns, ResetColumnWidthsEvent} from "./FileList";
 import {CrossIcon, EyeIcon, GridIcon, ListIcon, PanelIcon, RefreshIcon, SplitIcon} from "./Icons";
 import {type LocalizationKey, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
@@ -134,10 +135,12 @@ export function ViewMenu({
                                 {modeSwitch && (
                                     <Segmented>
                                         <Choice $on={view.mode === "list"} onClick={() => onChange!({mode: "list"})} type="button">
-                                            <ListIcon size={12}/> {t("list")}
+                                            <LayoutPreview active={view.mode === "list"} mode="list"/>
+                                            {t("list")}
                                         </Choice>
                                         <Choice $on={view.mode === "grid"} onClick={() => onChange!({mode: "grid"})} type="button">
-                                            <GridIcon size={12}/> {t("grid")}
+                                            <LayoutPreview active={view.mode === "grid"} mode="grid"/>
+                                            {t("grid")}
                                         </Choice>
                                     </Segmented>
                                 )}
@@ -280,13 +283,15 @@ const Segmented = styled.div`
     background: var(--bg-input);
 `;
 
+/** One half of the switch: the layout itself over its name, so the choice is shown and still read. */
 const Choice = styled.button<{ $on: boolean }>`
     display: inline-flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 5px;
+    gap: 4px;
     flex: 1;
-    padding: 5px 6px;
+    padding: 6px;
     border: 1px solid ${({$on}) => $on ? "rgba(var(--accent-rgb), 0.55)" : "transparent"};
     border-radius: var(--radius-sm);
     background: ${({$on}) => $on ? "rgba(var(--accent-rgb), 0.16)" : "transparent"};
@@ -296,11 +301,6 @@ const Choice = styled.button<{ $on: boolean }>`
     font-weight: ${({$on}) => $on ? 600 : 500};
     cursor: pointer;
     transition: background 130ms ease, border-color 130ms ease, color 130ms ease;
-
-    svg {
-        flex-shrink: 0;
-        color: ${({$on}) => $on ? "var(--accent-primary)" : "currentColor"};
-    }
 
     &:hover {
         border-color: var(--border-color-hover);

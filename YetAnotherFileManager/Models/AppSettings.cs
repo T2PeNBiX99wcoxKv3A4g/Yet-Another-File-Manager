@@ -168,7 +168,9 @@ public sealed record AppSettings(
     [property: Setting(Comment = "Tab groups saved from the strip, kept so they can be restored later.")]
     List<SavedTabGroup>? SavedTabGroups = null,
     [property: Setting(Comment = "Days a cached folder size is trusted before it is measured again; 0 trusts it forever.")]
-    int? DirectoryIndexSizeDays = null)
+    int? DirectoryIndexSizeDays = null,
+    [property: Setting(Comment = "Right-click menu entries the user hid, by the id the menu and the settings page share.")]
+    List<string>? ContextMenuHidden = null)
 {
     /// <summary>
     ///     The key bindings a fresh install starts with. The interface reads them from
@@ -243,7 +245,8 @@ public sealed record AppSettings(
             MemoryTrimThresholdMb = 256,
             MemoryTrimIntervalSeconds = 15,
             MemoryTrimOnTray = false,
-            DirectoryIndexSizeDays = 7
+            DirectoryIndexSizeDays = 7,
+            ContextMenuHidden = []
         };
 
     // The accessors below are derived, so they are kept out of settings.toml entirely; only the
