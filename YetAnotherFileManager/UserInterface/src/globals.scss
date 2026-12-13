@@ -216,10 +216,10 @@ html.window-rounded body {
 
 // Smooth scrolling: every container in the app eases to its new offset instead of jumping. The
 // scrollbar thumb is an overlay that reads the real offset every frame, so the bar glides with the
-// content rather than snapping to where it will land. Wheel and touch scrolling are not affected by
-// this: the engine applies it to offsets written by script, by the keyboard and by
-// `scrollIntoView`. A drag of the thumb, and a wheel notch taken over on it, opt out while they run,
-// because an eased offset cannot follow a pointer.
+// content rather than snapping to where it will land. This rule reaches the offsets written by
+// script, by the keyboard and by `scrollIntoView`; a wheel notch is applied by the engine before any
+// script is asked, so `src/ui/smoothScroll.ts` takes that one over. A drag of the thumb opts out
+// while it runs, because an eased offset cannot follow a pointer.
 html,
 body,
 body * {

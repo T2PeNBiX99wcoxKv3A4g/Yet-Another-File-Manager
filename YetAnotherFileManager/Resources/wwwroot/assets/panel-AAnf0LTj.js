@@ -144,34 +144,49 @@ Please report this to https://github.com/markedjs/marked.`,e){let e=`<p>An error
         opacity: 1;
         transform: scaleY(1);
     }
-`,fu=R`animation: ${iu} 150ms cubic-bezier(0.22, 1, 0.36, 1);`,pu=R`animation: ${au} 130ms cubic-bezier(0.22, 1, 0.36, 1);`,mu=R`animation: ${ou} 180ms cubic-bezier(0.22, 1, 0.36, 1);`;R`animation: ${su} 190ms cubic-bezier(0.22, 1, 0.36, 1);`;var hu=R`animation: ${cu} 150ms cubic-bezier(0.22, 1, 0.36, 1);`,gu=R`animation: ${lu} 150ms cubic-bezier(0.22, 1, 0.36, 1);`,_u=R`animation: ${uu} 140ms ease-out;`,vu=R`animation: ${du} 260ms cubic-bezier(0.22, 1, 0.36, 1);`,yu=R`
+`,fu=Ln`
+    from {
+        opacity: 1;
+        transform: scaleY(1);
+    }
+    to {
+        opacity: 0;
+        transform: scaleY(0);
+    }
+`,pu=`cubic-bezier(0.22, 1, 0.36, 1)`,mu=R`animation: ${fu} ${200}ms ${pu} forwards;`,hu=R`transition:
+    flex-grow ${200}ms ${pu},
+    opacity ${200}ms ${pu},
+    transform ${200}ms ${pu};`,gu=R`
+    opacity: 0;
+    transform: translateX(18px);
+`;function _u(){return typeof window.matchMedia==`function`&&window.matchMedia(`(prefers-reduced-motion: reduce)`).matches}var vu=R`animation: ${iu} 150ms cubic-bezier(0.22, 1, 0.36, 1);`,yu=R`animation: ${au} 130ms cubic-bezier(0.22, 1, 0.36, 1);`,bu=R`animation: ${ou} 180ms cubic-bezier(0.22, 1, 0.36, 1);`;R`animation: ${su} 190ms cubic-bezier(0.22, 1, 0.36, 1);`;var xu=R`animation: ${cu} 150ms cubic-bezier(0.22, 1, 0.36, 1);`,Su=R`animation: ${lu} 150ms cubic-bezier(0.22, 1, 0.36, 1);`,Cu=R`animation: ${uu} 140ms ease-out;`,wu=R`animation: ${du} ${200}ms ${pu};`,Tu=R`
     border: 1px solid var(--border-color);
     border-radius: var(--radius-lg);
     background: rgba(var(--bg-rgb), var(--panel-alpha));
     backdrop-filter: var(--panel-blur);
     -webkit-backdrop-filter: var(--panel-blur);
     box-shadow: var(--shadow-panel);
-`,bu=R`
+`,Eu=R`
     border: 1px solid var(--border-color);
     border-radius: var(--radius-lg);
     background: rgba(var(--bg-rgb), 0.58);
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);
-`,xu=R`
+`,Du=R`
     border: 1px solid var(--border-color);
     border-radius: var(--radius-lg);
     background: rgba(var(--bg-rgb), 0.62);
     backdrop-filter: blur(14px) saturate(110%);
     -webkit-backdrop-filter: blur(14px) saturate(110%);
-`,Su=R`
+`,Ou=R`
     border: 1px solid var(--border-color);
     border-radius: var(--radius-md);
     background: rgba(var(--bg-rgb), 0.34);
-`,Cu=R`
+`,ku=R`
     position: fixed;
     inset: 0;
     background: rgba(var(--bg-rgb), 0.72);
     backdrop-filter: blur(3px);
     -webkit-backdrop-filter: blur(3px);
-    ${_u}
-`;export{Fc as $,Cr as $t,Hl as A,Fl as At,ml as B,cs as Bt,nl as C,Gl as Ct,Ml as D,el as Dt,Qc as E,kl as Et,bl as F,Ol as Ft,hl as G,ts as Gt,al as H,ls as Ht,wl as I,ss as It,Xc as J,Ar as Jt,Nl as K,os as Kt,Tl as L,as as Lt,Ul as M,tl as Mt,gl as N,tu as Nt,cl as O,$c as Ot,Cl as P,ul as Pt,Bl as Q,xr as Qt,Rc as R,es as Rt,Vl as S,Il as St,Zc as T,vl as Tt,Lc as U,ns as Ut,il as V,us as Vt,Ic as W,rs as Wt,Yc as X,Dr as Xt,Rl as Y,jr as Yt,zl as Z,Tr as Zt,Bc as _,l as _n,Kl as _t,bu as a,vr as an,Xl as at,jl as b,Vc as bt,mu as c,sr as cn,xl as ct,hu as d,Pn as dn,Jl as dt,Sr as en,eu as et,vu as f,R as fn,Wl as ft,Wc as g,s as gn,qc as gt,Uc as h,o as hn,El as ht,xu as i,hr as in,Jc as it,rl as j,sl as jt,_l as k,Ql as kt,gu as l,z as ln,Ll as lt,fl as m,d as mn,Sl as mt,Cu as n,gr as nn,$l as nt,_u as o,pr as on,Yl as ot,ol as p,Mn as pn,pl as pt,Kc as q,$o as qt,yu as r,mr as rn,ru as rt,pu as s,or as sn,Dl as st,Su as t,yr as tn,ll as tt,fu as u,Ln as un,Zl as ut,dl as v,Hc as vt,Gc as w,ql as wt,Pl as x,zc as xt,Al as y,yl as yt,nu as z,is as zt};
+    ${Cu}
+`;export{Rl as $,jr as $t,Qc as A,kl as At,wl as B,ss as Bt,Al as C,yl as Ct,nl as D,Gl as Dt,Vl as E,Il as Et,rl as F,sl as Ft,il as G,us as Gt,Rc as H,es as Ht,Ul as I,tl as It,Ic as J,rs as Jt,al as K,ls as Kt,gl as L,tu as Lt,cl as M,$c as Mt,_l as N,Ql as Nt,Gc as O,ql as Ot,Hl as P,Fl as Pt,Xc as Q,Ar as Qt,Cl as R,ul as Rt,dl as S,Hc as St,Pl as T,zc as Tt,nu as U,is as Ut,Tl as V,as as Vt,ml as W,cs as Wt,Nl as X,os as Xt,hl as Y,ts as Yt,Kc as Z,$o as Zt,ol as _,Mn as _n,pl as _t,Eu as a,yr as an,ll as at,Wc as b,s as bn,qc as bt,bu as c,hr as cn,Jc as ct,_u as d,or as dn,Dl as dt,Dr as en,Yc as et,xu as f,sr as fn,xl as ft,hu as g,R as gn,Wl as gt,mu as h,Pn as hn,Jl as ht,Du as i,Sr as in,eu as it,Ml as j,el as jt,Zc as k,vl as kt,Su as l,vr as ln,Xl as lt,wu as m,Ln as mn,Zl as mt,ku as n,xr as nn,Bl as nt,Cu as o,gr as on,$l as ot,gu as p,z as pn,Ll as pt,Lc as q,ns as qt,Tu as r,Cr as rn,Fc as rt,yu as s,mr as sn,ru as st,Ou as t,Tr as tn,zl as tt,vu as u,pr as un,Yl as ut,fl as v,d as vn,Sl as vt,jl as w,Vc as wt,Bc as x,l as xn,Kl as xt,Uc as y,o as yn,El as yt,bl as z,Ol as zt};

@@ -9,6 +9,8 @@
  * scroller back the strip a reserved bar used to take.
  */
 
+import {cancelSmoothScroll, smoothScrollBy} from "./smoothScroll";
+
 /** How long one scroll keeps the bar up after the last movement, in milliseconds. */
 const HOLD = 700;
 
@@ -379,6 +381,9 @@ export function installScrollbars() {
 
         event.preventDefault();
 
+        // A glide towards an earlier notch would fight the pointer for the same offset.
+        cancelSmoothScroll(element);
+
         const thumb = axis === "y" ? thumbs.y : thumbs.x;
         const start = axis === "y" ? event.clientY : event.clientX;
         const origin = axis === "y" ? element.scrollTop : element.scrollLeft;
@@ -419,26 +424,15 @@ export function installScrollbars() {
     /**
      * The thumb is an element of its own over the content, so a wheel over it has nowhere to go:
      * the browser looks for a scrollable ancestor and finds the window, which never scrolls in this
-     * app. The notch is passed on by hand, and lands at once, because the user has already made the
-     * movement.
+     * app. The notch is passed on by hand — through the same glide a wheel over the content uses, so
+     * the bar and the content agree on where the scroll ends.
      */
     const step = (event: WheelEvent) => {
         if (active === null) return;
 
         event.preventDefault();
 
-        // A wheel that counts lines or pages reports its distance in those units.
-        const scale = event.deltaMode === WheelEvent.DOM_DELTA_LINE
-            ? 16
-            : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? active.clientHeight : 1;
-
-        const element = active;
-        const previous = element.style.scrollBehavior;
-
-        element.style.scrollBehavior = "auto";
-        element.scrollTop += event.deltaY * scale;
-        element.scrollLeft += event.deltaX * scale;
-        element.style.scrollBehavior = previous;
+        smoothScrollBy(active, event.deltaX, event.deltaY, event.deltaMode);
     };
 
     const onPointerMove = (event: PointerEvent) => {

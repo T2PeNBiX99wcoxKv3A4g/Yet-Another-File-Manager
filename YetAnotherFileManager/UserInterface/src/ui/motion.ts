@@ -100,6 +100,53 @@ export const splitLineIn = keyframes`
     }
 `;
 
+/** The divider's line folding away with the pane it separated. */
+export const splitLineOut = keyframes`
+    from {
+        opacity: 1;
+        transform: scaleY(1);
+    }
+    to {
+        opacity: 0;
+        transform: scaleY(0);
+    }
+`;
+
+/**
+ * One split toggle is one gesture: the arriving pane, the two halves growing into their ratio and
+ * the divider's line all move over the same duration with the same curve. The closing state is
+ * timed in script, so the number has to be readable from there too.
+ */
+export const splitMotionDuration = 200;
+export const splitMotionEasing = "cubic-bezier(0.22, 1, 0.36, 1)";
+
+export const splitLineOutStyle = css`animation: ${splitLineOut} ${splitMotionDuration}ms ${splitMotionEasing} forwards;`;
+
+/**
+ * The pane's own move in and out, written as a transition on the geometry it holds and on the way
+ * it sits in that geometry. A transition reverses from wherever the pane is when the toggle is
+ * pressed again, which an animation can only restart from its first frame.
+ */
+export const splitPaneStyle = css`transition:
+    flex-grow ${splitMotionDuration}ms ${splitMotionEasing},
+    opacity ${splitMotionDuration}ms ${splitMotionEasing},
+    transform ${splitMotionDuration}ms ${splitMotionEasing};`;
+
+/** The far end of that transition: the pane folded into the edge it belongs to. */
+export const splitFoldedStyle = css`
+    opacity: 0;
+    transform: translateX(18px);
+`;
+
+/**
+ * The OS setting, read when the toggle starts: a split that still waited for its closing timer
+ * would keep the pane on screen after the stylesheet has already collapsed the move.
+ */
+export function reducedMotion(): boolean {
+    return typeof window.matchMedia === "function"
+        && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
 export const popInStyle = css`animation: ${popIn} 150ms cubic-bezier(0.22, 1, 0.36, 1);`;
 export const menuInStyle = css`animation: ${menuIn} 130ms cubic-bezier(0.22, 1, 0.36, 1);`;
 export const pageInStyle = css`animation: ${pageIn} 180ms cubic-bezier(0.22, 1, 0.36, 1);`;
@@ -107,4 +154,5 @@ export const slideInRightStyle = css`animation: ${slideInRight} 190ms cubic-bezi
 export const slideDownStyle = css`animation: ${slideDown} 150ms cubic-bezier(0.22, 1, 0.36, 1);`;
 export const panelInStyle = css`animation: ${panelIn} 150ms cubic-bezier(0.22, 1, 0.36, 1);`;
 export const fadeInStyle = css`animation: ${fadeIn} 140ms ease-out;`;
-export const splitLineInStyle = css`animation: ${splitLineIn} 260ms cubic-bezier(0.22, 1, 0.36, 1);`;
+/** The split's line is part of the same toggle, so it borrows that duration rather than its own. */
+export const splitLineInStyle = css`animation: ${splitLineIn} ${splitMotionDuration}ms ${splitMotionEasing};`;

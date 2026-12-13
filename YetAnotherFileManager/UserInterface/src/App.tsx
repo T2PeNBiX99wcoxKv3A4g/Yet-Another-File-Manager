@@ -181,7 +181,15 @@ import {
     respondSharePair
 } from "./api/share";
 import {SharePairDialog} from "./components/SharePairDialog";
-import {fadeInStyle, pageInStyle, splitLineInStyle} from "./ui/motion";
+import {
+    pageInStyle,
+    reducedMotion,
+    splitFoldedStyle,
+    splitLineInStyle,
+    splitLineOutStyle,
+    splitMotionDuration,
+    splitPaneStyle
+} from "./ui/motion";
 import {toolbarSurface} from "./ui/panel";
 import {forgetScroll, rememberScrolled, restoreScroll} from "./ui/scrollMemory";
 import {TextMenu} from "./ui/textMenu";
@@ -452,6 +460,15 @@ export default function App() {
         const saved = readStoredNumber("yafm.split.ratio", 0.5);
         return saved >= 0.2 && saved <= 0.8 ? saved : 0.5;
     });
+    /** The panes still sit at the single-view width on the frame the split mounts, then grow. */
+    const [splitEntering, setSplitEntering] = useState(false);
+    /** The split is on its way out: it stays mounted until the reverse animation has played. */
+    const [splitClosing, setSplitClosing] = useState(false);
+    /** A divider drag writes the ratio on every pointermove, so the halves must not be eased. */
+    const [splitDragging, setSplitDragging] = useState(false);
+    /** The timer that ends a closing split, and the tab pair it will remove when it fires. */
+    const splitCloseTimer = useRef<number | null>(null);
+    const pendingSplitClose = useRef<{hostId: string; paneId: string} | null>(null);
     const [places, setPlaces] = useState<Place[]>([]);
     const [drives, setDrives] = useState<Drive[]>([]);
     const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
@@ -658,6 +675,8 @@ export default function App() {
         ? tabs.find((tab) => tab.id === active.splitWith)
         : undefined;
     const splitActive = kind === "files" && secondary !== undefined;
+    /** While the panes are entering or leaving they are laid out as one, so the ratio can grow. */
+    const splitAnimating = splitEntering || splitClosing;
     const secondaryFolder = secondary ? folderOf(secondary) : "";
     const secondaryParent = secondary ? secondary.listing?.parent ?? parentLocation(secondaryFolder) : null;
 
@@ -1987,18 +2006,93 @@ export default function App() {
         setActiveId(visible[next].id);
     }, []);
 
+    /** The removal a split toggle always ended in, now run when the reverse animation is over. */
+    const removeSplit = useCallback((hostId: string, paneId: string) => {
+        // The host may be gone, or may already show another split, by the time a delayed close
+        // lands; removing that other pane, or refocusing the panes of a different tab, would be
+        // the timer acting on work it no longer owns.
+        if (stateRef.current.tabs.find((item) => item.id === hostId)?.splitWith !== paneId) return;
+
+        setTabs((current) => current.filter((item) => item.id !== paneId));
+        patch(hostId, () => ({splitWith: undefined}));
+        setActivePane("primary");
+    }, [patch]);
+
+    /**
+     * Forgets the close that is running. Nothing has been removed yet at that point, so dropping
+     * the timer is all a second toggle needs to keep the pane it was animating away.
+     */
+    const cancelSplitClose = useCallback(() => {
+        if (splitCloseTimer.current !== null) window.clearTimeout(splitCloseTimer.current);
+        splitCloseTimer.current = null;
+        pendingSplitClose.current = null;
+        setSplitClosing(false);
+    }, []);
+
+    /** Runs a close that is still waiting, so its removal cannot land in the middle of another. */
+    const flushSplitClose = useCallback(() => {
+        const pending = pendingSplitClose.current;
+        cancelSplitClose();
+        if (pending) removeSplit(pending.hostId, pending.paneId);
+    }, [cancelSplitClose, removeSplit]);
+
+    // A closing split is only CSS until its timer fires; without this cleanup the pending removal
+    // would outlive the window it belongs to.
+    useEffect(() => () => {
+        if (splitCloseTimer.current !== null) window.clearTimeout(splitCloseTimer.current);
+        splitCloseTimer.current = null;
+        pendingSplitClose.current = null;
+    }, []);
+
+    // The pane mounts at the single-view geometry so it has something to grow from; the next
+    // frame is when the stored ratio is allowed to arrive.
+    useEffect(() => {
+        if (!splitEntering) return;
+
+        let inner = 0;
+        const outer = requestAnimationFrame(() => {
+            inner = requestAnimationFrame(() => setSplitEntering(false));
+        });
+
+        return () => {
+            cancelAnimationFrame(outer);
+            cancelAnimationFrame(inner);
+        };
+    }, [splitEntering]);
+
     /** Toggles the split view of the focused tab; both panes stay inside that one tab. */
     const toggleSplit = useCallback(() => {
         const {tabs, activeId} = stateRef.current;
         const tab = tabs.find((item) => item.id === activeId);
         if (!tab || kindOf(tab) !== "files") return;
 
+        // A toggle during the close reverses it: the pane is still mounted, so it only has to grow
+        // back to the stored ratio instead of a second one being created.
+        if (pendingSplitClose.current?.hostId === activeId) {
+            cancelSplitClose();
+            setSplitEntering(true);
+            return;
+        }
+
+        if (pendingSplitClose.current) flushSplitClose();
+
         const pane = tab.splitWith ? tabs.find((item) => item.id === tab.splitWith) : undefined;
 
         if (pane) {
-            setTabs((current) => current.filter((item) => item.id !== pane.id));
-            patch(activeId, () => ({splitWith: undefined}));
-            setActivePane("primary");
+            if (reducedMotion()) {
+                removeSplit(activeId, pane.id);
+                return;
+            }
+
+            // The hidden pane tab is removed when the panes have animated back to one.
+            pendingSplitClose.current = {hostId: activeId, paneId: pane.id};
+            setSplitClosing(true);
+            splitCloseTimer.current = window.setTimeout(() => {
+                splitCloseTimer.current = null;
+                pendingSplitClose.current = null;
+                removeSplit(activeId, pane.id);
+                setSplitClosing(false);
+            }, splitMotionDuration);
             return;
         }
 
@@ -2006,11 +2100,13 @@ export default function App() {
         const folder = folderOf(tab);
         const second = {...createTab(folder), hidden: true};
 
+        setSplitClosing(false);
+        setSplitEntering(!reducedMotion());
         setTabs((current) => [...current, second]);
         patch(activeId, () => ({splitWith: second.id}));
         void load(second.id, folder);
         setActivePane("primary");
-    }, [load, patch]);
+    }, [cancelSplitClose, flushSplitClose, load, patch, removeSplit]);
 
     const resizeDetails = useCallback((width: number) => {
         setDetailsWidth(width);
@@ -2088,6 +2184,10 @@ export default function App() {
         // measured box; only the divider itself is taken out.
         const paneWidth = Math.max(bounds.width - 7, 1);
 
+        // While the divider follows the pointer the panes are written every move, so their growth
+        // stops being a transition and becomes the drag itself.
+        setSplitDragging(true);
+
         const move = (moveEvent: PointerEvent) => {
             const ratio = Math.min(Math.max((moveEvent.clientX - bounds.left) / paneWidth, 0.2), 0.8);
             setSplitRatio(ratio);
@@ -2097,6 +2197,7 @@ export default function App() {
         const stop = () => {
             window.removeEventListener("pointermove", move);
             window.removeEventListener("pointerup", stop);
+            setSplitDragging(false);
         };
 
         window.addEventListener("pointermove", move);
@@ -4346,7 +4447,7 @@ export default function App() {
                             {kind === "files" ? (
                                 splitActive && secondary ? (
                                     <Split ref={splitRef}>
-                                        <Pane style={{flex: splitRatio}}>
+                                        <Pane $eased={!splitDragging} style={{flex: splitAnimating ? 1 : splitRatio}}>
                                             <PaneToolbar
                                                 $active={activePane === "primary"}
                                                 onPointerDown={() => setActivePane("primary")}
@@ -4446,11 +4547,16 @@ export default function App() {
                                             {activePane === "primary" && findBar}
                                         </Pane>
                                         <SplitDivider
+                                            $closing={splitClosing}
                                             onDoubleClick={() => setSplitRatio(0.5)}
                                             onPointerDown={startSplitDrag}
                                             title={t("drag_to_resize_double_click_to_reset")}
                                         />
-                                        <Pane $enter style={{flex: 1 - splitRatio}}>
+                                        <Pane
+                                            $eased={!splitDragging}
+                                            $folded={splitAnimating}
+                                            style={{flex: splitAnimating ? 0 : 1 - splitRatio}}
+                                        >
                                             <PaneToolbar
                                                 $active={activePane === "secondary"}
                                                 onPointerDown={() => setActivePane("secondary")}
@@ -5095,17 +5201,21 @@ const Split = styled.div`
     min-height: 0;
 `;
 
-const Pane = styled.div<{ $enter?: boolean }>`
+const Pane = styled.div<{ $eased?: boolean; $folded?: boolean }>`
     position: relative;
     display: flex;
     flex-direction: column;
     flex: 1;
     min-width: 0;
     min-height: 0;
-    ${({$enter}) => $enter ? fadeInStyle : ""}
+    /* The halves grow into the stored ratio instead of snapping, and the right pane comes with
+       them. A divider drag writes that ratio on every pointermove, so its easing is off then: an
+       eased width cannot follow the pointer. */
+    ${({$eased}) => $eased && splitPaneStyle}
+    ${({$folded}) => $folded && splitFoldedStyle}
 `;
 
-const SplitDivider = styled.div`
+const SplitDivider = styled.div<{ $closing?: boolean }>`
     position: relative;
     width: 7px;
     flex-shrink: 0;
@@ -5123,7 +5233,8 @@ const SplitDivider = styled.div`
         background: var(--border-color);
         transform-origin: center;
         transition: background 120ms ease, box-shadow 120ms ease;
-        ${splitLineInStyle}
+        /* Closing folds the line away with the pane, so the divider never outlives its panes. */
+        ${({$closing}) => $closing ? splitLineOutStyle : splitLineInStyle}
     }
 
     &:hover::before,

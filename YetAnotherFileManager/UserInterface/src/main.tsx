@@ -17,6 +17,7 @@ import {applyShortcutDefaults} from "./shortcuts";
 import {applyTimeFormat} from "./utils/format";
 import {loadStoredState, flushStoredState} from "./storage";
 import {installScrollbars} from "./ui/scrollbars";
+import {installSmoothScroll} from "./ui/smoothScroll";
 
 // The palette is applied again once the settings arrive; this only keeps the first paint from
 // flashing the other theme while that reply is still on its way.
@@ -34,6 +35,11 @@ document.documentElement.classList.toggle("backdrop-blur", supportsBackdrop);
 // the bar's own strip or a moment after a scroll, so the page has to be told where that strip is.
 // `src/ui/scrollbars.ts` owns the pointer, scroll and drag handling, and paints the overlay.
 installScrollbars();
+
+// A wheel notch is applied by the engine before any script is asked, so the stylesheet's smooth
+// rule never reached it and the setting looked like it did nothing. `src/ui/smoothScroll.ts` takes
+// the notch over and eases the offset instead, for the same scrollers the overlay draws bars on.
+installSmoothScroll();
 
 // A resize is written 200 ms after it stops; a window that closes in between keeps the last value.
 window.addEventListener("pagehide", flushStoredState);
