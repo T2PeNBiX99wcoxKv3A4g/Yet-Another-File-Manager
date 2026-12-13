@@ -5026,12 +5026,12 @@ const PaneToolbar = styled.div<{ $active?: boolean }>`
     ${toolbarSurface}
     transition: background 140ms ease;
 
-    /* The pane that owns the keyboard is the one being operated on, so it reads as the solid bar and
-       the idle pane stays the lighter, see-through one. The tint is the surface's own background at a
-       much higher alpha: only the solidity changes, and no second colour enters the palette. It comes
-       after the surface, so it wins without an extra selector. */
-    ${({$active}) => $active && css`
-        background: rgba(var(--bg-rgb), 0.86);
+    /* The two panes used to be tinted the other way round: the pane being operated on was the light
+       one. The colours themselves were right, so they are only swapped now - the idle pane carries
+       the soft accent tint and the pane that owns the keyboard keeps the surface's own, solid
+       colour. Nothing new enters the palette. */
+    ${({$active}) => !$active && css`
+        background: rgba(var(--accent-rgb), 0.07);
     `}
 `;
 

@@ -16,6 +16,7 @@ import {getSettingDefaults} from "./api/settings";
 import {applyShortcutDefaults} from "./shortcuts";
 import {applyTimeFormat} from "./utils/format";
 import {loadStoredState, flushStoredState} from "./storage";
+import {installScrollbars} from "./ui/scrollbars";
 
 // The palette is applied again once the settings arrive; this only keeps the first paint from
 // flashing the other theme while that reply is still on its way.
@@ -28,6 +29,11 @@ const supportsBackdrop = typeof CSS !== "undefined"
         || CSS.supports("-webkit-backdrop-filter", "blur(1px)"));
 
 document.documentElement.classList.toggle("backdrop-blur", supportsBackdrop);
+
+// A scrollbar is painted only while the class the controller toggles is on its element. The
+// stylesheet cannot do that on its own, because Chromium will not repaint the bar for a hover
+// change, so the state has to be set on the element from here.
+installScrollbars();
 
 // A resize is written 200 ms after it stops; a window that closes in between keeps the last value.
 window.addEventListener("pagehide", flushStoredState);

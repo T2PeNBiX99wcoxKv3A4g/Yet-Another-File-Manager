@@ -197,10 +197,12 @@ html.window-rounded body {
 }
 
 // Scrollbars are a hint, not a rail: the thumb is invisible at rest and painted only while the
-// pointer is over the scrolling element. Nothing about the bar's size changes between the two
-// states, so revealing the thumb never reflows the content next to it. A pointer inside a nested
-// panel hovers that panel's scrollers too, which lets a pane and the list inside it reveal
-// together instead of one thumb sliding out from under the cursor.
+// bar is in use, which means the pointer is over the scrolling element or a wheel or key scroll
+// moved it a moment ago. That state is the class `yafm-scroll-active`, put on the element that
+// owns the bar by src/ui/scrollbars.ts. It cannot be done with :hover here: Chromium does not
+// repaint a scrollbar pseudo-element for a hover change alone, so the thumb would stay painted
+// after the pointer had left. Nothing about the bar's size changes between the two states, so
+// revealing the thumb never reflows the content next to it.
 html {
   // Both engines below read these two tokens, so a palette only has to move --accent-rgb and the
   // thumb follows it; the light theme gets the same rule without a second block.
@@ -235,14 +237,14 @@ html {
   box-shadow: none;
 }
 
-*:hover::-webkit-scrollbar-thumb {
+.yafm-scroll-active::-webkit-scrollbar-thumb {
   background: var(--scrollbar-thumb);
 }
 
 // Resting on the thumb that just appeared, or dragging it, is the moment the user needs to see
 // exactly where it sits, so it gains a little alpha and nothing else.
-*:hover::-webkit-scrollbar-thumb:hover,
-*:hover::-webkit-scrollbar-thumb:active {
+.yafm-scroll-active::-webkit-scrollbar-thumb:hover,
+.yafm-scroll-active::-webkit-scrollbar-thumb:active {
   background: var(--scrollbar-thumb-active);
 }
 
@@ -255,7 +257,7 @@ html {
     scrollbar-color: transparent transparent;
   }
 
-  *:hover {
+  .yafm-scroll-active {
     scrollbar-color: var(--scrollbar-thumb) transparent;
   }
 }

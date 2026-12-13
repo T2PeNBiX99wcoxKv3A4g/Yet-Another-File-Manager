@@ -10,16 +10,29 @@ import {paneSurface} from "../ui/panel";
  * on top, and so does the bin.
  */
 
-/** The divider above a strip, which the pointer drags to change its height. */
+/**
+ * The drag handle above a strip, which the pointer pulls down to make it taller. It keeps its six
+ * pixels so the pointer has somewhere to grab, but draws nothing at rest: the strip below is a card
+ * with a border of its own, and a line here read as a second edge floating above that card. The
+ * handle becomes visible only while it is hovered, the way the details pane's handle does, so the
+ * gap between the list and the strip is what the eye reads until the pointer asks to resize.
+ */
 export const Splitter = styled.div`
     height: 6px;
     flex-shrink: 0;
-    border-top: 1px solid var(--border-color);
     cursor: row-resize;
-    transition: background 120ms ease;
+    /* The accent hint only exists while the pointer is on the handle, so it fades instead of
+       appearing at once; the gap should swell into a grab target, not blink. */
+    transition: background 130ms ease;
 
     &:hover {
-        background: rgba(var(--accent-rgb), 0.35);
+        background: linear-gradient(
+            to bottom,
+            transparent 2px,
+            rgba(var(--accent-rgb), 0.35) 2px,
+            rgba(var(--accent-rgb), 0.35) 4px,
+            transparent 4px
+        );
     }
 `;
 
