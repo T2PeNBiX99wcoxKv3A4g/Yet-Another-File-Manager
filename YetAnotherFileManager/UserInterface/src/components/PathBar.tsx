@@ -484,9 +484,9 @@ const Chevron = styled.span`
 const CrumbButton = styled.button`
     display: inline-flex;
     align-items: center;
-    padding: 4px 6px;
+    padding: 4px 8px;
     border: 0;
-    border-radius: 5px;
+    border-radius: 999px;
     background: transparent;
     color: inherit;
     font: inherit;

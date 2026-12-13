@@ -4947,7 +4947,8 @@ const Main = styled.main`
     flex-direction: column;
     flex: 1;
     min-width: 0;
-    margin-left: 56px;
+    /* Flush with the rail: the slit between them used to show the wallpaper as a bright line. */
+    margin-left: 52px;
 `;
 
 /** The page a tab shows; re-keyed by kind, so a different page slides in instead of snapping. */
@@ -4965,8 +4966,10 @@ const Toolbar = styled.header`
     display: flex;
     align-items: center;
     gap: 7px;
-    padding: 12px 18px;
-    border-bottom: 1px solid var(--border-color);
+    margin: 8px 10px 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-lg);
     background: rgba(var(--bg-rgb), 0.58);
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);

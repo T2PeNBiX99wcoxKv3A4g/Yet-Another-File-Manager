@@ -403,15 +403,24 @@ const Root = styled.div<{ $open: boolean }>`
     min-height: 0;
 `;
 
+/**
+ * The drag handle of the details pane. It keeps its width so the pointer has somewhere to grab, but
+ * draws nothing until it is hovered: the seam between the list and the pane is what the eye should
+ * read, not the handle.
+ */
 const Splitter = styled.div`
     width: 7px;
     flex-shrink: 0;
-    border-left: 1px solid var(--border-color);
     cursor: col-resize;
-    transition: background 120ms ease;
 
     &:hover {
-        background: rgba(var(--accent-rgb), 0.25);
+        background: linear-gradient(
+            to right,
+            transparent 2px,
+            rgba(var(--accent-rgb), 0.35) 2px,
+            rgba(var(--accent-rgb), 0.35) 5px,
+            transparent 5px
+        );
     }
 `;
 
@@ -422,6 +431,7 @@ const Panel = styled.aside`
     min-width: 0;
     min-height: 0;
     overflow: hidden;
+    border-radius: var(--radius-lg) 0 0 var(--radius-lg);
     background: rgba(var(--bg-rgb), 0.62);
     backdrop-filter: blur(14px) saturate(110%);
     -webkit-backdrop-filter: blur(14px) saturate(110%);

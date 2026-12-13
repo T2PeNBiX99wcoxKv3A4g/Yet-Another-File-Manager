@@ -1,4 +1,4 @@
-import{A as e,C as t,P as n,S as r,j as i}from"./dist-CYaT4qoF.js";import{Rt as a}from"./main-BEWcq0Mc.js";var o=n(i(),1),s=`/assets/attributions-DSj4pXOB.json`,c=t(),l=e.div`
+import{A as e,C as t,P as n,S as r,j as i}from"./dist-CYaT4qoF.js";import{Rt as a}from"./main-Xs2-0OMi.js";var o=n(i(),1),s=`/assets/attributions-DSj4pXOB.json`,c=t(),l=e.div`
     position: fixed;
     inset: 0;
     z-index: 80;
