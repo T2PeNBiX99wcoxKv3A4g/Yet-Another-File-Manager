@@ -401,6 +401,16 @@ internal partial class WebShareServer
             return;
         }
 
+        // The window measures folders in the background; this page only reads the numbers it already
+        // wrote, so browsing a share never starts a walk of its own. A folder nothing cached keeps
+        // 0, which the page draws as "—", and a file always keeps its own length.
+        var cachedSizes = await DirectoryIndex.CachedSizesAsync(target);
+        if (cachedSizes.Count > 0)
+            entries = entries.ConvertAll(entry =>
+                entry is { IsDirectory: true } && cachedSizes.TryGetValue(entry.Name, out var known)
+                    ? entry with { Size = known.Size }
+                    : entry);
+
         await WriteJsonAsync(context,
             new(share.Id, share.Name, relative, SharePaths.ParentOf(relative), entries),
             AppJsonContext.Default.ShareWebListingPayload);

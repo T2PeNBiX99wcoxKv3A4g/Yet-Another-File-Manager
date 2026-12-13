@@ -23,6 +23,8 @@ export interface ShareStrings {
     modified: string;
     created: string;
     footnote: string;
+    /** The heading over the two file-visibility checks, the group the app calls Display. */
+    display: string;
     showHidden: string;
     showSystem: string;
     language: string;
@@ -80,6 +82,7 @@ const English: ShareStrings = {
     modified: "Modified",
     created: "Created",
     footnote: "Click a file to download it. Uploaded files are written into the folder you are viewing.",
+    display: "Display",
     showHidden: "Show hidden files",
     showSystem: "Show system files",
     language: "Language",
@@ -136,6 +139,7 @@ const Japanese: ShareStrings = {
     modified: "更新日時",
     created: "作成日時",
     footnote: "ファイルをクリックするとダウンロードします。アップロードしたファイルは表示中のフォルダーに保存されます。",
+    display: "表示",
     showHidden: "隠しファイルを表示",
     showSystem: "システムファイルを表示",
     language: "言語",
@@ -192,6 +196,7 @@ const SimplifiedChinese: ShareStrings = {
     modified: "修改时间",
     created: "创建时间",
     footnote: "点击文件即可下载。上传的文件会写入当前浏览的文件夹。",
+    display: "显示",
     showHidden: "显示隐藏文件",
     showSystem: "显示系统文件",
     language: "语言",
@@ -248,6 +253,7 @@ const TraditionalChinese: ShareStrings = {
     modified: "修改時間",
     created: "建立時間",
     footnote: "點擊檔案即可下載。上傳的檔案會寫入目前瀏覽的資料夾。",
+    display: "顯示",
     showHidden: "顯示隱藏檔案",
     showSystem: "顯示系統檔案",
     language: "語言",
@@ -360,6 +366,7 @@ export function shareTranslator(language: ShareLanguage): Translate<string> {
         close: strings.close,
         columns: strings.columns,
         created: strings.created,
+        display: strings.display,
         global: strings.global,
         grid: strings.grid,
         grid_size: strings.gridSize,

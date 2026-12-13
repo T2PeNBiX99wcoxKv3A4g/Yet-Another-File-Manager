@@ -117,12 +117,16 @@ interface ShareWebListing {
 }
 
 const Page = createGlobalStyle`
+    /*
+     * The page is one fixed viewport, not a document: the header, the toolbar and the footnote stay
+     * where they are and only the listing moves, so a deep folder never pushes the controls off a
+     * phone's screen. The root below is the column that hands the list its share of the height.
+     */
     html.share-web,
     html.share-web body,
     html.share-web #share-root {
-        height: auto;
-        min-height: 100%;
-        overflow: auto;
+        height: 100dvh;
+        overflow: hidden;
     }
 
     html.share-web body {
@@ -162,6 +166,13 @@ const ShareColumns: { id: SortColumn; label: LocalizationKey; width: number }[] 
         column.id === "type" || column.id === "size" || column.id === "modified" || column.id === "created");
 
 const SortableColumns = ["name", "type", "size", "modified", "created"] as const;
+
+/**
+ * The heading over the two file checks. The view menu translates the app's keys, and
+ * {@link shareTranslator} answers them from this page's own four dictionaries — the app has no
+ * word for this group because it is the share page that draws the checks.
+ */
+const DisplayTitle = "display" as LocalizationKey;
 
 /** Where the desktop's own backdrop is served from; the address never carries the file's path. */
 const WallpaperUrl = "/api/wallpaper";
@@ -593,6 +604,11 @@ export function ShareWeb() {
         [view.columns],
     );
     const template = `minmax(160px, 1fr) ${visible.map((column) => `${column.width}px`).join(" ")}`.trim();
+    // What one row needs before the name gives up any room: the name's floor, every visible column
+    // and the gaps between them, plus the 22px each side the head and the rows are inset by (the
+    // head's padding, and the body's plus the row's). Laid out on this one width, the head and the
+    // rows keep their columns aligned however far the list is scrolled sideways.
+    const templateWidth = 44 + 160 + visible.reduce((width, column) => width + column.width + 16, 0);
     const rowHeight = Math.max(40, view.iconSize + 20);
     const previews = useMemo(
         () => entries.filter((entry) => !entry.isDirectory && isImage(entry.name)),
@@ -612,9 +628,6 @@ export function ShareWeb() {
         () => wallpaperOf(appearance, theme, backdropIsVideo),
         [appearance, theme, backdropIsVideo],
     );
-
-    /** "↑"/"↓" beside the column that is sorted, the arrow the window's own header draws. */
-    const markOf = (column: SortColumn) => sort.column === column ? (sort.descending ? " ↓" : " ↑") : "";
 
     if (access?.state !== "allowed") {
         return (
@@ -797,6 +810,7 @@ export function ShareWeb() {
                                                         onChange: toggleSystem,
                                                     },
                                                 ]}
+                                                togglesTitle={DisplayTitle}
                                                 view={resolvedView}
                                             />
                                         </ViewBox>
@@ -833,9 +847,20 @@ export function ShareWeb() {
                                 {view.mode === "list"
                                     ? (
                                         <ListCard>
+                                            <ListBar>
+                                                <SelectionBar
+                                                    checked={allSelected}
+                                                    chosen={chosen.length}
+                                                    onSelectAll={toggleAll}
+                                                    onSort={toggleSort}
+                                                    sort={sort}
+                                                    strings={t}
+                                                />
+                                            </ListBar>
+
                                             {body ?? (
                                                 <ListScroll>
-                                                    <ListInner>
+                                                    <ListInner $minWidth={templateWidth}>
                                                         <ListHead $template={template}>
                                                             <NameHead>
                                                                 <SelectAll
@@ -852,12 +877,12 @@ export function ShareWeb() {
                                                                     {allSelected ? <CheckIcon size={10}/> : chosen.length > 0 ? <Dash/> : null}
                                                                 </SelectAll>
                                                                 <HeadButton onClick={() => toggleSort("name")} type="button">
-                                                                    {t.name}{markOf("name")}
+                                                                    {t.name}{sortMark(sort, "name")}
                                                                 </HeadButton>
                                                             </NameHead>
                                                             {visible.map((column) => (
                                                                 <HeadButton key={column.id} onClick={() => toggleSort(column.id)} type="button">
-                                                                    {columnLabel(column.id, t)}{markOf(column.id)}
+                                                                    {columnLabel(column.id, t)}{sortMark(sort, column.id)}
                                                                 </HeadButton>
                                                             ))}
                                                         </ListHead>
@@ -927,34 +952,14 @@ export function ShareWeb() {
                                     : (
                                         <ListCard>
                                             <GridBar>
-                                                <SelectAll
-                                                    $checked={allSelected}
-                                                    $partial={chosen.length > 0 && !allSelected}
-                                                    aria-label={allSelected ? t.selectNone : t.selectAll}
-                                                    onClick={(event) => {
-                                                        event.stopPropagation();
-                                                        toggleAll();
-                                                    }}
-                                                    title={allSelected ? t.selectNone : t.selectAll}
-                                                    type="button"
-                                                >
-                                                    {allSelected ? <CheckIcon size={10}/> : chosen.length > 0 ? <Dash/> : null}
-                                                </SelectAll>
-                                                <BarCount>
-                                                    {t.selectedCount.replace("{count}", String(chosen.length))}
-                                                </BarCount>
-                                                <SortChips>
-                                                    {SortableColumns.map((column) => (
-                                                        <SortChip
-                                                            $active={sort.column === column}
-                                                            key={column}
-                                                            onClick={() => toggleSort(column)}
-                                                            type="button"
-                                                        >
-                                                            {columnLabel(column, t)}{markOf(column)}
-                                                        </SortChip>
-                                                    ))}
-                                                </SortChips>
+                                                <SelectionBar
+                                                    checked={allSelected}
+                                                    chosen={chosen.length}
+                                                    onSelectAll={toggleAll}
+                                                    onSort={toggleSort}
+                                                    sort={sort}
+                                                    strings={t}
+                                                />
                                             </GridBar>
 
                                             {body ?? (
@@ -1174,10 +1179,62 @@ function columnLabel(id: string, strings: ShareStrings): string {
     }
 }
 
+/** "↑"/"↓" beside the column in force, the arrow the window's own header draws. */
+function sortMark(sort: SortState, column: SortColumn): string {
+    return sort.column === column ? (sort.descending ? " ↓" : " ↑") : "";
+}
+
+/**
+ * The select-all check, the selected count and the sort chips. The grid draws its bar from them,
+ * and a phone list borrows the very same bar: its header row — the wide list's only place for
+ * those controls — is hidden at that width, so the markup lives here once instead of twice.
+ */
+function SelectionBar({checked, chosen, onSelectAll, onSort, sort, strings}: {
+    checked: boolean;
+    chosen: number;
+    onSelectAll: () => void;
+    onSort: (column: SortColumn) => void;
+    sort: SortState;
+    strings: ShareStrings;
+}) {
+    return (
+        <>
+            <SelectAll
+                $checked={checked}
+                $partial={chosen > 0 && !checked}
+                aria-label={checked ? strings.selectNone : strings.selectAll}
+                onClick={(event) => {
+                    event.stopPropagation();
+                    onSelectAll();
+                }}
+                title={checked ? strings.selectNone : strings.selectAll}
+                type="button"
+            >
+                {checked ? <CheckIcon size={10}/> : chosen > 0 ? <Dash/> : null}
+            </SelectAll>
+            <BarCount>{strings.selectedCount.replace("{count}", String(chosen))}</BarCount>
+            <SortChips>
+                {SortableColumns.map((column) => (
+                    <SortChip
+                        $active={sort.column === column}
+                        key={column}
+                        onClick={() => onSort(column)}
+                        type="button"
+                    >
+                        {columnLabel(column, strings)}{sortMark(sort, column)}
+                    </SortChip>
+                ))}
+            </SortChips>
+        </>
+    );
+}
+
 /** What one column says about an entry; a web listing carries a type, a size and two times. */
 function cellText(entry: ShareWebEntry, column: string, strings: ShareStrings, language: ShareLanguage): string {
+    // A folder only has a number when the window's own cache already measured it; the page never
+    // starts a walk, so an unmeasured folder stays at 0 and reads as "—" like an unknown date.
     if (column === "size")
-        return entry.isDirectory ? "—" : formatBytes(entry.size);
+        return entry.isDirectory && entry.size <= 0 ? "—" : formatBytes(entry.size);
 
     if (column === "modified")
         return formatDate(entry.modified, language);
@@ -1403,7 +1460,11 @@ const Gate = styled.div`
     display: flex;
     align-items: center;
     justify-content: center;
-    min-height: 100vh;
+    /* The gate fills the page's column instead of a screen of its own; a card taller than a phone
+       scrolls inside this box, because the document itself no longer does. */
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
     padding: 24px;
 `;
 
@@ -1497,8 +1558,12 @@ const Root = styled.div`
     /* The backdrop is the page's own zero layer, exactly as it is in the window. */
     position: relative;
     isolation: isolate;
-    min-height: 100vh;
-    padding: 28px clamp(16px, 4vw, 48px) 48px;
+    /* One screen tall and never scrolled: the column inside decides what gets the room. */
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    overflow: hidden;
+    padding: 28px clamp(16px, 4vw, 48px) 16px;
     background: radial-gradient(1100px 620px at 8% -12%, rgba(var(--accent-secondary-rgb), 0.14), transparent 62%),
     radial-gradient(900px 520px at 108% 16%, rgba(var(--accent-rgb), 0.10), transparent 58%),
     linear-gradient(180deg, var(--bg-primary), var(--bg-media));
@@ -1509,7 +1574,9 @@ const Header = styled.header`
     z-index: 1;
     display: flex;
     flex-direction: column;
+    flex-shrink: 0;
     gap: 18px;
+    width: 100%;
     max-width: 1180px;
     margin: 0 auto 22px;
 `;
@@ -1628,7 +1695,12 @@ const Main = styled.main`
     z-index: 1;
     display: flex;
     flex-direction: column;
+    /* Everything under the header: the card takes what the strip and the footnote leave, and the
+       listing — not the page — is what scrolls when the folder is long. */
+    flex: 1;
+    min-height: 0;
     gap: 12px;
+    width: 100%;
     max-width: 1180px;
     margin: 0 auto;
 `;
@@ -1648,6 +1720,7 @@ const Toolbar = styled.div`
     align-items: center;
     justify-content: space-between;
     gap: 12px;
+    flex-shrink: 0;
     flex-wrap: wrap;
 `;
 
@@ -1788,6 +1861,11 @@ const DownloadButton = styled(PrimaryButton)`
 `;
 
 const ListCard = styled.section`
+    /* The card owns the height under the toolbar and hands the rows the room the head leaves. */
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
     overflow: hidden;
     border: 1px solid var(--border-color);
     border-radius: var(--radius-md);
@@ -1797,19 +1875,34 @@ const ListCard = styled.section`
 `;
 
 /**
- * A wide window scrolls the columns sideways rather than squeezing the name out of the row. A phone
- * has no sideways room, so the rows stack instead and this box stops scrolling at all.
+ * The only scroller of the list: the head keeps its row and the rows move under it. Sideways is for
+ * a window too narrow for the chosen columns, and the head travels with them because both sit in
+ * this one track.
  */
 const ListScroll = styled.div`
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
     overflow-x: auto;
+    overflow-y: hidden;
 
+    /* A phone has no sideways room, so the rows stack instead and this box stops scrolling. */
     @media (max-width: 720px) {
-        overflow-x: visible;
+        overflow: visible;
     }
 `;
 
-const ListInner = styled.div`
-    min-width: 460px;
+/**
+ * The head and the rows, never narrower than the columns they draw: at that width the two are laid
+ * out on the same track and stay aligned while the list scrolls sideways.
+ */
+const ListInner = styled.div<{ $minWidth: number }>`
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    min-width: ${({$minWidth}) => $minWidth}px;
 
     @media (max-width: 720px) {
         min-width: 0;
@@ -1822,6 +1915,7 @@ const ListHead = styled.div<{ $template: string }>`
     grid-template-columns: ${({$template}) => $template};
     gap: 16px;
     align-items: center;
+    flex-shrink: 0;
     padding: 10px 22px;
     border-bottom: 1px solid var(--border-color);
     color: var(--text-muted);
@@ -1862,7 +1956,11 @@ const HeadButton = styled.button`
     }
 `;
 
+/** The rows: the one box a wheel or a finger moves, with the head pinned above it. */
 const ListBody = styled.div`
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
     padding: 8px 10px 14px;
 `;
 
@@ -1944,6 +2042,20 @@ const GridBar = styled.div`
     flex-wrap: wrap;
     padding: 9px 12px;
     border-bottom: 1px solid var(--border-color);
+`;
+
+/**
+ * The same bar for the list, which only needs it on a phone: there the header row — the only place
+ * the wide list keeps select-all and the sortable columns — is hidden, so the grid's bar takes over.
+ * Above that width the header row is there and this one stays out of the way.
+ */
+const ListBar = styled(GridBar)`
+    display: none;
+
+    @media (max-width: 720px) {
+        display: flex;
+        flex-shrink: 0;
+    }
 `;
 
 const BarCount = styled.span`
@@ -2050,6 +2162,12 @@ const NameText = styled.span`
 `;
 
 const Empty = styled.div`
+    /* A reading or empty folder fills the card's height, so the message sits in the middle of it
+       rather than in a band at the top. */
+    display: grid;
+    flex: 1;
+    min-height: 0;
+    place-items: center;
     padding: 42px 20px;
     color: var(--text-muted);
     font-size: 13px;
@@ -2057,6 +2175,7 @@ const Empty = styled.div`
 `;
 
 const Footnote = styled.p`
+    flex-shrink: 0;
     margin: 2px 2px 0;
     color: var(--text-muted);
     font-size: 10.5px;

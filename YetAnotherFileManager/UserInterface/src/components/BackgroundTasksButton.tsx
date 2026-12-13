@@ -3,7 +3,9 @@ import {createPortal} from "react-dom";
 import styled, {keyframes} from "styled-components";
 import {type BackgroundTasks, listBackgroundTasks} from "../api/files";
 import {ClockIcon, CrossIcon, FolderIcon, StatusIcon} from "./Icons";
+import {MetaTag, SectionLabel} from "../ui/atoms";
 import {useDismissable} from "../ui/dismiss";
+import {cardSurface} from "../ui/panel";
 import {PanelBody, PanelClose, PanelHead, PanelSurface, PanelTitle} from "../ui/panelChrome";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
@@ -103,7 +105,7 @@ export function BackgroundTasksButton() {
             </Chip>
 
             {open && anchor && createPortal(
-                <Panel
+                <FloatingPanel
                     $bottom={anchor.bottom}
                     $maxHeight="min(520px, calc(100vh - 96px))"
                     $right={anchor.right}
@@ -112,15 +114,17 @@ export function BackgroundTasksButton() {
                     data-background-panel
                     role="dialog"
                 >
-                    <Head>
-                        <PanelTitle><StatusIcon size={12}/>{t("background_tasks")}</PanelTitle>
-                        <HeadTotal>{count}</HeadTotal>
+                    <PanelHead>
+                        <PanelTitle>
+                            <StatusIcon size={12}/>{t("background_tasks")}
+                            <MetaTag filled tone="count">{count}</MetaTag>
+                        </PanelTitle>
                         <PanelClose aria-label={t("close")} onClick={hide} title={t("close")} type="button">
                             <CrossIcon size={10}/>
                         </PanelClose>
-                    </Head>
+                    </PanelHead>
 
-                    <PanelBody $gap="8px" $padding="10px">
+                    <PanelBody $gap="8px" $padding="10px 12px 12px">
                         <QueueSection busy glyph={<LiveDot/>} label={t("walking_now")} paths={running} tone="active"/>
                         <QueueSection glyph={<FolderIcon size={11}/>} label={t("this_folder_queue")} paths={focused}/>
                         <QueueSection glyph={<FolderIcon size={11}/>} label={t("other_folders_queue")} paths={backlog}/>
@@ -135,7 +139,7 @@ export function BackgroundTasksButton() {
                             <Empty>{t("no_indexing_tasks_are_running")}</Empty>
                         )}
                     </PanelBody>
-                </Panel>,
+                </FloatingPanel>,
                 document.body,
             )}
         </>
@@ -153,11 +157,12 @@ function QueueSection({label, paths, glyph, tone, busy = false}: {
     if (paths.length === 0) return null;
 
     return (
-        <Section $tone={tone}>
-            <SectionHead $tone={tone}>
-                <SectionGlyph $tone={tone}>{glyph}</SectionGlyph>
-                {label}
-                <SectionCount $tone={tone}>{paths.length}</SectionCount>
+        <Section>
+            <SectionHead>
+                <SectionTitle $active={tone === "active"}>{glyph}{label}</SectionTitle>
+                <SectionCount filled tone={tone === "muted" ? "muted" : "count"}>
+                    {paths.length}
+                </SectionCount>
             </SectionHead>
             {paths.slice(0, MaxRows).map((path) => <QueueRow busy={busy} key={path} path={path}/>)}
             {paths.length > MaxRows && <More>+{paths.length - MaxRows}</More>}
@@ -232,89 +237,52 @@ const ChipCount = styled.span`
     text-align: center;
 `;
 
-const Panel = styled(PanelSurface)<{ $right: number; $bottom: number }>`
+/**
+ * The panel hangs over the window rather than under the chip, because it is portalled out of the
+ * trigger's flow. Only the placement is its own; the card, its head strip and its padding come
+ * from the shared chrome, so it matches the panels in the title bar.
+ */
+const FloatingPanel = styled(PanelSurface)<{ $right: number; $bottom: number }>`
     position: fixed;
     top: auto;
     right: ${({$right}) => $right}px;
     bottom: ${({$bottom}) => $bottom}px;
     z-index: 80;
-    font-family: var(--font-sans);
 `;
 
-/**
- * The count sits beside the title, so this head keeps its own spacing and the tinted top edge that
- * tells it apart from the panels in the title bar.
- */
-const Head = styled(PanelHead)`
-    gap: 9px;
-    padding: 10px 12px;
-    background: linear-gradient(180deg, rgba(var(--accent-rgb), 0.10), rgba(var(--accent-rgb), 0.04));
-`;
-
-const HeadTotal = styled.span`
-    margin-left: auto;
-    padding: 0 6px;
-    border-radius: 999px;
-    background: rgba(var(--accent-rgb), 0.16);
-    color: var(--accent-primary);
-    font-family: var(--font-mono);
-    font-size: 10px;
-    font-weight: 700;
-    line-height: 16px;
-`;
-
-const Section = styled.section<{ $tone?: "active" | "muted" }>`
+/** One queue: the inner card the view menu groups its settings in, so both panels read alike. */
+const Section = styled.section`
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 2px;
     min-width: 0;
-    padding: 7px 8px 8px;
-    border: 1px solid rgba(var(--border-rgb, 148, 163, 184), 0.16);
-    border-radius: var(--radius-sm);
-    background: ${({$tone}) => $tone === "muted" ? "transparent" : "rgba(var(--accent-rgb), 0.04)"};
-
-    ${({$tone}) => $tone === "active" && `
-        border-color: rgba(var(--accent-rgb), 0.34);
-        background: rgba(var(--accent-rgb), 0.07);
-    `}
+    padding: 9px 10px;
+    ${cardSurface}
 `;
 
-const SectionHead = styled.div<{ $tone?: "active" | "muted" }>`
+const SectionHead = styled.div`
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 0 2px 5px;
-    color: ${({$tone}) => $tone === "active" ? "var(--accent-primary)" : "var(--text-tertiary)"};
-    font-size: 9.5px;
-    font-weight: 600;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    margin-bottom: 1px;
 `;
 
-const SectionGlyph = styled.span<{ $tone?: "active" | "muted" }>`
-    display: grid;
-    place-items: center;
-    color: ${({$tone}) => $tone === "active" ? "var(--accent-primary)" : "var(--text-muted)"};
+/** The queue's name, drawn exactly as the view menu draws its group titles. */
+const SectionTitle = styled(SectionLabel)<{ $active: boolean }>`
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    ${({$active}) => $active && "color: var(--accent-primary);"}
 
     svg {
         flex-shrink: 0;
+        color: var(--accent-primary);
     }
 `;
 
-const SectionCount = styled.span<{ $tone?: "active" | "muted" }>`
+/** How many folders a queue holds, pushed to the end of its head. */
+const SectionCount = styled(MetaTag)`
     margin-left: auto;
-    min-width: 16px;
-    padding: 0 5px;
-    border-radius: 999px;
-    background: ${({$tone}) => $tone === "active"
-        ? "rgba(var(--accent-rgb), 0.22)"
-        : "rgba(var(--border-rgb, 148, 163, 184), 0.16)"};
-    color: ${({$tone}) => $tone === "active" ? "var(--accent-primary)" : "var(--text-secondary)"};
-    font-family: var(--font-mono);
-    font-size: 9px;
-    font-weight: 700;
-    line-height: 15px;
-    text-align: center;
 `;
 
 const LiveDot = styled.span`
@@ -331,13 +299,17 @@ const Row = styled.div<{ $busy: boolean }>`
     align-items: baseline;
     gap: 7px;
     min-width: 0;
-    padding: 3px 5px;
-    border-radius: 5px;
+    padding: 4px 6px;
+    /* The border is drawn at every state, so a hover never nudges the row's height. */
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
     color: ${({$busy}) => $busy ? "var(--text-primary)" : "var(--text-secondary)"};
-    font-size: 11px;
+    font-size: 12px;
+    transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
 
     &:hover {
-        background: var(--bg-hover);
+        border-color: var(--border-color);
+        background: var(--bg-card-hover);
         color: var(--text-primary);
     }
 `;
@@ -356,21 +328,21 @@ const RowParent = styled.span`
     overflow: hidden;
     color: var(--text-muted);
     font-family: var(--font-mono);
-    font-size: 9.5px;
+    font-size: 11px;
     text-overflow: ellipsis;
     white-space: nowrap;
 `;
 
 const More = styled.span`
-    padding: 3px 5px;
-    color: var(--text-tertiary);
+    padding: 4px 6px;
+    color: var(--text-muted);
     font-family: var(--font-mono);
-    font-size: 9.5px;
+    font-size: 10px;
 `;
 
 const Empty = styled.p`
-    padding: 14px 6px;
+    padding: 18px 10px;
     color: var(--text-muted);
-    font-size: 11px;
+    font-size: 11.5px;
     text-align: center;
 `;

@@ -28,6 +28,8 @@ export interface ViewMenuProps {
     onColumns?: (columns: string[]) => void;
     /** Extra checkboxes a page needs in the panel, drawn with the same rows as the columns. */
     toggles?: { id: string; label: ReactNode; checked: boolean; onChange: (checked: boolean) => void }[];
+    /** The heading over {@link toggles}, drawn like the columns one; without it the rows go bare. */
+    togglesTitle?: LocalizationKey;
     /** The preview strip under the list; a page without one leaves it out. */
     showImages?: boolean;
     onShowImages?: (value: boolean) => void;
@@ -70,6 +72,7 @@ export function ViewMenu({
                              columnList,
                              onColumns,
                              toggles,
+                             togglesTitle,
                              showImages,
                              onShowImages,
                              global = true,
@@ -246,6 +249,11 @@ export function ViewMenu({
 
                         {toggles && toggles.length > 0 && (
                             <Group>
+                                {togglesTitle && (
+                                    <GroupHead>
+                                        <GroupTitle><EyeIcon size={11}/>{t(togglesTitle)}</GroupTitle>
+                                    </GroupHead>
+                                )}
                                 <Checks>
                                     {toggles.map((toggle) => (
                                         <Check key={toggle.id}>
