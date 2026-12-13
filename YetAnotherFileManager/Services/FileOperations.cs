@@ -8,13 +8,8 @@ using PhotinoNetUtils.Extensions;
 using PhotinoNetUtils.Localization;
 using PhotinoNetUtils.Utils;
 using Serilog;
-using SevenZip;
-using SharpCompress.Common;
-using SharpCompress.Writers;
 using YetAnotherFileManager.Interop;
 using YetAnotherFileManager.Messaging;
-using SevenZipSharpBase = SevenZip.SevenZipBase;
-using SevenZipSharpCompressor = SevenZip.SevenZipCompressor;
 
 namespace YetAnotherFileManager.Services;
 
@@ -836,108 +831,103 @@ internal static partial class FileOperations
         if (!Directory.Exists(request.Directory))
             return new(false, null, Localization.Get("the_destination_folder_is_no_longer_there"));
 
-        if (request.Format.ToLowerInvariant() is "zip" or "zipx" or "7z")
-            return await CompressArchiveAsync(request, entries);
+        return await CompressArchiveAsync(request, entries);
+    }
 
-        var (archiveType, compression, extension) = request.Format.ToLowerInvariant() switch
+    /// <summary>The extension the window's format names, or an empty string when it is not one it offers.</summary>
+    private static string FormatExtension(string format) => format switch
+    {
+        "zip" => ".zip",
+        "zipx" => ".zipx",
+        "7z" => ".7z",
+        "tar" => ".tar",
+        "tar.gz" => ".tar.gz",
+        "tar.bz2" => ".tar.bz2",
+        _ => ""
+    };
+
+    /// <summary>
+    ///     The writer one request becomes: the container the format names, with the method, level and
+    ///     protection the window offered. A protected 7z is always AES-256, which is the only
+    ///     encryption that container has here, and a tar carries no member settings at all.
+    /// </summary>
+    private static (ArchiveFormat Format, CreateOptions Options) WriterFor(CompressRequest request)
+    {
+        var format = request.Format.ToLowerInvariant();
+        var encryption = (request.Encryption ?? "none").ToLowerInvariant();
+        var password = string.IsNullOrEmpty(request.Password) ? null : request.Password;
+
+        // The level list offers -1 for "automatic", which is the engine's own default, and 0 for
+        // "store". A ZIP writes that as a stored member and a compressed tar stream as no compression
+        // at all, so the level itself stays as it came in.
+        var level = request.Level is >= 0 and <= 9 ? request.Level : 6;
+
+        // Nothing else writes 0: the bzip2 and LZMA2 encoders refuse it, and neither the 7z nor the
+        // tar-bz2 dialog offers a level, so the lowest one they have is the whole of the request.
+        var preset = Math.Max(level, 1);
+
+        // Only 7-Zip has a DEFLATE64 encoder, so the engine writes those members with DEFLATE, which
+        // every reader opens the same way.
+        if (format is "zip" or "zipx" && request.Method?.ToLowerInvariant() == "deflate64")
+            Log.Information("DEFLATE64 has no engine encoder; {Archive} is written with DEFLATE", request.Name);
+
+        var protection = encryption is "zipcrypto" or "aes128" or "aes192" or "aes256" ? encryption : "none";
+
+        return format switch
         {
-            "zip" => (ArchiveType.Zip, request.Level == 0 ? CompressionType.None : CompressionType.Deflate, ".zip"),
-            "7z" => (ArchiveType.SevenZip, CompressionType.LZMA2, ".7z"),
-            "tar" => (ArchiveType.Tar, CompressionType.None, ".tar"),
-            "tar.gz" => (ArchiveType.Tar, CompressionType.GZip, ".tar.gz"),
-            "tar.bz2" => (ArchiveType.Tar, CompressionType.BZip2, ".tar.bz2"),
-            _ => (ArchiveType.Zip, (CompressionType?)null, "")
+            // 7-Zip has one encryption and one compressor here, so the window's choice only decides
+            // whether the archive is protected at all.
+            "7z" => (ArchiveFormat.SevenZip,
+                new("lzma2", preset, password is null ? "none" : "aes256", password)),
+
+            // A tar compresses the stream rather than the members, so the format itself is the
+            // method and there is nothing inside it to protect.
+            "tar" => (ArchiveFormat.Tar, new("store", 0, "none", null)),
+            "tar.gz" => (ArchiveFormat.Gzip, new("store", level, "none", null)),
+            "tar.bz2" => (ArchiveFormat.Bzip2, new("store", preset, "none", null)),
+
+            _ => (ArchiveFormat.Zip,
+                new(ZipMethod(format, request.Method ?? "", request.Level), preset, protection,
+                    protection == "none" ? null : password))
+        };
+    }
+
+    /// <summary>
+    ///     The method a ZIP member is written with. DEFLATE64 becomes DEFLATE because only 7-Zip has
+    ///     that encoder, a ZIPX with the automatic choice keeps its LZMA identity, and a level of zero
+    ///     is the window's "store (no compression)", which needs no stream at all.
+    /// </summary>
+    private static string ZipMethod(string format, string method, int level)
+    {
+        var chosen = method.ToLowerInvariant() switch
+        {
+            "store" => "store",
+            "deflate" => "deflate",
+            "deflate64" => "deflate",
+            "bzip2" => "bzip2",
+            "lzma" => "lzma",
+            "xz" => "xz",
+            "ppmd" => "ppmd",
+            _ => format == "zipx" ? "lzma" : "deflate"
         };
 
-        if (compression is null)
-            return new(false, null, Localization.Get("that_archive_format_is_not_supported"));
-
-        var baseName = request.Name.Trim();
-        if (baseName.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
-            baseName = baseName[..^extension.Length];
-
-        if (baseName.Length == 0 || baseName is "." or ".."
-                                 || baseName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
-                                 || Path.GetFileName(baseName) != baseName)
-            return new(false, null, Localization.Get("that_archive_name_is_not_valid"));
-
-        var output = UniquePath(request.Directory, baseName, extension);
-        var sources = entries.ToList();
-
-        var compressionLevel = compression.Value is CompressionType.BZip2 or CompressionType.Xz or CompressionType.LZMA2
-            ? 0
-            : Math.Clamp(request.Level, 0, 9);
-        var result = await Task.Run(() => CompressCore(entries, output, archiveType, compression.Value,
-            compressionLevel));
-
-        if (!result.Ok || result.Path is not { } archivePath)
-            return result;
-
-        var currentPath = archivePath;
-        FileHistory.Instance.Record($"Compress {Path.GetFileName(archivePath)}",
-            paths: [archivePath],
-            undo: () => DeleteFileStepAsync(currentPath),
-            redo: async () =>
-            {
-                var redoPath = UniquePath(request.Directory, baseName, extension);
-                var redo = await Task.Run(() => CompressCore(sources, redoPath, archiveType, compression.Value,
-                    compressionLevel));
-                if (redo.Ok && redo.Path is { } newPath) currentPath = newPath;
-                return new(redo.Ok, ParentsOf(sources), redo.Error);
-            });
-
-        return result;
+        return level == 0 && chosen is "deflate" or "lzma" ? "store" : chosen;
     }
 
-    private static bool UsesSevenZipDll(string format, string method, string encryption)
-    {
-        if (format is not ("zip" or "zipx"))
-            return false;
-
-        if (encryption == "zipcrypto")
-            return true;
-
-        // zipx has no method of its own: an unchanged choice means LZMA, which only 7-Zip writes.
-        return method == "deflate64"
-               || method == "lzma"
-               || format == "zipx" && method is "" or "default";
-    }
-
-    private static uint ZipMethodId(string method) => method switch
-    {
-        "store" => 0,
-        "bzip2" => 2,
-        "lzma" => 3,
-        "xz" => 4,
-        "ppmd" => 5,
-        _ => 1
-    };
-
-    private static uint ZipEncryptionId(string encryption) => encryption switch
-    {
-        "aes128" => 2,
-        "aes192" => 3,
-        "aes256" => 4,
-        _ => 0
-    };
-
+    /// <summary>
+    ///     Writes one archive through the engine: the members are added one at a time, so progress
+    ///     counts files and a stop ends the work between two of them.
+    /// </summary>
     private static async Task<PathOperationPayload> CompressArchiveAsync(CompressRequest request,
         List<string> entries, bool recordHistory = true)
     {
         var format = request.Format.ToLowerInvariant();
-        var extension = format switch
-        {
-            "zip" => ".zip",
-            "zipx" => ".zipx",
-            "7z" => ".7z",
-            _ => ""
-        };
+        var extension = FormatExtension(format);
 
         if (extension.Length == 0)
-            return new(false, null, Localization.Get("that_format_cannot_be_encrypted_or_split"));
+            return new(false, null, Localization.Get("that_archive_format_is_not_supported"));
 
         var split = request.SplitSize ?? 0;
-        var method = (request.Method ?? "").ToLowerInvariant();
 
         var baseName = request.Name.Trim();
         if (baseName.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
@@ -948,92 +938,30 @@ internal static partial class FileOperations
                                  || Path.GetFileName(baseName) != baseName)
             return new(false, null, Localization.Get("that_archive_name_is_not_valid"));
 
+        // The walk over the selection is its own work, so a folder of a hundred thousand files does
+        // not run on the thread that draws the window.
+        var members = await Task.Run(() => ArchiveMembers(entries));
+
+        if (members.Count == 0)
+            return new(false, null, Localization.Get("there_is_nothing_to_compress"));
+
         var output = UniquePath(request.Directory, baseName, extension);
+        var (archiveFormat, options) = WriterFor(request);
+
         var taskId = TaskCenter.Instance.Start("compress",
             string.Format(Localization.Get("compress_named_item"), Path.GetFileName(output)), cancellable: true);
         var cancellationToken = TaskCenter.Instance.TokenFor(taskId);
 
+        // Only the files take time, and their number is known before the first one is written.
+        TaskCenter.Instance.UpdateTotal(taskId, members.Count(member => !member.IsDirectory), 0);
+
         try
         {
-            // Only the ZIP settings no Rust encoder covers go through 7z.dll: Deflate64, LZMA and
-            // the legacy ZipCrypto. Everything else, 7z included, is written here.
-            var encryption = (request.Encryption ?? "none").ToLowerInvariant();
-            var password = encryption is "none" or "" ? null : request.Password;
-
-            if (UsesSevenZipDll(format, method, encryption))
-            {
-                SevenZipSharpBase.SetLibraryPath(Archives.SevenZipLibraryPath);
-
-                var files = ArchiveFiles(entries);
-                if (files.Count == 0)
-                {
-                    TaskCenter.Instance.Dismiss(taskId);
-                    return new(false, null, Localization.Get("there_is_nothing_to_compress"));
-                }
-
-                var compressor = new SevenZipSharpCompressor
-                {
-                    ArchiveFormat = OutArchiveFormat.Zip,
-                    CompressionMethod = MethodOf(format, request.Method),
-                    CompressionLevel = LevelOf(request.Level),
-                    IncludeEmptyDirectories = true
-                };
-
-                // 7z.dll compresses one file at a time and reports each one; declining the event is
-                // the only way to stop it, and its partial output is deleted below.
-                compressor.FileCompressionStarted += (_, args) =>
-                {
-                    if (cancellationToken.IsCancellationRequested)
-                        args.Cancel = true;
-                };
-
-                if (encryption is not ("none" or ""))
-                    compressor.ZipEncryptionMethod = encryption switch
-                    {
-                        "aes128" => ZipEncryptionMethod.Aes128,
-                        "aes192" => ZipEncryptionMethod.Aes192,
-                        "aes256" => ZipEncryptionMethod.Aes256,
-                        _ => ZipEncryptionMethod.ZipCrypto
-                    };
-
-                await Task.Run(() => compressor.CompressFileDictionary(files, output, password));
-                cancellationToken.ThrowIfCancellationRequested();
-            }
-            else if (format == "7z")
-            {
-                await Task.Run(() => RustNative.Compress7z(entries, output, password, cancellationToken),
-                    cancellationToken);
-            }
-            else
-            {
-                // The parallel writer is the fastest for the plain ZIP setting; everything else,
-                // including encryption and very large files, streams through the general writer.
-                var quick = method is "" or "default" or "deflate"
-                            && request.Level == 5 && split == 0 && password is null;
-
-                RustNative.ZipResult? native = null;
-
-                if (quick)
-                    native = Try.Run(() => RustNative.Compress(entries, output, cancellationToken))
-                        .OnFailure(ex => Log.Warning(ex, "The native ZIP writer failed; using the streaming writer"))
-                        .Match(found => (RustNative.ZipResult?)found, _ => null);
-
-                cancellationToken.ThrowIfCancellationRequested();
-
-                if (native != RustNative.ZipResult.Ok)
-                {
-                    Try.Run(() => File.Delete(output));
-
-                    await Task.Run(() => RustNative.CompressZip(entries, output, ZipMethodId(method),
-                        request.Level, ZipEncryptionId(encryption), password, cancellationToken),
-                        cancellationToken);
-                }
-            }
+            await Task.Run(() => ArchiveEngine.Create(output, archiveFormat, options, members,
+                (done, _) => TaskCenter.Instance.Progress(taskId, done, 0), cancellationToken), cancellationToken);
 
             // A 7-Zip volume is a plain cut of the finished file: the parts still read back as one
-            // archive, and 7z.dll refuses to make a multi-volume ZIP itself.
-            cancellationToken.ThrowIfCancellationRequested();
-
+            // archive, and the engine writes that file whole before it is cut.
             if (split > 0)
                 SplitArchive(output, split);
 
@@ -1043,14 +971,6 @@ internal static partial class FileOperations
         catch (OperationCanceledException)
         {
             // The half-written archive (and any volumes already cut) must not stay behind.
-            DeleteArchiveOutput(output);
-
-            TaskCenter.Instance.Dismiss(taskId);
-            return new(false, null, Localization.Get("cancelled"), Cancelled: true);
-        }
-        catch (Exception) when (cancellationToken.IsCancellationRequested)
-        {
-            // 7z.dll answers a declined file with its own exception instead of a cancellation.
             DeleteArchiveOutput(output);
             TaskCenter.Instance.Dismiss(taskId);
             return new(false, null, Localization.Get("cancelled"), Cancelled: true);
@@ -1087,15 +1007,21 @@ internal static partial class FileOperations
         return new(true, resultPath, null);
     }
 
-    private static Dictionary<string, string> ArchiveFiles(IReadOnlyList<string> entries)
+    /// <summary>
+    ///     The members a selection becomes, in the order they are written: a selected file sits at the
+    ///     top under its own name, and a selected folder under its own name with its tree below it,
+    ///     including the folders that hold nothing.
+    /// </summary>
+    private static List<ArchiveMember> ArchiveMembers(IReadOnlyList<string> entries)
     {
-        var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var members = new List<ArchiveMember>();
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var entry in entries)
         {
             if (File.Exists(entry))
             {
-                files[Path.GetFileName(entry)] = entry;
+                AddMember(members, names, ArchiveMember.File(Path.GetFileName(entry), entry));
                 continue;
             }
 
@@ -1103,53 +1029,56 @@ internal static partial class FileOperations
                 continue;
 
             var root = entry.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            var baseName = Path.GetFileName(root);
-
-            // The same rules every other tree walk uses: an unreadable folder is skipped, and a
-            // junction cannot send the walk in a circle or count its target twice.
-            var options = new EnumerationOptions
-            {
-                IgnoreInaccessible = true,
-                RecurseSubdirectories = true,
-                AttributesToSkip = FileAttributes.ReparsePoint
-            };
-
-            foreach (var file in Directory.EnumerateFiles(root, "*", options))
-            {
-                var relative = Path.GetRelativePath(root, file).Replace('\\', '/');
-                files[$"{baseName}/{relative}"] = file;
-            }
+            AddFolder(members, names, root, Path.GetFileName(root));
         }
 
-        return files;
+        return members;
     }
 
-    private static CompressionMethod MethodOf(string format, string? method)
+    /// <summary>One member, unless a member of that name is already in the archive.</summary>
+    private static void AddMember(List<ArchiveMember> members, HashSet<string> names, ArchiveMember member)
     {
-        var wanted = (method ?? "").ToLowerInvariant();
-
-        if (wanted == "store") return CompressionMethod.Copy;
-        if (wanted == "bzip2") return CompressionMethod.BZip2;
-        if (wanted == "lzma") return CompressionMethod.Lzma;
-        if (wanted == "ppmd") return CompressionMethod.Ppmd;
-        if (wanted == "deflate64") return CompressionMethod.Deflate64;
-        if (wanted == "lzma2") return CompressionMethod.Lzma2;
-
-        return format == "7z"
-            ? CompressionMethod.Lzma2
-            : format == "zipx"
-                ? CompressionMethod.Lzma
-                : CompressionMethod.Deflate;
+        if (names.Add(member.Name))
+            members.Add(member);
     }
 
-    private static CompressionLevel LevelOf(int level) => level switch
+    /// <summary>
+    ///     One folder and everything below it. The rules are the ones every other tree walk here uses:
+    ///     an unreadable folder is skipped and a junction is neither followed nor counted twice.
+    /// </summary>
+    private static void AddFolder(List<ArchiveMember> members, HashSet<string> names, string path, string name)
     {
-        0 => CompressionLevel.None,
-        <= 1 => CompressionLevel.Fast,
-        <= 5 => CompressionLevel.Normal,
-        <= 7 => CompressionLevel.High,
-        _ => CompressionLevel.Ultra
-    };
+        if (!names.Add(name))
+            return;
+
+        members.Add(ArchiveMember.Folder(name));
+
+        var options = new EnumerationOptions
+        {
+            IgnoreInaccessible = true,
+            RecurseSubdirectories = false,
+            AttributesToSkip = FileAttributes.ReparsePoint
+        };
+
+        var children = Try.Run(() => Directory.EnumerateFileSystemEntries(path, "*", options)
+                .OrderBy(child => child, StringComparer.OrdinalIgnoreCase)
+                .ToList())
+            .GetOrElse(_ => []);
+
+        foreach (var child in children)
+        {
+            var childName = $"{name}/{Path.GetFileName(child)}";
+
+            if (Directory.Exists(child))
+            {
+                AddFolder(members, names, child, childName);
+                continue;
+            }
+
+            if (File.Exists(child))
+                AddMember(members, names, ArchiveMember.File(childName, child));
+        }
+    }
 
     /// <summary>
     ///     Cuts a finished archive into numbered parts, the way 7-Zip's split archives are made: each
@@ -1161,24 +1090,27 @@ internal static partial class FileOperations
         var part = 1;
         long written = 0;
 
-        using var input = File.OpenRead(path);
-
-        while (written < input.Length)
+        using (var input = File.OpenRead(path))
         {
-            using var output = File.Create($"{path}.{part++:000}");
-
-            for (var remaining = limit; remaining > 0;)
+            while (written < input.Length)
             {
-                var read = input.Read(buffer, 0, (int)Math.Min(buffer.Length, remaining));
-                if (read == 0)
-                    break;
+                using var output = File.Create($"{path}.{part++:000}");
 
-                output.Write(buffer, 0, read);
-                remaining -= read;
-                written += read;
+                for (var remaining = limit; remaining > 0;)
+                {
+                    var read = input.Read(buffer, 0, (int)Math.Min(buffer.Length, remaining));
+                    if (read == 0)
+                        break;
+
+                    output.Write(buffer, 0, read);
+                    remaining -= read;
+                    written += read;
+                }
             }
         }
 
+        // The whole file has been read, so it is deleted once nothing holds it: a delete under the
+        // open handle would be refused, and the archive would then sit beside its own parts.
         File.Delete(path);
     }
 
@@ -1204,91 +1136,6 @@ internal static partial class FileOperations
             if (suffix.Length == 4 && suffix[1..].All(char.IsDigit))
                 Try.Run(() => File.Delete(file));
         }
-    }
-
-    private static PathOperationPayload CompressCore(IReadOnlyList<string> paths, string output,
-        ArchiveType archiveType, CompressionType compression, int level)
-    {
-        var taskId = TaskCenter.Instance.Start("compress",
-            string.Format(Localization.Get("compress_named_item"), Path.GetFileName(output)),
-            cancellable: true);
-        var cancellationToken = TaskCenter.Instance.TokenFor(taskId);
-
-        try
-        {
-            // The native walk counts the tree across every core; the LINQ pass over the same tree was
-            // serial and had to be repeated by the writer.
-            var total = (int)Math.Min(RustNative.CountFiles([.. paths], cancellationToken), int.MaxValue);
-            TaskCenter.Instance.UpdateTotal(taskId, total, 0);
-
-            var options = new WriterOptions(compression, level)
-            {
-                ArchiveEncoding = new ArchiveEncoding
-                {
-                    Default = Encoding.UTF8,
-                    Forced = Encoding.UTF8
-                }
-            };
-            using var writer = WriterFactory.OpenWriter(output, archiveType, options);
-            var done = 0;
-
-            foreach (var path in paths)
-            {
-                var name = Directory.Exists(path) ? new DirectoryInfo(path).Name : Path.GetFileName(path);
-                WriteArchivePath(writer, path, name, ref done, total, taskId, cancellationToken);
-            }
-
-            TaskCenter.Instance.Complete(taskId);
-            return new(true, output, null);
-        }
-        catch (OperationCanceledException)
-        {
-            // A stopped archive must not be left looking finished.
-            Try.Run(() => File.Delete(output));
-            TaskCenter.Instance.Dismiss(taskId);
-            return new(false, null, Localization.Get("cancelled"), Cancelled: true);
-        }
-        catch (Exception) when (cancellationToken.IsCancellationRequested)
-        {
-            Try.Run(() => File.Delete(output));
-            TaskCenter.Instance.Dismiss(taskId);
-            return new(false, null, Localization.Get("cancelled"), Cancelled: true);
-        }
-        catch (Exception ex)
-        {
-            Try.Run(() => File.Delete(output));
-            TaskCenter.Instance.Fail(taskId, ex.Message);
-            Log.Warning(ex, "Could not compress {Count} entries", paths.Count);
-            return new(false, null, ex.Message);
-        }
-    }
-
-    private static void WriteArchivePath(IWriter writer, string path, string archiveName,
-        ref int done, int total, string taskId, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-
-        var attributes = File.GetAttributes(path);
-        if ((attributes & FileAttributes.ReparsePoint) != 0)
-            return;
-
-        if ((attributes & FileAttributes.Directory) != 0)
-        {
-            var directory = new DirectoryInfo(path);
-            writer.WriteDirectory(archiveName.TrimEnd('/') + "/", directory.LastWriteTime);
-            var children = Directory.EnumerateFileSystemEntries(path).ToList();
-
-            foreach (var child in children)
-                WriteArchivePath(writer, child, $"{archiveName.TrimEnd('/')}/{Path.GetFileName(child)}",
-                    ref done, total, taskId, cancellationToken);
-
-            return;
-        }
-
-        var info = new FileInfo(path);
-        using var stream = File.OpenRead(path);
-        writer.Write(archiveName.Replace('\\', '/'), stream, info.LastWriteTime);
-        TaskCenter.Instance.Progress(taskId, ++done, 0);
     }
 
     private static Task<FileHistory.Step> DeleteFileStepAsync(string path) =>

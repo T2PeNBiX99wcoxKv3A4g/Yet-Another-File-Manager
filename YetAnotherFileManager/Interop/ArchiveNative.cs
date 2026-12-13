@@ -1,15 +1,36 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using PhotinoNetUtils.Localization;
 using Serilog;
 
 namespace YetAnotherFileManager.Interop;
 
+/// <summary>The writers the engine offers, numbered the way <c>yafm_archive_create</c> takes them.</summary>
+internal enum ArchiveFormat : uint
+{
+    Zip = 1,
+    SevenZip = 2,
+    Tar = 3,
+    Gzip = 4,
+    Bzip2 = 5,
+    Xz = 6,
+    Zstd = 7
+}
+
+/// <summary>
+///     How a new archive is written: the method and the level, the protection and its password. The
+///     names cross as they are, so a method a container cannot write fails instead of quietly
+///     becoming another one.
+/// </summary>
+internal sealed record CreateOptions(string Method, int Level, string Encryption, string? Password);
+
 /// <summary>
 ///     The archive engine's C ABI: one opened archive lists its members and hands them back one at a
-///     time. Names, passwords and paths cross as UTF-8 in a pointer and length pair, and every string
-///     the library returns is freed here, so no caller owns one.
+///     time, and one writer takes them one at a time. Names, passwords and paths cross as UTF-8 in a
+///     pointer and length pair, and every string the library returns is freed here, so no caller owns
+///     one.
 /// </summary>
 /// <remarks>
 ///     The calls that hand back a handle or a string only answer null when they fail; the reason is
@@ -36,6 +57,10 @@ internal static unsafe class ArchiveNative
     private static readonly ListDelegate ListNative;
     private static readonly ExtractDelegate ExtractNative;
     private static readonly ExtractRangeDelegate ExtractRangeNative;
+    private static readonly CreateDelegate CreateNative;
+    private static readonly AddFileDelegate AddFileNative;
+    private static readonly AddDirectoryDelegate AddDirectoryNative;
+    private static readonly FinishDelegate FinishNative;
     private static readonly CloseDelegate CloseNative;
     private static readonly LastErrorDelegate LastErrorNative;
     private static readonly FreeStringDelegate FreeStringNative;
@@ -56,6 +81,10 @@ internal static unsafe class ArchiveNative
         ListNative = RustNative.Resolve<ListDelegate>(handle, "yafm_archive_list");
         ExtractNative = RustNative.Resolve<ExtractDelegate>(handle, "yafm_archive_extract");
         ExtractRangeNative = RustNative.Resolve<ExtractRangeDelegate>(handle, "yafm_archive_extract_range");
+        CreateNative = RustNative.Resolve<CreateDelegate>(handle, "yafm_archive_create");
+        AddFileNative = RustNative.Resolve<AddFileDelegate>(handle, "yafm_archive_add_file");
+        AddDirectoryNative = RustNative.Resolve<AddDirectoryDelegate>(handle, "yafm_archive_add_directory");
+        FinishNative = RustNative.Resolve<FinishDelegate>(handle, "yafm_archive_finish");
         CloseNative = RustNative.Resolve<CloseDelegate>(handle, "yafm_archive_close");
         LastErrorNative = RustNative.Resolve<LastErrorDelegate>(handle, "yafm_archive_last_error");
         FreeStringNative = RustNative.Resolve<FreeStringDelegate>(handle, "yafm_archive_free_string");
@@ -170,6 +199,73 @@ internal static unsafe class ArchiveNative
     /// <summary>Frees the engine's file and index. Only ever called once per handle.</summary>
     public static void Close(nint archive) => CloseNative(archive);
 
+    /// <summary>
+    ///     Starts a new archive at <paramref name="path" />. The settings travel as the JSON document
+    ///     the engine parses, which is also why a field a container cannot use fails here instead of
+    ///     being ignored.
+    /// </summary>
+    public static ArchiveHandle Create(ArchiveFormat format, string path, CreateOptions options)
+    {
+        var pathBytes = Encoding.UTF8.GetBytes(path);
+
+        // The options are the one string crossing as a NUL-terminated C string, because the call has
+        // no length argument for them.
+        var settings = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+        {
+            method = options.Method,
+            level = options.Level,
+            encryption = options.Encryption,
+            password = options.Password
+        }) + "\0");
+
+        nint handle;
+
+        fixed (byte* pathPointer = pathBytes)
+        fixed (byte* settingsPointer = settings)
+        {
+            handle = CreateNative((uint)format, pathPointer, (nuint)pathBytes.Length, settingsPointer);
+        }
+
+        return handle != 0 ? new(handle) : throw Fault(LastError(), WriteFallback);
+    }
+
+    /// <summary>Adds one file from disk under the name it keeps inside the archive.</summary>
+    public static void AddFile(ArchiveHandle archive, string name, string source, long size, long modified)
+    {
+        var nameBytes = Encoding.UTF8.GetBytes(name);
+        var sourceBytes = Encoding.UTF8.GetBytes(source);
+        int status;
+
+        fixed (byte* namePointer = nameBytes)
+        fixed (byte* sourcePointer = sourceBytes)
+        {
+            status = AddFileNative(archive.Pointer, namePointer, (nuint)nameBytes.Length, sourcePointer,
+                (nuint)sourceBytes.Length, (ulong)Math.Max(size, 0), modified);
+        }
+
+        Check(status, WriteFallback);
+    }
+
+    /// <summary>Adds an empty folder, which is what keeps a folder that holds nothing.</summary>
+    public static void AddDirectory(ArchiveHandle archive, string name)
+    {
+        var nameBytes = Encoding.UTF8.GetBytes(name);
+        int status;
+
+        fixed (byte* namePointer = nameBytes)
+        {
+            status = AddDirectoryNative(archive.Pointer, namePointer, (nuint)nameBytes.Length);
+        }
+
+        Check(status, WriteFallback);
+    }
+
+    /// <summary>Writes the end of the archive. The handle stays until it is disposed.</summary>
+    public static void Finish(ArchiveHandle archive) => Check(FinishNative(archive.Pointer), WriteFallback);
+
+    /// <summary>What a failed write says when the engine named no reason of its own.</summary>
+    private static string WriteFallback => Localization.Get("could_not_create_the_archive");
+
     /// <summary>The callback address, or zero when the caller wants neither reports nor a stop.</summary>
     private static nint Callback() =>
         _report is null && _cancelled is null
@@ -190,10 +286,10 @@ internal static unsafe class ArchiveNative
         return _cancelled?.Invoke() == true ? 1 : 0;
     }
 
-    private static void Check(int status)
+    private static void Check(int status, string? fallback = null)
     {
         if (status != 0)
-            throw Fault(status, LastError());
+            throw Fault(status, LastError(), fallback);
     }
 
     /// <summary>The text the last failure on this thread left, which is empty until something fails.</summary>
@@ -208,10 +304,15 @@ internal static unsafe class ArchiveNative
     ///     answer; the ones that hand back a handle or a string spell the reason in the last error, so
     ///     it is read back into the same set of statuses here.
     /// </summary>
-    private static ArchiveEngineException Fault(int status, string detail) =>
-        Fault(Enum.IsDefined(typeof(Served), status) ? (Served)status : Served.Failed, detail);
+    private static ArchiveEngineException Fault(int status, string detail, string? fallback = null) =>
+        Fault(Enum.IsDefined(typeof(Served), status) ? (Served)status : Served.Failed, detail, fallback);
 
-    private static ArchiveEngineException Fault(string detail) => Fault(StatusOf(detail), detail);
+    /// <summary>
+    ///     The same for a call that answered null, with the words to use when the library named no
+    ///     reason of its own: reading and writing do not fail for the same obvious cause.
+    /// </summary>
+    private static ArchiveEngineException Fault(string detail, string? fallback = null) =>
+        Fault(StatusOf(detail), detail, fallback);
 
     private static Served StatusOf(string detail) => detail switch
     {
@@ -225,7 +326,7 @@ internal static unsafe class ArchiveNative
     };
 
     /// <summary>The exception a status becomes, worded the way the interface tells the user.</summary>
-    private static ArchiveEngineException Fault(Served status, string detail)
+    private static ArchiveEngineException Fault(Served status, string detail, string? fallback = null)
     {
         var message = status switch
         {
@@ -236,7 +337,9 @@ internal static unsafe class ArchiveNative
             Served.Unsupported => detail.Length > 0
                 ? detail
                 : Localization.Get("that_archive_format_is_not_supported"),
-            _ => detail.Length > 0 ? detail : Localization.Get("could_not_extract_the_archive")
+            _ => detail.Length > 0
+                ? detail
+                : fallback ?? Localization.Get("could_not_extract_the_archive")
         };
 
         return new(status.ToString(), message, status == Served.Io ? OsError(detail) : null);
@@ -275,6 +378,19 @@ internal static unsafe class ArchiveNative
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int ExtractRangeDelegate(nint archive, nuint index, ulong offset, nuint length,
         byte* destination, nuint destinationLength, nint progress, nint user);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate nint CreateDelegate(uint format, byte* path, nuint pathLength, byte* options);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int AddFileDelegate(nint archive, byte* name, nuint nameLength, byte* source,
+        nuint sourceLength, ulong size, long modified);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int AddDirectoryDelegate(nint archive, byte* name, nuint nameLength);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int FinishDelegate(nint archive);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate void CloseDelegate(nint archive);

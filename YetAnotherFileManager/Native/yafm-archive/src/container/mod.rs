@@ -14,6 +14,7 @@ pub mod disk;
 pub mod iso;
 pub mod lzh;
 pub mod nsis;
+pub mod rar;
 pub mod sevenz;
 pub mod squashfs;
 pub mod tar;
@@ -176,12 +177,10 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
         Format::Chm => chm::open(path, options),
         Format::Nsis => nsis::open(path, options),
         Format::Arj => arj::open(path, options),
+        Format::Rar => rar::open(path, options),
         Format::Dmg | Format::Vhd | Format::Vmdk | Format::Qcow2 | Format::Vdi => {
             disk::open(path, options)
         }
-        Format::Rar => Err(Error::Unsupported(
-            "RAR needs the unrar codec, which is not wired into this crate yet".to_string(),
-        )),
         other => Err(Error::Unsupported(format!("{other:?}"))),
     }
 }

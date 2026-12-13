@@ -28,12 +28,65 @@ internal sealed record ArchiveListing(IReadOnlyList<ArchiveEntry> Entries, bool 
 internal readonly record struct ArchiveProgress(long Done, long Total, string Name);
 
 /// <summary>
-///     The Rust archive engine, as the rest of the app uses it: list a container's index and write
-///     its members out. Reading needs no managed archive library behind it, and every format the
-///     engine understands keeps the same names, order and modification times it had before.
+///     One member to write: the name it keeps inside the archive, and where it comes from. A folder
+///     carries no source and is written as an empty directory, which is what keeps a folder that holds
+///     nothing.
+/// </summary>
+internal sealed record ArchiveMember(string Name, string? Source)
+{
+    public static ArchiveMember File(string name, string path) => new(name, path);
+
+    public static ArchiveMember Folder(string name) => new(name, null);
+
+    public bool IsDirectory => Source is null;
+}
+
+/// <summary>
+///     The Rust archive engine, as the rest of the app uses it: list a container's index, write its
+///     members out, and build a new archive from a selection. Reading needs no managed archive library
+///     behind it, and every format the engine understands keeps the same names, order and modification
+///     times it had before.
 /// </summary>
 internal static class ArchiveEngine
 {
+    /// <summary>
+    ///     Writes a new archive of <paramref name="format" />, taking the members one at a time. The
+    ///     writer is closed whatever happens, so a failed call never leaves a handle open on the file;
+    ///     the half-written file itself is the caller's to remove. Progress counts files, which is the
+    ///     only part of the work that takes time.
+    /// </summary>
+    public static void Create(string path, ArchiveFormat format, CreateOptions options,
+        IReadOnlyList<ArchiveMember> members, Action<int, int>? progress = null, CancellationToken token = default)
+    {
+        using var archive = ArchiveNative.Create(format, path, options);
+        var total = members.Count(member => !member.IsDirectory);
+        var done = 0;
+
+        foreach (var member in members)
+        {
+            // A stop is honoured between two members: the engine writes one of them in a single call,
+            // so there is no smaller step to interrupt.
+            token.ThrowIfCancellationRequested();
+
+            if (member.Source is not { } source)
+            {
+                ArchiveNative.AddDirectory(archive, member.Name);
+                continue;
+            }
+
+            var info = new FileInfo(source);
+            ArchiveNative.AddFile(archive, member.Name, source, info.Length, Modified(info));
+            progress?.Invoke(++done, total);
+        }
+
+        token.ThrowIfCancellationRequested();
+        ArchiveNative.Finish(archive);
+    }
+
+    /// <summary>The member's modification time as the engine takes it: Unix milliseconds, in UTC.</summary>
+    private static long Modified(FileInfo info) =>
+        new DateTimeOffset(info.LastWriteTimeUtc).ToUnixTimeMilliseconds();
+
     /// <summary>
     ///     The containers this engine reads. A format it names but has no reader for yet stays with
     ///     the older path, which answers the same listing.
@@ -44,11 +97,27 @@ internal static class ArchiveEngine
         ".7z",
         ".tar", ".gz", ".tgz", ".bz2", ".tbz", ".tbz2", ".xz", ".txz", ".zst", ".tzst",
         ".lzma", ".lzma86", ".z",
-        ".iso",
+        ".iso", ".udf",
         ".cpio",
         ".ar", ".deb", ".rpm",
         ".lzh", ".lha",
-        ".cab"
+        ".cab",
+        ".wim", ".swm", ".esd",
+        ".chm",
+        ".dmg", ".vhd", ".vmdk", ".qcow2", ".vdi",
+        ".squashfs", ".cramfs",
+        ".xar",
+        ".nsis",
+        ".arj"
+    };
+
+    /// <summary>
+    ///     The formats the engine names but cannot read yet, so the older readers keep them instead
+    ///     of every open failing: RAR waits for its codec to be wired in, ACE has no reader at all.
+    /// </summary>
+    private static readonly HashSet<string> Unreadable = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".rar", ".ace"
     };
 
     /// <summary>7-Zip names the parts of a set <c>name.7z.001</c>, <c>.002</c> and so on.</summary>
@@ -59,7 +128,7 @@ internal static class ArchiveEngine
 
     /// <summary>
     ///     Whether the engine reads the container at <paramref name="path" />. It is decided by the
-    ///     name, because a wrong guess only costs the older reader one more open.
+    ///     name, because a wrong guess only costs the engine one failed open.
     /// </summary>
     public static bool IsSupported(string path)
     {
@@ -71,10 +140,50 @@ internal static class ArchiveEngine
         if (!extension.Equals(".001", StringComparison.OrdinalIgnoreCase))
             return Extensions.Contains(extension);
 
-        // A 7z set is the finished archive cut into pieces, so joining it back is all the engine
-        // needs. A split ZIP carries part of its own index in every part and stays with the reader
-        // that knows how to walk that.
-        return Extensions.Contains(StemExtension(path)) && !IsSplitZip(path);
+        // A set is a plain cut of one finished archive, so joining the parts back is all the engine
+        // needs. A ZIP another tool split is not: its parts span the archive and repeat the
+        // container's own headers, which 7-Zip walks directly. That one keeps that reader.
+        if (IsSpanningZip(path))
+            return false;
+
+        // A set named only by its number (`backup.001`, `disk.img.001`) says nothing about the
+        // format, but its parts are still one file joined, so the engine reads what they turn out
+        // to be.
+        return Extensions.Contains(StemExtension(path)) || Parts(path).Count > 1;
+    }
+
+    /// <summary>
+    ///     Whether an <c>Unsupported</c> answer for this file may hand it to an older reader. The
+    ///     failure itself has to be <c>Unsupported</c> first: every other answer is the format's own
+    ///     trouble and is never retried somewhere else.
+    /// </summary>
+    public static bool MayFallBack(string path, ArchiveEngineException fault) =>
+        fault.Unsupported && MayFallBack(path);
+
+    /// <summary>
+    ///     Whether the container at <paramref name="path" /> is one the engine genuinely cannot read
+    ///     yet: RAR (its codec is not wired in), ACE, and a split set whose parts span the archive
+    ///     instead of cutting it. Every other format the engine names is read through it, so an
+    ///     <c>Unsupported</c> answer there is a broken engine path and is reported as it is instead
+    ///     of being hidden behind a second reader.
+    /// </summary>
+    private static bool MayFallBack(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return true;
+
+        var extension = Path.GetExtension(path);
+
+        if (!extension.Equals(".001", StringComparison.OrdinalIgnoreCase))
+            return Unreadable.Contains(extension);
+
+        // A set names its format before the number. One whose parts span the archive is outside what
+        // joining can rebuild, RAR or ACE inside it has no reader, and a set named only by its
+        // numbers claims no format at all, so its refusal is not proof of a broken engine path
+        // either. Anything else in a set is a format the engine reads.
+        var stem = StemExtension(path);
+
+        return IsSpanningZip(path) || Unreadable.Contains(stem) || !Extensions.Contains(stem);
     }
 
     /// <summary>The archive's index, in the order the container holds it.</summary>
@@ -245,8 +354,9 @@ internal static class ArchiveEngine
 
     /// <summary>
     ///     The file the engine should open, plus the joined copy it has to remove afterwards. The parts
-    ///     of a 7z set are a plain cut of the finished archive, so writing them one after the other
-    ///     rebuilds exactly the file the engine expects.
+    ///     of a set are a plain cut of the finished archive, so writing them one after the other
+    ///     rebuilds exactly the file the engine expects — a ZIP set included, which is why a
+    ///     <c>name.zip.001</c> opens as the archive it was cut from.
     /// </summary>
     private static Opened Open(string path, string? password, int codePage)
     {
@@ -323,23 +433,25 @@ internal static class ArchiveEngine
         return parts;
     }
 
-    /// <summary>Whether the first part is really the start of a split ZIP, which this engine cannot join.</summary>
-    private static bool IsSplitZip(string path)
+    /// <summary>
+    ///     Whether the first part is the start of a ZIP another tool split, which joining cannot
+    ///     rebuild. Such a set repeats the container's headers in every part and each part begins
+    ///     with the spanning signature <c>PK\x07\x08</c>; a set cut by this app begins with the
+    ///     local header of the archive's first member.
+    /// </summary>
+    private static bool IsSpanningZip(string path)
     {
-        if (StemExtension(path) is ".zip" or ".zipx")
-            return true;
-
         try
         {
             using var stream = File.OpenRead(path);
-            Span<byte> head = stackalloc byte[2];
+            Span<byte> head = stackalloc byte[4];
 
             return stream.ReadAtLeast(head, head.Length, false) == head.Length
-                   && head[0] == (byte)'P' && head[1] == (byte)'K';
+                   && head[0] == (byte)'P' && head[1] == (byte)'K' && head[2] == 7 && head[3] == 8;
         }
         catch
         {
-            // A part that cannot be read is not one this engine should open.
+            // A part that cannot be read is not one the engine should join.
             return true;
         }
     }

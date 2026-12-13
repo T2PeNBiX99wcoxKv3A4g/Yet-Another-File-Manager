@@ -207,9 +207,10 @@ internal static class Archives
                 {
                     return ArchiveEngine.List(archivePath).Encrypted;
                 }
-                catch (ArchiveEngineException fault) when (fault.Unsupported)
+                catch (ArchiveEngineException fault) when (ArchiveEngine.MayFallBack(archivePath, fault))
                 {
-                    Log.Debug("The archive engine cannot read {Path} yet: {Reason}", archivePath, fault.Message);
+                    Log.Debug("The archive engine hands {Path} to the older reader: {Reason}", archivePath,
+                        fault.Message);
                 }
             }
 
@@ -376,9 +377,10 @@ internal static class Archives
                     Directory.Delete(root, true);
                     return null;
                 }
-                catch (ArchiveEngineException fault) when (fault.Unsupported)
+                catch (ArchiveEngineException fault) when (ArchiveEngine.MayFallBack(archivePath, fault))
                 {
-                    Log.Debug("The archive engine cannot read {Path} yet: {Reason}", archivePath, fault.Message);
+                    Log.Debug("The archive engine hands {Path} to the older reader: {Reason}", archivePath,
+                        fault.Message);
                 }
             }
 
@@ -455,9 +457,9 @@ internal static class Archives
         SelectedCodePages[Path.GetFullPath(archivePath)] = codePage;
         var (physicalArchive, physicalInner) = ResolveNested(archivePath, inner, codePage, password);
 
-        // The engine reads the container's own index, which is the same index its extraction walks. A
-        // format it names but cannot read yet falls through to the older readers below, so nothing
-        // that opened before stops opening.
+        // The engine reads the container's own index, which is the same index its extraction walks.
+        // Only a format it genuinely cannot read yet falls through to an older reader; anything else
+        // it refuses is reported as it is, so a broken engine path is visible instead of hidden.
         if (ArchiveEngine.IsSupported(physicalArchive))
         {
             try
@@ -466,9 +468,10 @@ internal static class Archives
                     ArchiveEngine.List(physicalArchive, password,
                         EngineCodePage(physicalArchive, codePage, password)));
             }
-            catch (ArchiveEngineException fault) when (fault.Unsupported)
+            catch (ArchiveEngineException fault) when (ArchiveEngine.MayFallBack(physicalArchive, fault))
             {
-                Log.Debug("The archive engine cannot read {Path} yet: {Reason}", physicalArchive, fault.Message);
+                Log.Debug("The archive engine hands {Path} to the older reader: {Reason}", physicalArchive,
+                    fault.Message);
             }
         }
 
@@ -652,9 +655,10 @@ internal static class Archives
                     EngineCodePage(archivePath, codePage, password), null, cancellationToken);
                 return;
             }
-            catch (ArchiveEngineException fault) when (fault.Unsupported)
+            catch (ArchiveEngineException fault) when (ArchiveEngine.MayFallBack(archivePath, fault))
             {
-                Log.Debug("The archive engine cannot read {Path} yet: {Reason}", archivePath, fault.Message);
+                Log.Debug("The archive engine hands {Path} to the older reader: {Reason}", archivePath,
+                    fault.Message);
             }
         }
 
@@ -788,9 +792,10 @@ internal static class Archives
                        ?? throw new FileNotFoundException(
                            Localization.Get("the_file_is_no_longer_in_the_archive"), inner);
             }
-            catch (ArchiveEngineException fault) when (fault.Unsupported)
+            catch (ArchiveEngineException fault) when (ArchiveEngine.MayFallBack(archivePath, fault))
             {
-                Log.Debug("The archive engine cannot read {Path} yet: {Reason}", archivePath, fault.Message);
+                Log.Debug("The archive engine hands {Path} to the older reader: {Reason}", archivePath,
+                    fault.Message);
             }
         }
 

@@ -2,6 +2,7 @@ using System.Formats.Tar;
 using System.IO.Compression;
 using System.Text;
 using PhotinoNetUtils.Utils;
+using YetAnotherFileManager.Interop;
 using YetAnotherFileManager.Services;
 using Xunit;
 
@@ -154,6 +155,104 @@ public sealed class ArchiveEngineTests : IDisposable
         Archives.Extract(first, target);
 
         Assert.Equal(Note, File.ReadAllText(Path.Combine(target, "note.txt")));
+    }
+
+    [Fact]
+    public void A_split_zip_set_is_joined_before_it_is_read()
+    {
+        var archive = Path.Combine(_root, "split.zip");
+        File.Copy(_archive, archive, true);
+
+        // A set made by cutting the finished archive leaves the index in its last part, so only
+        // joining the parts back gives the engine the file it expects.
+        var bytes = File.ReadAllBytes(archive);
+        var cut = Math.Max(1, bytes.Length / 3);
+
+        var first = Path.Combine(_root, "split.zip.001");
+        File.WriteAllBytes(first, bytes[..cut]);
+        File.WriteAllBytes(Path.Combine(_root, "split.zip.002"), bytes[cut..(cut * 2)]);
+        File.WriteAllBytes(Path.Combine(_root, "split.zip.003"), bytes[(cut * 2)..]);
+        File.Delete(archive);
+
+        Assert.True(ArchiveEngine.IsSupported(first));
+
+        var listing = Archives.List(first, "");
+
+        Assert.Equal("docs", listing.Entries[0].Name);
+        Assert.True(listing.Entries[0].IsDirectory);
+
+        var target = Path.Combine(_root, "split-zip-out");
+        Archives.Extract(first, target);
+
+        Assert.Equal(Text, File.ReadAllText(Path.Combine(target, "readme.txt")));
+        Assert.Equal(Note, File.ReadAllText(Path.Combine(target, "docs", "note.txt")));
+    }
+
+    [Fact]
+    public void A_set_named_only_by_its_numbers_is_joined_by_what_it_holds()
+    {
+        var bytes = File.ReadAllBytes(_archive);
+        var cut = Math.Max(1, bytes.Length / 2);
+
+        // `bundle.001` says nothing about the format it holds, but its parts are still one file.
+        var first = Path.Combine(_root, "bundle.001");
+        File.WriteAllBytes(first, bytes[..cut]);
+        File.WriteAllBytes(Path.Combine(_root, "bundle.002"), bytes[cut..]);
+
+        Assert.True(ArchiveEngine.IsSupported(first));
+        Assert.Contains(Archives.List(first, "").Entries, entry => entry.Name == "readme.txt");
+    }
+
+    [Fact]
+    public void A_zip_another_tool_spanned_keeps_the_reader_that_walks_its_parts()
+    {
+        // A spanned ZIP repeats the container's headers in every part, so joining it would not
+        // rebuild one archive: it starts with the spanning signature instead of a local header.
+        var first = Path.Combine(_root, "spanned.zip.001");
+        File.WriteAllBytes(first, [(byte)'P', (byte)'K', 7, 8, 0, 0, 0, 0]);
+        File.WriteAllBytes(Path.Combine(_root, "spanned.zip.002"), [0, 0, 0, 0]);
+
+        Assert.False(ArchiveEngine.IsSupported(first));
+        Assert.True(ArchiveEngine.MayFallBack(first, new ArchiveEngineException("Unsupported", "unsupported")));
+    }
+
+    [Fact]
+    public void Only_what_the_engine_cannot_read_hands_the_file_to_an_older_reader()
+    {
+        var unsupported = new ArchiveEngineException("Unsupported", "unsupported format");
+
+        // Everything the engine now covers is read through it, so a refusal there is its own failure
+        // and is reported instead of being hidden behind a second reader.
+        foreach (var name in new[]
+                 {
+                     "a.zip", "a.7z", "a.tar.gz", "a.iso", "a.cab", "a.wim", "a.swm", "a.esd", "a.chm",
+                     "a.udf", "a.dmg", "a.vhd", "a.vmdk", "a.qcow2", "a.vdi", "a.squashfs", "a.cramfs",
+                     "a.xar", "a.nsis", "a.arj"
+                 })
+        {
+            Assert.True(ArchiveEngine.IsSupported(Path.Combine(_root, name)), name);
+            Assert.False(ArchiveEngine.MayFallBack(Path.Combine(_root, name), unsupported), name);
+        }
+
+        // RAR waits for its codec to be wired in and ACE has no reader at all, so both stay with the
+        // older path, also when that archive is what a split set was cut from.
+        var rar = Path.Combine(_root, "set.rar.001");
+        File.WriteAllBytes(rar, [(byte)'R', (byte)'a', (byte)'r', (byte)'!', 0x1A, 7, 0, 0]);
+        File.WriteAllBytes(Path.Combine(_root, "set.rar.002"), [0, 0]);
+
+        foreach (var name in new[] { "a.rar", "a.ace", "set.rar.001" })
+            Assert.True(ArchiveEngine.MayFallBack(Path.Combine(_root, name), unsupported), name);
+
+        // A set named only by its numbers claims no format, so its refusal proves nothing about the
+        // engine and the older path may still open it.
+        var plain = Path.Combine(_root, "plain.001");
+        File.Copy(_archive, plain);
+
+        Assert.True(ArchiveEngine.MayFallBack(plain, unsupported));
+
+        // Any other failure is the engine's own and is never turned into a second attempt.
+        Assert.False(ArchiveEngine.MayFallBack(Path.Combine(_root, "a.rar"),
+            new ArchiveEngineException("Damaged", "the archive is damaged")));
     }
 
     [Fact]
