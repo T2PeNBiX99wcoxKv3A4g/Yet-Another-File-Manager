@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.80.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.79.3..v0.80.0) - 2026-12-13
+
+### ⛰️  Features
+
+- *(git)* Give the menu the basic repository actions, and make the scrollbars overlay - ([124785b](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/124785be88b8430a2c6b4f66f58b3e7efe1a1e0f))
+- *(list)* Select and reveal what a drop from the tray creates - ([8f61ac9](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/8f61ac90dc31f0d6b48671eaf4d404ed23ac0738))
+- *(overview)* Group and select in the folder panel, size it per panel, and quiet the chrome - ([6a73e11](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/6a73e11c9b53eda14c54e859d2fa05709a776c19))
+- *(overview)* Share the grid, drop the home panel, and finish the frontend clean-up - ([b6cd6fc](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/b6cd6fc91219d9d7694581065600d0067e97d487))
+- *(recycle)* Size the bin's list icons like a folder's, and add a run script - ([46ac91e](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/46ac91eef6f31cd243484a42616be38f4507dba1))
+- *(recycle)* Give the bin the folder list's view menu, grid and strip - ([0dcea6a](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/0dcea6a0ec54612409fd10d6fd0278eaeb937c44))
+- *(settings)* Customise the right-click menu, preview the layout choices, and quiet the text selection - ([fda820a](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/fda820ab3cfa7c4bfb8866fc7207673ebd0770f8))
+- *(share)* Scroll the list in place, show folder sizes, restyle the tasks panel - ([9bd6d75](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/9bd6d75f4d42ce495ef4d2c98fa63344b96ecaeb))
+- *(share)* The window's backdrop, a phone layout, and a faster size walk - ([2818929](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/2818929b7aedeb2d62cbfa6f79b317c7f04bfa83))
+- *(share)* Give the web page the window's list, grid and view menu - ([2ef86ae](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/2ef86aed61851ba830b51299ccc48d67632858fc))
+- *(view)* Give the gallery a view menu and both sizes a reset - ([7aa86a4](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/7aa86a40700c2fbb38ca2f76201bebee9d037ff4))
+
+### 🐛 Bug Fixes
+
+- *(archives)* Stop offering VHDX, which the reader cannot open - ([57b1274](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/57b12745e221b6e5c442c7bc0aa244c19a89bd9a))
+- *(build)* Join the Windows SDK hint paths instead of pasting them together - ([1b9768a](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/1b9768ae6fd6441a4f9642205ffb1e89d2710f31))
+- *(scripts)* Publish the debug build with its runtime - ([dc996e2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/dc996e2c82c48b417f162a4fd774e8d56b634db2))
+
+### 🎨 Styling
+
+- *(chrome)* Swap the split pane tint, hide the strip's divider, and let the scrollbars hide - ([34ca629](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/34ca629b9dc6753f56beb6e045bf79c0d3962e73))
+- *(chrome)* Share the panels, dialogs, atoms and sliders the frontend had copied - ([86e00b8](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/86e00b8c195cd7101cdf32803b571df9970318d1))
+- *(chrome)* One surface module, a floating details pane, and the missing transitions - ([2676dbe](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/2676dbe327a51392b86b5e3ee1544cdcc264f14b))
+- *(chrome)* Quieten the panel seams and round the toolbar and details pane - ([2b12595](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/2b12595ca44a030b1227aaa3c90879d8b0dd9b86))
+- *(settings)* Drop the global tag from the context menu section - ([2e27de3](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/2e27de3f88d811dc201addc526c1370b7543b995))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([1c35da2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/1c35da2bfaddb2be7b8f7fb5a4cba00c5cec7e61))
+
+
 ## [0.79.3](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.79.2..v0.79.3) - 2026-12-12
 
 ### 🐛 Bug Fixes
