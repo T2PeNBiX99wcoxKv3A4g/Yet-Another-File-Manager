@@ -3096,7 +3096,6 @@ export function SettingsView({
 
                 <Section ref={anchor("context-menu")}>
                     <Head
-                        global
                         note="the_entries_you_hide_here_leave_the_right_click_menu_of_the_file_list_copy_cut_paste_delete_rename_and_properties_always_stay_and_everything_else_keeps_its_place"
                         title="context_menu"
                         onReset={() => setResetAsk({id: "context-menu", label: "context_menu"})}
