@@ -28,6 +28,7 @@ import {type AppSettings, configDefaults, getSettings, saveSettings} from "../ap
 import {onPing} from "../api/notifications";
 import {type PageFind, useTextSearch} from "../ui/textSearch";
 import {cardSurface, toolbarSurface} from "../ui/panel";
+import {MetaTag, Notice, UsageBar} from "../ui/atoms";
 import {requestFile, requestFolder} from "../folder-picker";
 import {useMediaUrl} from "../api/icons";
 import {type LocalizationKey, Native, type ResolvedTheme, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
@@ -680,6 +681,13 @@ const AddBanner = styled.button`
     }
 `;
 
+/**
+ * Where the overview's own controls sit while the banner is on. The page toolbar floats over the
+ * artwork as a card now, so these controls start below that band instead of underneath it: the
+ * 8px of page above the card, the 52px card itself and the 8px of page under it.
+ */
+const OverlayToolbarTop = 68;
+
 const Toolbar = styled.div<{ $overlay?: boolean }>`
     display: flex;
     align-items: center;
@@ -691,7 +699,7 @@ const Toolbar = styled.div<{ $overlay?: boolean }>`
             ? css`
             position: absolute;
             z-index: 10;
-            top: 10px;
+            top: ${OverlayToolbarTop}px;
             right: 18px;
             padding: 4px;
             ${toolbarSurface}
@@ -1016,21 +1024,9 @@ const AddFolder = styled.button<{ $row?: boolean }>`
     }
 `;
 
-const Bar = styled.span`
-    width: 100px;
-    height: 5px;
+/** The drive's usage bar sits at the end of the row, so it keeps the width it is given. */
+const Bar = styled(UsageBar)`
     flex-shrink: 0;
-    border-radius: 3px;
-    background: rgba(148, 163, 184, 0.18);
-    overflow: hidden;
-`;
-
-const Fill = styled.span<{ $used: number; $tone: string }>`
-    display: block;
-    width: ${({$used}) => Math.min(Math.max($used, 0), 1) * 100}%;
-    height: 100%;
-    border-radius: 3px;
-    background: ${({$tone}) => $tone};
 `;
 
 const Preview = styled.div`
@@ -1215,14 +1211,9 @@ const EditorButton = styled.button<{ $apply?: boolean }>`
     }
 `;
 
-const Notice = styled.p`
+/** The warning above the cards keeps a line of air below it, so the page does not run into it. */
+const DriveNotice = styled(Notice)`
     margin-bottom: 12px;
-    padding: 8px 10px;
-    border: 1px solid rgba(251, 191, 36, 0.3);
-    border-radius: var(--radius-sm);
-    background: rgba(251, 191, 36, 0.08);
-    font-size: 12px;
-    color: #fcd34d;
 `;
 
 const Empty = styled.p`
@@ -1298,14 +1289,16 @@ const SharePeerName = styled.strong`
     white-space: nowrap;
 `;
 
-const PeerState = styled.span<{ $online: boolean }>`
+/**
+ * The peer's state sits at the far end of its head, so the tag keeps its own margin and font. The
+ * shared tag has no accent tone, so the online colour stays here rather than being flattened to
+ * the muted ink a quiet tag takes.
+ */
+const PeerState = styled(MetaTag)<{ $online: boolean }>`
     margin-left: auto;
-    padding: 1px 7px;
-    border-radius: 999px;
+    font-family: inherit;
     background: ${({$online}) => $online ? "rgba(var(--accent-rgb), 0.14)" : "rgba(148, 163, 184, 0.12)"};
     color: ${({$online}) => $online ? "var(--accent-primary)" : "var(--text-muted)"};
-    font-size: 9.5px;
-    white-space: nowrap;
 `;
 
 const PairButton = styled.button`
@@ -2246,7 +2239,7 @@ export function OverviewView({
                             </strong>
                             {meta}
                         </RowText>
-                        <Bar><Fill $used={used} $tone={usageTone(used)}/></Bar>
+                        <Bar height={5} radius={3} ratio={used} tone={usageTone(used)} width="100px"/>
                     </Row>
                 );
         });
@@ -2316,7 +2309,7 @@ export function OverviewView({
                         <SharePeerHead>
                             <ServerIcon size={14}/>
                             <SharePeerName title={peer.host}>{peer.name}</SharePeerName>
-                            <PeerState $online={peer.online}>
+                            <PeerState $online={peer.online} filled padding="1px 7px" size={9.5}>
                                 {peer.paired
                                     ? (peer.online ? t("paired") : t("offline"))
                                     : t("not_paired")}
@@ -2696,7 +2689,7 @@ export function OverviewView({
                 </Toolbar>
             )}
 
-            {driveNotice && <Notice>{driveNotice}</Notice>}
+            {driveNotice && <DriveNotice>{driveNotice}</DriveNotice>}
 
             {settings?.overviewBanner && (
                 <Banner

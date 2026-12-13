@@ -26,8 +26,9 @@ import {BuiltinIcon} from "../icons/fileTypes";
 import {IconPicker} from "./IconPicker";
 import {ColorPicker} from "./ColorPicker";
 import {FileIcon, FolderIcon, CopyIcon, PlusIcon, RefreshIcon, StarIcon, CheckIcon} from "./Icons";
-import {dialogBackdrop} from "../ui/panel";
-import {popInStyle} from "../ui/motion";
+import {DialogActions, DialogButton, DialogCard, DialogOverlay} from "../ui/dialog";
+import {UsageBar} from "../ui/atoms";
+import {useDialogKeys} from "../ui/dialogKeys";
 
 type Tab = "general" | "details" | "hashes" | "permissions";
 
@@ -241,28 +242,16 @@ export function PropertiesDialog({request}: { request: PropertiesRequest }) {
         clearIconCache();
     };
 
-    useEffect(() => {
-        close.current?.focus();
-        const onKey = (event: KeyboardEvent) => {
-            if (event.key === "Escape") {
-                event.preventDefault();
-                event.stopPropagation();
-                closeProperties();
-                return;
-            }
-
-            if (event.key !== "Tab")
-                event.stopPropagation();
-        };
-
-        window.addEventListener("keydown", onKey, true);
-        return () => window.removeEventListener("keydown", onKey, true);
-    }, []);
+    // The page opens on OK; Escape leaves it and Enter stays with the field the user is in.
+    useDialogKeys({onCancel: closeProperties, initialFocus: close});
 
     return createPortal(
-        <Overlay onPointerDown={(event) => {
-            if (event.target === event.currentTarget) closeDialog();
-        }}>
+        <DialogOverlay
+            $zIndex={3400}
+            onPointerDown={(event) => {
+                if (event.target === event.currentTarget) closeDialog();
+            }}
+        >
             <Card role="dialog" aria-modal="true" aria-label={t("properties")}>
                 <Top>
                     {single ? (
@@ -385,7 +374,7 @@ export function PropertiesDialog({request}: { request: PropertiesRequest }) {
                     </Button>
                 </Footer>
             </Card>
-        </Overlay>,
+        </DialogOverlay>,
         document.body,
     );
 }
@@ -462,7 +451,7 @@ function General({info, readOnly, hidden, archive, windows, editable, onRefresh,
                         <span>{t("free_space")}</span>
                         <span>{formatBytes(info.volumeFree)} / {formatBytes(info.volumeTotal)}</span>
                     </SpaceLine>
-                    <Bar><Fill $tone={usageTone(share)} $width={Math.round(share * 100)}/></Bar>
+                    <UsageBar height={6} radius={3} ratio={Math.round(share * 100) / 100} tone={usageTone(share)} track="var(--bg-input)"/>
                     <SpaceHint>{Math.round((1 - share) * 100)}%</SpaceHint>
                 </Space>
             )}
@@ -856,24 +845,12 @@ function attributeName(t: Translate, attribute: string): string {
     }
 }
 
-const Overlay = styled.div`
-    ${dialogBackdrop}
-    z-index: 3400;
-    display: grid;
-    place-items: center;
-    padding: 24px;
-`;
-
-const Card = styled.div`
+const Card = styled(DialogCard)`
     display: flex;
     flex-direction: column;
     width: min(540px, 100%);
     max-height: min(760px, 88vh);
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-md);
-    background: var(--bg-secondary);
-    box-shadow: var(--shadow-dialog);
-    ${popInStyle}
+    padding: 0;
 `;
 
 const Top = styled.div`
@@ -1064,20 +1041,6 @@ const SpaceLine = styled.div`
     gap: 10px;
     color: var(--text-muted);
     font-size: 11px;
-`;
-
-const Bar = styled.div`
-    height: 6px;
-    overflow: hidden;
-    border-radius: 3px;
-    background: var(--bg-input);
-`;
-
-const Fill = styled.div<{ $tone: string; $width: number }>`
-    height: 100%;
-    width: ${({$width}) => $width}%;
-    background: ${({$tone}) => $tone};
-    border-radius: 3px;
 `;
 
 const SpaceHint = styled.div`
@@ -1450,10 +1413,8 @@ const ErrorText = styled.p`
     font-size: 11.5px;
 `;
 
-const Footer = styled.div`
-    display: flex;
+const Footer = styled(DialogActions)`
     align-items: center;
-    gap: 8px;
     padding: 10px 14px;
 `;
 
@@ -1475,29 +1436,21 @@ const TextButton = styled.button`
     }
 `;
 
-const Button = styled.button`
+/** The page's own buttons sit a little lower and quieter than the dialogs' single answer. */
+const Button = styled(DialogButton)`
     min-width: 74px;
     padding: 6px 14px;
-    border: 1px solid var(--border-color-hover);
-    border-radius: var(--radius-sm);
-    background: var(--bg-input);
+    border-color: var(--border-color-hover);
     color: var(--text-primary);
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
     transition: background 130ms ease;
 
     &:hover:not(:disabled) {
+        border-color: var(--border-color-hover);
+        color: var(--text-primary);
         background: var(--bg-card-hover);
     }
 
     &:disabled {
         opacity: 0.5;
-        cursor: default;
-    }
-
-    &:focus-visible {
-        outline: 2px solid var(--border-color-focus);
-        outline-offset: 1px;
     }
 `;

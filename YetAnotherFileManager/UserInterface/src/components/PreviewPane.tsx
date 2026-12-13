@@ -4,6 +4,7 @@ import {previewText, type TextPreview} from "../api/files";
 import {useArchiveEntryPath, useIcon, useMediaUrl, usePdfPreview, useThumbnail} from "../api/icons";
 import {readStoredNumber, writeStoredNumber} from "../storage";
 import {paneSurface} from "../ui/panel";
+import {Range, rangeFill} from "../ui/inputs";
 import {FileIcon, FolderIcon, PlayIcon} from "./Icons";
 import {Timestamp} from "./Timestamp";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
@@ -275,6 +276,7 @@ export function PreviewPane({
                                         <span>{formatTime(duration)}</span>
                                     </Times>
                                     <Range
+                                        $fill={rangeFill(position, 0, duration || 0)}
                                         aria-label={t("seek")}
                                         max={duration || 0}
                                         min={0}
@@ -582,14 +584,6 @@ const Times = styled.div`
     font-family: var(--font-mono);
     font-size: 10px;
     font-variant-numeric: tabular-nums;
-`;
-
-const Range = styled.input`
-    width: 100%;
-    height: 12px;
-    margin: 0;
-    accent-color: var(--accent-primary);
-    cursor: pointer;
 `;
 
 const TextBox = styled.div`

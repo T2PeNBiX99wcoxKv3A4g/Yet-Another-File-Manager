@@ -2,6 +2,7 @@ import {startTransition, useCallback, useEffect, useMemo, useRef, useState} from
 import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {ToolbarButton, ToolbarSeparator} from "../ui/toolbar";
+import {spin} from "../ui/atoms";
 import {
     type DirectoryListing,
     type FileEntry,
@@ -508,16 +509,14 @@ const GridPane = styled.div`
     min-height: 0;
 `;
 
+/** The refresh mark turns while the gallery is fetching the next page. */
 const Spin = styled.span<{ $spinning: boolean }>`
     display: grid;
     place-items: center;
-    animation: ${({$spinning}) => $spinning ? "yafm-gallery-spin 900ms linear infinite" : "none"};
-
-    @keyframes yafm-gallery-spin {
-        to {
-            transform: rotate(360deg);
-        }
-    }
+    animation-name: ${({$spinning}) => $spinning ? spin : "none"};
+    animation-duration: 900ms;
+    animation-timing-function: linear;
+    animation-iteration-count: infinite;
 `;
 
 const Sentinel = styled.div<{ $space: number }>`

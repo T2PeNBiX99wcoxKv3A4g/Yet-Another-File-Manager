@@ -2,8 +2,8 @@ import {useEffect, useRef, useState} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {setPasswordAsker} from "../api/dialogs";
-import {dialogBackdrop} from "../ui/panel";
-import {popInStyle} from "../ui/motion";
+import {DialogActions, DialogButton, DialogCard, DialogOverlay, DialogTitle} from "../ui/dialog";
+import {useDialogKeys} from "../ui/dialogKeys";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 interface Prompt {
@@ -29,16 +29,15 @@ export function PasswordDialog() {
         return () => setPasswordAsker(null);
     }, []);
 
-    useEffect(() => {
-        if (prompt) window.setTimeout(() => input.current?.focus(), 0);
-    }, [prompt]);
-
     const close = (password: string | null) => {
         const done = resolve.current;
         resolve.current = null;
         setPrompt(null);
         done?.(password);
     };
+
+    // The field has the focus, not a button, and it takes Enter itself; only Escape is the dialog's.
+    useDialogKeys({onCancel: () => close(null), initialFocus: input, open: prompt !== null, stopOtherKeys: false});
 
     if (!prompt)
         return null;
@@ -49,11 +48,11 @@ export function PasswordDialog() {
     };
 
     return createPortal(
-        <Overlay onPointerDown={(event) => {
+        <DialogOverlay $zIndex={3000} onPointerDown={(event) => {
             if (event.target === event.currentTarget) close(null);
         }}>
             <Card role="dialog" aria-modal="true">
-                <Title>{t("archive_password")}</Title>
+                <DialogTitle>{t("archive_password")}</DialogTitle>
                 <Body>
                     {prompt.wrong
                         ? t("that_password_did_not_open_the_archive_try_again")
@@ -77,38 +76,19 @@ export function PasswordDialog() {
                     value={value}
                 />
                 <Actions>
-                    <Button onClick={() => close(null)} type="button">{t("cancel")}</Button>
-                    <Primary disabled={value.length === 0} onClick={submit} type="button">{t("ok")}</Primary>
+                    <DialogButton onClick={() => close(null)} type="button">{t("cancel")}</DialogButton>
+                    <DialogButton $primary disabled={value.length === 0} onClick={submit} type="button">
+                        {t("ok")}
+                    </DialogButton>
                 </Actions>
             </Card>
-        </Overlay>,
+        </DialogOverlay>,
         document.body,
     );
 }
 
-const Overlay = styled.div`
-    ${dialogBackdrop}
-    z-index: 3000;
-    display: grid;
-    place-items: center;
-    padding: 24px;
-`;
-
-const Card = styled.div`
+const Card = styled(DialogCard)`
     width: min(430px, 100%);
-    padding: 18px 18px 14px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-md);
-    background: var(--bg-secondary);
-    box-shadow: var(--shadow-dialog);
-    ${popInStyle}
-`;
-
-const Title = styled.h2`
-    margin: 0 0 8px;
-    color: var(--text-primary);
-    font-size: 14px;
-    font-weight: 600;
 `;
 
 const Body = styled.p`
@@ -146,38 +126,6 @@ const Input = styled.input`
     }
 `;
 
-const Actions = styled.div`
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
+const Actions = styled(DialogActions)`
     margin-top: 16px;
-`;
-
-const Button = styled.button`
-    min-width: 84px;
-    padding: 7px 12px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    background: var(--bg-input);
-    color: var(--text-secondary);
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
-    transition: border-color 130ms ease, color 130ms ease;
-
-    &:hover:not(:disabled) {
-        border-color: var(--border-color-hover);
-        color: var(--text-primary);
-    }
-
-    &:disabled {
-        opacity: 0.45;
-        cursor: default;
-    }
-`;
-
-const Primary = styled(Button)`
-    border-color: rgba(var(--accent-rgb), 0.45);
-    background: rgba(var(--accent-rgb), 0.18);
-    color: var(--text-primary);
 `;

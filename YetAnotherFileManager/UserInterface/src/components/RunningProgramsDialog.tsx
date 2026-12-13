@@ -1,10 +1,10 @@
-import {useEffect, useRef} from "react";
+import {useRef} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {useIcon} from "../api/icons";
-import {dialogBackdrop} from "../ui/panel";
-import {popInStyle} from "../ui/motion";
+import {DialogActions, DialogButton, DialogCard, DialogOverlay, DialogTitle} from "../ui/dialog";
+import {useDialogKeys} from "../ui/dialogKeys";
 
 /** One running program the backend reported, as the delete saw it. */
 export interface RunningProgram {
@@ -28,47 +28,36 @@ export function RunningProgramsDialog({programs, message, confirmLabel, onCancel
     const t = useTranslation();
     const cancel = useRef<HTMLButtonElement | null>(null);
 
-    useEffect(() => {
-        cancel.current?.focus();
-
-        const onKey = (event: KeyboardEvent) => {
-            if (event.key === "Escape") {
-                event.preventDefault();
-                event.stopPropagation();
-                onCancel();
-                return;
-            }
-
-            if (event.key !== "Tab")
-                event.stopPropagation();
-        };
-
-        window.addEventListener("keydown", onKey, true);
-        return () => window.removeEventListener("keydown", onKey, true);
-    }, [onCancel]);
+    // Cancel has the focus: closing the list is the answer that always works.
+    useDialogKeys({onCancel, initialFocus: cancel});
 
     return createPortal(
-        <Overlay onPointerDown={(event) => {
-            if (event.target === event.currentTarget) onCancel();
-        }}>
+        <DialogOverlay
+            $zIndex={3600}
+            onPointerDown={(event) => {
+                if (event.target === event.currentTarget) onCancel();
+            }}
+        >
             <Card role="alertdialog" aria-modal="true">
-                <Title>{t("the_program_is_running")}</Title>
+                <DialogTitle>{t("the_program_is_running")}</DialogTitle>
                 <Lead>{message}</Lead>
                 <List>
                     {programs.map((program) => (
                         <Program key={program.id} program={program} title={t("process_id_n", {id: program.id})}/>
                     ))}
                 </List>
-                <Actions>
-                    <Button onClick={onCancel} ref={cancel} type="button">
+                <DialogActions>
+                    <DialogButton onClick={onCancel} ref={cancel} type="button">
                         {onConfirm ? t("cancel") : t("ok")}
-                    </Button>
+                    </DialogButton>
                     {onConfirm && (
-                        <Button $primary onClick={onConfirm} type="button">{confirmLabel ?? t("delete")}</Button>
+                        <DialogButton $danger onClick={onConfirm} type="button">
+                            {confirmLabel ?? t("delete")}
+                        </DialogButton>
                     )}
-                </Actions>
+                </DialogActions>
             </Card>
-        </Overlay>,
+        </DialogOverlay>,
         document.body,
     );
 }
@@ -89,29 +78,8 @@ function Program({program, title}: { program: RunningProgram; title: string }) {
     );
 }
 
-const Overlay = styled.div`
-    ${dialogBackdrop}
-    z-index: 3600;
-    display: grid;
-    place-items: center;
-    padding: 24px;
-`;
-
-const Card = styled.div`
+const Card = styled(DialogCard)`
     width: min(520px, 100%);
-    padding: 18px 18px 14px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-md);
-    background: var(--bg-secondary);
-    box-shadow: var(--shadow-dialog);
-    ${popInStyle}
-`;
-
-const Title = styled.h2`
-    margin: 0 0 8px;
-    color: var(--text-primary);
-    font-size: 14px;
-    font-weight: 600;
 `;
 
 const Lead = styled.p`
@@ -183,33 +151,4 @@ const Meta = styled.span`
     color: var(--text-muted);
     font-family: var(--font-mono);
     font-size: 10.5px;
-`;
-
-const Actions = styled.div`
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-`;
-
-const Button = styled.button<{ $primary?: boolean }>`
-    min-width: 84px;
-    padding: 7px 12px;
-    border: 1px solid ${({$primary}) => $primary ? "rgba(248, 113, 113, 0.5)" : "var(--border-color)"};
-    border-radius: var(--radius-sm);
-    background: ${({$primary}) => $primary ? "rgba(248, 113, 113, 0.16)" : "var(--bg-input)"};
-    color: ${({$primary}) => $primary ? "#fca5a5" : "var(--text-secondary)"};
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
-    transition: border-color 130ms ease, color 130ms ease;
-
-    &:hover {
-        border-color: ${({$primary}) => $primary ? "rgba(248, 113, 113, 0.8)" : "var(--border-color-hover)"};
-        color: ${({$primary}) => $primary ? "#fecaca" : "var(--text-primary)"};
-    }
-
-    &:focus-visible {
-        outline: 2px solid var(--border-color-focus);
-        outline-offset: 1px;
-    }
 `;

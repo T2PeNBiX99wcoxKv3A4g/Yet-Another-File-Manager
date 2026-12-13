@@ -3,6 +3,8 @@ import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {elevatedPanel} from "../ui/panel";
 import {menuInStyle} from "../ui/motion";
+import {useDismissable} from "../ui/dismiss";
+import {Spinner} from "../ui/atoms";
 import {CheckIcon, ChevronRightIcon} from "./Icons";
 
 export interface ContextMenuItem {
@@ -45,35 +47,14 @@ export function ContextMenu({x, y, items, quick = [], onClose}: ContextMenuProps
     const [flyouts, setFlyouts] = useState<{ items: ContextMenuItem[]; left: number; top: number }[]>([]);
     const closeTimer = useRef<number | undefined>(undefined);
 
-    useEffect(() => {
-        const inside = (target: EventTarget | null) =>
-            target instanceof Element && target.closest("[data-yafm-menu]") !== null;
-
-        const closeOnPointer = (event: PointerEvent) => {
-            if (!inside(event.target)) onClose();
-        };
-        const closeOnKey = (event: KeyboardEvent) => {
-            if (event.key === "Escape") onClose();
-        };
-        const close = () => onClose();
-        const closeOnScroll = (event: Event) => {
-            if (!inside(event.target)) onClose();
-        };
-
-        window.addEventListener("pointerdown", closeOnPointer);
-        window.addEventListener("keydown", closeOnKey);
-        window.addEventListener("blur", close);
-        window.addEventListener("resize", close);
-        window.addEventListener("scroll", closeOnScroll, true);
-
-        return () => {
-            window.removeEventListener("pointerdown", closeOnPointer);
-            window.removeEventListener("keydown", closeOnKey);
-            window.removeEventListener("blur", close);
-            window.removeEventListener("resize", close);
-            window.removeEventListener("scroll", closeOnScroll, true);
-        };
-    }, [onClose]);
+    // A menu has no trigger element to measure, so the portalled menus carry the marker instead.
+    useDismissable(null, onClose, {
+        escape: true,
+        keep: ["[data-yafm-menu]"],
+        resize: true,
+        scroll: true,
+        capture: true,
+    });
 
     useEffect(() => () => window.clearTimeout(closeTimer.current), []);
 
@@ -155,7 +136,7 @@ export function ContextMenu({x, y, items, quick = [], onClose}: ContextMenuProps
                     title={item.tooltip ?? item.label}
                     type="button"
                 >
-                    <ItemIcon>{item.loading ? <Loading/> : item.icon}</ItemIcon>
+                    <ItemIcon>{item.loading ? <Spinner duration={700} head="var(--accent-primary)" size={10} track="var(--border-color-hover)" width={1}/> : item.icon}</ItemIcon>
                     <ItemLabel>{item.label}</ItemLabel>
                     {hasChildren ? <ChevronRightIcon size={12}/> : item.checked && <CheckIcon size={12}/>}
                 </Item>,
@@ -344,19 +325,4 @@ const Rule = styled.span`
     height: 1px;
     margin: 4px 8px;
     background: var(--border-color);
-`;
-
-const Loading = styled.span`
-    width: 10px;
-    height: 10px;
-    border: 1px solid var(--border-color-hover);
-    border-top-color: var(--accent-primary);
-    border-radius: 50%;
-    animation: yafm-menu-spin 700ms linear infinite;
-
-    @keyframes yafm-menu-spin {
-        to {
-            transform: rotate(360deg);
-        }
-    }
 `;

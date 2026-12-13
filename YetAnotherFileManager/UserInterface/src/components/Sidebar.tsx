@@ -22,6 +22,7 @@ import {PathIcon} from "./PathIcon";
 import {PlaceIcon} from "./PlaceIcon";
 import {quickPlace, useQuickAccess} from "../quick";
 import {baseName, driveName, formatBytes, plural, samePath, usageTone} from "../utils/format";
+import {UsageBar} from "../ui/atoms";
 import {wantsNewTab} from "../shortcuts";
 
 interface SidebarProps {
@@ -247,7 +248,7 @@ export function Sidebar({
                                         <Label>
                                             {driveName(drive)}
                                             <Hint>{formatBytes(drive.freeSpace)} free</Hint>
-                                            <Bar><Fill $used={used} $tone={usageTone(used)}/></Bar>
+                                            <DriveBar duration={130} ratio={used} tone={usageTone(used)}/>
                                         </Label>
                                     </Item>
                                 );
@@ -522,7 +523,7 @@ const Aside = styled.aside`
     }
 
     &:not(:hover):not(:focus-within) ${() => Hint},
-    &:not(:hover):not(:focus-within) ${() => Bar} {
+    &:not(:hover):not(:focus-within) ${() => DriveBar} {
         display: none;
     }
 
@@ -665,23 +666,7 @@ const Hint = styled.span`
     color: var(--text-muted);
 `;
 
-const Bar = styled.span`
-    display: block;
-    width: 100%;
-    height: 3px;
+/** The drive's usage bar sits under the free-space line, so it keeps a pixel of air above it. */
+const DriveBar = styled(UsageBar)`
     margin-top: 1px;
-    border-radius: 2px;
-    background: rgba(148, 163, 184, 0.18);
-    overflow: hidden;
-`;
-
-const Fill = styled.span<{ $used: number; $tone: string }>`
-    display: block;
-    width: ${({$used}) => Math.min(Math.max($used, 0), 1) * 100}%;
-    height: 100%;
-    border-radius: 2px;
-    background: ${({$tone}) => $tone};
-    /* A refreshed usage figure slides to its new length instead of snapping, so the bar reads
-       as the same bar getting longer or shorter rather than a different one being drawn. */
-    transition: width 130ms ease;
 `;

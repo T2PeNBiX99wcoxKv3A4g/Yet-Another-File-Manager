@@ -28,7 +28,8 @@ import {ContextMenu} from "./ContextMenu";
 import {LocationGlyph, useLocationName} from "./LocationGlyph";
 import {EmptyFind, type FindState, matchesName} from "../find";
 import {elevatedPanel} from "../ui/panel";
-import {fadeInStyle, popInStyle} from "../ui/motion";
+import {DialogActions, DialogOverlay} from "../ui/dialog";
+import {popInStyle} from "../ui/motion";
 import {FileMenu} from "./FileMenu";
 import {FileList} from "./FileList";
 import {FindBar} from "./FindBar";
@@ -1143,11 +1144,14 @@ export function FolderPicker({
         return card;
 
     return createPortal(
-        <Overlay onPointerDown={(event) => {
-            if (event.target === event.currentTarget) onCancel();
-        }}>
+        <DialogOverlay
+            $zIndex={3100}
+            onPointerDown={(event) => {
+                if (event.target === event.currentTarget) onCancel();
+            }}
+        >
             {card}
-        </Overlay>,
+        </DialogOverlay>,
         document.body,
     );
 }
@@ -1169,17 +1173,6 @@ function suggestedSaveName(path: string): string {
 
     return dot > 0 ? `${name.slice(0, dot)} (1)${name.slice(dot)}` : `${name} (1)`;
 }
-
-const Overlay = styled.div`
-    position: fixed;
-    inset: 0;
-    z-index: 3100;
-    display: grid;
-    place-items: center;
-    padding: 24px;
-    background: rgba(var(--bg-rgb), 0.72);
-    ${fadeInStyle}
-`;
 
 const Card = styled.div<{ $inline: boolean }>`
     display: flex;
@@ -1346,9 +1339,7 @@ const NameInput = styled.input`
     }
 `;
 
-const Actions = styled.div`
-    display: flex;
-    justify-content: flex-end;
+const Actions = styled(DialogActions)`
     gap: 7px;
 `;
 

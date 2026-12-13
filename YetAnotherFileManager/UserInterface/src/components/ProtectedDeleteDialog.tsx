@@ -2,8 +2,8 @@ import {useEffect, useRef, useState} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
 import type {ProtectedAction, ProtectedHit} from "../api/safety";
-import {dialogBackdrop} from "../ui/panel";
-import {popInStyle} from "../ui/motion";
+import {DialogActions, DialogButton, DialogCard, DialogOverlay, DialogTitle} from "../ui/dialog";
+import {useDialogKeys} from "../ui/dialogKeys";
 import {type Translate, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 /**
@@ -24,9 +24,11 @@ export function ProtectedDeleteDialog({action, hits, delaySeconds, permanent, on
     const [left, setLeft] = useState(() => Math.max(1, Math.ceil(delaySeconds)));
     const what = action ?? "delete";
 
-    useEffect(() => {
-        cancel.current?.focus();
+    // Cancel has the focus and Enter belongs to the button the user tabbed to, so the wait cannot
+    // be answered by a stray key.
+    useDialogKeys({onCancel, initialFocus: cancel});
 
+    useEffect(() => {
         const started = Date.now();
         const timer = window.setInterval(() => {
             const remaining = Math.max(0, Math.ceil(delaySeconds - (Date.now() - started) / 1000));
@@ -34,31 +36,18 @@ export function ProtectedDeleteDialog({action, hits, delaySeconds, permanent, on
             if (remaining === 0) window.clearInterval(timer);
         }, 200);
 
-        const onKey = (event: KeyboardEvent) => {
-            if (event.key === "Escape") {
-                event.preventDefault();
-                event.stopPropagation();
-                onCancel();
-                return;
-            }
-
-            if (event.key !== "Tab")
-                event.stopPropagation();
-        };
-
-        window.addEventListener("keydown", onKey, true);
-        return () => {
-            window.clearInterval(timer);
-            window.removeEventListener("keydown", onKey, true);
-        };
-    }, [delaySeconds, onCancel]);
+        return () => window.clearInterval(timer);
+    }, [delaySeconds]);
 
     return createPortal(
-        <Overlay onPointerDown={(event) => {
-            if (event.target === event.currentTarget) onCancel();
-        }}>
+        <DialogOverlay
+            $zIndex={3500}
+            onPointerDown={(event) => {
+                if (event.target === event.currentTarget) onCancel();
+            }}
+        >
             <Card role="alertdialog" aria-modal="true">
-                <Title>{t("protected_folder")}</Title>
+                <DialogTitle>{t("protected_folder")}</DialogTitle>
                 <Lead>{t("these_paths_are_protected_by_the_safety_settings")}</Lead>
                 <Hits>
                     {hits.map((hit) => (
@@ -71,14 +60,14 @@ export function ProtectedDeleteDialog({action, hits, delaySeconds, permanent, on
                 <Mode>{modeLabel(t, what, permanent ?? false)}</Mode>
                 <Warn>{warningLabel(t, what)}</Warn>
                 <Wait>{t("this_waits_seconds_s_before_the_button_works", {seconds: delaySeconds})}</Wait>
-                <Actions>
-                    <Button onClick={onCancel} ref={cancel} type="button">{t("cancel")}</Button>
-                    <Danger disabled={left > 0} onClick={onConfirm} type="button">
+                <DialogActions>
+                    <DialogButton onClick={onCancel} ref={cancel} type="button">{t("cancel")}</DialogButton>
+                    <Danger $danger disabled={left > 0} onClick={onConfirm} type="button">
                         {left > 0 ? confirmLabel(t, what, left) : confirmLabel(t, what, 0)}
                     </Danger>
-                </Actions>
+                </DialogActions>
             </Card>
-        </Overlay>,
+        </DialogOverlay>,
         document.body,
     );
 }
@@ -126,29 +115,8 @@ function confirmLabel(t: Translate,
     return seconds > 0 ? t(key, {seconds}) : t(key);
 }
 
-const Overlay = styled.div`
-    ${dialogBackdrop}
-    z-index: 3500;
-    display: grid;
-    place-items: center;
-    padding: 24px;
-`;
-
-const Card = styled.div`
+const Card = styled(DialogCard)`
     width: min(560px, 100%);
-    padding: 18px 18px 14px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-md);
-    background: var(--bg-secondary);
-    box-shadow: var(--shadow-dialog);
-    ${popInStyle}
-`;
-
-const Title = styled.h2`
-    margin: 0 0 8px;
-    color: var(--text-primary);
-    font-size: 14px;
-    font-weight: 600;
 `;
 
 const Lead = styled.p`
@@ -215,51 +183,9 @@ const Wait = styled.p`
     line-height: 1.5;
 `;
 
-const Actions = styled.div`
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-`;
-
-const Button = styled.button`
-    min-width: 84px;
-    padding: 7px 12px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    background: var(--bg-input);
-    color: var(--text-secondary);
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
-    transition: border-color 130ms ease, color 130ms ease;
-
-    &:hover {
-        border-color: var(--border-color-hover);
-        color: var(--text-primary);
-    }
-
-    &:focus-visible {
-        outline: 2px solid var(--border-color-focus);
-        outline-offset: 1px;
-    }
-`;
-
-const Danger = styled.button`
+/** The longer red button: its label counts the seconds down, so it needs room for the whole wait. */
+const Danger = styled(DialogButton)`
     min-width: 110px;
-    padding: 7px 12px;
-    border: 1px solid rgba(248, 113, 113, 0.5);
-    border-radius: var(--radius-sm);
-    background: rgba(248, 113, 113, 0.16);
-    color: #fca5a5;
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
-    transition: border-color 130ms ease, color 130ms ease;
-
-    &:hover:not(:disabled) {
-        border-color: rgba(248, 113, 113, 0.8);
-        color: #fecaca;
-    }
 
     &:disabled {
         opacity: 0.45;

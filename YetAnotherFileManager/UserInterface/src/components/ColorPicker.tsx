@@ -11,6 +11,7 @@ import {
 } from "../colors";
 import {CrossIcon, PlusIcon} from "./Icons";
 import {elevatedPanel} from "../ui/panel";
+import {Range, rangeFill} from "../ui/inputs";
 import {popInStyle} from "../ui/motion";
 
 interface Hsv {
@@ -280,7 +281,8 @@ export function ColorPicker({value, onChange, disabled = false, title, ariaLabel
                         <Cursor style={{left: `${hsv.s * 100}%`, top: `${(1 - hsv.v) * 100}%`, background: shown}}/>
                     </Area>
 
-                    <Hue aria-label={t("color")} max={359} min={0} onChange={(event) => emit({...hsv, h: Number(event.target.value)})}
+                    <Hue $fill={rangeFill(hsv.h, 0, 359)} aria-label={t("color")} max={359} min={0}
+                         onChange={(event) => emit({...hsv, h: Number(event.target.value)})}
                          type="range" value={Math.round(hsv.h)}/>
 
                     <HexRow>
@@ -421,23 +423,15 @@ const Cursor = styled.span`
     pointer-events: none;
 `;
 
-const Hue = styled.input`
-    width: 100%;
-    height: 10px;
+/**
+ * The hue strip: the shared slider's thumb and ring, on the rainbow a hue value needs instead of
+ * the accent fill. The colours are the spectrum itself, so no token can stand in for them.
+ */
+const Hue = styled(Range)`
     margin: 1px 0;
-    appearance: none;
-    border-radius: 999px;
-    background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
-    cursor: pointer;
 
-    &::-webkit-slider-thumb {
-        width: 14px;
-        height: 14px;
-        appearance: none;
-        border: 2px solid #fff;
-        border-radius: 50%;
-        background: transparent;
-        box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
+    &::-webkit-slider-runnable-track {
+        background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
     }
 `;
 

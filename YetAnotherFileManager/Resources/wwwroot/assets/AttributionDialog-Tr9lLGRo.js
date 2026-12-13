@@ -1,11 +1,4 @@
-import{A as e,C as t,P as n,S as r,j as i}from"./dist-CYaT4qoF.js";import{j as a,n as o}from"./panel-B7GEJYAG.js";var s=n(i(),1),c=`/assets/attributions-DSj4pXOB.json`,l=t(),u=e.div`
-    ${o}
-    z-index: 80;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 24px;
-`,d=e.div`
+import{A as e,C as t,P as n,S as r,j as i}from"./dist-CYaT4qoF.js";import{F as a,a as o,i as s}from"./dialog-BM0CoyNM.js";var c=n(i(),1),l=`/assets/attributions-DSj4pXOB.json`,u=t(),d=e.div`
     display: flex;
     flex-direction: column;
     width: min(920px, 100%);
@@ -15,18 +8,6 @@ import{A as e,C as t,P as n,S as r,j as i}from"./dist-CYaT4qoF.js";import{j as a
     border-radius: var(--radius-lg);
     background: var(--bg-elevated);
     box-shadow: var(--shadow-dialog);
-    animation: attributionIn 180ms cubic-bezier(0.22, 1, 0.36, 1);
-
-    @keyframes attributionIn {
-        from {
-            opacity: 0;
-            transform: translateY(8px);
-        }
-        to {
-            opacity: 1;
-            transform: none;
-        }
-    }
 `,f=e.header`
     display: flex;
     align-items: flex-start;
@@ -35,11 +16,9 @@ import{A as e,C as t,P as n,S as r,j as i}from"./dist-CYaT4qoF.js";import{j as a
     flex-shrink: 0;
     padding: 16px 18px 14px;
     border-bottom: 1px solid var(--border-color);
-`,p=e.h2`
+`,p=e(o)`
     margin: 0;
     font-size: 13px;
-    font-weight: 600;
-    color: var(--text-primary);
 `,m=e.p`
     margin: 4px 0 0;
     max-width: 620px;
@@ -128,4 +107,4 @@ import{A as e,C as t,P as n,S as r,j as i}from"./dist-CYaT4qoF.js";import{j as a
     color: var(--text-secondary);
     white-space: pre-wrap;
     word-break: break-word;
-`,T=e=>[e.version,e.license].filter(Boolean).join(` · `);function E({onClose:e}){let t=r(),[n,i]=(0,s.useState)(null),[o,E]=(0,s.useState)(0);(0,s.useEffect)(()=>{let e=!0;return fetch(c).then(e=>e.ok?e.json():[]).then(t=>{e&&i(t)},()=>{e&&i([])}),()=>{e=!1}},[]);let D=n??[],O=D[o]??D[0];return(0,s.useEffect)(()=>{let t=t=>{t.key===`Escape`&&e()};return window.addEventListener(`keydown`,t),()=>window.removeEventListener(`keydown`,t)},[e]),(0,l.jsx)(u,{onClick:e,children:(0,l.jsxs)(d,{onClick:e=>e.stopPropagation(),role:`dialog`,children:[(0,l.jsxs)(f,{children:[(0,l.jsxs)(`div`,{children:[(0,l.jsx)(p,{children:t(`open_source_attribution`)}),(0,l.jsx)(m,{children:t(`this_app_ships_count_open_source_projects_pick_one_to_read_its_whole_licence`,{count:D.length})})]}),(0,l.jsx)(h,{onClick:e,title:t(`close`),type:`button`,children:(0,l.jsx)(a,{size:12})})]}),(0,l.jsxs)(g,{children:[(0,l.jsx)(_,{children:D.map((e,t)=>(0,l.jsxs)(v,{$active:t===o,onClick:()=>E(t),type:`button`,children:[(0,l.jsx)(y,{children:e.name}),(0,l.jsx)(b,{children:T(e)})]},e.name+`@`+e.version))}),O&&(0,l.jsxs)(x,{children:[(0,l.jsxs)(S,{children:[(0,l.jsx)(C,{children:O.name}),(0,l.jsx)(b,{children:T(O)})]}),(0,l.jsx)(w,{children:O.text})]})]})]})})}export{E as AttributionDialog};
+`,T=e=>[e.version,e.license].filter(Boolean).join(` · `);function E({onClose:e}){let t=r(),[n,i]=(0,c.useState)(null),[o,E]=(0,c.useState)(0);(0,c.useEffect)(()=>{let e=!0;return fetch(l).then(e=>e.ok?e.json():[]).then(t=>{e&&i(t)},()=>{e&&i([])}),()=>{e=!1}},[]);let D=n??[],O=D[o]??D[0];return(0,c.useEffect)(()=>{let t=t=>{t.key===`Escape`&&e()};return window.addEventListener(`keydown`,t),()=>window.removeEventListener(`keydown`,t)},[e]),(0,u.jsx)(s,{$zIndex:80,onClick:e,children:(0,u.jsxs)(d,{onClick:e=>e.stopPropagation(),role:`dialog`,children:[(0,u.jsxs)(f,{children:[(0,u.jsxs)(`div`,{children:[(0,u.jsx)(p,{children:t(`open_source_attribution`)}),(0,u.jsx)(m,{children:t(`this_app_ships_count_open_source_projects_pick_one_to_read_its_whole_licence`,{count:D.length})})]}),(0,u.jsx)(h,{onClick:e,title:t(`close`),type:`button`,children:(0,u.jsx)(a,{size:12})})]}),(0,u.jsxs)(g,{children:[(0,u.jsx)(_,{children:D.map((e,t)=>(0,u.jsxs)(v,{$active:t===o,onClick:()=>E(t),type:`button`,children:[(0,u.jsx)(y,{children:e.name}),(0,u.jsx)(b,{children:T(e)})]},e.name+`@`+e.version))}),O&&(0,u.jsxs)(x,{children:[(0,u.jsxs)(S,{children:[(0,u.jsx)(C,{children:O.name}),(0,u.jsx)(b,{children:T(O)})]}),(0,u.jsx)(w,{children:O.text})]})]})]})})}export{E as AttributionDialog};

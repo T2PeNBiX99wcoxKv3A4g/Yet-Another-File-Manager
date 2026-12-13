@@ -2123,6 +2123,19 @@ export default function App() {
     const reportSecondarySelection = useCallback((count: number) => reportSelection("secondary", count),
         [reportSelection]);
 
+    // The counts describe the rows of a file list, and a file list only exists while its page is
+    // on screen. A number the list left behind when its page closed would outlive the rows it
+    // counted, so the active tab switching away from files clears it; the toolbar's selection
+    // button then has nothing to point at, instead of offering actions for a selection that is
+    // not on screen.
+    useEffect(() => {
+        if (kind === "files") return;
+
+        setSelectionCounts((current) => current.primary === 0 && current.secondary === 0
+            ? current
+            : {primary: 0, secondary: 0});
+    }, [kind]);
+
     /** Opens the file list's own context menu from the toolbar, for the current selection. */
     const requestSelectionMenu = (pane: "primary" | "secondary", event: { clientX: number; clientY: number }) => {
         if (selectionCounts[pane] === 0)
@@ -3963,6 +3976,13 @@ export default function App() {
         if (archived) void load(active.id, activeFolder, true);
     };
 
+    /**
+     * The overview's banner is the first thing on its page and reaches the top of the content
+     * area, so that one page's toolbar leaves the flow and floats over the artwork; any other
+     * page keeps the bar above its content, where it belongs.
+     */
+    const floatingToolbar = kind === "home" && !!settings?.overviewBanner;
+
     /** The normal toolbar; a file tab also gets the create and search buttons at its right edge. */
     const mainToolbar = (
         <Toolbar>
@@ -4054,7 +4074,10 @@ export default function App() {
                 <SearchIcon/>
             </IconButton>
 
-            {selectionCounts.primary > 0 && (
+            {/* The selection is the file list's, so this button is only drawn where that list is.
+                The count is cleared when the page changes, and this guard keeps the button from
+                appearing for even the frame before that clearing happens. */}
+            {kind === "files" && selectionCounts.primary > 0 && (
                 <>
                     <ToolbarSeparator/>
                     <IconButton
@@ -4267,7 +4290,9 @@ export default function App() {
                     <Main ref={mainRef}>
                         <FileArea>
                             <FileColumn>
-                        {kind !== "files" && mainToolbar}
+                        {kind !== "files" && (floatingToolbar
+                            ? <ToolbarLayer>{mainToolbar}</ToolbarLayer>
+                            : mainToolbar)}
 
                         <ViewShell key={kind}>
                             {/* A page that is still on its way leaves the shell empty for a frame. */}
@@ -4976,6 +5001,21 @@ const Toolbar = styled.header`
     ${toolbarSurface}
 `;
 
+/**
+ * The block the page toolbar is placed in on the overview, where the banner starts at the top of
+ * the content area and the bar therefore cannot have a row of its own. The header keeps its card
+ * and floats in the band the page used to give away, so the artwork passes behind the card while
+ * the card itself stays fully above it. The block is only as tall as the bar, so nothing else on
+ * the page is covered.
+ */
+const ToolbarLayer = styled.div`
+    position: absolute;
+    top: 0;
+    right: 0;
+    left: 0;
+    z-index: 6;
+`;
+
 /** The toolbar's own buttons come from the shared definition the pages also use. */
 const IconButton = ToolbarButton;
 
@@ -5085,6 +5125,8 @@ const FileArea = styled.div`
 `;
 
 const FileColumn = styled.div`
+    /* The overview's toolbar floats over the banner, so it is placed in this column. */
+    position: relative;
     display: flex;
     flex-direction: column;
     flex: 1;

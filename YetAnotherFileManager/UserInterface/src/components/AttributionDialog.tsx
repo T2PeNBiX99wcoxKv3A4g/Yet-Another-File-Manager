@@ -2,7 +2,7 @@ import {useEffect, useState} from "react";
 import styled from "styled-components";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import attributionsUrl from "../data/attributions.json?url";
-import {dialogBackdrop} from "../ui/panel";
+import {DialogOverlay, DialogTitle} from "../ui/dialog";
 import {CrossIcon} from "./Icons";
 
 /** One entry of the generated notices file. */
@@ -17,17 +17,9 @@ interface Attribution {
 
 /**
  * The open-source notices, shown as a floating panel from the settings: the projects are listed on
- * the left and the selected licence fills the right, because the texts are long.
+ * the left and the selected licence fills the right, because the texts are long. The panel is
+ * wider and rounder than a question dialog, but it stands on the same dimmed page.
  */
-const Backdrop = styled.div`
-    ${dialogBackdrop}
-    z-index: 80;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 24px;
-`;
-
 const Panel = styled.div`
     display: flex;
     flex-direction: column;
@@ -38,18 +30,6 @@ const Panel = styled.div`
     border-radius: var(--radius-lg);
     background: var(--bg-elevated);
     box-shadow: var(--shadow-dialog);
-    animation: attributionIn 180ms cubic-bezier(0.22, 1, 0.36, 1);
-
-    @keyframes attributionIn {
-        from {
-            opacity: 0;
-            transform: translateY(8px);
-        }
-        to {
-            opacity: 1;
-            transform: none;
-        }
-    }
 `;
 
 const Header = styled.header`
@@ -62,11 +42,9 @@ const Header = styled.header`
     border-bottom: 1px solid var(--border-color);
 `;
 
-const Title = styled.h2`
+const Title = styled(DialogTitle)`
     margin: 0;
     font-size: 13px;
-    font-weight: 600;
-    color: var(--text-primary);
 `;
 
 const Intro = styled.p`
@@ -221,7 +199,7 @@ export function AttributionDialog({onClose}: { onClose: () => void }) {
     }, [onClose]);
 
     return (
-        <Backdrop onClick={onClose}>
+        <DialogOverlay $zIndex={80} onClick={onClose}>
             <Panel onClick={(event) => event.stopPropagation()} role="dialog">
                 <Header>
                     <div>
@@ -262,6 +240,6 @@ export function AttributionDialog({onClose}: { onClose: () => void }) {
                     )}
                 </Body>
             </Panel>
-        </Backdrop>
+        </DialogOverlay>
     );
 }

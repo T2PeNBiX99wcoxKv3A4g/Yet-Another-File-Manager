@@ -3,8 +3,8 @@ import {createPortal} from "react-dom";
 import styled, {keyframes} from "styled-components";
 import {type BackgroundTasks, listBackgroundTasks} from "../api/files";
 import {ClockIcon, CrossIcon, FolderIcon, StatusIcon} from "./Icons";
-import {elevatedPanel} from "../ui/panel";
-import {panelInStyle} from "../ui/motion";
+import {useDismissable} from "../ui/dismiss";
+import {PanelBody, PanelClose, PanelHead, PanelSurface, PanelTitle} from "../ui/panelChrome";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 /** How often the footer asks what the background queues are doing. */
@@ -81,34 +81,8 @@ export function BackgroundTasksButton() {
 
     const hide = useCallback(() => setOpen(false), []);
 
-    useEffect(() => {
-        if (!open) return;
-
-        const closeOnPointer = (event: PointerEvent) => {
-            const target = event.target;
-            if (target instanceof Element && (target.closest("[data-background-panel]")
-                || target.closest("[data-background-chip]")))
-                return;
-
-            hide();
-        };
-        const closeOnKey = (event: KeyboardEvent) => {
-            if (event.key === "Escape") hide();
-        };
-        const dismiss = () => hide();
-
-        window.addEventListener("pointerdown", closeOnPointer);
-        window.addEventListener("keydown", closeOnKey);
-        window.addEventListener("resize", dismiss);
-        window.addEventListener("blur", dismiss);
-
-        return () => {
-            window.removeEventListener("pointerdown", closeOnPointer);
-            window.removeEventListener("keydown", closeOnKey);
-            window.removeEventListener("resize", dismiss);
-            window.removeEventListener("blur", dismiss);
-        };
-    }, [open, hide]);
+    // The panel is in a portal at the window's edge, so the chip alone does not cover it.
+    useDismissable(chip, hide, {enabled: open, escape: true, keep: ["[data-background-panel]"], resize: true});
 
     if (count === 0)
         return null;
@@ -131,20 +105,22 @@ export function BackgroundTasksButton() {
             {open && anchor && createPortal(
                 <Panel
                     $bottom={anchor.bottom}
+                    $maxHeight="min(520px, calc(100vh - 96px))"
                     $right={anchor.right}
+                    $width="min(460px, calc(100vw - 32px))"
                     aria-label={t("background_tasks")}
                     data-background-panel
                     role="dialog"
                 >
-                    <PanelHead>
+                    <Head>
                         <PanelTitle><StatusIcon size={12}/>{t("background_tasks")}</PanelTitle>
                         <HeadTotal>{count}</HeadTotal>
-                        <ClosePanel aria-label={t("close")} onClick={hide} title={t("close")} type="button">
+                        <PanelClose aria-label={t("close")} onClick={hide} title={t("close")} type="button">
                             <CrossIcon size={10}/>
-                        </ClosePanel>
-                    </PanelHead>
+                        </PanelClose>
+                    </Head>
 
-                    <Body>
+                    <PanelBody $gap="8px" $padding="10px">
                         <QueueSection busy glyph={<LiveDot/>} label={t("walking_now")} paths={running} tone="active"/>
                         <QueueSection glyph={<FolderIcon size={11}/>} label={t("this_folder_queue")} paths={focused}/>
                         <QueueSection glyph={<FolderIcon size={11}/>} label={t("other_folders_queue")} paths={backlog}/>
@@ -158,7 +134,7 @@ export function BackgroundTasksButton() {
                         {walking === 0 && recent.length === 0 && (
                             <Empty>{t("no_indexing_tasks_are_running")}</Empty>
                         )}
-                    </Body>
+                    </PanelBody>
                 </Panel>,
                 document.body,
             )}
@@ -256,54 +232,23 @@ const ChipCount = styled.span`
     text-align: center;
 `;
 
-const Panel = styled.div<{ $right: number; $bottom: number }>`
+const Panel = styled(PanelSurface)<{ $right: number; $bottom: number }>`
     position: fixed;
+    top: auto;
     right: ${({$right}) => $right}px;
     bottom: ${({$bottom}) => $bottom}px;
     z-index: 80;
-    display: flex;
-    flex-direction: column;
-    width: min(460px, calc(100vw - 32px));
-    max-height: min(520px, calc(100vh - 96px));
-    overflow: hidden;
     font-family: var(--font-sans);
-    ${elevatedPanel}
-    ${panelInStyle}
 `;
 
-const PanelHead = styled.div`
-    display: flex;
-    align-items: center;
+/**
+ * The count sits beside the title, so this head keeps its own spacing and the tinted top edge that
+ * tells it apart from the panels in the title bar.
+ */
+const Head = styled(PanelHead)`
     gap: 9px;
-    flex-shrink: 0;
     padding: 10px 12px;
-    border-bottom: 1px solid var(--border-color);
     background: linear-gradient(180deg, rgba(var(--accent-rgb), 0.10), rgba(var(--accent-rgb), 0.04));
-`;
-
-const PanelTitle = styled.span`
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    font-size: 10px;
-    font-weight: 600;
-    color: var(--text-secondary);
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-
-    &::before {
-        content: "";
-        width: 2px;
-        height: 10px;
-        flex-shrink: 0;
-        border-radius: 2px;
-        background: var(--accent-gradient);
-    }
-
-    svg {
-        flex-shrink: 0;
-        color: var(--accent-primary);
-    }
 `;
 
 const HeadTotal = styled.span`
@@ -316,32 +261,6 @@ const HeadTotal = styled.span`
     font-size: 10px;
     font-weight: 700;
     line-height: 16px;
-`;
-
-const ClosePanel = styled.button`
-    display: grid;
-    place-items: center;
-    width: 22px;
-    height: 22px;
-    border: 1px solid transparent;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--text-tertiary);
-    cursor: pointer;
-
-    &:hover {
-        border-color: var(--border-color);
-        background: var(--bg-hover);
-        color: var(--text-primary);
-    }
-`;
-
-const Body = styled.div`
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    overflow-y: auto;
-    padding: 10px;
 `;
 
 const Section = styled.section<{ $tone?: "active" | "muted" }>`

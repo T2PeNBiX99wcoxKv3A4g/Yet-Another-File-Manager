@@ -6,8 +6,8 @@ import {type GitCommit, getGitLog} from "../api/git";
 import {plural} from "../utils/format";
 import {CheckIcon, CrossIcon, GitBranchIcon} from "./Icons";
 import {Timestamp} from "./Timestamp";
-import {elevatedPanel} from "../ui/panel";
-import {panelInStyle} from "../ui/motion";
+import {useDismissable} from "../ui/dismiss";
+import {PanelBody, PanelClose, PanelHead, PanelSurface, PanelTitle} from "../ui/panelChrome";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 /** How many commits one page of the panel asks for. */
@@ -90,33 +90,8 @@ export function GitStatusButton({git}: GitStatusButtonProps) {
         void load(git.root, commits.length, false);
     }, [commits.length, git.root, hasMore, load]);
 
-    useEffect(() => {
-        if (!open) return;
-
-        const closeOnPointer = (event: PointerEvent) => {
-            const target = event.target;
-            if (target instanceof Element && (target.closest("[data-git-panel]") || target.closest("[data-git-chip]")))
-                return;
-
-            hide();
-        };
-        const closeOnKey = (event: KeyboardEvent) => {
-            if (event.key === "Escape") hide();
-        };
-        const dismiss = () => hide();
-
-        window.addEventListener("pointerdown", closeOnPointer);
-        window.addEventListener("keydown", closeOnKey);
-        window.addEventListener("resize", dismiss);
-        window.addEventListener("blur", dismiss);
-
-        return () => {
-            window.removeEventListener("pointerdown", closeOnPointer);
-            window.removeEventListener("keydown", closeOnKey);
-            window.removeEventListener("resize", dismiss);
-            window.removeEventListener("blur", dismiss);
-        };
-    }, [open, hide]);
+    // The panel is in a portal at the window's edge, so the chip alone does not cover it.
+    useDismissable(chip, hide, {enabled: open, escape: true, keep: ["[data-git-panel]"], resize: true});
 
     // A different repository behind the chip means the open panel is showing the old one.
     useEffect(() => {
@@ -170,17 +145,19 @@ export function GitStatusButton({git}: GitStatusButtonProps) {
             {open && anchor && createPortal(
                 <Panel
                     $bottom={anchor.bottom}
+                    $maxHeight="min(540px, calc(100vh - 96px))"
                     $right={anchor.right}
+                    $width="min(440px, calc(100vw - 32px))"
                     aria-label={t("git")}
                     data-git-panel
                     role="dialog"
                 >
-                    <PanelHead>
+                    <Head>
                         <PanelTitle><GitBranchIcon size={12}/>{t("git")}</PanelTitle>
-                        <ClosePanel aria-label={t("close")} onClick={hide} title={t("close")} type="button">
+                        <PanelClose aria-label={t("close")} onClick={hide} title={t("close")} type="button">
                             <CrossIcon size={10}/>
-                        </ClosePanel>
-                    </PanelHead>
+                        </PanelClose>
+                    </Head>
 
                     <RepoPath title={git.root}>{git.root}</RepoPath>
 
@@ -358,74 +335,19 @@ const ChangeCount = styled.span`
     text-align: center;
 `;
 
-const Panel = styled.div<{ $right: number; $bottom: number }>`
+const Panel = styled(PanelSurface)<{ $right: number; $bottom: number }>`
     position: fixed;
+    top: auto;
     right: ${({$right}) => $right}px;
     bottom: ${({$bottom}) => $bottom}px;
     z-index: 80;
-    display: flex;
-    flex-direction: column;
-    width: min(440px, calc(100vw - 32px));
-    max-height: min(540px, calc(100vh - 96px));
-    overflow: hidden;
     font-family: var(--font-sans);
-    ${elevatedPanel}
-    ${panelInStyle}
 `;
 
-const PanelHead = styled.div`
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
+/** The footer's panel sits away from the title bar, so its head is drawn a little tighter. */
+const Head = styled(PanelHead)`
     gap: 10px;
-    flex-shrink: 0;
     padding: 10px 12px;
-    border-bottom: 1px solid var(--border-color);
-    background: rgba(var(--accent-rgb), 0.05);
-`;
-
-const PanelTitle = styled.span`
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    font-size: 10px;
-    font-weight: 600;
-    color: var(--text-secondary);
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-
-    &::before {
-        content: "";
-        width: 2px;
-        height: 10px;
-        flex-shrink: 0;
-        border-radius: 2px;
-        background: var(--accent-gradient);
-    }
-
-    svg {
-        flex-shrink: 0;
-        color: var(--accent-primary);
-    }
-`;
-
-const ClosePanel = styled.button`
-    display: grid;
-    place-items: center;
-    width: 22px;
-    height: 22px;
-    border: 1px solid transparent;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--text-muted);
-    cursor: pointer;
-    transition: background 130ms ease, border-color 130ms ease, color 130ms ease;
-
-    &:hover {
-        border-color: var(--border-color);
-        background: rgba(var(--accent-rgb), 0.10);
-        color: var(--text-primary);
-    }
 `;
 
 const RepoPath = styled.div`
@@ -544,10 +466,9 @@ const SectionCount = styled.span`
     letter-spacing: 0;
 `;
 
-const List = styled.div`
+/** The commit list takes whatever height the head and the facts leave. */
+const List = styled(PanelBody)`
     flex: 1;
-    min-height: 0;
-    overflow-y: auto;
     padding: 0 6px;
 `;
 

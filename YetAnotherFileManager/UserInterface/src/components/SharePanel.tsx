@@ -3,9 +3,10 @@ import styled from "styled-components";
 import {renderSVG} from "uqr";
 import {addShare, getShares, removeShare, setShareMode, type ShareList,} from "../api/share";
 import {openUrl} from "../api/system";
-import {cardSurface, elevatedPanel} from "../ui/panel";
+import {cardSurface} from "../ui/panel";
+import {useDismissable} from "../ui/dismiss";
+import {PanelBody, PanelClose, PanelHead, PanelSurface, PanelTitle, PanelTrigger} from "../ui/panelChrome";
 import {samePath} from "../utils/format";
-import {panelInStyle} from "../ui/motion";
 import {AppIcon, CrossIcon, GlobeIcon, PlusIcon, ServerIcon, ShareIcon} from "./Icons";
 import {CountBadge} from "./CountBadge";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
@@ -30,19 +31,10 @@ export function SharePanel({currentFolder, open, onOpenChange, shortcut = ""}: {
         const load = () => void getShares().then(setList, () => undefined);
         load();
         const timer = window.setInterval(load, 2500);
-        const close = (event: PointerEvent) => {
-            if (!root.current?.contains(event.target as Node)) setOpen(false);
-        };
-        const dismiss = () => setOpen(false);
-        window.addEventListener("pointerdown", close);
-        window.addEventListener("blur", dismiss);
-
-        return () => {
-            window.clearInterval(timer);
-            window.removeEventListener("pointerdown", close);
-            window.removeEventListener("blur", dismiss);
-        };
+        return () => window.clearInterval(timer);
     }, [open]);
+
+    useDismissable(root, () => setOpen(false), {enabled: open});
 
     // The badge has to be right before the panel is ever opened, so the count is refreshed even
     // while it stays closed.
@@ -80,15 +72,15 @@ export function SharePanel({currentFolder, open, onOpenChange, shortcut = ""}: {
             </Button>
 
             {open && (
-                <Panel>
-                    <Head>
-                        <Title><ShareIcon size={12}/>{t("share")}</Title>
-                        <Close onClick={() => setOpen(false)} title={t("close")} type="button">
+                <PanelSurface $maxHeight="min(560px, 78vh)" $width="400px">
+                    <PanelHead>
+                        <PanelTitle><ShareIcon size={12}/>{t("share")}</PanelTitle>
+                        <PanelClose onClick={() => setOpen(false)} title={t("close")} type="button">
                             <CrossIcon size={10}/>
-                        </Close>
-                    </Head>
+                        </PanelClose>
+                    </PanelHead>
 
-                    <Body>
+                    <PanelBody $gap="6px" $padding="10px 12px 14px">
                         <Device>
                             <AppIcon size={15}/>
                             <span>
@@ -165,8 +157,8 @@ export function SharePanel({currentFolder, open, onOpenChange, shortcut = ""}: {
                                 <Small>{t("open_one_of_these_addresses_on_any_device_on_the_same_network")}</Small>
                             </Web>
                         )}
-                    </Body>
-                </Panel>
+                    </PanelBody>
+                </PanelSurface>
             )}
         </Root>
     );
@@ -177,97 +169,9 @@ const Root = styled.div`
     display: flex;
 `;
 
-const Button = styled.button<{ $active: boolean }>`
+/** The share count sits in the corner of the button, so the button is the badge's anchor. */
+const Button = styled(PanelTrigger)`
     position: relative;
-    display: grid;
-    place-items: center;
-    width: 38px;
-    height: 100%;
-    border: 0;
-    background: ${({$active}) => $active ? "rgba(var(--accent-rgb), 0.12)" : "transparent"};
-    color: ${({$active}) => $active ? "var(--accent-primary)" : "var(--text-secondary)"};
-    cursor: pointer;
-    transition: background 130ms ease, color 130ms ease;
-
-    &:hover {
-        background: rgba(var(--accent-rgb), 0.10);
-        color: var(--text-primary);
-    }
-`;
-
-const Panel = styled.div`
-    position: absolute;
-    top: calc(100% + 8px);
-    right: 0;
-    z-index: 60;
-    display: flex;
-    flex-direction: column;
-    width: 400px;
-    max-height: min(560px, 78vh);
-    overflow: hidden;
-    ${elevatedPanel}
-    ${panelInStyle}
-`;
-
-const Head = styled.div`
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 11px 12px;
-    border-bottom: 1px solid var(--border-color);
-    background: rgba(var(--accent-rgb), 0.05);
-`;
-
-const Title = styled.span`
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    color: var(--text-secondary);
-    font-size: 10px;
-    font-weight: 600;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-
-    &::before {
-        content: "";
-        width: 2px;
-        height: 10px;
-        flex-shrink: 0;
-        border-radius: 2px;
-        background: var(--accent-gradient);
-    }
-
-    svg {
-        flex-shrink: 0;
-        color: var(--accent-primary);
-    }
-`;
-
-const Close = styled.button`
-    display: grid;
-    place-items: center;
-    width: 22px;
-    height: 22px;
-    border: 0;
-    border-radius: 5px;
-    background: transparent;
-    color: var(--text-muted);
-    cursor: pointer;
-    transition: background 120ms ease, color 120ms ease;
-
-    &:hover {
-        background: var(--bg-card-hover);
-        color: var(--text-primary);
-    }
-`;
-
-const Body = styled.div`
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    min-height: 0;
-    overflow-y: auto;
-    padding: 10px 12px 14px;
 `;
 
 const Device = styled.div`

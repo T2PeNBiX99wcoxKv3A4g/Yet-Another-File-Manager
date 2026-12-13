@@ -2,8 +2,8 @@ import {useEffect, useRef, useState} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {setMessageAsker} from "../api/dialogs";
-import {dialogBackdrop} from "../ui/panel";
-import {popInStyle} from "../ui/motion";
+import {DialogActions, DialogButton, DialogCard, DialogOverlay, DialogTitle} from "../ui/dialog";
+import {useDialogKeys} from "../ui/dialogKeys";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 /** The window's themed replacement for `window.alert`; one message at a time. */
@@ -29,66 +29,30 @@ export function MessageDialog() {
         done?.();
     };
 
-    useEffect(() => {
-        if (message === null) return;
-
-        button.current?.focus();
-
-        const onKey = (event: KeyboardEvent) => {
-            if (event.key !== "Escape" && event.key !== "Enter")
-                return;
-
-            event.preventDefault();
-            event.stopPropagation();
-            close();
-        };
-
-        window.addEventListener("keydown", onKey, true);
-        return () => window.removeEventListener("keydown", onKey, true);
-    }, [message]);
+    // A notice has one answer, so both keys do the same thing and the OK button keeps the focus.
+    useDialogKeys({onCancel: close, onConfirm: close, initialFocus: button, open: message !== null});
 
     if (message === null)
         return null;
 
     return createPortal(
-        <Overlay onPointerDown={(event) => {
+        <DialogOverlay $zIndex={3000} onPointerDown={(event) => {
             if (event.target === event.currentTarget) close();
         }}>
             <Card role="alertdialog" aria-modal="true">
-                <Title>{t("notice")}</Title>
+                <DialogTitle>{t("notice")}</DialogTitle>
                 <Body>{message}</Body>
-                <Actions>
-                    <Button onClick={close} ref={button} type="button">{t("ok")}</Button>
-                </Actions>
+                <DialogActions>
+                    <DialogButton onClick={close} ref={button} type="button">{t("ok")}</DialogButton>
+                </DialogActions>
             </Card>
-        </Overlay>,
+        </DialogOverlay>,
         document.body,
     );
 }
 
-const Overlay = styled.div`
-    ${dialogBackdrop}
-    z-index: 3000;
-    display: grid;
-    place-items: center;
-    padding: 24px;
-`;
-
-const Card = styled.div`
+const Card = styled(DialogCard)`
     width: min(440px, 100%);
-    padding: 18px 18px 14px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-md);
-    background: var(--bg-secondary);
-    box-shadow: var(--shadow-dialog);
-    ${popInStyle}
-`;
-
-const Title = styled.h2`
-    margin: 0 0 8px;
-    color: var(--text-primary);
-    font-size: 14px;
-    font-weight: 600;
 `;
 
 const Body = styled.p`
@@ -98,32 +62,4 @@ const Body = styled.p`
     line-height: 1.55;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-`;
-
-const Actions = styled.div`
-    display: flex;
-    justify-content: flex-end;
-`;
-
-const Button = styled.button`
-    min-width: 84px;
-    padding: 7px 12px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    background: var(--bg-input);
-    color: var(--text-secondary);
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
-    transition: border-color 130ms ease, color 130ms ease;
-
-    &:hover {
-        border-color: var(--border-color-hover);
-        color: var(--text-primary);
-    }
-
-    &:focus-visible {
-        outline: 2px solid var(--border-color-focus);
-        outline-offset: 1px;
-    }
 `;

@@ -1,9 +1,10 @@
-import {useEffect, useRef} from "react";
+import {useRef} from "react";
 import styled from "styled-components";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import type {TabGroupInfo, TabInfo} from "../tabs";
-import {elevatedPanel} from "../ui/panel";
-import {panelInStyle} from "../ui/motion";
+import {useDismissable} from "../ui/dismiss";
+import {sectionLabel} from "../ui/atoms";
+import {PanelBody, PanelClose, PanelHead, PanelSurface, PanelTitle, PanelTrigger} from "../ui/panelChrome";
 import {plural} from "../utils/format";
 import {
     ArchiveIcon,
@@ -49,43 +50,29 @@ export function TabsPanel({tabs, groups, savedGroups, onSelect, onRestoreGroup, 
     const root = useRef<HTMLDivElement | null>(null);
     const setOpen = onOpenChange;
 
-    useEffect(() => {
-        if (!open) return;
-
-        const close = (event: PointerEvent) => {
-            if (!root.current?.contains(event.target as Node)) setOpen(false);
-        };
-        const dismiss = () => setOpen(false);
-
-        window.addEventListener("pointerdown", close);
-        window.addEventListener("blur", dismiss);
-        return () => {
-            window.removeEventListener("pointerdown", close);
-            window.removeEventListener("blur", dismiss);
-        };
-    }, [open]);
+    useDismissable(root, () => setOpen(false), {enabled: open});
 
     return (
         <Root ref={root}>
-            <Button
+            <PanelTrigger
                 $active={open}
                 onClick={() => setOpen(!open)}
                 title={t("all_tabs")}
                 type="button"
             >
                 <TabsIcon size={15}/>
-            </Button>
+            </PanelTrigger>
 
             {open && (
-                <Panel>
-                    <Head>
-                        <Title><TabsIcon size={12}/>{t("all_tabs")}</Title>
-                        <Close onClick={() => setOpen(false)} title={t("close")} type="button">
+                <PanelSurface $maxHeight="min(70vh, 520px)" $width="390px">
+                    <PanelHead>
+                        <PanelTitle><TabsIcon size={12}/>{t("all_tabs")}</PanelTitle>
+                        <PanelClose onClick={() => setOpen(false)} title={t("close")} type="button">
                             <CrossIcon size={10}/>
-                        </Close>
-                    </Head>
+                        </PanelClose>
+                    </PanelHead>
 
-                    <Body>
+                    <PanelBody>
                         <Section>{t("open_tabs")}</Section>
                         {tabs.map((tab) => {
                             const group = tab.groupId ? groups.find((item) => item.id === tab.groupId) : undefined;
@@ -135,7 +122,7 @@ export function TabsPanel({tabs, groups, savedGroups, onSelect, onRestoreGroup, 
                                     </Text>
                                 </Row>
                             ))}
-                    </Body>
+                    </PanelBody>
 
                     <Footer onClick={(event) => {
                         setOpen(false);
@@ -144,7 +131,7 @@ export function TabsPanel({tabs, groups, savedGroups, onSelect, onRestoreGroup, 
                         <ClockIcon size={14}/>
                         {t("history")}
                     </Footer>
-                </Panel>
+                </PanelSurface>
             )}
         </Root>
     );
@@ -173,103 +160,11 @@ const Root = styled.div`
     display: flex;
 `;
 
-const Button = styled.button<{ $active: boolean }>`
-    display: grid;
-    place-items: center;
-    width: 38px;
-    height: 100%;
-    border: 0;
-    background: ${({$active}) => $active ? "rgba(var(--accent-rgb), 0.12)" : "transparent"};
-    color: ${({$active}) => $active ? "var(--accent-primary)" : "var(--text-secondary)"};
-    cursor: pointer;
-    transition: background 130ms ease, color 130ms ease;
-
-    &:hover {
-        background: rgba(var(--accent-rgb), 0.10);
-        color: var(--text-primary);
-    }
-`;
-
-const Panel = styled.div`
-    position: absolute;
-    top: calc(100% + 8px);
-    right: 0;
-    z-index: 60;
-    display: flex;
-    flex-direction: column;
-    width: 390px;
-    max-height: min(70vh, 520px);
-    overflow: hidden;
-    ${elevatedPanel}
-    ${panelInStyle}
-`;
-
-const Head = styled.div`
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 11px 12px;
-    border-bottom: 1px solid var(--border-color);
-    background: rgba(var(--accent-rgb), 0.05);
-`;
-
-const Title = styled.span`
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    font-size: 10px;
-    font-weight: 600;
-    color: var(--text-secondary);
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-
-    &::before {
-        content: "";
-        width: 2px;
-        height: 10px;
-        flex-shrink: 0;
-        border-radius: 2px;
-        background: var(--accent-gradient);
-    }
-
-    svg {
-        flex-shrink: 0;
-        color: var(--accent-primary);
-    }
-`;
-
-const Close = styled.button`
-    display: grid;
-    place-items: center;
-    width: 22px;
-    height: 22px;
-    border: 0;
-    border-radius: 5px;
-    background: transparent;
-    color: var(--text-muted);
-    cursor: pointer;
-    transition: background 120ms ease, color 120ms ease;
-
-    &:hover {
-        background: var(--bg-card-hover);
-        color: var(--text-primary);
-    }
-`;
-
-const Body = styled.div`
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-    overflow-y: auto;
-`;
-
+/** The groups' captions are a step smaller than a page heading, so they set their own size. */
 const Section = styled.span`
     padding: 9px 12px 5px;
+    ${sectionLabel}
     font-size: 9px;
-    font-weight: 600;
-    color: var(--text-muted);
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
 `;
 
 const Row = styled.button`

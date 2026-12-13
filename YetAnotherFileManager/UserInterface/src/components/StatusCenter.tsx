@@ -1,11 +1,13 @@
-import {useEffect, useRef} from "react";
+import {useRef} from "react";
 import styled from "styled-components";
 import type {TaskInfo} from "../api/tasks";
 import {formatBytes, plural} from "../utils/format";
 import {CheckIcon, CrossIcon, StatusIcon} from "./Icons";
 import {CountBadge} from "./CountBadge";
-import {elevatedPanel} from "../ui/panel";
-import {fadeInStyle, panelInStyle} from "../ui/motion";
+import {fadeInStyle} from "../ui/motion";
+import {useDismissable} from "../ui/dismiss";
+import {PanelBody, PanelClose, PanelHead, PanelSurface, PanelTitle, PanelTrigger} from "../ui/panelChrome";
+import {Spinner} from "../ui/atoms";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 interface StatusCenterProps {
@@ -27,21 +29,7 @@ export function StatusCenter({tasks, onClear, onCancel, open, onOpenChange, shor
     const running = tasks.filter((task) => task.state === "running" || task.state === "cancelling").length;
     const total = tasks.length;
 
-    useEffect(() => {
-        if (!open) return;
-
-        const close = (event: PointerEvent) => {
-            if (!root.current?.contains(event.target as Node)) onOpenChange(false);
-        };
-
-        const dismiss = () => onOpenChange(false);
-        window.addEventListener("pointerdown", close);
-        window.addEventListener("blur", dismiss);
-        return () => {
-            window.removeEventListener("pointerdown", close);
-            window.removeEventListener("blur", dismiss);
-        };
-    }, [open, onOpenChange]);
+    useDismissable(root, () => onOpenChange(false), {enabled: open});
 
     return (
         <Root ref={root}>
@@ -57,8 +45,8 @@ export function StatusCenter({tasks, onClear, onCancel, open, onOpenChange, shor
             </ActivityButton>
 
             {open && (
-                <Panel>
-                    <PanelHead>
+                <PanelSurface $maxHeight="396px" $width="348px">
+                    <Head>
                         <PanelTitle><StatusIcon size={12}/>{t("status_center")}</PanelTitle>
                         <PanelActions>
                             <TextButton
@@ -68,20 +56,20 @@ export function StatusCenter({tasks, onClear, onCancel, open, onOpenChange, shor
                             >
                                 {t("clear_finished")}
                             </TextButton>
-                            <ClosePanel onClick={() => onOpenChange(false)} title={t("close")} type="button">
+                            <PanelClose onClick={() => onOpenChange(false)} title={t("close")} type="button">
                                 <CrossIcon size={10}/>
-                            </ClosePanel>
+                            </PanelClose>
                         </PanelActions>
-                    </PanelHead>
+                    </Head>
 
                     {tasks.length === 0
                         ? <Empty>{t("no_operations_yet")}</Empty>
                         : (
-                            <List>
+                            <PanelBody $padding="4px">
                                 {tasks.map((task) => <TaskRow key={task.id} onCancel={onCancel} task={task}/>)}
-                            </List>
+                            </PanelBody>
                         )}
-                </Panel>
+                </PanelSurface>
             )}
         </Root>
     );
@@ -103,7 +91,7 @@ function TaskRow({task, onCancel}: { task: TaskInfo; onCancel: (id: string) => v
                         ? <CheckIcon size={10}/>
                         : task.state === "failed"
                             ? <CrossIcon size={10}/>
-                            : <Spin/>}
+                            : <Spinner duration={800} head="var(--accent-primary)" size={9} track="rgba(var(--accent-rgb), 0.25)" width={2}/>}
                 </State>
                 <RowLabel title={task.label}>{task.label}</RowLabel>
                 {cancelling && <RowMeta>{t("cancelling")}</RowMeta>}
@@ -136,71 +124,14 @@ const Root = styled.div`
     display: flex;
 `;
 
-const ActivityButton = styled.button<{ $active: boolean }>`
+/** The count sits in the corner of the button, so the button is the badge's anchor. */
+const ActivityButton = styled(PanelTrigger)`
     position: relative;
-    display: grid;
-    place-items: center;
-    width: 38px;
-    height: 100%;
-    border: 0;
-    background: ${({$active}) => $active ? "rgba(var(--accent-rgb), 0.12)" : "transparent"};
-    color: ${({$active}) => $active ? "var(--accent-primary)" : "var(--text-secondary)"};
-    cursor: pointer;
-    transition: background 130ms ease, color 130ms ease;
-
-    &:hover {
-        background: rgba(var(--accent-rgb), 0.10);
-        color: var(--text-primary);
-    }
 `;
 
-const Panel = styled.div`
-    position: absolute;
-    top: calc(100% + 8px);
-    right: 0;
-    z-index: 60;
-    width: 348px;
-    max-height: 396px;
-    overflow: hidden;
-    display: flex;
-    flex-direction: column;
-    ${elevatedPanel}
-    ${panelInStyle}
-`;
-
-const PanelHead = styled.div`
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
+/** The clear button and the close belong together, so the title never pushes into them. */
+const Head = styled(PanelHead)`
     gap: 10px;
-    padding: 11px 12px;
-    border-bottom: 1px solid var(--border-color);
-    background: rgba(var(--accent-rgb), 0.05);
-`;
-
-const PanelTitle = styled.span`
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    font-size: 10px;
-    font-weight: 600;
-    color: var(--text-secondary);
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-
-    &::before {
-        content: "";
-        width: 2px;
-        height: 10px;
-        flex-shrink: 0;
-        border-radius: 2px;
-        background: var(--accent-gradient);
-    }
-
-    svg {
-        flex-shrink: 0;
-        color: var(--accent-primary);
-    }
 `;
 
 const PanelActions = styled.div`
@@ -230,32 +161,6 @@ const TextButton = styled.button`
         opacity: 0.45;
         cursor: default;
     }
-`;
-
-const ClosePanel = styled.button`
-    display: grid;
-    place-items: center;
-    width: 22px;
-    height: 22px;
-    border: 1px solid transparent;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--text-muted);
-    cursor: pointer;
-    transition: background 130ms ease, border-color 130ms ease, color 130ms ease;
-
-    &:hover {
-        border-color: var(--border-color);
-        background: rgba(var(--accent-rgb), 0.10);
-        color: var(--text-primary);
-    }
-`;
-
-const List = styled.div`
-    display: flex;
-    flex-direction: column;
-    overflow-y: auto;
-    padding: 4px;
 `;
 
 const Empty = styled.p`
@@ -302,21 +207,6 @@ const State = styled.span<{ $state: string }>`
             ? "#f87171"
             : $state === "done" ? "#4ade80" : "var(--accent-primary)"};
     transition: background 130ms ease, color 130ms ease;
-`;
-
-const Spin = styled.span`
-    width: 9px;
-    height: 9px;
-    border: 2px solid rgba(var(--accent-rgb), 0.25);
-    border-top-color: var(--accent-primary);
-    border-radius: 50%;
-    animation: yafm-task-spin 800ms linear infinite;
-
-    @keyframes yafm-task-spin {
-        to {
-            transform: rotate(360deg);
-        }
-    }
 `;
 
 const RowLabel = styled.span`

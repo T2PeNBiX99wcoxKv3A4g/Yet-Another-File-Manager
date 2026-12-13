@@ -3,6 +3,7 @@ import styled from "styled-components";
 import {PathIcon} from "./PathIcon";
 import {CheckIcon, CrossIcon, PackageIcon} from "./Icons";
 import {elevatedPanel} from "../ui/panel";
+import {MetaTag} from "../ui/atoms";
 import {popInStyle} from "../ui/motion";
 import {parentPath} from "../utils/format";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
@@ -353,7 +354,7 @@ export function FileTray({
                 <Title>
                     <PackageIcon size={12}/>
                     {t("tray")}
-                    <Count>{total}</Count>
+                    <MetaTag filled padding="0 5px" tone="count">{total}</MetaTag>
                 </Title>
                 <HeadActions onPointerDown={(event) => event.stopPropagation()}>
                     <SmallButton onClick={toggleAll} title={allSelected ? t("select_none") : t("select_all")}
@@ -372,7 +373,7 @@ export function FileTray({
             <List>
                 <SectionHead>
                     {t("in_this_app")}
-                    <Count>{items.length}</Count>
+                    <MetaTag filled padding="0 5px" tone="count">{items.length}</MetaTag>
                 </SectionHead>
 
                 {items.length === 0 && <DropHint>{t("drag_files_or_folders_here")}</DropHint>}
@@ -382,7 +383,7 @@ export function FileTray({
                     <>
                         <SectionHead $clipboard>
                             {t("clipboard")}
-                            <Count>{clipboardItems.length}</Count>
+                            <MetaTag filled padding="0 5px" tone="count">{clipboardItems.length}</MetaTag>
                             {clipboardMove && <CutTag>{t("cut")}</CutTag>}
                         </SectionHead>
                         {clipboardItems.map((item) => row(item, clipboardMove))}
@@ -473,16 +474,6 @@ const Title = styled.span`
         flex-shrink: 0;
         color: var(--accent-primary);
     }
-`;
-
-const Count = styled.span`
-    padding: 0 5px;
-    border-radius: 999px;
-    background: rgba(var(--accent-rgb), 0.16);
-    color: var(--text-secondary);
-    font-family: var(--font-mono);
-    font-size: 9px;
-    font-weight: 400;
 `;
 
 const HeadActions = styled.span`

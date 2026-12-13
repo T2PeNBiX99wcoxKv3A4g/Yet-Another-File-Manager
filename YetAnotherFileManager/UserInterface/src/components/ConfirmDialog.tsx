@@ -1,8 +1,8 @@
-import {useEffect, useRef} from "react";
+import {useRef} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
-import {dialogBackdrop} from "../ui/panel";
-import {popInStyle} from "../ui/motion";
+import {DialogActions, DialogButton, DialogCard, DialogOverlay, DialogTitle} from "../ui/dialog";
+import {useDialogKeys} from "../ui/dialogKeys";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 interface ConfirmDialogProps {
@@ -25,76 +25,36 @@ export function ConfirmDialog({
     const t = useTranslation();
     const confirm = useRef<HTMLButtonElement | null>(null);
 
-    useEffect(() => {
-        if (!open) return;
-
-        confirm.current?.focus();
-
-        // Keep the file manager's shortcuts (Delete, Ctrl+A, typing to search) from firing behind
-        // the dialog. Escape closes it; Enter activates the focused confirm button.
-        const onKey = (event: KeyboardEvent) => {
-            if (event.key === "Escape") {
-                event.preventDefault();
-                event.stopPropagation();
-                onCancel();
-                return;
-            }
-
-            if (event.key !== "Tab")
-                event.stopPropagation();
-        };
-
-        window.addEventListener("keydown", onKey, true);
-        return () => window.removeEventListener("keydown", onKey, true);
-    }, [open, onCancel]);
+    // The confirm button has the focus, so Enter activates the answer the dialog was opened for.
+    useDialogKeys({onCancel, initialFocus: confirm, open});
 
     if (!open)
         return null;
 
     return createPortal(
-        <Overlay
+        <DialogOverlay
+            $zIndex={3000}
             onPointerDown={(event) => {
                 if (event.target === event.currentTarget) onCancel();
             }}
         >
             <Card role="alertdialog" aria-modal="true">
-                <Title>{title}</Title>
+                <DialogTitle>{title}</DialogTitle>
                 <Message>{message}</Message>
-                <Actions>
-                    <Button onClick={onCancel} type="button">{t("cancel")}</Button>
-                    <Button $danger={danger} onClick={onConfirm} ref={confirm} type="button">
+                <DialogActions>
+                    <DialogButton onClick={onCancel} type="button">{t("cancel")}</DialogButton>
+                    <DialogButton $danger={danger} onClick={onConfirm} ref={confirm} type="button">
                         {confirmLabel}
-                    </Button>
-                </Actions>
+                    </DialogButton>
+                </DialogActions>
             </Card>
-        </Overlay>,
+        </DialogOverlay>,
         document.body,
     );
 }
 
-const Overlay = styled.div`
-    ${dialogBackdrop}
-    z-index: 3000;
-    display: grid;
-    place-items: center;
-    padding: 24px;
-`;
-
-const Card = styled.div`
+const Card = styled(DialogCard)`
     width: min(420px, 100%);
-    padding: 18px 18px 14px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-md);
-    background: var(--bg-secondary);
-    box-shadow: var(--shadow-dialog);
-    ${popInStyle}
-`;
-
-const Title = styled.h2`
-    margin: 0 0 8px;
-    color: var(--text-primary);
-    font-size: 14px;
-    font-weight: 600;
 `;
 
 const Message = styled.p`
@@ -105,33 +65,4 @@ const Message = styled.p`
     /* Long paths have no spaces, so they have to be broken inside the card. */
     overflow-wrap: anywhere;
     word-break: break-word;
-`;
-
-const Actions = styled.div`
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-`;
-
-const Button = styled.button<{ $danger?: boolean }>`
-    min-width: 84px;
-    padding: 7px 12px;
-    border: 1px solid ${({$danger}) => $danger ? "rgba(248, 113, 113, 0.5)" : "var(--border-color)"};
-    border-radius: var(--radius-sm);
-    background: ${({$danger}) => $danger ? "rgba(248, 113, 113, 0.16)" : "var(--bg-input)"};
-    color: ${({$danger}) => $danger ? "#fca5a5" : "var(--text-secondary)"};
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
-    transition: border-color 130ms ease, color 130ms ease;
-
-    &:hover {
-        border-color: ${({$danger}) => $danger ? "rgba(248, 113, 113, 0.8)" : "var(--border-color-hover)"};
-        color: ${({$danger}) => $danger ? "#fecaca" : "var(--text-primary)"};
-    }
-
-    &:focus-visible {
-        outline: 2px solid var(--border-color-focus);
-        outline-offset: 1px;
-    }
 `;

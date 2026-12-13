@@ -3,8 +3,8 @@ import {createPortal} from "react-dom";
 import styled from "styled-components";
 import type {CompressOptions} from "../api/operations";
 import {requestFolder} from "../folder-picker";
-import {dialogBackdrop} from "../ui/panel";
-import {popInStyle} from "../ui/motion";
+import {DialogActions, DialogButton, DialogCard, DialogOverlay, DialogTitle} from "../ui/dialog";
+import {useDialogKeys} from "../ui/dialogKeys";
 import {SelectMenu} from "./SelectMenu";
 import {type LocalizationKey, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
@@ -72,23 +72,12 @@ export function CompressDialog({initialDirectory, initialName, onCancel, onCompr
     const [split, setSplit] = useState("0");
     const [busy, setBusy] = useState(false);
 
+    // The proposed name has the focus, selected whole, so the dialog opens ready to be typed over.
+    useDialogKeys({onCancel, initialFocus: nameInput});
+
     useEffect(() => {
-        nameInput.current?.focus();
         nameInput.current?.select();
-
-        const onKey = (event: KeyboardEvent) => {
-            if (event.key === "Escape") {
-                event.preventDefault();
-                event.stopPropagation();
-                onCancel();
-            } else if (event.key !== "Tab") {
-                event.stopPropagation();
-            }
-        };
-
-        window.addEventListener("keydown", onKey, true);
-        return () => window.removeEventListener("keydown", onKey, true);
-    }, [onCancel]);
+    }, []);
 
     const chosenFormat = Formats.find((item) => item.value === format) ?? Formats[0];
     const zipFormat = format === "zip" || format === "zipx";
@@ -117,9 +106,12 @@ export function CompressDialog({initialDirectory, initialName, onCancel, onCompr
     };
 
     return createPortal(
-        <Overlay onPointerDown={(event) => {
-            if (event.target === event.currentTarget && !busy) onCancel();
-        }}>
+        <DialogOverlay
+            $zIndex={3600}
+            onPointerDown={(event) => {
+                if (event.target === event.currentTarget && !busy) onCancel();
+            }}
+        >
             <Card aria-modal="true" role="dialog">
                 <Title>{t("compress_to")}</Title>
                 <Field>
@@ -219,34 +211,18 @@ export function CompressDialog({initialDirectory, initialName, onCancel, onCompr
                     </Primary>
                 </Actions>
             </Card>
-        </Overlay>,
+        </DialogOverlay>,
         document.body,
     );
 }
 
-const Overlay = styled.div`
-    ${dialogBackdrop}
-    z-index: 3600;
-    display: grid;
-    place-items: center;
-    padding: 24px;
-`;
-
-const Card = styled.div`
+const Card = styled(DialogCard)`
     width: min(490px, 100%);
     padding: 18px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-md);
-    background: var(--bg-secondary);
-    box-shadow: var(--shadow-dialog);
-    ${popInStyle}
 `;
 
-const Title = styled.h2`
+const Title = styled(DialogTitle)`
     margin: 0 0 18px;
-    color: var(--text-primary);
-    font-size: 14px;
-    font-weight: 600;
 `;
 
 const Field = styled.div<{ $stack?: boolean }>`
@@ -307,33 +283,19 @@ const Path = styled.span`
     white-space: nowrap;
 `;
 
-const Actions = styled.div`
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
+const Actions = styled(DialogActions)`
     margin-top: 20px;
 `;
 
-const Button = styled.button`
+/** The small control beside the fields, and the two buttons that close the dialog. */
+const Button = styled(DialogButton)`
+    min-width: auto;
     min-height: 32px;
     padding: 0 11px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    background: var(--bg-input);
-    color: var(--text-secondary);
-    font: inherit;
     font-size: 11px;
-    cursor: pointer;
-    transition: border-color 130ms ease, color 130ms ease;
-
-    &:hover:not(:disabled) {
-        border-color: var(--border-color-hover);
-        color: var(--text-primary);
-    }
 
     &:disabled {
         opacity: 0.5;
-        cursor: default;
     }
 `;
 

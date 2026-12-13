@@ -3,8 +3,10 @@ import styled from "styled-components";
 import type {DirectoryView, ResolvedView} from "../api/files";
 import {defaultViewSettings} from "../api/files";
 import {GlobalTag} from "./GlobalTag";
-import {cardSurface, elevatedPanel} from "../ui/panel";
-import {panelInStyle} from "../ui/motion";
+import {cardSurface} from "../ui/panel";
+import {Range, rangeFill} from "../ui/inputs";
+import {useDismissable} from "../ui/dismiss";
+import {PanelBody, PanelClose, PanelHead, PanelSurface, PanelTitle, PanelTrigger} from "../ui/panelChrome";
 import {ViewColumns, ResetColumnWidthsEvent} from "./FileList";
 import {CrossIcon, EyeIcon, GridIcon, ListIcon, PanelIcon, RefreshIcon, SplitIcon} from "./Icons";
 import {type LocalizationKey, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
@@ -79,26 +81,7 @@ export function ViewMenu({
     const setOpen = onOpenChange ?? setLocalOpen;
     const root = useRef<HTMLDivElement | null>(null);
 
-    useEffect(() => {
-        if (!open) return;
-        const close = () => setOpen(false);
-
-        const closeOnPointer = (event: PointerEvent) => {
-            if (!root.current?.contains(event.target as Node)) setOpen(false);
-        };
-        const closeOnEscape = (event: KeyboardEvent) => {
-            if (event.key === "Escape") setOpen(false);
-        };
-
-        window.addEventListener("pointerdown", closeOnPointer);
-        window.addEventListener("blur", close);
-        window.addEventListener("keydown", closeOnEscape);
-        return () => {
-            window.removeEventListener("pointerdown", closeOnPointer);
-            window.removeEventListener("blur", close);
-            window.removeEventListener("keydown", closeOnEscape);
-        };
-    }, [open]);
+    useDismissable(root, () => setOpen(false), {enabled: open, escape: true});
 
     useEffect(() => {
         if (disabled) setOpen(false);
@@ -125,7 +108,7 @@ export function ViewMenu({
 
     return (
         <Root ref={root}>
-            <Trigger
+            <PanelTrigger
                 $active={open}
                 data-shortcut={shortcut || undefined}
                 disabled={disabled}
@@ -134,18 +117,18 @@ export function ViewMenu({
                 type="button"
             >
                 {view?.mode === "grid" ? <GridIcon size={14}/> : <ListIcon size={14}/>}
-            </Trigger>
+            </PanelTrigger>
 
             {open && (
-                <Panel>
-                    <Head>
-                        <Title><PanelIcon size={12}/>{t("view")}</Title>
-                        <Close onClick={() => setOpen(false)} title={t("close")} type="button">
+                <PanelSurface $maxHeight="min(600px, calc(100vh - 60px))" $width="320px">
+                    <PanelHead>
+                        <PanelTitle><PanelIcon size={12}/>{t("view")}</PanelTitle>
+                        <PanelClose onClick={() => setOpen(false)} title={t("close")} type="button">
                             <CrossIcon size={10}/>
-                        </Close>
-                    </Head>
+                        </PanelClose>
+                    </PanelHead>
 
-                    <Body>
+                    <PanelBody $gap="8px" $padding="10px 12px 12px">
                         {layout && (
                             <>
                                 {modeSwitch && (
@@ -168,7 +151,7 @@ export function ViewMenu({
                                             </FieldLabel>
                                             <Track>
                                                 <Range
-                                                    $fill={trackFill(view.iconSize, 16, 48)}
+                                                    $fill={rangeFill(view.iconSize, 16, 48)}
                                                     aria-label={t("list_icon_size")}
                                                     max={48}
                                                     min={16}
@@ -196,7 +179,7 @@ export function ViewMenu({
                                         </FieldLabel>
                                         <Track>
                                             <Range
-                                                $fill={trackFill(view.gridSize, 100, 260)}
+                                                $fill={rangeFill(view.gridSize, 100, 260)}
                                                 aria-label={t("grid_size")}
                                                 max={260}
                                                 min={100}
@@ -266,120 +249,17 @@ export function ViewMenu({
                                 </Check>
                             </Group>
                         )}
-                    </Body>
-                </Panel>
+                    </PanelBody>
+                </PanelSurface>
             )}
         </Root>
     );
 }
 
-/** Where the thumb sits on its track, so the filled part of the slider matches the value. */
-const trackFill = (value: number, min: number, max: number) =>
-    Math.min(100, Math.max(0, ((value - min) / (max - min)) * 100));
-
 const Root = styled.div`
     position: relative;
     display: flex;
     height: 100%;
-`;
-
-const Trigger = styled.button<{ $active: boolean }>`
-    display: grid;
-    place-items: center;
-    width: 38px;
-    height: 100%;
-    border: 0;
-    background: ${({$active}) => $active ? "rgba(var(--accent-rgb), 0.12)" : "transparent"};
-    color: ${({$active}) => $active ? "var(--accent-primary)" : "var(--text-secondary)"};
-    cursor: pointer;
-    transition: background 130ms ease, color 130ms ease;
-
-    &:hover {
-        background: rgba(var(--accent-rgb), 0.10);
-        color: var(--text-primary);
-    }
-
-    &:disabled {
-        background: transparent;
-        opacity: 0.4;
-        cursor: default;
-    }
-`;
-
-const Panel = styled.div`
-    position: absolute;
-    top: calc(100% + 8px);
-    right: 0;
-    z-index: 60;
-    display: flex;
-    flex-direction: column;
-    width: 320px;
-    max-height: min(600px, calc(100vh - 60px));
-    overflow: hidden;
-    ${elevatedPanel}
-    ${panelInStyle}
-`;
-
-const Head = styled.div`
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 11px 12px;
-    border-bottom: 1px solid var(--border-color);
-    background: rgba(var(--accent-rgb), 0.05);
-    flex-shrink: 0;
-`;
-
-const Title = styled.span`
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    color: var(--text-secondary);
-    font-size: 10px;
-    font-weight: 600;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-
-    &::before {
-        content: "";
-        width: 2px;
-        height: 10px;
-        flex-shrink: 0;
-        border-radius: 2px;
-        background: var(--accent-gradient);
-    }
-
-    svg {
-        flex-shrink: 0;
-        color: var(--accent-primary);
-    }
-`;
-
-const Close = styled.button`
-    display: grid;
-    place-items: center;
-    width: 22px;
-    height: 22px;
-    border: 0;
-    border-radius: 5px;
-    background: transparent;
-    color: var(--text-muted);
-    cursor: pointer;
-    transition: background 120ms ease, color 120ms ease;
-
-    &:hover {
-        background: var(--bg-card-hover);
-        color: var(--text-primary);
-    }
-`;
-
-const Body = styled.div`
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    min-height: 0;
-    overflow-y: auto;
-    padding: 10px 12px 12px;
 `;
 
 /** One block of related settings, drawn as the same card the share and history panels use. */
@@ -519,57 +399,6 @@ const SizeValue = styled.span`
     color: var(--text-secondary);
     font-family: var(--font-mono);
     font-size: 10px;
-`;
-
-/**
- * A range input drawn like the rest of the panel: a thin track that fills with the accent and a
- * round thumb, instead of the engine's own slider, which ignores the theme.
- */
-const Range = styled.input<{ $fill: number }>`
-    width: 100%;
-    height: 14px;
-    margin: 0;
-    background: transparent;
-    cursor: pointer;
-    appearance: none;
-    -webkit-appearance: none;
-
-    &::-webkit-slider-runnable-track {
-        height: 4px;
-        border-radius: 999px;
-        background: linear-gradient(
-            to right,
-            var(--accent-primary) 0%,
-            var(--accent-primary) ${({$fill}) => $fill}%,
-            rgba(var(--accent-rgb), 0.26) ${({$fill}) => $fill}%,
-            rgba(var(--accent-rgb), 0.26) 100%
-        );
-    }
-
-    &::-webkit-slider-thumb {
-        appearance: none;
-        -webkit-appearance: none;
-        width: 12px;
-        height: 12px;
-        margin-top: -4px;
-        border: 0;
-        border-radius: 50%;
-        background: var(--accent-primary);
-        box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.18), 0 1px 3px rgba(2, 6, 23, 0.5);
-        transition: box-shadow 130ms ease;
-    }
-
-    &:hover::-webkit-slider-thumb {
-        box-shadow: 0 0 0 4px rgba(var(--accent-rgb), 0.24), 0 1px 3px rgba(2, 6, 23, 0.5);
-    }
-
-    &:focus-visible {
-        outline: none;
-
-        &::-webkit-slider-thumb {
-            box-shadow: 0 0 0 4px rgba(var(--accent-rgb), 0.32);
-        }
-    }
 `;
 
 /** The column list reads faster in two columns; the long entries take a row of their own. */

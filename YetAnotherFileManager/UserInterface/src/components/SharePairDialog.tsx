@@ -1,8 +1,8 @@
-import {useEffect, useRef} from "react";
+import {useRef} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
-import {dialogBackdrop} from "../ui/panel";
-import {popInStyle} from "../ui/motion";
+import {DialogActions, DialogCard, DialogOverlay, DialogTitle} from "../ui/dialog";
+import {useDialogKeys} from "../ui/dialogKeys";
 import {ServerIcon} from "./Icons";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
@@ -16,25 +16,11 @@ export function SharePairDialog({deviceName, code, onAccept, onReject}: {
     const t = useTranslation();
     const primary = useRef<HTMLButtonElement | null>(null);
 
-    useEffect(() => {
-        primary.current?.focus();
-
-        const onKey = (event: KeyboardEvent) => {
-            if (event.key === "Enter") {
-                event.preventDefault();
-                onAccept();
-            } else if (event.key === "Escape") {
-                event.preventDefault();
-                onReject();
-            }
-        };
-
-        window.addEventListener("keydown", onKey, true);
-        return () => window.removeEventListener("keydown", onKey, true);
-    }, [onAccept, onReject]);
+    // Both keys answer the request wherever the focus is: accepting is what the user is here for.
+    useDialogKeys({onCancel: onReject, onConfirm: onAccept, initialFocus: primary});
 
     return createPortal(
-        <Overlay>
+        <DialogOverlay $zIndex={4500}>
             <Card role="alertdialog" aria-modal="true">
                 <Title><ServerIcon size={15}/>{t("pair_for_sharing")}</Title>
                 <Body>
@@ -47,39 +33,26 @@ export function SharePairDialog({deviceName, code, onAccept, onReject}: {
                     <Primary onClick={onAccept} ref={primary} type="button">{t("accept")}</Primary>
                 </Actions>
             </Card>
-        </Overlay>,
+        </DialogOverlay>,
         document.body,
     );
 }
 
-const Overlay = styled.div`
-    ${dialogBackdrop}
-    z-index: 4500;
-    display: grid;
-    place-items: center;
-    padding: 24px;
-`;
-
-const Card = styled.div`
+const Card = styled(DialogCard)`
     display: flex;
     flex-direction: column;
     gap: 10px;
     width: min(420px, 92vw);
     padding: 18px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-md);
     background: var(--bg-elevated);
     box-shadow: var(--shadow-panel);
-    ${popInStyle}
 `;
 
-const Title = styled.h2`
+const Title = styled(DialogTitle)`
     display: flex;
     align-items: center;
     gap: 8px;
-    color: var(--text-primary);
-    font-size: 14px;
-    font-weight: 600;
+    margin: 0;
 
     svg {
         color: var(--accent-primary);
@@ -111,10 +84,7 @@ const Hint = styled.p`
     line-height: 1.5;
 `;
 
-const Actions = styled.div`
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
+const Actions = styled(DialogActions)`
     margin-top: 4px;
 `;
 

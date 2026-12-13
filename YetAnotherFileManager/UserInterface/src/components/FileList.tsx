@@ -75,6 +75,7 @@ import {isPathDrag, readDraggedPaths, writeDraggedPaths} from "./FileTray";
 import {showMessage} from "../api/dialogs";
 import {downloadSharedFile, isShareLocation} from "../api/share";
 import {setSelectionMenu} from "../ui/selectionMenu";
+import {Pill, Spinner} from "../ui/atoms";
 import {type LocalizationKey, type Translate, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 /**
@@ -3164,19 +3165,19 @@ const GridTile = memo(function GridTile({
                         </TileName>
                     )}
                 {row.entry.isEncrypted && (
-                    <EncryptedBadge title={t("this_archive_is_encrypted_and_asks_for_a_password_when_opened")}>
+                    <Pill tone="amber" title={t("this_archive_is_encrypted_and_asks_for_a_password_when_opened")}>
                         <LockIcon size={9}/>
                         {t("encrypted")}
-                    </EncryptedBadge>
+                    </Pill>
                 )}
                 {busy && (
-                    <BusyBadge title={busyTitle(t, busy)}>
+                    <Pill gap={4} tone="danger" title={busyTitle(t, busy)}>
                         <BusySpin/>
                         {busyLabel(t, busy)}
-                    </BusyBadge>
+                    </Pill>
                 )}
                 {row.cut && (
-                    <CutBadge title={t("this_item_is_cut_and_will_move_when_something_is_pasted")}>
+                    <CutBadge tone="accent" title={t("this_item_is_cut_and_will_move_when_something_is_pasted")}>
                         <CutIcon size={9}/>
                         {t("cut")}
                     </CutBadge>
@@ -3464,16 +3465,16 @@ const ListRow = memo(function ListRow({
                         </NameText>
                     )}
                 {row.entry.isEncrypted && (
-                    <EncryptedBadge title={t("this_archive_is_encrypted_and_asks_for_a_password_when_opened")}>
+                    <Pill tone="amber" title={t("this_archive_is_encrypted_and_asks_for_a_password_when_opened")}>
                         <LockIcon size={9}/>
                         {t("encrypted")}
-                    </EncryptedBadge>
+                    </Pill>
                 )}
                 {busy && (
-                    <BusyBadge title={busyTitle(t, busy)}>
+                    <Pill gap={4} tone="danger" title={busyTitle(t, busy)}>
                         <BusySpin/>
                         {busyLabel(t, busy)}
-                    </BusyBadge>
+                    </Pill>
                 )}
                 {row.git && (
                     <GitStatusMark
@@ -3482,13 +3483,13 @@ const ListRow = memo(function ListRow({
                     />
                 )}
                 {row.repository && (
-                    <RepositoryBadge title={t("git_repository")}>
+                    <Pill tone="violet" title={t("git_repository")}>
                         <GitBranchIcon size={9}/>
                         {t("git")}
-                    </RepositoryBadge>
+                    </Pill>
                 )}
                 {row.cut && (
-                    <CutBadge title={t("this_item_is_cut_and_will_move_when_something_is_pasted")}>
+                    <CutBadge tone="accent" title={t("this_item_is_cut_and_will_move_when_something_is_pasted")}>
                         <CutIcon size={9}/>
                         {t("cut")}
                     </CutBadge>
@@ -3778,74 +3779,10 @@ const NameText = styled.span<{ $broken?: boolean }>`
     white-space: nowrap;
 `;
 
-/** A deliberate, high-contrast marker: an encrypted archive must be obvious before opening. */
-const EncryptedBadge = styled.span`
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    flex-shrink: 0;
-    padding: 1px 6px;
-    border: 1px solid rgba(251, 191, 36, 0.5);
-    border-radius: 999px;
-    background: rgba(251, 191, 36, 0.15);
-    color: #fbbf24;
-    font-size: 8.5px;
-    font-weight: 600;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    white-space: nowrap;
-`;
-
-/** A row an operation is changing: red, with a turning mark, so it cannot be mistaken for idle. */
-const BusyBadge = styled.span`
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    flex-shrink: 0;
-    padding: 1px 6px;
-    border: 1px solid rgba(248, 113, 113, 0.5);
-    border-radius: 999px;
-    background: rgba(248, 113, 113, 0.16);
-    color: #f87171;
-    font-size: 8.5px;
-    font-weight: 600;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    white-space: nowrap;
-`;
-
-const BusySpin = styled.span`
-    width: 7px;
-    height: 7px;
-    border: 1.5px solid rgba(248, 113, 113, 0.3);
-    border-top-color: #f87171;
-    border-radius: 50%;
-    animation: yafm-busy-spin 700ms linear infinite;
-
-    @keyframes yafm-busy-spin {
-        to {
-            transform: rotate(360deg);
-        }
-    }
-`;
-
-/** A folder that is a repository root, shown next to its name in the list. */
-const RepositoryBadge = styled.span`
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    flex-shrink: 0;
-    padding: 1px 6px;
-    border: 1px solid rgba(167, 139, 250, 0.5);
-    border-radius: 999px;
-    background: rgba(167, 139, 250, 0.15);
-    color: #a78bfa;
-    font-size: 8.5px;
-    font-weight: 600;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    white-space: nowrap;
-`;
+/** A row an operation is changing turns a small red ring while it works. */
+function BusySpin() {
+    return <Spinner duration={700} head="#f87171" size={7} track="rgba(248, 113, 113, 0.3)" width={1.5}/>;
+}
 
 /** The same fact on a tile, as a small branch mark over the folder icon. */
 const RepositoryMark = styled.span`
@@ -3965,22 +3902,8 @@ const GitMark = styled.span<{ $tone: string }>`
     line-height: 1;
 `;
 
-/** Marks a row the user cut, in the same pill the archive and link hints use. */
-const CutBadge = styled.span`
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    flex-shrink: 0;
-    padding: 1px 6px;
-    border: 1px solid rgba(var(--accent-rgb), 0.4);
-    border-radius: 999px;
-    background: rgba(var(--accent-rgb), 0.14);
-    color: var(--accent-primary);
-    font-size: 8.5px;
-    font-weight: 600;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    white-space: nowrap;
+/** A row the user cut, in the same pill the archive and repository hints use, a touch quieter. */
+const CutBadge = styled(Pill)`
     opacity: 0.85;
 `;
 

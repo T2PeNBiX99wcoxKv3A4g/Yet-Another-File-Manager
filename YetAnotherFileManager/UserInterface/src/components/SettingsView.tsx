@@ -64,6 +64,9 @@ import {requestFile, requestFolder} from "../folder-picker";
 import {SelectMenu} from "./SelectMenu";
 import {ConfirmDialog} from "./ConfirmDialog";
 import {type PageFind, useTextSearch} from "../ui/textSearch";
+import {Range, rangeFill} from "../ui/inputs";
+import {Notice, UsageBar, sectionLabel} from "../ui/atoms";
+import {cardSurface} from "../ui/panel";
 import {createTag, deleteTag, listTags, renameTag, setTagColor, type TagCatalogEntry} from "../api/tags";
 import {
     ArchiveIcon,
@@ -2455,6 +2458,7 @@ export function SettingsView({
                             <Label>{t("blur")}</Label>
                             <RowEnd>
                                 <RangeInput
+                                    $fill={rangeFill(settings?.backgroundBlur ?? configDefaults().backgroundBlur, 0, 40)}
                                     max={40}
                                     min={0}
                                     onChange={(event) => changeLook({backgroundBlur: Number(event.target.value)})}
@@ -2468,6 +2472,7 @@ export function SettingsView({
                             <Label>{t("saturation")}</Label>
                             <RowEnd>
                                 <RangeInput
+                                    $fill={rangeFill(settings?.backgroundSaturation ?? configDefaults().backgroundSaturation, 0, 200)}
                                     max={200}
                                     min={0}
                                     onChange={(event) => changeLook({backgroundSaturation: Number(event.target.value)})}
@@ -2481,6 +2486,7 @@ export function SettingsView({
                             <Label>{t("brightness")}</Label>
                             <RowEnd>
                                 <RangeInput
+                                    $fill={rangeFill(settings?.backgroundBrightness ?? configDefaults().backgroundBrightness, 40, 150)}
                                     max={150}
                                     min={40}
                                     onChange={(event) => changeLook({backgroundBrightness: Number(event.target.value)})}
@@ -2589,6 +2595,7 @@ export function SettingsView({
                             </RowText>
                             <RowEnd>
                                 <RangeInput
+                                    $fill={rangeFill(settings?.deleteDelaySeconds ?? configDefaults().deleteDelaySeconds, 2, 30)}
                                     max={30}
                                     min={2}
                                     onChange={(event) => void update({deleteDelaySeconds: Number(event.target.value)})}
@@ -2779,6 +2786,7 @@ export function SettingsView({
                             </RowText>
                             <RowEnd>
                                 <RangeInput
+                                    $fill={rangeFill(defaultView.iconSize, 16, 48)}
                                     max={48}
                                     min={16}
                                     onChange={(event) => void update({
@@ -2798,6 +2806,7 @@ export function SettingsView({
                             </RowText>
                             <RowEnd>
                                 <RangeInput
+                                    $fill={rangeFill(defaultView.gridSize, 100, 260)}
                                     max={260}
                                     min={100}
                                     onChange={(event) => void update({
@@ -3152,12 +3161,14 @@ export function SettingsView({
                                     {memory ? `${formatBytes(memory.private)} · ${percent(memory.private, memory.available)}` : "—"}
                                 </Value>
                             </GaugeHead>
-                            <Track>
-                                <TrackFill
-                                    $ratio={memory ? memory.private / Math.max(memory.available, 1) : 0}
-                                    $tone={usageTone(memory ? memory.private / Math.max(memory.available, 1) : 0)}
-                                />
-                            </Track>
+                            <UsageBar
+                                duration={220}
+                                floor={2}
+                                height={6}
+                                radius={3}
+                                ratio={memory ? memory.private / Math.max(memory.available, 1) : 0}
+                                tone={usageTone(memory ? memory.private / Math.max(memory.available, 1) : 0)}
+                            />
                             <Note>
                                 {memory
                                     ? t("committed_of_available_the_runtime_can_use_resident_is_resident_the_webview_runs_in_its_own_process",
@@ -3176,12 +3187,14 @@ export function SettingsView({
                                     {memory ? `${formatBytes(memory.managed)} · ${percent(memory.managed, memory.private)}` : "—"}
                                 </Value>
                             </GaugeHead>
-                            <Track>
-                                <TrackFill
-                                    $ratio={memory ? memory.managed / Math.max(memory.private, 1) : 0}
-                                    $tone="var(--accent-secondary)"
-                                />
-                            </Track>
+                            <UsageBar
+                                duration={220}
+                                floor={2}
+                                height={6}
+                                radius={3}
+                                ratio={memory ? memory.managed / Math.max(memory.private, 1) : 0}
+                                tone="var(--accent-secondary)"
+                            />
                             <Note>
                                 {t("share_of_this_process_that_the_net_heap_holds_thumbnails_and_folder_size_walks_live_here_the_runtime_grows_it_on_demand_and_gives_it_back_after_a_collection")}
                             </Note>
@@ -3196,12 +3209,14 @@ export function SettingsView({
                                         : "—"}
                                 </Value>
                             </GaugeHead>
-                            <Track>
-                                <TrackFill
-                                    $ratio={memory ? Math.max(0, memory.private - memory.managed) / Math.max(memory.private, 1) : 0}
-                                    $tone="var(--accent-primary)"
-                                />
-                            </Track>
+                            <UsageBar
+                                duration={220}
+                                floor={2}
+                                height={6}
+                                radius={3}
+                                ratio={memory ? Math.max(0, memory.private - memory.managed) / Math.max(memory.private, 1) : 0}
+                                tone="var(--accent-primary)"
+                            />
                             <Note>
                                 {t("the_runtime_loaded_libraries_and_the_rust_helper_share_this_part_rust_runs_inside_the_process_so_it_has_no_separate_figure")}
                             </Note>
@@ -3597,7 +3612,9 @@ export function SettingsView({
                         </Block>
                     </Rows>
                     {!(settings?.writeDirectoryIndex ?? configDefaults().writeDirectoryIndex) && (
-                        <Notice>{folderIndexNotice(t, appInfo?.platform)}</Notice>
+                        <Notice lineHeight={1.6} padding="9px 11px" size={11}>
+                            {folderIndexNotice(t, appInfo?.platform)}
+                        </Notice>
                     )}
                 </Section>
 
@@ -4216,8 +4233,10 @@ const Glyph = styled.i`
 const Rows = styled.div`
     display: flex;
     flex-direction: column;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-md);
+    ${cardSurface}
+    /* The settings card sits on the page itself, so the wallpaper shows straight through it: it
+       keeps the dense background and the shadow that hold its labels readable, where a card
+       inside a panel only carries the tint. */
     background: var(--bg-card);
     box-shadow: 0 14px 36px rgba(0, 0, 0, 0.18);
     backdrop-filter: blur(10px);
@@ -4468,15 +4487,14 @@ const Toc = styled.nav`
     scrollbar-width: none;
 `;
 
+/** The contents label is a step smaller than a section heading, so it sets its own size. */
 const TocLabel = styled.span`
     display: block;
     margin-bottom: 8px;
     padding-left: 15px;
+    ${sectionLabel}
     font-size: 8.5px;
-    font-weight: 600;
     letter-spacing: 0.12em;
-    text-transform: uppercase;
-    color: var(--text-muted);
 `;
 
 const TocList = styled.div`
@@ -4633,13 +4651,10 @@ const UpdateHead = styled.div`
     }
 `;
 
+/** The changelog's title is the shared label with the air the update panel gives it. */
 const ChangelogHead = styled.span`
     margin-top: 4px;
-    font-size: 10px;
-    font-weight: 600;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--text-muted);
+    ${sectionLabel}
 `;
 
 /** The release notes, rendered from Markdown by the shared bridge component. */
@@ -4784,22 +4799,6 @@ const GaugeHead = styled.div`
     align-items: baseline;
     justify-content: space-between;
     gap: 12px;
-`;
-
-const Track = styled.div`
-    height: 6px;
-    border-radius: 3px;
-    background: rgba(148, 163, 184, 0.18);
-    overflow: hidden;
-`;
-
-const TrackFill = styled.div<{ $ratio: number; $tone: string }>`
-    /* A usage this small still has to be visible, so the fill never disappears completely. */
-    width: max(${({$ratio}) => Math.min(Math.max($ratio, 0), 1) * 100}%, 2px);
-    height: 100%;
-    border-radius: 3px;
-    background: ${({$tone}) => $tone};
-    transition: width 220ms ease;
 `;
 
 const DeviceList = styled.div`
@@ -5246,9 +5245,9 @@ const Segment = styled.button<{ $on: boolean }>`
     }
 `;
 
-const RangeInput = styled.input`
+/** A slider on a settings row, at the width the row's value label leaves for it. */
+const RangeInput = styled(Range)`
     width: 150px;
-    accent-color: var(--accent-primary);
 `;
 
 const Gallery = styled.div`
@@ -5264,12 +5263,10 @@ const GalleryGroup = styled.div`
     gap: 6px;
 `;
 
+/** The gallery's group captions open the letters a little wider than a section heading does. */
 const GalleryLabel = styled.span`
-    font-size: 10px;
-    font-weight: 600;
+    ${sectionLabel}
     letter-spacing: 0.1em;
-    text-transform: uppercase;
-    color: var(--text-muted);
 `;
 
 const VariantRow = styled.div`
@@ -5692,15 +5689,4 @@ const Footnote = styled.p`
     font-size: 11px;
     line-height: 1.6;
     color: var(--text-muted);
-`;
-
-/** A consequence the user should read before flipping a switch, not a quiet footnote. */
-const Notice = styled.p`
-    padding: 9px 11px;
-    border: 1px solid rgba(251, 191, 36, 0.3);
-    border-radius: var(--radius-sm);
-    background: rgba(251, 191, 36, 0.08);
-    font-size: 11px;
-    line-height: 1.6;
-    color: #fcd34d;
 `;

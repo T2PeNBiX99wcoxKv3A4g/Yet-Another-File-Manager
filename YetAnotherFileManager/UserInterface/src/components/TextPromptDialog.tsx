@@ -2,8 +2,8 @@ import {useEffect, useRef, useState} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
-import {dialogBackdrop} from "../ui/panel";
-import {popInStyle} from "../ui/motion";
+import {DialogActions, DialogCard, DialogOverlay, DialogTitle} from "../ui/dialog";
+import {useDialogKeys} from "../ui/dialogKeys";
 
 interface ColorOption {
     value: string;
@@ -31,23 +31,13 @@ export function TextPromptDialog({title, initial, confirmLabel, colors, initialC
     const [color, setColor] = useState(initialColor ?? colors?.[0]?.value);
     const input = useRef<HTMLInputElement | null>(null);
 
+    // The field takes Enter itself, so the dialog only claims Escape and leaves the rest to it.
+    useDialogKeys({onCancel, initialFocus: input, stopOtherKeys: false});
+
+    // The text the prompt opens with is selected, so typing replaces it instead of appending to it.
     useEffect(() => {
-        input.current?.focus();
         input.current?.select();
     }, []);
-
-    useEffect(() => {
-        const onKey = (event: KeyboardEvent) => {
-            if (event.key === "Escape") {
-                event.preventDefault();
-                event.stopPropagation();
-                onCancel();
-            }
-        };
-
-        window.addEventListener("keydown", onKey, true);
-        return () => window.removeEventListener("keydown", onKey, true);
-    }, [onCancel]);
 
     const submit = () => {
         const trimmed = value.trim();
@@ -55,11 +45,11 @@ export function TextPromptDialog({title, initial, confirmLabel, colors, initialC
     };
 
     return createPortal(
-        <Overlay onPointerDown={(event) => {
+        <DialogOverlay $zIndex={3000} onPointerDown={(event) => {
             if (event.target === event.currentTarget) onCancel();
         }}>
             <Card aria-modal="true" role="dialog">
-                <Title>{title}</Title>
+                <Title as="h3">{title}</Title>
                 <Input
                     aria-label={title}
                     onChange={(event) => setValue(event.target.value)}
@@ -95,34 +85,21 @@ export function TextPromptDialog({title, initial, confirmLabel, colors, initialC
                     </Primary>
                 </Actions>
             </Card>
-        </Overlay>,
+        </DialogOverlay>,
         document.body,
     );
 }
 
-const Overlay = styled.div`
-    ${dialogBackdrop}
-    z-index: 3000;
-    display: grid;
-    place-items: center;
-    padding: 24px;
-`;
-
-const Card = styled.div`
+const Card = styled(DialogCard)`
     width: min(440px, 100%);
     padding: 20px 22px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-md);
     background: var(--bg-elevated);
-    box-shadow: var(--shadow-dialog);
-    ${popInStyle}
 `;
 
-const Title = styled.h3`
+/** The prompt's own heading is one step smaller than the shell's and carries its own spacing. */
+const Title = styled(DialogTitle)`
     margin-bottom: 14px;
     font-size: 13px;
-    font-weight: 600;
-    color: var(--text-primary);
 `;
 
 const Input = styled.input`
@@ -165,10 +142,7 @@ const Swatch = styled.button<{ $active: boolean; $color: string }>`
     }
 `;
 
-const Actions = styled.div`
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
+const Actions = styled(DialogActions)`
     margin-top: 18px;
 `;
 

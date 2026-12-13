@@ -2,8 +2,8 @@ import {useEffect, useRef, useState} from "react";
 import styled from "styled-components";
 import {type HistoryEntry, listHistory, undoHistory} from "../api/history";
 import {formatClock} from "../utils/format";
-import {elevatedPanel} from "../ui/panel";
-import {panelInStyle} from "../ui/motion";
+import {useDismissable} from "../ui/dismiss";
+import {PanelBody, PanelClose, PanelHead, PanelSurface, PanelTitle, PanelTrigger} from "../ui/panelChrome";
 import {ArchiveIcon, ArrowRightIcon, ClockIcon, CopyIcon, CrossIcon, PencilIcon, PlusIcon, TrashIcon} from "./Icons";
 import {type Translate, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
@@ -27,18 +27,10 @@ export function HistoryPanel({open, onOpenChange, shortcut = ""}: {
 
         load();
         const timer = window.setInterval(load, 1000);
-        const close = (event: PointerEvent) => {
-            if (!root.current?.contains(event.target as Node)) setOpen(false);
-        };
-        const dismiss = () => setOpen(false);
-        window.addEventListener("pointerdown", close);
-        window.addEventListener("blur", dismiss);
-        return () => {
-            window.clearInterval(timer);
-            window.removeEventListener("pointerdown", close);
-            window.removeEventListener("blur", dismiss);
-        };
+        return () => window.clearInterval(timer);
     }, [open]);
+
+    useDismissable(root, () => setOpen(false), {enabled: open});
 
     const undo = async (id: number) => {
         setBusy(true);
@@ -52,7 +44,7 @@ export function HistoryPanel({open, onOpenChange, shortcut = ""}: {
 
     return (
         <Root ref={root}>
-            <Button
+            <PanelTrigger
                 $active={open}
                 data-shortcut={shortcut || undefined}
                 onClick={() => setOpen(!open)}
@@ -60,21 +52,21 @@ export function HistoryPanel({open, onOpenChange, shortcut = ""}: {
                 type="button"
             >
                 <ClockIcon size={14}/>
-            </Button>
+            </PanelTrigger>
 
             {open && (
-                <Panel>
-                    <Head>
-                        <Title><ClockIcon size={12}/>{t("history")}</Title>
-                        <Close onClick={() => setOpen(false)} title={t("close")} type="button">
+                <PanelSurface $maxHeight="440px" $width="390px">
+                    <PanelHead>
+                        <PanelTitle><ClockIcon size={12}/>{t("history")}</PanelTitle>
+                        <PanelClose onClick={() => setOpen(false)} title={t("close")} type="button">
                             <CrossIcon size={10}/>
-                        </Close>
-                    </Head>
+                        </PanelClose>
+                    </PanelHead>
 
                     {entries.length === 0
                         ? <Empty>{t("no_operations_yet")}</Empty>
                         : (
-                            <Rows>
+                            <PanelBody>
                                 {entries.map((entry) => (
                                     <Row key={entry.id}>
                                         <RowHead>
@@ -101,9 +93,9 @@ export function HistoryPanel({open, onOpenChange, shortcut = ""}: {
                                         </Actions>
                                     </Row>
                                 ))}
-                            </Rows>
+                            </PanelBody>
                         )}
-                </Panel>
+                </PanelSurface>
             )}
         </Root>
     );
@@ -146,96 +138,6 @@ function HistoryIcon({label}: { label: string }) {
 const Root = styled.div`
     position: relative;
     display: flex;
-`;
-
-const Button = styled.button<{ $active: boolean }>`
-    display: grid;
-    place-items: center;
-    width: 38px;
-    height: 100%;
-    border: 0;
-    background: ${({$active}) => $active ? "rgba(var(--accent-rgb), 0.12)" : "transparent"};
-    color: ${({$active}) => $active ? "var(--accent-primary)" : "var(--text-secondary)"};
-    cursor: pointer;
-    transition: background 130ms ease, color 130ms ease;
-
-    &:hover {
-        background: rgba(var(--accent-rgb), 0.10);
-        color: var(--text-primary);
-    }
-`;
-
-const Panel = styled.div`
-    position: absolute;
-    top: calc(100% + 8px);
-    right: 0;
-    z-index: 60;
-    display: flex;
-    flex-direction: column;
-    width: 390px;
-    max-height: 440px;
-    overflow: hidden;
-    ${elevatedPanel}
-    ${panelInStyle}
-`;
-
-const Head = styled.div`
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 11px 12px;
-    border-bottom: 1px solid var(--border-color);
-    background: rgba(var(--accent-rgb), 0.05);
-`;
-
-const Title = styled.span`
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    font-size: 10px;
-    font-weight: 600;
-    color: var(--text-secondary);
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-
-    &::before {
-        content: "";
-        width: 2px;
-        height: 10px;
-        flex-shrink: 0;
-        border-radius: 2px;
-        background: var(--accent-gradient);
-    }
-
-    svg {
-        flex-shrink: 0;
-        color: var(--accent-primary);
-    }
-`;
-
-const Close = styled.button`
-    display: grid;
-    place-items: center;
-    width: 22px;
-    height: 22px;
-    border: 0;
-    border-radius: 5px;
-    background: transparent;
-    color: var(--text-muted);
-    cursor: pointer;
-    transition: background 120ms ease, color 120ms ease;
-
-    &:hover {
-        background: var(--bg-card-hover);
-        color: var(--text-primary);
-    }
-`;
-
-const Rows = styled.div`
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-    overflow-y: auto;
 `;
 
 const Row = styled.div`

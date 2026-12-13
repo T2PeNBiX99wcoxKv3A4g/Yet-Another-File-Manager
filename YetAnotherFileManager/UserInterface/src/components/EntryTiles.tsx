@@ -1,4 +1,5 @@
 import styled from "styled-components";
+import {sectionLabel} from "../ui/atoms";
 
 /**
  * The tile pieces the folder list and the recycle bin share: the grid of square tiles, the sections
@@ -39,11 +40,7 @@ export const StripHead = styled.div`
     padding: 6px 12px 0;
     margin-bottom: 5px;
     flex-shrink: 0;
-    font-size: 10px;
-    font-weight: 600;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--text-muted);
+    ${sectionLabel}
 `;
 
 export const StripCount = styled.span`
@@ -68,15 +65,13 @@ export const GridSection = styled.section`
 `;
 
 export const GridHeader = styled.h3`
+    ${sectionLabel}
     display: flex;
     align-items: center;
     gap: 8px;
     margin-bottom: 8px;
+    /* A section heading over a grid is one step louder than the caption over a strip. */
     font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--text-muted);
 `;
 
 export const GridCount = styled.span`

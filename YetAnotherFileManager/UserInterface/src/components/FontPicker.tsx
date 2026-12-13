@@ -2,6 +2,7 @@ import {useEffect, useMemo, useRef, useState} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {menuInStyle} from "../ui/motion";
+import {useDismissable} from "../ui/dismiss";
 import {CheckIcon, SearchIcon} from "./Icons";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
@@ -36,33 +37,17 @@ export function FontPicker({value, fonts, defaultLabel, sample, disabled, onChan
             : fonts.filter((family) => family.toLowerCase().includes(needle));
     }, [fonts, query]);
 
+    // The list is in a portal, so the button alone does not cover it; the list carries its marker.
+    useDismissable(button, () => setAnchor(null), {
+        enabled: anchor !== null,
+        escape: true,
+        keep: ["[data-font-menu]"],
+        resize: true,
+        capture: true,
+    });
+
     useEffect(() => {
-        if (!anchor) return;
-
-        search.current?.focus();
-
-        const close = () => setAnchor(null);
-        const onPointerDown = (event: PointerEvent) => {
-            const target = event.target;
-            if (target instanceof Node && button.current?.contains(target)) return;
-            if (target instanceof Element && target.closest("[data-font-menu]")) return;
-            close();
-        };
-        const onKey = (event: KeyboardEvent) => {
-            if (event.key === "Escape") close();
-        };
-
-        window.addEventListener("pointerdown", onPointerDown, true);
-        window.addEventListener("keydown", onKey, true);
-        window.addEventListener("blur", close);
-        window.addEventListener("resize", close);
-
-        return () => {
-            window.removeEventListener("pointerdown", onPointerDown, true);
-            window.removeEventListener("keydown", onKey, true);
-            window.removeEventListener("blur", close);
-            window.removeEventListener("resize", close);
-        };
+        if (anchor) search.current?.focus();
     }, [anchor]);
 
     const toggle = () => {

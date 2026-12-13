@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState} from "react";
+import {useRef, useState} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
@@ -7,8 +7,8 @@ import {useIcon} from "../api/icons";
 import {readStoredJson, writeStoredJson} from "../storage";
 import {formatBytes, formatDate} from "../utils/format";
 import {FileIcon, FolderIcon} from "./Icons";
-import {dialogBackdrop} from "../ui/panel";
-import {popInStyle} from "../ui/motion";
+import {DialogActions, DialogButton, DialogCard, DialogOverlay} from "../ui/dialog";
+import {useDialogKeys} from "../ui/dialogKeys";
 
 type Action = "overwrite" | "rename" | "skip";
 
@@ -98,29 +98,16 @@ export function TransferConflictDialog({conflicts, move, defaultAction, remember
         onResolve(decisions);
     };
 
-    useEffect(() => {
-        acceptButton.current?.focus();
-
-        const onKey = (event: KeyboardEvent) => {
-            if (event.key === "Escape") {
-                event.preventDefault();
-                event.stopPropagation();
-                onResolve(null);
-                return;
-            }
-
-            if (event.key !== "Tab")
-                event.stopPropagation();
-        };
-
-        window.addEventListener("keydown", onKey, true);
-        return () => window.removeEventListener("keydown", onKey, true);
-    }, [onResolve]);
+    // Escape answers for the whole conflict; Enter belongs to the button or the choice it is on.
+    useDialogKeys({onCancel: () => onResolve(null), initialFocus: acceptButton});
 
     return createPortal(
-        <Overlay onPointerDown={(event) => {
-            if (event.target === event.currentTarget) onResolve(null);
-        }}>
+        <DialogOverlay
+            $zIndex={3450}
+            onPointerDown={(event) => {
+                if (event.target === event.currentTarget) onResolve(null);
+            }}
+        >
             <Card aria-label={t("copy_conflicts")} aria-modal="true" role="dialog">
                 <Head>
                     <Title>{title ?? t("copy_conflicts")}</Title>
@@ -257,7 +244,7 @@ export function TransferConflictDialog({conflicts, move, defaultAction, remember
                     </Button>
                 </Footer>
             </Card>
-        </Overlay>,
+        </DialogOverlay>,
         document.body,
     );
 }
@@ -271,24 +258,12 @@ function ConflictIcon({path, directory}: { path?: string | null; directory: bool
         : directory ? <FolderIcon size={22}/> : <FileIcon size={22}/>;
 }
 
-const Overlay = styled.div`
-    ${dialogBackdrop}
-    z-index: 3450;
-    display: grid;
-    place-items: center;
-    padding: 24px;
-`;
-
-const Card = styled.div`
+const Card = styled(DialogCard)`
     display: flex;
     flex-direction: column;
     width: min(640px, 100%);
     max-height: min(780px, 88vh);
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-md);
-    background: var(--bg-secondary);
-    box-shadow: var(--shadow-dialog);
-    ${popInStyle}
+    padding: 0;
 `;
 
 const Head = styled.div`
@@ -483,10 +458,8 @@ const SmallButton = styled.button`
     }
 `;
 
-const Footer = styled.div`
-    display: flex;
+const Footer = styled(DialogActions)`
     align-items: center;
-    gap: 8px;
     padding: 10px 14px;
     border-top: 1px solid var(--border-color);
 `;
@@ -495,24 +468,22 @@ const Spacer = styled.div`
     flex: 1;
 `;
 
-const Button = styled.button<{ $primary?: boolean }>`
+/** The footer's buttons are shorter than the dialog's own, so the list keeps the room. */
+const Button = styled(DialogButton)`
     min-width: 74px;
     padding: 6px 14px;
-    border: 1px solid var(--border-color-hover);
-    border-radius: var(--radius-sm);
+    border-color: var(--border-color-hover);
     background: ${({$primary}) => $primary ? "rgba(var(--accent-rgb), 0.18)" : "var(--bg-input)"};
     color: ${({$primary}) => $primary ? "var(--accent-primary)" : "var(--text-primary)"};
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
     transition: background 130ms ease;
 
     &:hover:not(:disabled) {
+        border-color: var(--border-color-hover);
         background: var(--bg-card-hover);
+        color: ${({$primary}) => $primary ? "var(--accent-primary)" : "var(--text-primary)"};
     }
 
     &:disabled {
         opacity: 0.5;
-        cursor: default;
     }
 `;

@@ -1,7 +1,8 @@
-import {type ReactNode, useEffect, useRef, useState} from "react";
+import {type ReactNode, useRef, useState} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {menuInStyle} from "../ui/motion";
+import {useDismissable} from "../ui/dismiss";
 import {CheckIcon, ChevronRightIcon} from "./Icons";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
@@ -40,35 +41,15 @@ export function SelectMenu({value, options, onChange, disabled, width, icon, too
     const button = useRef<HTMLButtonElement | null>(null);
     const current = options.find((option) => option.value === value) ?? options[0];
 
-    useEffect(() => {
-        if (!anchor) return;
-
-        const close = () => setAnchor(null);
-        const onPointerDown = (event: PointerEvent) => {
-            const target = event.target;
-            if (target instanceof Node && button.current?.contains(target)) return;
-            if (target instanceof Element && target.closest("[data-select-menu]")) return;
-
-            close();
-        };
-        const onKey = (event: KeyboardEvent) => {
-            if (event.key === "Escape") close();
-        };
-
-        window.addEventListener("pointerdown", onPointerDown, true);
-        window.addEventListener("keydown", onKey, true);
-        window.addEventListener("blur", close);
-        window.addEventListener("scroll", close, true);
-        window.addEventListener("resize", close);
-
-        return () => {
-            window.removeEventListener("pointerdown", onPointerDown, true);
-            window.removeEventListener("keydown", onKey, true);
-            window.removeEventListener("blur", close);
-            window.removeEventListener("scroll", close, true);
-            window.removeEventListener("resize", close);
-        };
-    }, [anchor]);
+    // The list is in a portal, so the button alone does not cover it; the list carries its marker.
+    useDismissable(button, () => setAnchor(null), {
+        enabled: anchor !== null,
+        escape: true,
+        keep: ["[data-select-menu]"],
+        resize: true,
+        scroll: true,
+        capture: true,
+    });
 
     const toggle = () => {
         if (anchor) {

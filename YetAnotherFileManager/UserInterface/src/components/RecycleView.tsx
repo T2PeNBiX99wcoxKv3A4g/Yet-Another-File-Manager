@@ -38,6 +38,7 @@ import {
     Tiles,
 } from "./EntryTiles";
 import {setSelectionMenu, useSelectionMenu} from "../ui/selectionMenu";
+import {MetaTag} from "../ui/atoms";
 import {matchesName} from "../find";
 import {type PageFind, useTextSearch} from "../ui/textSearch";
 import {formatBytes, formatDate, plural} from "../utils/format";
@@ -736,9 +737,11 @@ export function RecycleView({
                 <EntryIcon entry={entry} size={iconSize}/>
                 <span>{entry.name}</span>
                 {entry.isOrphan && (
-                    <Tag>{t((entry.hasContent ? "record_missing" : "metadata_only") as LocalizationKey)}</Tag>
+                    <MetaTag tone="amber">
+                        {t((entry.hasContent ? "record_missing" : "metadata_only") as LocalizationKey)}
+                    </MetaTag>
                 )}
-                {entry.owner && <Tag $other>{t("other_profile")}</Tag>}
+                {entry.owner && <MetaTag>{t("other_profile")}</MetaTag>}
             </NameCell>
             {columns.includes("original") && <Origin>{entry.originalPath || "—"}</Origin>}
             {columns.includes("deleted") && <Deleted>{formatDate(entry.deleted)}</Deleted>}
@@ -1440,17 +1443,6 @@ const RowButton = styled.button<{ $danger?: boolean }>`
         background: ${({$danger}) => $danger ? "rgba(248, 113, 113, 0.2)" : "rgba(148, 163, 184, 0.2)"};
         color: ${({$danger}) => $danger ? "#fca5a5" : "var(--text-primary)"};
     }
-`;
-
-const Tag = styled.span<{ $other?: boolean }>`
-    flex-shrink: 0;
-    padding: 1px 6px;
-    border: 1px solid ${({$other}) => $other ? "rgba(148, 163, 184, 0.35)" : "rgba(251, 191, 36, 0.35)"};
-    border-radius: 999px;
-    font-family: var(--font-mono);
-    font-size: 9px;
-    color: ${({$other}) => $other ? "var(--text-muted)" : "#fcd34d"};
-    white-space: nowrap;
 `;
 
 const SplitPane = styled.div`

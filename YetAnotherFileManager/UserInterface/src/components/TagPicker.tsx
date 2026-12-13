@@ -1,7 +1,8 @@
-import {useEffect, useRef, useState} from "react";
+import {useRef, useState} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {popInStyle} from "../ui/motion";
+import {useDismissable} from "../ui/dismiss";
 import {CheckIcon, CrossIcon} from "./Icons";
 import {ColorPicker} from "./ColorPicker";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
@@ -43,26 +44,7 @@ export function TagPicker({x, y, tags, allTags, colors, onChange, onClose}: TagP
     const [draftColor, setDraftColor] = useState("#2dd4bf");
     const root = useRef<HTMLDivElement | null>(null);
 
-    useEffect(() => {
-        const closeOnPointer = (event: PointerEvent) => {
-            const target = event.target as Element | null;
-            if (target?.closest("[data-tag-menu]")) return;
-
-            onClose();
-        };
-        const closeOnEscape = (event: KeyboardEvent) => {
-            if (event.key === "Escape") onClose();
-        };
-
-        window.addEventListener("pointerdown", closeOnPointer);
-        window.addEventListener("keydown", closeOnEscape);
-        window.addEventListener("blur", onClose);
-        return () => {
-            window.removeEventListener("pointerdown", closeOnPointer);
-            window.removeEventListener("keydown", closeOnEscape);
-            window.removeEventListener("blur", onClose);
-        };
-    }, [onClose]);
+    useDismissable(root, onClose, {escape: true});
 
     const known = [...new Set([...allTags, ...tags])].sort((left, right) => left.localeCompare(right));
 
