@@ -1,5 +1,6 @@
 import type {LocalizationKey, Translate} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {iconForName} from "../icons/fileTypes";
+import {extensionOf} from "./format";
 
 /** The kind names the Type column uses, keyed by the built-in icon family of the name. */
 const TypeLabels: Record<string, LocalizationKey> = {
@@ -37,9 +38,8 @@ export function typeLabel(name: string, directory: boolean, linkTarget: string |
     if (directory)
         return t("folder");
 
-    const dot = name.lastIndexOf(".");
-    const extension = dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toUpperCase() : "";
+    const extension = extensionOf(name);
     const kind = t(TypeLabels[iconForName(name)] ?? "file");
 
-    return extension.length > 0 ? `${extension} ${kind}` : t("file");
+    return extension.length > 1 ? `${extension.slice(1).toUpperCase()} ${kind}` : t("file");
 }

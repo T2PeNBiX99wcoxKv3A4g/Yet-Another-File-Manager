@@ -3,6 +3,7 @@ import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {popInStyle} from "../ui/motion";
 import {useDismissable} from "../ui/dismiss";
+import {InlineInput} from "../ui/inputs";
 import {CheckIcon, CrossIcon} from "./Icons";
 import {ColorPicker} from "./ColorPicker";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
@@ -111,7 +112,7 @@ export function TagPicker({x, y, tags, allTags, colors, onChange, onClose}: TagP
                              title={t("color_of_the_new_tag")}
                              value={draftColor}
                              onChange={setDraftColor}/>
-                <input
+                <NewTagInput
                     onChange={(event) => setDraft(event.target.value)}
                     onKeyDown={(event) => {
                         if (event.key === "Enter") {
@@ -219,22 +220,13 @@ const NewRow = styled.div`
     align-items: center;
     gap: 5px;
     margin-top: 9px;
+`;
 
-    input:not([type="color"]) {
-        flex: 1;
-        min-width: 0;
-        padding: 4px 6px;
-        border: 1px solid var(--border-color);
-        border-radius: var(--radius-sm);
-        background: var(--bg-input);
-        color: var(--text-primary);
-        font-size: 11px;
-        outline: 0;
-
-        &:focus {
-            border-color: var(--border-color-focus);
-        }
-    }
+const NewTagInput = styled(InlineInput)`
+    flex: 1;
+    min-width: 0;
+    padding: 4px 6px;
+    font-size: 11px;
 `;
 
 const Add = styled.button`

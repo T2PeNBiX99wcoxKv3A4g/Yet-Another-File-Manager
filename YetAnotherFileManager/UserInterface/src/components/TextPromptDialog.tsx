@@ -2,7 +2,9 @@ import {useEffect, useRef, useState} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
+import {GhostButton, PrimaryButton} from "../ui/buttons";
 import {DialogActions, DialogCard, DialogOverlay, DialogTitle} from "../ui/dialog";
+import {Field} from "../ui/inputs";
 import {useDialogKeys} from "../ui/dialogKeys";
 
 interface ColorOption {
@@ -79,7 +81,7 @@ export function TextPromptDialog({title, initial, confirmLabel, colors, initialC
                     </Swatches>
                 )}
                 <Actions>
-                    <Button onClick={onCancel} type="button">{t("cancel")}</Button>
+                    <GhostButton onClick={onCancel} type="button">{t("cancel")}</GhostButton>
                     <Primary disabled={value.trim().length === 0} onClick={submit} type="button">
                         {confirmLabel}
                     </Primary>
@@ -102,20 +104,10 @@ const Title = styled(DialogTitle)`
     font-size: 13px;
 `;
 
-const Input = styled.input`
+const Input = styled(Field)`
     width: 100%;
     padding: 8px 10px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    background: var(--bg-input);
-    color: var(--text-primary);
-    font: inherit;
     font-size: 12px;
-    outline: none;
-
-    &:focus {
-        border-color: var(--border-color-focus);
-    }
 `;
 
 const Swatches = styled.div`
@@ -146,34 +138,15 @@ const Actions = styled(DialogActions)`
     margin-top: 18px;
 `;
 
-const Button = styled.button`
+const Primary = styled(PrimaryButton)`
+    /* The prompt's answers are only as wide as their word, not the dialog's 84 pixel row. */
+    min-width: auto;
     padding: 7px 14px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--text-secondary);
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
-
-    &:hover {
-        color: var(--text-primary);
-        border-color: var(--border-color-hover);
-    }
-`;
-
-const Primary = styled(Button)`
     border-color: transparent;
-    background: rgba(var(--accent-rgb), 0.18);
-    color: var(--text-primary);
     transition: background 130ms ease, border-color 130ms ease;
 
-    &:hover {
+    &:hover:not(:disabled) {
         background: rgba(var(--accent-rgb), 0.28);
-    }
-
-    &:disabled {
-        opacity: 0.5;
-        cursor: default;
+        border-color: transparent;
     }
 `;

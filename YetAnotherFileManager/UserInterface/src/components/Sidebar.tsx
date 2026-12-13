@@ -16,12 +16,12 @@ import {type AppSettings, type FavoriteEntry, getSettings} from "../api/settings
 import {onPing} from "../api/notifications";
 import {getSharePeers, shareLocation, type SharePeerInfo} from "../api/share";
 import type {TabKind} from "../tabs";
-import {buildPanels, type Panel, PanelGlyph, type PanelKind} from "../panels";
+import {buildPanels, type Panel, PanelGlyph, type PanelKind, quickItems} from "../panels";
 import {ClockIcon, DriveIcon, GearIcon, ImageIcon, OverviewIcon, ServerIcon, TrashIcon} from "./Icons";
 import {PathIcon} from "./PathIcon";
 import {PlaceIcon} from "./PlaceIcon";
 import {quickPlace, useQuickAccess} from "../quick";
-import {baseName, driveName, formatBytes, plural, samePath, usageTone} from "../utils/format";
+import {driveName, formatBytes, plural, samePath, usageTone} from "../utils/format";
 import {UsageBar} from "../ui/atoms";
 import {wantsNewTab} from "../shortcuts";
 
@@ -75,12 +75,12 @@ export function Sidebar({
     useEffect(() => {
         void getSettings().then((loaded) => {
             setSettings(loaded);
-            setPinned(buildPanels(loaded).filter((panel) => panel.pinned));
+            setPinned(buildPanels(loaded, homePath).filter((panel) => panel.pinned));
         }, () => {
             setSettings(null);
             setPinned([]);
         });
-    }, [version]);
+    }, [version, homePath]);
 
     // Pinned folder panels are always on screen, whether the active tab is a folder, the overview,
     // or settings. Report their folders separately so they keep refreshing behind every page.
@@ -88,7 +88,7 @@ export function Sidebar({
         if (!Native.available) return;
 
         const paths = pinned
-            .filter((panel) => panel.kind === "home" || panel.kind === "folder")
+            .filter((panel) => panel.kind === "folder")
             .map((panel) => panel.path || homePath)
             .filter((path) => path.length > 0);
 
@@ -96,22 +96,6 @@ export function Sidebar({
 
         return () => Native.send({type: "fs.watch", payload: {paths: [], owner: "sidebar"}});
     }, [pinned, homePath]);
-
-    const quickItems = (panel: Panel): Place[] => {
-        if (panel.id === "quick")
-            return places;
-
-        return (panel.places ?? []).map((path) => {
-            const known = places.find((place) => samePath(place.path, path));
-
-            return {
-                name: settings?.placeNames?.[path] ?? known?.name ?? (baseName(path) || path),
-                path,
-                kind: "folder",
-                icon: known?.icon ?? settings?.placeIcons?.[path] ?? null,
-            };
-        });
-    };
 
     const showFiles = activeKind === "files";
 
@@ -189,7 +173,7 @@ export function Sidebar({
                     </Item>
                     <Sub>
                         <Inner>
-                            {panel.kind === "quick" && quickItems(panel).map((place) => (
+                            {panel.kind === "quick" && quickItems(panel, places, settings).map((place) => (
                                 <Item
                                     key={place.path}
                                     $active={showFiles && samePath(currentPath, place.path)}
@@ -263,7 +247,7 @@ export function Sidebar({
 
                             {panel.kind === "share" && <SharedItems onNavigate={onNavigate}/>}
 
-                            {(panel.kind === "home" || panel.kind === "folder") && (
+                            {panel.kind === "folder" && (
                                 <FolderItems
                                     onNavigate={onNavigate}
                                     path={panel.path || homePath}

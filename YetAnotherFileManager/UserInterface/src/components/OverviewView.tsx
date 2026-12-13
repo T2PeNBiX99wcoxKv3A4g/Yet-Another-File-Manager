@@ -2,7 +2,6 @@ import {
     type CSSProperties,
     type DragEvent,
     type MouseEvent,
-    type PointerEvent as ReactPointerEvent,
     useEffect,
     useRef,
     useState
@@ -33,6 +32,7 @@ import {requestFile, requestFolder} from "../folder-picker";
 import {useMediaUrl} from "../api/icons";
 import {type LocalizationKey, Native, type ResolvedTheme, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {FileList} from "./FileList";
+import {gridIconSize, Tile, TileCaption, TileIcon, TileMedia, TileName, Tiles} from "./EntryTiles";
 import {
     ArrowUpIcon,
     CheckIcon,
@@ -51,6 +51,7 @@ import {
 } from "./Icons";
 import {BuiltinBanners, builtInUrl, BuiltInVideos, isBuiltInVideo} from "../backgrounds/concepts";
 import {setSelectionMenu, useSelectionMenuGroup} from "../ui/selectionMenu";
+import {useDragResize} from "../ui/dragResize";
 import {PathIcon} from "./PathIcon";
 import {PlaceIcon} from "./PlaceIcon";
 import {quickPlace, useQuickAccess} from "../quick";
@@ -58,7 +59,7 @@ import {copyPaths} from "../api/operations";
 import {defaultShortcuts, wantsNewTab} from "../shortcuts";
 import {type ArchiveExtractMode, FileMenu, type FileMenuTarget} from "./FileMenu";
 import {baseName, driveLetter, driveName, formatBytes, isRemoteUrl, plural, samePath, usageTone} from "../utils/format";
-import {buildPanels, DefaultPanels, type Panel, PanelGlyph, type PanelKind, type ViewMode} from "../panels";
+import {buildPanels, DefaultPanels, type Panel, PanelGlyph, type PanelKind, quickItems, type ViewMode} from "../panels";
 import {IconPicker} from "./IconPicker";
 import {getSharePeers, pairShareDevice, refreshSharePeers, shareLocation, type SharePeerInfo} from "../api/share";
 
@@ -141,7 +142,6 @@ interface BannerFramingProps {
 function BannerFraming({source, video, height, offset, onCancel, onSave}: BannerFramingProps) {
     const t = useTranslation();
     const media = useRef<HTMLImageElement | HTMLVideoElement | null>(null);
-    const drag = useRef<{ y: number; top: number } | null>(null);
     const initialized = useRef(false);
     const [natural, setNatural] = useState<{ width: number; height: number } | null>(null);
     const [display, setDisplay] = useState<{ width: number; height: number } | null>(null);
@@ -190,23 +190,7 @@ function BannerFraming({source, video, height, offset, onCancel, onSave}: Banner
         return () => window.cancelAnimationFrame(frame);
     }, [source, video]);
 
-    const startDrag = (event: ReactPointerEvent) => {
-        drag.current = {y: event.clientY, top};
-        event.currentTarget.setPointerCapture(event.pointerId);
-    };
-
-    const moveDrag = (event: ReactPointerEvent) => {
-        const current = drag.current;
-        if (!current) return;
-
-        setTop(Math.min(maxTop, Math.max(0, current.top + event.clientY - current.y)));
-    };
-
-    const endDrag = (event: ReactPointerEvent) => {
-        drag.current = null;
-        if (event.currentTarget.hasPointerCapture(event.pointerId))
-            event.currentTarget.releasePointerCapture(event.pointerId);
-    };
+    const frameDrag = useDragResize({axis: "y", min: 0, max: maxTop, value: top, onChange: setTop});
 
     return (
         <FramingOverlay onPointerDown={(event) => {
@@ -247,10 +231,10 @@ function BannerFraming({source, video, height, offset, onCancel, onSave}: Banner
                         />}
                     {frameHeight > 0 && (
                         <FramingWindow
-                            onPointerCancel={endDrag}
-                            onPointerDown={startDrag}
-                            onPointerMove={moveDrag}
-                            onPointerUp={endDrag}
+                            onPointerCancel={frameDrag.onPointerCancel}
+                            onPointerDown={frameDrag.onPointerDown}
+                            onPointerMove={frameDrag.onPointerMove}
+                            onPointerUp={frameDrag.onPointerUp}
                             style={{height: frameHeight, top}}
                         >
                             <FramingGrip/>
@@ -1052,54 +1036,6 @@ const Scroller = styled.div`
     overflow-y: auto;
 `;
 
-const Tiles = styled.div`
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-    gap: 4px;
-`;
-
-const Tile = styled.button<{ $selected?: boolean }>`
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-    padding: 7px 9px;
-    border: 1px solid ${({$selected}) => $selected ? "rgba(var(--accent-rgb), 0.55)" : "var(--border-color)"};
-    border-radius: var(--radius-sm);
-    background: ${({$selected}) => $selected ? "rgba(var(--accent-rgb), 0.12)" : "var(--bg-card)"};
-    color: ${({$selected}) => $selected ? "var(--text-primary)" : "var(--text-secondary)"};
-    font: inherit;
-    font-size: 12px;
-    text-align: left;
-    cursor: pointer;
-    content-visibility: auto;
-    contain-intrinsic-size: auto 35px;
-
-    span {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-
-    img {
-        width: 16px;
-        height: 16px;
-        flex-shrink: 0;
-        object-fit: contain;
-    }
-
-    svg {
-        flex-shrink: 0;
-        color: var(--text-muted);
-    }
-
-    &:hover {
-        border-color: var(--border-color-hover);
-        background: var(--bg-card-hover);
-        color: var(--text-primary);
-    }
-`;
-
 /** Anchors an icon's picker to the icon itself, so the list opens right where it is used. */
 const IconAnchor = styled.span`
     position: relative;
@@ -1387,8 +1323,6 @@ export function OverviewView({
     const selectionMenu = useSelectionMenuGroup("overview");
     const [menu, setMenu] = useState<{ x: number; y: number; target: FileMenuTarget } | null>(null);
     const [bannerDraft, setBannerDraft] = useState<number | null>(null);
-    const bannerDrag = useRef<{ y: number; height: number } | null>(null);
-    const bannerDraftRef = useRef<number | null>(null);
     const pageRef = useRef<HTMLDivElement | null>(null);
     const bannerRef = useRef<HTMLDivElement | null>(null);
     const bannerImageRef = useRef<HTMLImageElement | null>(null);
@@ -1552,7 +1486,7 @@ export function OverviewView({
         };
     }, [addOpen]);
 
-    const panels = buildPanels(settings);
+    const panels = buildPanels(settings, homePath);
     const ids = panels.map((panel) => panel.id);
     const panelsRef = useRef<HTMLDivElement | null>(null);
     const isPanelIconOpen = (id: string) => iconEditor?.kind === "panel" && iconEditor.id === id;
@@ -1564,7 +1498,7 @@ export function OverviewView({
         if (!Native.available) return;
 
         const paths = panels
-            .filter((panel) => panel.kind === "home" || panel.kind === "folder")
+            .filter((panel) => panel.kind === "folder")
             .map((panel) => panel.path ?? homePath)
             .filter((path) => path.length > 0);
 
@@ -1695,32 +1629,14 @@ export function OverviewView({
             : {}),
     });
 
-    const startBannerDrag = (event: ReactPointerEvent) => {
-        bannerDrag.current = {y: event.clientY, height: bannerHeight};
-        event.currentTarget.setPointerCapture(event.pointerId);
-    };
-
-    const moveBanner = (event: ReactPointerEvent) => {
-        const current = bannerDrag.current;
-        if (!current) return;
-
-        const height = Math.min(900, Math.max(120, current.height + event.clientY - current.y));
-        bannerDraftRef.current = height;
-        setBannerDraft(height);
-    };
-
-    const endBannerDrag = (event: ReactPointerEvent) => {
-        bannerDrag.current = null;
-        if (event.currentTarget.hasPointerCapture(event.pointerId))
-            event.currentTarget.releasePointerCapture(event.pointerId);
-
-        // Save the last drag position even if the pointer-up arrives before React has rendered the
-        // final move; the ref is updated immediately and is what the user sees.
-        if (bannerDraftRef.current !== null) {
-            void save({overviewBannerHeight: bannerDraftRef.current});
-            bannerDraftRef.current = null;
-        }
-    };
+    const bannerResize = useDragResize({
+        axis: "y",
+        min: 120,
+        max: 900,
+        value: bannerHeight,
+        onChange: setBannerDraft,
+        onCommit: (height) => void save({overviewBannerHeight: height}),
+    });
 
     const move = (id: string, offset: number) => {
         const index = ids.indexOf(id);
@@ -1793,7 +1709,9 @@ export function OverviewView({
         if (!settings) return;
 
         if (kind === "folder") {
-            const folder = await requestFolder();
+            // A new folder panel starts in the user's home folder rather than at an empty path, so
+            // the picker opens somewhere familiar and the panel never lands on nothing.
+            const folder = await requestFolder(homePath || undefined);
             if (!folder) return;
 
             const id = `folder:${folder}`;
@@ -1894,23 +1812,6 @@ export function OverviewView({
             void reorderPlace(panel, event.dataTransfer.getData("text/plain"), target);
         },
     });
-
-    /** The folders one Quick access panel shows: the factory panel uses the global places. */
-    const quickItems = (panel: Panel): Place[] => {
-        if (panel.id === "quick")
-            return places;
-
-        return (panel.places ?? []).map((path) => {
-            const known = places.find((place) => samePath(place.path, path));
-
-            return {
-                name: settings?.placeNames?.[path] ?? known?.name ?? (baseName(path) || path),
-                path,
-                kind: "folder",
-                icon: known?.icon ?? settings?.placeIcons?.[path] ?? null,
-            };
-        });
-    };
 
     /** Recent is one kind: the same entries, shown as cards or rows, with one empty state. */
     const renderRecent = (panel: Panel) => {
@@ -2359,7 +2260,7 @@ export function OverviewView({
                 return renderFavorites(panel);
 
             case "quick": {
-                const items = quickItems(panel);
+                const items = quickItems(panel, places, settings);
 
                 if (!editing && items.length === 0)
                     return <Empty>{t("no_folders_in_this_quick_access_panel_yet")}</Empty>;
@@ -2580,6 +2481,7 @@ export function OverviewView({
             default:
                 return (
                     <FolderBody
+                        gridSize={panel.tileSize ?? defaultViewSettings().gridSize}
                         mode={panel.view}
                         onContextMenu={openCardMenu}
                         onOpen={onOpen}
@@ -2628,7 +2530,7 @@ export function OverviewView({
                             </Ghost>
                             {addOpen && (
                                 <PanelMenu onPointerDown={(event) => event.stopPropagation()}>
-                                    {(["quick", "recent", "frequent", "home", "drives", "share", "favorites", "folder"] as PanelKind[]).map((kind) => (
+                                    {(["quick", "recent", "frequent", "drives", "share", "favorites", "folder"] as PanelKind[]).map((kind) => (
                                         <PanelMenuItem
                                             key={kind}
                                             onClick={() => {
@@ -2640,10 +2542,9 @@ export function OverviewView({
                                             {kind === "quick" ? t("quick_access")
                                                 : kind === "recent" ? t("recent")
                                                     : kind === "frequent" ? t("frequent")
-                                                        : kind === "home" ? t("home")
-                                                            : kind === "drives" ? t("this_pc")
-                                                                : kind === "share" ? t("shared")
-                                                                    : kind === "favorites" ? t("favorites") : t("folder_2")}
+                                                        : kind === "drives" ? t("this_pc")
+                                                            : kind === "share" ? t("shared")
+                                                                : kind === "favorites" ? t("favorites") : t("folder_2")}
                                         </PanelMenuItem>
                                     ))}
                                 </PanelMenu>
@@ -2732,14 +2633,13 @@ export function OverviewView({
                     {editing && (
                         <BannerHandle
                             onDoubleClick={() => {
-                                bannerDraftRef.current = null;
                                 setBannerDraft(null);
                                 void save({overviewBannerHeight: 220});
                             }}
-                            onPointerCancel={endBannerDrag}
-                            onPointerDown={startBannerDrag}
-                            onPointerMove={moveBanner}
-                            onPointerUp={endBannerDrag}
+                            onPointerCancel={bannerResize.onPointerCancel}
+                            onPointerDown={bannerResize.onPointerDown}
+                            onPointerMove={bannerResize.onPointerMove}
+                            onPointerUp={bannerResize.onPointerUp}
                             title={t("drag_to_resize_double_click_to_reset")}
                         />
                     )}
@@ -2912,7 +2812,7 @@ export function OverviewView({
                                                 </Ghost>
                                             )}
 
-                                            {!editing && (panel.kind === "home" || panel.kind === "folder") && (
+                                            {!editing && panel.kind === "folder" && (
                                                 <Ghost onClick={() => onOpen(panel.path ?? homePath)}
                                                        title={t("open_folder")} type="button">
                                                     {t("open")}
@@ -2973,7 +2873,7 @@ export function OverviewView({
                                         </HeadEnd>
                                     </Head>
 
-                                    {panel.kind === "home" || panel.kind === "folder"
+                                    {panel.kind === "folder"
                                         ? body(panel)
                                         : <Scroller>{body(panel)}</Scroller>}
                                 </Section>
@@ -3160,6 +3060,7 @@ function FrequentBody({mode, onOpen, onContextMenu, onSelectionChange, selectCar
 function FolderBody({
                         path,
                         mode,
+                        gridSize,
                         onOpen,
                         onContextMenu,
                         onPick,
@@ -3173,6 +3074,8 @@ function FolderBody({
                     }: {
     path: string;
     mode: ViewMode;
+    /** The height of a grid tile; its icon scales with it, the way the file browser's grid does. */
+    gridSize: number;
     onOpen: (path: string, newTab?: boolean) => void;
     onContextMenu?: (event: MouseEvent<HTMLElement>, path: string, isDirectory: boolean) => void;
     onPick?: (path: string) => void;
@@ -3254,13 +3157,18 @@ function FolderBody({
             {listing.entries.length === 0
                 ? <Empty>{t("this_folder_is_empty")}</Empty>
                 : (
-                    <Tiles>
+                    <Tiles $size={gridSize}>
                         {listing.entries.map((entry) => {
                             const place = quickPlace(quick, entry.fullPath);
+                            const icon = gridIconSize(gridSize);
 
                             return (
                                 <Tile
                                     key={entry.fullPath}
+                                    $busy={false}
+                                    $current={false}
+                                    $dim={false}
+                                    $image={false}
                                     $selected={selectedPath === entry.fullPath}
                                     onClick={(event) => {
                                         if (selectCards) {
@@ -3277,13 +3185,18 @@ function FolderBody({
                                         : onPick?.(entry.fullPath)}
                                     onContextMenu={(event) => onContextMenu?.(event, entry.fullPath, entry.isDirectory)}
                                     title={entry.name}
-                                    type="button"
                                 >
-                                    {place && quick.useIcons
-                                        ? <PlaceIcon place={place} size={16}/>
-                                        : <PathIcon isDirectory={entry.isDirectory} name={entry.name}
-                                                    path={entry.fullPath} size={16}/>}
-                                    <span>{place?.name || entry.name}</span>
+                                    <TileMedia>
+                                        <TileIcon>
+                                            {place && quick.useIcons
+                                                ? <PlaceIcon place={place} size={icon}/>
+                                                : <PathIcon isDirectory={entry.isDirectory} name={entry.name}
+                                                            path={entry.fullPath} size={icon}/>}
+                                        </TileIcon>
+                                    </TileMedia>
+                                    <TileCaption>
+                                        <TileName>{place?.name || entry.name}</TileName>
+                                    </TileCaption>
                                 </Tile>
                             );
                         })}

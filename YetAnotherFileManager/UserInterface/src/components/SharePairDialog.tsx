@@ -1,6 +1,7 @@
 import {useRef} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
+import {GhostButton, PrimaryButton} from "../ui/buttons";
 import {DialogActions, DialogCard, DialogOverlay, DialogTitle} from "../ui/dialog";
 import {useDialogKeys} from "../ui/dialogKeys";
 import {ServerIcon} from "./Icons";
@@ -29,7 +30,7 @@ export function SharePairDialog({deviceName, code, onAccept, onReject}: {
                 <Code>{code}</Code>
                 <Hint>{t("check_that_the_other_device_shows_the_same_code_before_accepting")}</Hint>
                 <Actions>
-                    <Button onClick={onReject} type="button">{t("reject")}</Button>
+                    <GhostButton onClick={onReject} type="button">{t("reject")}</GhostButton>
                     <Primary onClick={onAccept} ref={primary} type="button">{t("accept")}</Primary>
                 </Actions>
             </Card>
@@ -88,30 +89,20 @@ const Actions = styled(DialogActions)`
     margin-top: 4px;
 `;
 
-const Button = styled.button`
+/**
+ * The accept answer is the solid accent, not the tinted one a dialog usually carries: pairing is
+ * the one action here, and it has to stand out against the code the user is comparing.
+ */
+const Primary = styled(PrimaryButton)`
+    min-width: auto;
     padding: 7px 14px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--text-secondary);
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
-    transition: border-color 130ms ease, color 130ms ease;
-
-    &:hover {
-        border-color: var(--border-color-hover);
-        color: var(--text-primary);
-    }
-`;
-
-const Primary = styled(Button)`
     border-color: transparent;
     background: var(--accent-primary);
     color: #fff;
     transition: border-color 130ms ease, color 130ms ease, filter 130ms ease;
 
-    &:hover {
+    &:hover:not(:disabled) {
+        border-color: transparent;
         background: var(--accent-primary);
         color: #fff;
         filter: brightness(1.08);

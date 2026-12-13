@@ -145,10 +145,12 @@ import {
     applyTimeFormat,
     archiveFile,
     baseName,
+    errorText,
     formatBytes,
     isArchiveLocation,
     isArchivePath,
     isZipArchiveLocation,
+    parentLocation,
     rememberArchive,
     normalizePath,
     plural,
@@ -176,9 +178,7 @@ import {
     isShareLocation,
     listSharedDirectory,
     openSharedFile,
-    parseShareLocation,
-    respondSharePair,
-    shareLocation
+    respondSharePair
 } from "./api/share";
 import {SharePairDialog} from "./components/SharePairDialog";
 import {fadeInStyle, pageInStyle, splitLineInStyle} from "./ui/motion";
@@ -376,38 +376,6 @@ function createTab(location = viewLocation("home")): Tab {
         fresh: true,
         view: null,
     };
-}
-
-function message(cause: unknown): string {
-    return cause instanceof Error ? cause.message : String(cause);
-}
-
-
-/** The parent of a folder path, even before its listing has arrived. */
-function parentOf(path: string): string | null {
-    const share = parseShareLocation(path);
-
-    if (share) {
-        if (share.path.length === 0)
-            return null;
-
-        const parent = share.path.split("/").slice(0, -1).join("/");
-        return shareLocation(share.deviceId, share.shareId, parent);
-    }
-
-    const trimmed = path.replace(/[\\/]+$/, "");
-    if (trimmed.length === 0)
-        return null;
-
-    const cut = Math.max(trimmed.lastIndexOf("\\"), trimmed.lastIndexOf("/"));
-    if (cut < 0)
-        return null;
-
-    // C:\foo -> C:\; \\server\share\folder -> \\server\share
-    if (cut === 2 && trimmed[1] === ":")
-        return `${trimmed.slice(0, 2)}\\`;
-
-    return trimmed.slice(0, cut);
 }
 
 /** The name an archive gets when it is extracted into a folder of its own. */
@@ -669,13 +637,13 @@ export default function App() {
     const kind = kindOf(active);
     const location = locationOf(active);
     const activeFolder = folderOf(active);
-    const activeParent = kind === "files" ? active.listing?.parent ?? parentOf(activeFolder) : null;
+    const activeParent = kind === "files" ? active.listing?.parent ?? parentLocation(activeFolder) : null;
     const secondary = active.splitWith
         ? tabs.find((tab) => tab.id === active.splitWith)
         : undefined;
     const splitActive = kind === "files" && secondary !== undefined;
     const secondaryFolder = secondary ? folderOf(secondary) : "";
-    const secondaryParent = secondary ? secondary.listing?.parent ?? parentOf(secondaryFolder) : null;
+    const secondaryParent = secondary ? secondary.listing?.parent ?? parentLocation(secondaryFolder) : null;
 
     /** The pane the window-level actions target: while split, the one that was clicked last. */
     const focusedTab = splitActive && secondary && activePane === "secondary" ? secondary : active;
@@ -1103,8 +1071,8 @@ export default function App() {
             // "empty" note, instead of dropping the whole file view.
             const tabBefore = stateRef.current.tabs.find((item) => item.id === id);
             const requested = path && path.length > 0 ? path : tabBefore ? folderOf(tabBefore) : "";
-            const parent = parentOf(requested);
-            const failure = message(cause);
+            const parent = parentLocation(requested);
+            const failure = errorText(cause);
 
             if (requested && isArchivePasswordError(failure)) {
                 const archive = archiveFile(requested);
@@ -1347,7 +1315,7 @@ export default function App() {
         } catch (cause) {
             if (!current()) return;
 
-            const failure = message(cause);
+            const failure = errorText(cause);
 
             if (isArchivePasswordError(failure)) {
                 const archive = archiveFile(target);
@@ -1363,7 +1331,7 @@ export default function App() {
             patch(id, () => ({
                 listing: {
                     path: target,
-                    parent: parentOf(target),
+                    parent: parentLocation(target),
                     total: 0,
                     signature: 0,
                     entries: [],
@@ -1375,7 +1343,7 @@ export default function App() {
                     counts: {},
                 },
                 loading: false,
-                error: message(cause),
+                error: errorText(cause),
             }));
         }
     }, [beginLoad, includeLinks, patch, reportFocus, resetFind, showCached, withMeasurements]);
@@ -3390,7 +3358,7 @@ export default function App() {
             if (!folder || isShareLocation(folder)) continue;
 
             if (isArchiveLocation(folder)) {
-                const parent = parentOf(archiveFile(folder));
+                const parent = parentLocation(archiveFile(folder));
                 if (parent) paths.add(parent);
             } else {
                 paths.add(folder);
@@ -3719,7 +3687,7 @@ export default function App() {
                 }}
                 onOpenFile={(file, newTab) => {
                     if (isShareLocation(file)) {
-                        void openSharedFile(file).catch((error) => void showMessage(message(error)));
+                        void openSharedFile(file).catch((error) => void showMessage(errorText(error)));
                         return;
                     }
 
@@ -3851,7 +3819,7 @@ export default function App() {
 
     /** Where one archive goes for a mode that does not ask the user for a folder. */
     const extractionTarget = async (archive: string, mode: "here" | "named" | "auto") => {
-        const parent = parentOf(archive);
+        const parent = parentLocation(archive);
         if (!parent) return null;
 
         let named = mode === "named";
@@ -3879,7 +3847,7 @@ export default function App() {
         const targets: { archive: string; target: string }[] = [];
 
         if (base === "choose") {
-            const first = parentOf(archives[0]);
+            const first = parentLocation(archives[0]);
             const target = first ? await requestFolder(first) : null;
             if (!target) return;
             for (const archive of archives) targets.push({archive, target});
@@ -3916,7 +3884,7 @@ export default function App() {
             : undefined;
 
         if (removed) {
-            const parent = parentOf(removed.archive) ?? activeFolder;
+            const parent = parentLocation(removed.archive) ?? activeFolder;
 
             patch(active.id, (tab) => ({
                 history: tab.history.map((entry, index) => index === tab.index ? parent : entry),
@@ -4703,7 +4671,7 @@ export default function App() {
                 {pathMenu && (
                     <FileMenu
                         allowCompression
-                        directory={parentOf(pathMenu.path) ?? pathMenu.path}
+                        directory={parentLocation(pathMenu.path) ?? pathMenu.path}
                         menu={{x: pathMenu.x, y: pathMenu.y, paths: [pathMenu.path]}}
                         onAddToTray={(paths) => void addTrayPaths(paths)}
                         onAddFavorite={(paths) => void addFavoritePaths(paths)}
@@ -4713,13 +4681,13 @@ export default function App() {
                 onOpenAsArchive={(path) => void openAsArchive(path)}
                 onAddToStartMenu={(path, scope, pin) => void addToStartMenu(path, scope, pin)}
                         onArchiveCreated={(created) => {
-                            if (created) refreshFolderTabs(parentOf(pathMenu.path) ?? pathMenu.path);
+                            if (created) refreshFolderTabs(parentLocation(pathMenu.path) ?? pathMenu.path);
                         }}
                         onClose={() => setPathMenu(null)}
                         onCompressTo={(paths, name) => setPathCompress({paths, name})}
                         onCopy={(paths, cut) => void copyPaths(paths, cut)}
                         onDelete={(paths) => void deletePaths(paths, false)
-                            .then(() => refreshFolderTabs(parentOf(pathMenu.path) ?? pathMenu.path))}
+                            .then(() => refreshFolderTabs(parentLocation(pathMenu.path) ?? pathMenu.path))}
                         onOpen={(path, newTab) => newTab ? openFiles(path) : void load(active.id, path)}
                         onOpenFile={(path) => void openFile(path)}
                         onPaste={(path) => void pasteInto(path).then((result) => {
@@ -4733,7 +4701,7 @@ export default function App() {
 
                 {pathCompress && (
                     <CompressDialog
-                        initialDirectory={parentOf(pathMenu?.path ?? activeFolder) ?? activeFolder}
+                        initialDirectory={parentLocation(pathMenu?.path ?? activeFolder) ?? activeFolder}
                         initialName={pathCompress.name}
                         onCancel={() => setPathCompress(null)}
                         onCompress={async (options) => {
@@ -5058,9 +5026,12 @@ const PaneToolbar = styled.div<{ $active?: boolean }>`
     ${toolbarSurface}
     transition: background 140ms ease;
 
-    /* The pane that owns the keyboard is tinted; this comes after the surface so it wins. */
+    /* The pane that owns the keyboard is the one being operated on, so it reads as the solid bar and
+       the idle pane stays the lighter, see-through one. The tint is the surface's own background at a
+       much higher alpha: only the solidity changes, and no second colour enters the palette. It comes
+       after the surface, so it wins without an extra selector. */
     ${({$active}) => $active && css`
-        background: rgba(var(--accent-rgb), 0.07);
+        background: rgba(var(--bg-rgb), 0.86);
     `}
 `;
 

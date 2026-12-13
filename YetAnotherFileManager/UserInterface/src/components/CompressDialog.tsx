@@ -3,7 +3,9 @@ import {createPortal} from "react-dom";
 import styled from "styled-components";
 import type {CompressOptions} from "../api/operations";
 import {requestFolder} from "../folder-picker";
-import {DialogActions, DialogButton, DialogCard, DialogOverlay, DialogTitle} from "../ui/dialog";
+import {PrimaryButton, TextButton} from "../ui/buttons";
+import {DialogActions, DialogCard, DialogOverlay, DialogTitle} from "../ui/dialog";
+import {InlineInput} from "../ui/inputs";
 import {useDialogKeys} from "../ui/dialogKeys";
 import {SelectMenu} from "./SelectMenu";
 import {type LocalizationKey, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
@@ -240,22 +242,12 @@ const Label = styled.span`
     font-size: 11px;
 `;
 
-const NameInput = styled.input`
+const NameInput = styled(InlineInput)`
     min-width: 0;
     flex: 1;
     height: 32px;
     padding: 0 9px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    outline: none;
-    background: var(--bg-input);
-    color: var(--text-primary);
-    font: inherit;
     font-size: 12px;
-
-    &:focus {
-        border-color: var(--border-color-focus);
-    }
 `;
 
 const Extension = styled.span`
@@ -288,7 +280,7 @@ const Actions = styled(DialogActions)`
 `;
 
 /** The small control beside the fields, and the two buttons that close the dialog. */
-const Button = styled(DialogButton)`
+const Button = styled(TextButton)`
     min-width: auto;
     min-height: 32px;
     padding: 0 11px;
@@ -299,8 +291,13 @@ const Button = styled(DialogButton)`
     }
 `;
 
-const Primary = styled(Button)`
-    border-color: rgba(var(--accent-rgb), 0.45);
-    background: rgba(var(--accent-rgb), 0.18);
-    color: var(--text-primary);
+const Primary = styled(PrimaryButton)`
+    min-width: auto;
+    min-height: 32px;
+    padding: 0 11px;
+    font-size: 11px;
+
+    &:disabled {
+        opacity: 0.5;
+    }
 `;

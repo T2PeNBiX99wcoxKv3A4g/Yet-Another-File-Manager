@@ -3,6 +3,7 @@ import styled from "styled-components";
 import {type HistoryEntry, listHistory, undoHistory} from "../api/history";
 import {formatClock} from "../utils/format";
 import {useDismissable} from "../ui/dismiss";
+import {SmallButton} from "../ui/buttons";
 import {PanelBody, PanelClose, PanelHead, PanelSurface, PanelTitle, PanelTrigger} from "../ui/panelChrome";
 import {ArchiveIcon, ArrowRightIcon, ClockIcon, CopyIcon, CrossIcon, PencilIcon, PlusIcon, TrashIcon} from "./Icons";
 import {type Translate, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
@@ -83,13 +84,13 @@ export function HistoryPanel({open, onOpenChange, shortcut = ""}: {
                                             </Paths>
                                         )}
                                         <Actions>
-                                            <Undo
+                                            <UndoButton
                                                 disabled={!entry.applied || !entry.restorable || busy}
                                                 onClick={() => void undo(entry.id)}
                                                 type="button"
                                             >
                                                 {t("undo")}
-                                            </Undo>
+                                            </UndoButton>
                                         </Actions>
                                     </Row>
                                 ))}
@@ -197,24 +198,14 @@ const Actions = styled.div`
     justify-content: flex-end;
 `;
 
-const Undo = styled.button`
+/** The undo of a row: the small button, at the panel's own density. */
+const UndoButton = styled(SmallButton)`
     padding: 2px 8px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
     background: transparent;
-    color: var(--text-secondary);
-    font: inherit;
     font-size: 10px;
-    cursor: pointer;
-
-    &:hover:not(:disabled) {
-        border-color: var(--border-color-hover);
-        color: var(--text-primary);
-    }
 
     &:disabled {
         opacity: 0.35;
-        cursor: default;
     }
 `;
 

@@ -1,5 +1,5 @@
 import {Native} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
-import {normalizePath} from "../utils/format";
+import {normalizePath, parentLocation} from "../utils/format";
 
 /** One path an operation is changing, and what it is doing to it. */
 export interface BusyPath {
@@ -41,10 +41,10 @@ export function busyKindOf(busy: BusyPaths, path: string): string | null {
         const kind = busy[key];
         if (kind) return kind;
 
-        const cut = key.lastIndexOf("\\");
-        if (cut <= 0) return null;
+        const parent = parentLocation(key);
+        if (parent === null) return null;
 
-        key = key.slice(0, cut);
+        key = normalizePath(parent);
     }
 
     return null;

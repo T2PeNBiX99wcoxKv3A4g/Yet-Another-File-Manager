@@ -3,7 +3,7 @@ import {shareTitle} from "../shareLocation";
 import {useShareNames} from "../shareNames";
 import {viewTitles} from "../tabs";
 import {viewKind} from "../views";
-import {isArchiveLocation} from "../utils/format";
+import {baseName, isArchiveLocation} from "../utils/format";
 import {ArchiveIcon, FolderIcon, GearIcon, HomeIcon, TrashIcon} from "./Icons";
 
 /**
@@ -27,9 +27,7 @@ export function LocationGlyph({location, size = 13}: { location: string; size?: 
 
 /** The folder's own name, without the rest of the path. */
 export function folderName(location: string): string {
-    const trimmed = location.replace(/[\\/]+$/, "");
-    const cut = Math.max(trimmed.lastIndexOf("\\"), trimmed.lastIndexOf("/"));
-    return cut >= 0 ? trimmed.slice(cut + 1) : trimmed;
+    return baseName(location);
 }
 
 /** The name a menu shows for a location: a page's title, a share's name, or the folder's name. */

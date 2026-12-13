@@ -20,13 +20,16 @@ import {
 import {DefaultTagColor, inkFor} from "./TagPicker";
 import {renamePath, showSystemProperties} from "../api/operations";
 import {formatBytes, formatDate, formatTimestamp, usageTone, baseName} from "../utils/format";
+import {copyText} from "../utils/clipboard";
 import {clockNow, subscribeClock} from "../utils/clock";
 import {typeLabel} from "../utils/fileType";
 import {BuiltinIcon} from "../icons/fileTypes";
 import {IconPicker} from "./IconPicker";
 import {ColorPicker} from "./ColorPicker";
 import {FileIcon, FolderIcon, CopyIcon, PlusIcon, RefreshIcon, StarIcon, CheckIcon} from "./Icons";
-import {DialogActions, DialogButton, DialogCard, DialogOverlay} from "../ui/dialog";
+import {DialogActions, DialogCard, DialogOverlay} from "../ui/dialog";
+import {InlineInput} from "../ui/inputs";
+import {SmallButton, TextButton} from "../ui/buttons";
 import {UsageBar} from "../ui/atoms";
 import {useDialogKeys} from "../ui/dialogKeys";
 
@@ -359,10 +362,10 @@ export function PropertiesDialog({request}: { request: PropertiesRequest }) {
 
                 <Footer>
                     {windows && (
-                        <TextButton onClick={() => void showSystemProperties(request.items.map((item) => item.path))}
+                        <LinkButton onClick={() => void showSystemProperties(request.items.map((item) => item.path))}
                                     type="button">
                             {t("windows_properties")}
-                        </TextButton>
+                        </LinkButton>
                     )}
                     <Spacer/>
                     <Button disabled={busy} onClick={() => void accept()} ref={close} type="button">
@@ -561,9 +564,9 @@ function Details({info, editable, allTags, tags, colors, rating, comment, onTags
                         placeholder={t("new_tag")}
                         value={draft}
                     />
-                    <SmallButton disabled={!editable || draft.trim().length === 0} onClick={add} type="button">
+                    <TagAddButton disabled={!editable || draft.trim().length === 0} onClick={add} type="button">
                         <PlusIcon size={11}/>{t("add")}
-                    </SmallButton>
+                    </TagAddButton>
                 </TagRow>
             </Block>
 
@@ -613,7 +616,7 @@ function Hashes({hashes, hashing}: { hashes: PathHashes | null; hashing: boolean
                         <HashRow>
                             <HashText>{entry.value}</HashText>
                             <CopyButton
-                                onClick={() => void navigator.clipboard.writeText(entry.value)}
+                                onClick={() => void copyText(entry.value)}
                                 title={t("copy")}
                                 type="button"
                             >
@@ -911,21 +914,11 @@ const Name = styled.div`
     white-space: nowrap;
 `;
 
-const NameInput = styled.input`
+const NameInput = styled(InlineInput)`
     width: 100%;
     padding: 3px 6px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    background: var(--bg-input);
-    color: var(--text-primary);
-    font: inherit;
     font-size: 13px;
     font-weight: 600;
-
-    &:focus {
-        border-color: var(--border-color-focus);
-        outline: none;
-    }
 
     &:disabled {
         border-color: transparent;
@@ -1106,45 +1099,22 @@ const TagButton = styled.button<{ $color: string; $ink: string; $on: boolean }>`
     }
 `;
 
-const TagInput = styled.input`
+const TagInput = styled(InlineInput)`
     flex: 1 1 90px;
     min-width: 70px;
     padding: 3px 6px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    background: var(--bg-input);
-    color: var(--text-primary);
-    font: inherit;
     font-size: 11px;
-
-    &:focus {
-        border-color: var(--border-color-focus);
-        outline: none;
-    }
 `;
 
-const SmallButton = styled.button`
-    display: inline-flex;
-    align-items: center;
+/** The tag row is denser than a settings row, so its add button names its own padding. */
+const TagAddButton = styled(SmallButton)`
     gap: 4px;
     padding: 3px 7px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    background: var(--bg-input);
     color: var(--text-primary);
-    font: inherit;
     font-size: 10.5px;
-    cursor: pointer;
-    transition: background 130ms ease, border-color 130ms ease;
-
-    &:hover:not(:disabled) {
-        border-color: var(--border-color-hover);
-        background: var(--bg-card-hover);
-    }
 
     &:disabled {
         opacity: 0.5;
-        cursor: default;
     }
 `;
 
@@ -1353,20 +1323,11 @@ const VerifyLabel = styled.span`
     font-size: 11px;
 `;
 
-const Input = styled.input`
+const Input = styled(InlineInput)`
     width: 100%;
     padding: 5px 7px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    background: var(--bg-input);
-    color: var(--text-primary);
     font-family: var(--font-mono);
     font-size: 10.5px;
-
-    &:focus {
-        border-color: var(--border-color-focus);
-        outline: none;
-    }
 `;
 
 const Verdict = styled.span<{ $ok: boolean }>`
@@ -1422,7 +1383,8 @@ const Spacer = styled.div`
     flex: 1;
 `;
 
-const TextButton = styled.button`
+/** The quiet accent link that hands the entry to the host's own properties page. */
+const LinkButton = styled.button`
     padding: 4px 2px;
     border: 0;
     background: none;
@@ -1437,7 +1399,7 @@ const TextButton = styled.button`
 `;
 
 /** The page's own buttons sit a little lower and quieter than the dialogs' single answer. */
-const Button = styled(DialogButton)`
+const Button = styled(TextButton)`
     min-width: 74px;
     padding: 6px 14px;
     border-color: var(--border-color-hover);

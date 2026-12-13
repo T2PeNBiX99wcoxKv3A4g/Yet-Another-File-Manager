@@ -28,7 +28,9 @@ import {ContextMenu} from "./ContextMenu";
 import {LocationGlyph, useLocationName} from "./LocationGlyph";
 import {EmptyFind, type FindState, matchesName} from "../find";
 import {elevatedPanel} from "../ui/panel";
+import {CloseButton, GhostButton, PrimaryButton} from "../ui/buttons";
 import {DialogActions, DialogOverlay} from "../ui/dialog";
+import {Field} from "../ui/inputs";
 import {popInStyle} from "../ui/motion";
 import {FileMenu} from "./FileMenu";
 import {FileList} from "./FileList";
@@ -49,7 +51,7 @@ import {OverviewView} from "./OverviewView";
 import {PathBar} from "./PathBar";
 import {SelectMenu} from "./SelectMenu";
 import {Sidebar} from "./Sidebar";
-import {baseName, normalizePath, parentPath} from "../utils/format";
+import {baseName, errorText, normalizePath, parentPath} from "../utils/format";
 import {patchEntries} from "../patching";
 import {useSelectionMenu} from "../ui/selectionMenu";
 
@@ -293,7 +295,7 @@ export function FolderPicker({
             },
             (cause) => {
                 if (!alive) return;
-                setError(cause instanceof Error ? cause.message : String(cause));
+                setError(errorText(cause));
                 setLoading(false);
             },
         );
@@ -823,8 +825,7 @@ export function FolderPicker({
 
             <Actions>
                 <Button onClick={onCancel} type="button">{t("cancel")}</Button>
-                <Button
-                    $primary
+                <Primary
                     disabled={loading || error !== null || (save
                         ? typed.length === 0
                         : selected.size === 0 && typed.length === 0 && !picksFolders)}
@@ -837,7 +838,7 @@ export function FolderPicker({
                         : multiplePicked
                             ? t("select_count_files", {count: selected.size})
                             : folderIsTheAnswer ? t("select_this_folder") : t("select_this_file")}
-                </Button>
+                </Primary>
             </Actions>
 
             {overwrite !== null && (
@@ -1205,25 +1206,6 @@ const Title = styled.span`
     }
 `;
 
-const CloseButton = styled.button`
-    display: grid;
-    place-items: center;
-    width: 26px;
-    height: 26px;
-    padding: 0;
-    border: 1px solid transparent;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--text-muted);
-    cursor: pointer;
-
-    &:hover {
-        border-color: var(--border-color);
-        background: var(--bg-card-hover);
-        color: var(--text-primary);
-    }
-`;
-
 const Body = styled.div`
     position: relative;
     display: flex;
@@ -1320,50 +1302,54 @@ const SelectionHint = styled.span`
     font-size: 11px;
 `;
 
-const NameInput = styled.input`
+/** The picker's name box: a dialog field, so it carries the ring the other dialog fields draw. */
+const NameInput = styled(Field)`
     flex: 1;
     min-width: 0;
     height: 32px;
     padding: 0 10px;
-    border: 1px solid var(--border-color);
     border-radius: var(--radius-md);
-    background: var(--bg-input);
-    color: var(--text-primary);
-    font: inherit;
     font-size: 12px;
-    outline: 0;
-
-    &:focus {
-        border-color: var(--border-color-focus);
-        box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.12);
-    }
 `;
 
 const Actions = styled(DialogActions)`
     gap: 7px;
 `;
 
-const Button = styled.button<{ $primary?: boolean }>`
+/** The picker's answers: the quiet cancel, and the accent one that takes the selection. */
+const Button = styled(GhostButton)`
     display: inline-flex;
     align-items: center;
     gap: 5px;
     padding: 7px 12px;
-    border: 1px solid ${({$primary}) => $primary ? "transparent" : "var(--border-color)"};
-    border-radius: var(--radius-sm);
-    background: ${({$primary}) => $primary ? "var(--accent-gradient)" : "transparent"};
-    color: ${({$primary}) => $primary ? "#fff" : "var(--text-secondary)"};
-    font: inherit;
     font-size: 11px;
-    cursor: pointer;
+
+    &:disabled {
+        opacity: 0.4;
+    }
+`;
+
+/**
+ * Taking the selection is the solid accent rather than the tinted one a dialog usually carries,
+ * because it is the one action the picker opens for and it has to read against the file list.
+ */
+const Primary = styled(PrimaryButton)`
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 7px 12px;
+    border-color: transparent;
+    background: var(--accent-gradient);
+    color: #fff;
+    font-size: 11px;
 
     &:hover:not(:disabled) {
-        border-color: ${({$primary}) => $primary ? "transparent" : "var(--border-color-hover)"};
-        color: ${({$primary}) => $primary ? "#fff" : "var(--text-primary)"};
-        filter: ${({$primary}) => $primary ? "brightness(1.08)" : "none"};
+        border-color: transparent;
+        color: #fff;
+        filter: brightness(1.08);
     }
 
     &:disabled {
         opacity: 0.4;
-        cursor: default;
     }
 `;

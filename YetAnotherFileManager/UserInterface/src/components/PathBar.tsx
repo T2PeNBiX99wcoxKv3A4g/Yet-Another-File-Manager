@@ -21,7 +21,9 @@ import {PathIcon} from "./PathIcon";
 import {PlaceIcon} from "./PlaceIcon";
 import {ContextMenu} from "./ContextMenu";
 import {elevatedPanel} from "../ui/panel";
+import {EditorButton, InlineEditor} from "../ui/inputs";
 import {samePath} from "../utils/format";
+import {copyText} from "../utils/clipboard";
 import {isViewLocation} from "../views";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
@@ -316,7 +318,7 @@ export function PathBar({path, label, icon, focusToken, onNavigate, onContextMen
                             label: t("copy_as_path"),
                             icon: <CopyIcon size={14}/>,
                             separatorBefore: true,
-                            onSelect: () => void navigator.clipboard.writeText(crumbMenu.path),
+                            onSelect: () => void copyText(crumbMenu.path),
                         },
                         // yafm:// pages are not file system objects, so neither the shell's
                         // "open_with_2" nor the shell's Properties dialog can do anything for them.
@@ -563,45 +565,22 @@ const CompletionName = styled.span`
     white-space: nowrap;
 `;
 
-const Editor = styled.div`
-    display: flex;
-    align-items: center;
-    gap: 4px;
+/**
+ * The path bar's editor is the shared in-place editor at the height of the toolbar row, with the
+ * path typed in the monospace face every path in the interface is drawn in.
+ */
+const Editor = styled(InlineEditor)`
     flex: 1;
     min-width: 0;
     height: 32px;
     padding: 0 4px 0 10px;
-    border: 1px solid var(--border-color-focus);
     border-radius: var(--radius-md);
-    background: var(--bg-input);
-    box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.12);
+    gap: 4px;
 
     input {
         flex: 1;
         min-width: 0;
-        border: 0;
-        outline: 0;
-        background: transparent;
-        color: var(--text-primary);
         font-family: var(--font-mono);
         font-size: 12px;
-    }
-`;
-
-const EditorButton = styled.button<{ $apply?: boolean }>`
-    display: grid;
-    place-items: center;
-    width: 22px;
-    height: 22px;
-    flex-shrink: 0;
-    border: 0;
-    border-radius: 5px;
-    background: transparent;
-    color: var(--text-muted);
-    cursor: pointer;
-
-    &:hover {
-        background: ${({$apply}) => $apply ? "rgba(34, 197, 94, 0.22)" : "rgba(148, 163, 184, 0.2)"};
-        color: ${({$apply}) => $apply ? "#4ade80" : "var(--text-primary)"};
     }
 `;

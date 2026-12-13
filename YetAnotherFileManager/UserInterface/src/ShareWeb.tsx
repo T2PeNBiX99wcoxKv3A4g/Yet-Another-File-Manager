@@ -2,7 +2,7 @@ import {type FormEvent, useEffect, useMemo, useRef, useState} from "react";
 import styled, {createGlobalStyle} from "styled-components";
 import {useTheme} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {applyTheme} from "./theme";
-import {formatBytes} from "./utils/format";
+import {errorText, formatBytes} from "./utils/format";
 import {shareProof} from "./share-crypto";
 import {
     detectShareLanguage,
@@ -163,7 +163,7 @@ export function ShareWeb() {
                 setBusy(false);
         } catch (cause) {
             setBusy(false);
-            setError(message(cause));
+            setError(errorText(cause));
         }
     };
 
@@ -260,7 +260,7 @@ export function ShareWeb() {
                 + `&hidden=${hidden ? 1 : 0}&system=${system ? 1 : 0}`);
             setListing(data);
         } catch (cause) {
-            setError(message(cause));
+            setError(errorText(cause));
             setListing(null);
         } finally {
             setBusy(false);
@@ -342,7 +342,7 @@ export function ShareWeb() {
 
             await load(active, listing?.path ?? "");
         } catch (cause) {
-            setError(message(cause));
+            setError(errorText(cause));
         } finally {
             setUploading(false);
             if (upload.current)
@@ -647,10 +647,6 @@ async function failure(response: Response): Promise<string> {
 
 function fileUrl(shareId: string, path: string): string {
     return `/file/${encodeURIComponent(shareId)}/${path.split("/").filter(Boolean).map(encodeURIComponent).join("/")}`;
-}
-
-function message(cause: unknown): string {
-    return cause instanceof Error ? cause.message : String(cause);
 }
 
 /** The date in the page's own language, so an English page does not show a Chinese date. */

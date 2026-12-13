@@ -1,7 +1,8 @@
 import {useRef} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
-import {DialogActions, DialogButton, DialogCard, DialogOverlay, DialogTitle} from "../ui/dialog";
+import {DangerButton, TextButton} from "../ui/buttons";
+import {DialogActions, DialogCard, DialogOverlay, DialogTitle} from "../ui/dialog";
 import {useDialogKeys} from "../ui/dialogKeys";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
@@ -31,6 +32,10 @@ export function ConfirmDialog({
     if (!open)
         return null;
 
+    // A destructive question gets the red answer; anything else keeps the plain secondary one the
+    // dialog has always shown, so a routine confirmation does not read as a warning.
+    const Confirm = danger ? DangerButton : TextButton;
+
     return createPortal(
         <DialogOverlay
             $zIndex={3000}
@@ -42,10 +47,10 @@ export function ConfirmDialog({
                 <DialogTitle>{title}</DialogTitle>
                 <Message>{message}</Message>
                 <DialogActions>
-                    <DialogButton onClick={onCancel} type="button">{t("cancel")}</DialogButton>
-                    <DialogButton $danger={danger} onClick={onConfirm} ref={confirm} type="button">
+                    <TextButton onClick={onCancel} type="button">{t("cancel")}</TextButton>
+                    <Confirm onClick={onConfirm} ref={confirm} type="button">
                         {confirmLabel}
-                    </DialogButton>
+                    </Confirm>
                 </DialogActions>
             </Card>
         </DialogOverlay>,

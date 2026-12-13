@@ -2,6 +2,7 @@ import {useEffect, useState} from "react";
 import styled from "styled-components";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import attributionsUrl from "../data/attributions.json?url";
+import {CloseButton} from "../ui/buttons";
 import {DialogOverlay, DialogTitle} from "../ui/dialog";
 import {CrossIcon} from "./Icons";
 
@@ -53,26 +54,6 @@ const Intro = styled.p`
     font-size: 10.5px;
     line-height: 1.5;
     color: var(--text-muted);
-`;
-
-const CloseButton = styled.button`
-    display: grid;
-    place-items: center;
-    width: 26px;
-    height: 26px;
-    flex-shrink: 0;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    background: var(--bg-input);
-    color: var(--text-secondary);
-    cursor: pointer;
-    transition: background 130ms ease, border-color 130ms ease, color 130ms ease;
-
-    &:hover {
-        border-color: rgba(248, 113, 113, 0.5);
-        background: rgba(248, 113, 113, 0.12);
-        color: #fca5a5;
-    }
 `;
 
 const Body = styled.div`
@@ -209,7 +190,7 @@ export function AttributionDialog({onClose}: { onClose: () => void }) {
                                 {count: list.length})}
                         </Intro>
                     </div>
-                    <CloseButton onClick={onClose} title={t("close")} type="button">
+                    <CloseButton $tone="danger" onClick={onClose} title={t("close")} type="button">
                         <CrossIcon size={12}/>
                     </CloseButton>
                 </Header>

@@ -1,6 +1,7 @@
 import {describe, expect, it} from "vitest";
 import type {FileEntry, ResolvedView} from "./api/files";
-import {compareEntries, extensionOf, placeOf, sortEntries} from "./sorting";
+import {compareEntries, placeOf, sortEntries} from "./sorting";
+import {extensionOf} from "./utils/format";
 
 function entry(name: string, overrides: Partial<FileEntry> = {}): FileEntry {
     return {
@@ -65,8 +66,8 @@ describe("compareEntries", () => {
         const sorted = sortEntries([folder, text, image], view("type"));
 
         expect(names(sorted)).toEqual(["z.txt", "a.png", "b.txt"]);
-        expect(extensionOf(entry("archive.tar.gz"))).toBe(".gz");
-        expect(extensionOf(entry("no-extension"))).toBe("");
+        expect(extensionOf("archive.tar.gz")).toBe(".gz");
+        expect(extensionOf("no-extension")).toBe("");
     });
 
     it("sorts by a column the numbers would move", () => {

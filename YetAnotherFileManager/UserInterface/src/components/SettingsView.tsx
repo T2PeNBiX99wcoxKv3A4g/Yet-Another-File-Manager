@@ -64,7 +64,8 @@ import {requestFile, requestFolder} from "../folder-picker";
 import {SelectMenu} from "./SelectMenu";
 import {ConfirmDialog} from "./ConfirmDialog";
 import {type PageFind, useTextSearch} from "../ui/textSearch";
-import {Range, rangeFill} from "../ui/inputs";
+import {Field, InlineInput, Range, rangeFill} from "../ui/inputs";
+import {RemoveButton, SmallButton} from "../ui/buttons";
 import {Notice, UsageBar, sectionLabel} from "../ui/atoms";
 import {cardSurface} from "../ui/panel";
 import {createTag, deleteTag, listTags, renameTag, setTagColor, type TagCatalogEntry} from "../api/tags";
@@ -124,8 +125,10 @@ import {BuiltInBackgrounds, BuiltInVideos} from "../backgrounds/concepts";
 import {isVideoPath} from "./Wallpaper";
 import {
     baseName,
+    errorText,
     formatBytes,
     formatDateWith,
+    ImageExtensions,
     isRemoteUrl,
     plural,
     usageTone
@@ -942,7 +945,7 @@ export function SettingsView({
             const ack = await startUpdateDownload();
             if (!ack.ok) failDownload(ack.error ?? "");
         } catch (reason) {
-            failDownload(reason instanceof Error ? reason.message : String(reason));
+            failDownload(errorText(reason));
         }
     };
 
@@ -954,7 +957,7 @@ export function SettingsView({
         setUpdateDialog(null);
 
         void cancelUpdateDownload().catch((reason) =>
-            setUpdateError(reason instanceof Error ? reason.message : String(reason)));
+            setUpdateError(errorText(reason)));
     };
 
     /** Runs the installer the download left behind; the app closes from there. */
@@ -965,7 +968,7 @@ export function SettingsView({
             const ack = await installUpdate();
             if (!ack.ok) failDownload(ack.error ?? t("the_update_failed"));
         } catch (reason) {
-            failDownload(reason instanceof Error ? reason.message : String(reason));
+            failDownload(errorText(reason));
         }
     };
 
@@ -1409,7 +1412,7 @@ export function SettingsView({
             setCertificatePassword("");
             setCertificateError(null);
         } catch (cause) {
-            setCertificateError(cause instanceof Error ? cause.message : String(cause));
+            setCertificateError(errorText(cause));
         }
     };
 
@@ -1418,7 +1421,7 @@ export function SettingsView({
             setCertificate(await resetShareCertificate());
             setCertificateError(null);
         } catch (cause) {
-            setCertificateError(cause instanceof Error ? cause.message : String(cause));
+            setCertificateError(errorText(cause));
         }
     };
 
@@ -2416,7 +2419,7 @@ export function SettingsView({
                                             />
                                         ))}
                                         <AddTile
-                                            onClick={() => void addBackground([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg"])}
+                                            onClick={() => void addBackground(ImageExtensions)}
                                             type="button"
                                         >
                                             <PlusIcon size={12}/>{t("image_2")}
@@ -2551,13 +2554,13 @@ export function SettingsView({
                                             spellCheck={false}
                                             value={ruleDraft?.from === pattern ? ruleDraft.value : pattern}
                                         />
-                                        <ProtectRemove
+                                        <RemoveButton
                                             onClick={() => removeProtected(pattern)}
                                             title={t("remove")}
                                             type="button"
                                         >
                                             <CrossIcon size={10}/>
-                                        </ProtectRemove>
+                                        </RemoveButton>
                                     </ProtectRow>
                                 ))}
                             </ProtectList>
@@ -3573,13 +3576,13 @@ export function SettingsView({
                                             spellCheck={false}
                                             value={directoryRuleDraft?.from === pattern ? directoryRuleDraft.value : pattern}
                                         />
-                                        <ProtectRemove
+                                        <RemoveButton
                                             onClick={() => removeDirectoryRule(pattern)}
                                             title={t("remove")}
                                             type="button"
                                         >
                                             <CrossIcon size={10}/>
-                                        </ProtectRemove>
+                                        </RemoveButton>
                                     </ProtectRow>
                                 ))}
                             </ProtectList>
@@ -4373,21 +4376,15 @@ const PresetSlot = styled.div`
     }
 `;
 
-const PresetRemove = styled.button`
-    display: grid;
-    place-items: center;
+const PresetRemove = styled(RemoveButton)`
     width: 24px;
-    flex-shrink: 0;
-    padding: 0;
     border: 1px solid var(--border-color);
     border-radius: var(--radius-md);
     background: var(--bg-input);
-    color: var(--text-muted);
-    cursor: pointer;
 
-    &:hover {
+    &:hover:not(:disabled) {
         border-color: rgba(248, 113, 113, 0.55);
-        color: #fca5a5;
+        background: var(--bg-input);
     }
 
     &:focus-visible {
@@ -4436,21 +4433,12 @@ const PresetDraft = styled.div`
     background: var(--bg-input);
 `;
 
-const PresetInput = styled.input`
+const PresetInput = styled(InlineInput)`
     flex: 1;
     min-width: 0;
     padding: 4px 7px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
     background: var(--bg-secondary);
-    color: var(--text-primary);
-    font: inherit;
     font-size: 11px;
-    outline: 0;
-
-    &:focus {
-        border-color: var(--border-color-focus);
-    }
 `;
 
 /** A quiet link at the very bottom of the page, opening the open-source notices. */
@@ -4841,19 +4829,13 @@ const DeviceActions = styled.div`
 `;
 
 /** Removing a device is its own button, so the menu only ever changes what the device may do. */
-const DeviceRemove = styled.button`
-    display: grid;
-    place-items: center;
+const DeviceRemove = styled(RemoveButton)`
     width: 30px;
     height: 30px;
     border: 1px solid rgba(248, 113, 113, 0.35);
-    border-radius: var(--radius-sm);
-    background: transparent;
     color: #fca5a5;
-    cursor: pointer;
 
     &:hover:not(:disabled) {
-        background: rgba(248, 113, 113, 0.14);
         color: #fecaca;
     }
 
@@ -4881,38 +4863,18 @@ const DeviceMeta = styled.span`
     overflow-wrap: anywhere;
 `;
 
-const NumberInput = styled.input`
+const NumberInput = styled(InlineInput)`
     width: 92px;
     height: 32px;
     padding: 0 9px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    background: var(--bg-input);
-    color: var(--text-primary);
-    font: inherit;
     font-size: 11px;
-    outline: 0;
-
-    &:focus {
-        border-color: var(--border-color-focus);
-    }
 `;
 
-const PasswordInput = styled.input`
+const PasswordInput = styled(InlineInput)`
     width: 190px;
     height: 32px;
     padding: 0 9px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    background: var(--bg-input);
-    color: var(--text-primary);
-    font: inherit;
     font-size: 11px;
-    outline: 0;
-
-    &:focus {
-        border-color: var(--border-color-focus);
-    }
 `;
 
 const Row = styled.div`
@@ -5003,46 +4965,24 @@ const ResetInline = styled.button`
 `;
 
 
-const RenameTagInput = styled.input`
+/** The tag's name while it is being renamed: the shared field, one size up from a settings row. */
+const RenameTagInput = styled(InlineInput)`
     min-width: 0;
     flex: 1;
     padding: 3px 8px;
-    border: 1px solid var(--border-color-focus);
-    border-radius: var(--radius-sm);
-    background: var(--bg-input);
-    color: var(--text-primary);
-    font: inherit;
     font-size: 13px;
-    outline: none;
 `;
 
-const SmallButton = styled.button`
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 5px 9px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    background: var(--bg-input);
-    color: var(--text-secondary);
-    font: inherit;
-    font-size: 11px;
-    cursor: pointer;
+/** The small red answer beside a small button, for the one row that takes something away. */
+const DangerButton = styled(SmallButton)`
+    border-color: rgba(248, 113, 113, 0.35);
+    background: transparent;
+    color: #fca5a5;
 
     &:hover:not(:disabled) {
-        border-color: var(--border-color-hover);
-        background: var(--bg-card-hover);
-        color: var(--text-primary);
-    }
-
-    &:disabled {
-        opacity: 0.45;
-        cursor: default;
-    }
-
-    svg {
-        width: 12px;
-        height: 12px;
+        border-color: rgba(248, 113, 113, 0.55);
+        background: rgba(248, 113, 113, 0.14);
+        color: #fecaca;
     }
 `;
 
@@ -5051,30 +4991,6 @@ const ColorCode = styled.span`
     color: var(--text-muted);
     font-family: var(--font-mono);
     font-size: 10px;
-`;
-
-const DangerButton = styled.button`
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 5px 9px;
-    border: 1px solid rgba(248, 113, 113, 0.35);
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: #fca5a5;
-    font: inherit;
-    font-size: 11px;
-    cursor: pointer;
-
-    &:hover:not(:disabled) {
-        background: rgba(248, 113, 113, 0.14);
-        color: #fecaca;
-    }
-
-    &:disabled {
-        opacity: 0.45;
-        cursor: default;
-    }
 `;
 
 const State = styled.span<{ $on: boolean }>`
@@ -5122,20 +5038,11 @@ const Knob = styled.span`
     transition: transform 140ms ease;
 `;
 
-const Input = styled.input`
+const Input = styled(InlineInput)`
     width: 92px;
     padding: 6px 8px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    background: var(--bg-input);
-    color: var(--text-primary);
     font-family: var(--font-mono);
     font-size: 11px;
-    outline: 0;
-
-    &:focus {
-        border-color: var(--border-color-focus);
-    }
 `;
 
 const PickerButton = styled.button`
@@ -5413,25 +5320,6 @@ const ProtectInput = styled.input`
     }
 `;
 
-const ProtectRemove = styled.button`
-    display: grid;
-    place-items: center;
-    width: 22px;
-    height: 22px;
-    flex-shrink: 0;
-    padding: 0;
-    border: 0;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--text-muted);
-    cursor: pointer;
-
-    &:hover {
-        background: rgba(248, 113, 113, 0.14);
-        color: #fca5a5;
-    }
-`;
-
 const ProtectAdd = styled.div`
     display: flex;
     align-items: center;
@@ -5448,22 +5336,11 @@ const ProtectNewRule = styled.div`
     margin-top: 2px;
 `;
 
-const RuleInput = styled.input`
+const RuleInput = styled(Field)`
     flex: 1;
     min-width: 0;
-    padding: 6px 8px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    background: var(--bg-input);
-    color: var(--text-primary);
     font-family: var(--font-mono);
     font-size: 11px;
-    outline: 0;
-
-    &:focus {
-        border-color: var(--border-color-focus);
-        box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.12);
-    }
 `;
 
 const SegmentRow = styled.div`
@@ -5488,21 +5365,12 @@ const SegmentButton = styled.button<{ $active?: boolean }>`
     }
 `;
 
-const TimePatternInput = styled.input`
+const TimePatternInput = styled(InlineInput)`
     width: 100%;
     height: 32px;
     padding: 0 9px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    background: var(--bg-input);
-    color: var(--text-primary);
     font-family: var(--font-mono);
     font-size: 11px;
-    outline: 0;
-
-    &:focus {
-        border-color: var(--border-color-focus);
-    }
 `;
 
 const TimePreview = styled.div`
@@ -5627,28 +5495,13 @@ const ConflictNote = styled.span`
     color: #fbbf24;
 `;
 
-const ActionButton = styled.button`
-    display: inline-flex;
-    align-items: center;
+/** The page's ordinary action is the shared small button, with a little more room around it. */
+const ActionButton = styled(SmallButton)`
     gap: 6px;
     padding: 6px 12px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    background: var(--bg-input);
-    color: var(--text-secondary);
-    font: inherit;
-    font-size: 11px;
-    cursor: pointer;
-
-    &:hover:not(:disabled) {
-        border-color: var(--border-color-hover);
-        background: var(--bg-card-hover);
-        color: var(--text-primary);
-    }
 
     &:disabled {
         opacity: 0.5;
-        cursor: default;
     }
 `;
 

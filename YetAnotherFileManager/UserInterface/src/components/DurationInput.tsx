@@ -3,6 +3,7 @@ import styled from "styled-components";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import type {LocalizationKey} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {SelectMenu} from "./SelectMenu";
+import {InlineInput} from "../ui/inputs";
 
 /** The units the relative-time window can be typed in; the store keeps minutes. */
 const Units: { id: string; label: LocalizationKey; minutes: number }[] = [
@@ -108,18 +109,7 @@ const Wrap = styled.span`
     gap: 6px;
 `;
 
-const Amount = styled.input`
+const Amount = styled(InlineInput)`
     width: 72px;
-    padding: 6px 8px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    background: var(--bg-input);
-    color: var(--text-primary);
-    font: inherit;
     font-size: 12px;
-    outline: none;
-
-    &:focus {
-        border-color: var(--border-color-focus);
-    }
 `;

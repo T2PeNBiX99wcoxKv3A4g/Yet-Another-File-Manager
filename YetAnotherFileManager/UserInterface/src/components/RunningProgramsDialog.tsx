@@ -3,7 +3,8 @@ import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {useIcon} from "../api/icons";
-import {DialogActions, DialogButton, DialogCard, DialogOverlay, DialogTitle} from "../ui/dialog";
+import {DangerButton, TextButton} from "../ui/buttons";
+import {DialogActions, DialogCard, DialogOverlay, DialogTitle} from "../ui/dialog";
 import {useDialogKeys} from "../ui/dialogKeys";
 
 /** One running program the backend reported, as the delete saw it. */
@@ -47,13 +48,13 @@ export function RunningProgramsDialog({programs, message, confirmLabel, onCancel
                     ))}
                 </List>
                 <DialogActions>
-                    <DialogButton onClick={onCancel} ref={cancel} type="button">
+                    <TextButton onClick={onCancel} ref={cancel} type="button">
                         {onConfirm ? t("cancel") : t("ok")}
-                    </DialogButton>
+                    </TextButton>
                     {onConfirm && (
-                        <DialogButton $danger onClick={onConfirm} type="button">
+                        <DangerButton onClick={onConfirm} type="button">
                             {confirmLabel ?? t("delete")}
-                        </DialogButton>
+                        </DangerButton>
                     )}
                 </DialogActions>
             </Card>

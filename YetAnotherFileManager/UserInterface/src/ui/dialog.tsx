@@ -1,4 +1,5 @@
 import styled from "styled-components";
+import {TextButton} from "./buttons";
 import {popInStyle} from "./motion";
 import {dialogBackdrop} from "./panel";
 
@@ -47,40 +48,9 @@ export const DialogActions = styled.div`
 `;
 
 /**
- * A dialog button: the secondary one by default, the accent one that carries the dialog's own
- * action with `$primary`, and the red one that does something irreversible with `$danger`. A dialog
- * that needs another size or another kind of button builds on this with `styled(DialogButton)`.
+ * A dialog button: the secondary one. The accent answer and the red one are `PrimaryButton` and
+ * `DangerButton` in `buttons.tsx`, which keep this size and add only their own ink, so a dialog
+ * names the one it means instead of a flag on a shared button. A dialog that needs another size
+ * builds on all three with `styled(...)`.
  */
-export const DialogButton = styled.button<{ $primary?: boolean; $danger?: boolean }>`
-    min-width: 84px;
-    padding: 7px 12px;
-    border: 1px solid ${({$primary, $danger}) => $danger
-        ? "rgba(248, 113, 113, 0.5)"
-        : $primary ? "rgba(var(--accent-rgb), 0.45)" : "var(--border-color)"};
-    border-radius: var(--radius-sm);
-    background: ${({$primary, $danger}) => $danger
-        ? "rgba(248, 113, 113, 0.16)"
-        : $primary ? "rgba(var(--accent-rgb), 0.18)" : "var(--bg-input)"};
-    color: ${({$primary, $danger}) => $danger
-        ? "#fca5a5"
-        : $primary ? "var(--text-primary)" : "var(--text-secondary)"};
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
-    transition: border-color 130ms ease, color 130ms ease;
-
-    &:hover:not(:disabled) {
-        border-color: ${({$danger}) => $danger ? "rgba(248, 113, 113, 0.8)" : "var(--border-color-hover)"};
-        color: ${({$danger}) => $danger ? "#fecaca" : "var(--text-primary)"};
-    }
-
-    &:disabled {
-        opacity: 0.45;
-        cursor: default;
-    }
-
-    &:focus-visible {
-        outline: 2px solid var(--border-color-focus);
-        outline-offset: 1px;
-    }
-`;
+export const DialogButton = TextButton;

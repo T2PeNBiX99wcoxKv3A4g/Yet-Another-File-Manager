@@ -7,7 +7,9 @@ import {useIcon} from "../api/icons";
 import {readStoredJson, writeStoredJson} from "../storage";
 import {formatBytes, formatDate} from "../utils/format";
 import {FileIcon, FolderIcon} from "./Icons";
-import {DialogActions, DialogButton, DialogCard, DialogOverlay} from "../ui/dialog";
+import {SmallButton, TextButton} from "../ui/buttons";
+import {DialogActions, DialogCard, DialogOverlay} from "../ui/dialog";
+import {InlineInput} from "../ui/inputs";
 import {useDialogKeys} from "../ui/dialogKeys";
 
 type Action = "overwrite" | "rename" | "skip";
@@ -216,15 +218,16 @@ export function TransferConflictDialog({conflicts, move, defaultAction, remember
 
                                 {choice.action === "rename" && (
                                     <RenameRow>
-                                        <input
+                                        <RenameInput
                                             onChange={(event) => change(conflict.source, {name: event.target.value})}
                                             spellCheck={false}
                                             value={choice.name}
                                         />
-                                        <SmallButton onClick={() => change(conflict.source, {name: conflict.suggestedName})}
-                                                     type="button">
+                                        <AutoNameButton
+                                            onClick={() => change(conflict.source, {name: conflict.suggestedName})}
+                                            type="button">
                                             {t("auto_name")}
-                                        </SmallButton>
+                                        </AutoNameButton>
                                     </RenameRow>
                                 )}
 
@@ -239,9 +242,9 @@ export function TransferConflictDialog({conflicts, move, defaultAction, remember
                 <Footer>
                     <Spacer/>
                     <Button onClick={() => onResolve(null)} type="button">{t("cancel")}</Button>
-                    <Button $primary disabled={!ready} onClick={accept} ref={acceptButton} type="button">
+                    <Primary disabled={!ready} onClick={accept} ref={acceptButton} type="button">
                         {t("ok")}
-                    </Button>
+                    </Primary>
                 </Footer>
             </Card>
         </DialogOverlay>,
@@ -421,41 +424,23 @@ const RenameRow = styled.div`
     display: flex;
     gap: 5px;
     padding-left: 22px;
-
-    input {
-        flex: 1;
-        min-width: 0;
-        padding: 3px 6px;
-        border: 1px solid var(--border-color);
-        border-radius: var(--radius-sm);
-        background: var(--bg-secondary);
-        color: var(--text-primary);
-        font: inherit;
-        font-size: 10.5px;
-
-        &:focus {
-            border-color: var(--border-color-focus);
-            outline: none;
-        }
-    }
 `;
 
-const SmallButton = styled.button`
+/** The row's own rename field is quieter than the dialog's, so it names its colour and size. */
+const RenameInput = styled(InlineInput)`
+    flex: 1;
+    min-width: 0;
+    padding: 3px 6px;
+    background: var(--bg-secondary);
+    font-size: 10.5px;
+`;
+
+/** The auto-name button beside the field: shorter than the footer's, to stay on one line. */
+const AutoNameButton = styled(SmallButton)`
     flex: 0 0 auto;
     padding: 3px 8px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
     background: var(--bg-secondary);
-    color: var(--text-secondary);
-    font: inherit;
     font-size: 10px;
-    cursor: pointer;
-    transition: border-color 130ms ease, color 130ms ease;
-
-    &:hover {
-        border-color: var(--border-color-hover);
-        color: var(--text-primary);
-    }
 `;
 
 const Footer = styled(DialogActions)`
@@ -469,21 +454,30 @@ const Spacer = styled.div`
 `;
 
 /** The footer's buttons are shorter than the dialog's own, so the list keeps the room. */
-const Button = styled(DialogButton)`
+const Button = styled(TextButton)`
     min-width: 74px;
     padding: 6px 14px;
     border-color: var(--border-color-hover);
-    background: ${({$primary}) => $primary ? "rgba(var(--accent-rgb), 0.18)" : "var(--bg-input)"};
-    color: ${({$primary}) => $primary ? "var(--accent-primary)" : "var(--text-primary)"};
+    color: var(--text-primary);
     transition: background 130ms ease;
 
     &:hover:not(:disabled) {
         border-color: var(--border-color-hover);
         background: var(--bg-card-hover);
-        color: ${({$primary}) => $primary ? "var(--accent-primary)" : "var(--text-primary)"};
+        color: var(--text-primary);
     }
 
     &:disabled {
         opacity: 0.5;
+    }
+`;
+
+/** The answer that completes the copy keeps the accent ink of the dialog's own action. */
+const Primary = styled(Button)`
+    background: rgba(var(--accent-rgb), 0.18);
+    color: var(--accent-primary);
+
+    &:hover:not(:disabled) {
+        color: var(--accent-primary);
     }
 `;

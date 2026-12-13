@@ -1,4 +1,5 @@
 import {Native} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
+import {errorText} from "../utils/format";
 
 /** What git answered after it was asked to move paths in or out of the index. */
 export interface GitChange {
@@ -42,7 +43,7 @@ export async function changeGitIndex(paths: string[], unstage: boolean): Promise
     try {
         return await Native.request<GitChange>(unstage ? "git.unstage" : "git.stage", {paths});
     } catch (cause) {
-        return {ok: false, error: cause instanceof Error ? cause.message : String(cause)};
+        return {ok: false, error: errorText(cause)};
     }
 }
 

@@ -26,6 +26,7 @@ import {changeGitIndex} from "../api/git";
 import {prettyShortcuts, type ShortcutMap} from "../shortcuts";
 import {CreateFileTypes} from "../create-types";
 import {baseName, isArchiveLocation, isArchivePath, normalizePath} from "../utils/format";
+import {copyText} from "../utils/clipboard";
 import {setLinkSource, useLinkSource} from "../ui/linkSource";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {ContextMenu, type ContextMenuItem} from "./ContextMenu";
@@ -295,13 +296,7 @@ export function FileMenu({
         else void showMessage(result.error ?? t("could_not_create_the_archive"));
     };
 
-    const copyAsPath = async (paths: string[]) => {
-        try {
-            await navigator.clipboard.writeText(paths.join("\n"));
-        } catch {
-            // The web view refused the clipboard; nothing sensible to show.
-        }
-    };
+    const copyAsPath = (paths: string[]) => copyText(paths.join("\n"));
 
     // The menu sits on one folder, so a path's status is its file name in the folder's git map.
     const gitByLower = new Map(Object.entries(gitEntries ?? {}).map(([name, code]) => [name.toLowerCase(), code]));

@@ -33,7 +33,7 @@ import {
 } from "../api/operations";
 import {busyKindOf, type BusyPaths} from "../api/busy";
 import {type FindQuery, type FindView, NoFind, rangesOf} from "../find";
-import {canPreview, PreviewKindLabels, previewKindOf} from "../preview";
+import {canPreview} from "../preview";
 import {quickPlace, useQuickAccess} from "../quick";
 import {baseName, formatBytes, formatDate, plural, samePath} from "../utils/format";
 import {typeLabel} from "../utils/fileType";
@@ -77,6 +77,8 @@ import {downloadSharedFile, isShareLocation} from "../api/share";
 import {setSelectionMenu} from "../ui/selectionMenu";
 import {Pill, Spinner} from "../ui/atoms";
 import {type LocalizationKey, type Translate, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
+import {type EntryGroup, groupEntries, GridRules, PreviewKindRules} from "../ui/grouping";
+import {DefaultStripHeight, useImageStrip} from "../ui/imageStrip";
 
 /**
  * How many preview tiles the strip mounts at once. A huge folder would stall the window if every
@@ -235,10 +237,6 @@ const MinColumnWidth = 64;
 const MaxColumnWidth = 720;
 const MinNameWidth = 160;
 
-/** The height the strip starts at, and the one a double-click on the divider brings back. */
-const DefaultStripHeight = 190;
-const MinStripHeight = 120;
-
 export function FileList({
                              listing,
                              loading,
@@ -310,7 +308,6 @@ export function FileList({
     const scrollFrame = useRef(0);
     const scrollNode = useRef<HTMLDivElement | null>(null);
     const [listWindow, setListWindow] = useState({top: 0, height: 640});
-    const stripDrag = useRef<{ y: number; height: number } | null>(null);
     const anchor = useRef<string | null>(null);
     /** Whether the pointer is over the preview strip, where Ctrl+A means that strip alone. */
     const stripHover = useRef(false);
@@ -322,7 +319,7 @@ export function FileList({
     const gridPane = useRef<HTMLDivElement>(null);
     const stripPane = useRef<HTMLDivElement>(null);
     const [tagTarget, setTagTarget] = useState<{ entry: FileEntry; x: number; y: number } | null>(null);
-    const [stripHeight, setStripHeight] = useState(imageStripHeight);
+    const strip = useImageStrip(imageStripHeight, onImageStripHeight);
     /** How much of the strip's folder is drawn; it grows by a page when the strip reaches its end. */
     const [previewLimit, setPreviewLimit] = useState(PreviewPage);
     const [selected, setSelected] = useState<Set<string>>(() => new Set());
@@ -408,42 +405,12 @@ export function FileList({
         anchor.current = null;
     }, [listing?.path]);
 
-    useEffect(() => {
-        setStripHeight(imageStripHeight);
-    }, [imageStripHeight]);
-
     // An outside operation (undo, hidden files) invalidates the selected paths.
     useEffect(() => {
         setSelected(new Set());
         setRenaming(null);
         anchor.current = null;
     }, [refreshToken]);
-
-    const startStripDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
-        stripDrag.current = {y: event.clientY, height: stripHeight};
-        event.currentTarget.setPointerCapture(event.pointerId);
-    };
-
-    const dragStrip = (event: ReactPointerEvent<HTMLDivElement>) => {
-        const start = stripDrag.current;
-        if (!start) return;
-
-        const tallest = Math.max(MinStripHeight, Math.round(window.innerHeight * 0.7));
-        setStripHeight(Math.min(tallest, Math.max(MinStripHeight, start.height + start.y - event.clientY)));
-    };
-
-    const endStripDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
-        if (!stripDrag.current) return;
-
-        stripDrag.current = null;
-        event.currentTarget.releasePointerCapture(event.pointerId);
-        onImageStripHeight?.(stripHeight);
-    };
-
-    const resetStripHeight = () => {
-        setStripHeight(DefaultStripHeight);
-        onImageStripHeight?.(DefaultStripHeight);
-    };
 
     // Typing a letter jumps to the first match; the row has to be brought into view with it.
     const searching = find.query.length > 0;
@@ -809,12 +776,12 @@ export function FileList({
     const gridMode = view.mode === "grid";
 
     // Grouping only feeds the grid; a list view would pay for the rule matching and never use it.
-    const gridSections = useMemo(() => {
+    const gridSections = useMemo<RowGroup[]>(() => {
         if (!gridMode)
             return [];
 
         if (!groupOf)
-            return groupRows(rows, GridRules);
+            return groupEntries(rows, GridRules, (row) => row.entry);
 
         // A day, a kind, a tag: a new label starts a section, and the same label arriving again
         // later starts another one, so the tiles keep the order the folder was sorted in.
@@ -825,11 +792,11 @@ export function FileList({
             const current = built[built.length - 1];
 
             if (!current || current.label !== label.label) {
-                built.push({id: `${label.id}#${built.length}`, label: label.label, rows: [row]});
+                built.push({id: `${label.id}#${built.length}`, label: label.label, items: [row]});
                 continue;
             }
 
-            current.rows.push(row);
+            current.items.push(row);
         }
 
         return built;
@@ -885,7 +852,7 @@ export function FileList({
         let top = 0;
 
         const items = gridSections.map((section, index) => {
-            const lines = Math.ceil(section.rows.length / columns);
+            const lines = Math.ceil(section.items.length / columns);
             const body = lines === 0 ? 0 : lines * tile + (lines - 1) * gap;
             const item = {section, start: top, height: header + body};
 
@@ -905,7 +872,7 @@ export function FileList({
 
         const index = Math.min(Math.max(gridStart.section, 0), items.length - 1);
         const item = items[index];
-        const lines = Math.max(1, Math.ceil(item.section.rows.length / columns));
+        const lines = Math.max(1, Math.ceil(item.section.items.length / columns));
         const startLine = Math.min(Math.max(gridStart.line, 0), lines - 1);
         const top = item.start + (startLine > 0 ? header + startLine * (tile + gap) : 0);
 
@@ -916,7 +883,7 @@ export function FileList({
         for (let at = index; at < items.length && remaining > 0; at++) {
             const current = items[at];
             const from = at === index ? startLine * columns : 0;
-            const take = Math.min(current.section.rows.length - from, remaining);
+            const take = Math.min(current.section.items.length - from, remaining);
 
             if (take <= 0)
                 continue;
@@ -927,8 +894,8 @@ export function FileList({
             parts.push({
                 id: current.section.id,
                 label: current.section.label,
-                rows: current.section.rows.slice(from, from + take),
-                total: current.section.rows.length,
+                items: current.section.items.slice(from, from + take),
+                total: current.section.items.length,
                 headerShown
             });
 
@@ -1025,7 +992,7 @@ export function FileList({
     const scrollGridToPath = useCallback((path: string): boolean => {
         for (let at = 0; at < gridLayout.items.length; at++) {
             const section = gridLayout.items[at].section;
-            const local = section.rows.findIndex((row) => samePath(row.entry.fullPath, path));
+            const local = section.items.findIndex((row) => samePath(row.entry.fullPath, path));
 
             if (local < 0)
                 continue;
@@ -1102,11 +1069,11 @@ export function FileList({
     const previewPaths = useMemo(() => previews.map((row) => row.entry.fullPath), [previews]);
     const shownPreviews = useMemo(() => previews.slice(0, previewLimit), [previews, previewLimit]);
     const previewGroups = useMemo(
-        () => showImages ? groupRows(shownPreviews, PreviewKindRules) : [],
+        () => showImages ? groupEntries(shownPreviews, PreviewKindRules, (row) => row.entry) : [],
         [shownPreviews, showImages]
     );
     const stripPaths = useMemo(
-        () => previewGroups.flatMap((group) => group.rows.map((row) => row.entry.fullPath)),
+        () => previewGroups.flatMap((group) => group.items.map((row) => row.entry.fullPath)),
         [previewGroups]
     );
     const stripSelected = previewPaths.filter((path) => selected.has(path)).length;
@@ -1133,7 +1100,7 @@ export function FileList({
      * order of the folder is not the order of the tiles; the list draws the rows as they are sorted.
      */
     const visualPaths = useMemo(
-        () => gridMode ? gridSections.flatMap((group) => group.rows.map((row) => row.entry.fullPath)) : allPaths,
+        () => gridMode ? gridSections.flatMap((group) => group.items.map((row) => row.entry.fullPath)) : allPaths,
         [allPaths, gridMode, gridSections]
     );
     const allSelected = rows.length > 0 && selected.size >= rows.length;
@@ -2337,10 +2304,10 @@ export function FileList({
                 {showImages && previews.length > 0 && (
                     <>
                         <Splitter
-                            onDoubleClick={resetStripHeight}
-                            onPointerDown={startStripDrag}
-                            onPointerMove={dragStrip}
-                            onPointerUp={endStripDrag}
+                            onDoubleClick={strip.reset}
+                            onPointerDown={strip.onPointerDown}
+                            onPointerMove={strip.onPointerMove}
+                            onPointerUp={strip.onPointerUp}
                             title={t("drag_to_resize_double_click_to_reset")}
                         />
                         <Strip
@@ -2350,7 +2317,7 @@ export function FileList({
                             onPointerLeave={() => {
                                 stripHover.current = false;
                             }}
-                            style={{height: stripHeight}}
+                            style={{height: strip.height}}
                         >
                             <StripHead>
                                 {showCheckboxes && !singleSelect && previewPaths.length > 0 && (
@@ -2632,46 +2599,12 @@ function insertSorted(sorted: RowModel[], added: RowModel[], compare: (left: Row
     return merged;
 }
 
-interface RowGroup {
-    id: string;
-    label: string;
-    rows: RowModel[];
+/** A grid section, plus what the windowed grid needs to know about a partly mounted one. */
+interface RowGroup extends EntryGroup<RowModel, string> {
     /** How many rows the whole section holds when the grid mounts only part of it. */
     total?: number;
     /** False for the section a window starts inside, whose header has scrolled off. */
     headerShown?: boolean;
-}
-
-interface GroupRule {
-    id: string;
-    label: string;
-    match: (row: RowModel) => boolean;
-}
-
-/** One rule per preview kind, shared by the grid and the panel below the list. */
-const PreviewKindRules: GroupRule[] = PreviewKindLabels.map(({kind, label}) => ({
-    id: kind,
-    label,
-    match: (row) => !row.entry.isDirectory && previewKindOf(row.entry.name) === kind,
-}));
-
-/** The grid keeps folders first, then pictures and videos, and everything else last. */
-const GridRules: GroupRule[] = [
-    {id: "folders", label: "folders", match: (row) => row.entry.isDirectory},
-    ...PreviewKindRules.filter((rule) => rule.id === "image" || rule.id === "video"),
-    {id: "files", label: "other_files", match: () => true},
-];
-
-/** Splits rows into the first matching section, dropping the sections that stay empty. */
-function groupRows(rows: RowModel[], rules: GroupRule[]): RowGroup[] {
-    const groups = rules.map((rule) => ({id: rule.id, label: rule.label, rows: [] as RowModel[]}));
-
-    for (const row of rows) {
-        const index = rules.findIndex((rule) => rule.match(row));
-        if (index >= 0) groups[index].rows.push(row);
-    }
-
-    return groups.filter((group) => group.rows.length > 0);
 }
 
 /** What one list cell shows. */
@@ -2861,7 +2794,7 @@ function gridPositionAt(layout: {
 
     const item = items[index];
     const local = Math.max(0, at - item.start - layout.header);
-    const lines = Math.max(1, Math.ceil(item.section.rows.length / layout.columns));
+    const lines = Math.max(1, Math.ceil(item.section.items.length / layout.columns));
 
     return {
         section: index,
@@ -3252,12 +3185,12 @@ function GridContent({
     return (
         <>
             {groups.map((group) => {
-                const groupPaths = group.rows.map((row) => row.entry.fullPath);
+                const groupPaths = group.items.map((row) => row.entry.fullPath);
                 const groupChosen = groupPaths.filter((path) => selected.has(path)).length;
                 const groupAll = groupPaths.length > 0 && groupChosen === groupPaths.length;
                 const groupSome = groupChosen > 0 && !groupAll;
                 // A section the window only partly mounted cannot select its missing rows.
-                const partial = group.total !== undefined && group.rows.length < group.total;
+                const partial = group.total !== undefined && group.items.length < group.total;
 
                 return (
                 <GridSection key={group.id}>
@@ -3279,12 +3212,12 @@ function GridContent({
                                 </SelectAll>
                             )}
                             {t(group.label as LocalizationKey)}
-                            <GridCount>{group.total ?? group.rows.length}</GridCount>
+                            <GridCount>{group.total ?? group.items.length}</GridCount>
                             <GridRule/>
                         </GridHeader>
                     )}
                     <Tiles $size={gridSize}>
-                        {group.rows.map((row) => (
+                        {group.items.map((row) => (
                             <GridTile
                                 busy={busyKindOf(busyPaths, row.entry.fullPath)}
                                 current={searching && row.entry.fullPath === currentPath}

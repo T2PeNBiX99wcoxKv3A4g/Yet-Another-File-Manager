@@ -6,6 +6,7 @@ import {PanelIcons} from "../panels";
 import {menuInStyle} from "../ui/motion";
 import {CrossIcon, PlusIcon} from "./Icons";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
+import {ImageExtensions} from "../utils/format";
 
 interface IconPickerProps {
     value?: string | null;
@@ -96,7 +97,7 @@ export function IconPicker({value, onPick, onClose, allowDefault = true}: IconPi
                     ))}
                     <IconChoice
                         onClick={async () => {
-                            const file = await requestFile([".png", ".ico", ".svg", ".jpg", ".jpeg", ".webp"]);
+                            const file = await requestFile(ImageExtensions);
                             if (file) onPick(`file:${file}`);
                         }}
                         title={t("choose_an_image")}

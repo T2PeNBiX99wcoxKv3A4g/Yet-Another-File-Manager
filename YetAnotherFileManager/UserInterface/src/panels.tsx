@@ -1,6 +1,8 @@
 import type {ReactNode} from "react";
 import type {AppSettings} from "./api/settings";
+import type {Place} from "./api/files";
 import {useIconFile} from "./api/icons";
+import {baseName, samePath} from "./utils/format";
 import {
     AppIcon,
     ArchiveIcon,
@@ -45,7 +47,7 @@ import {
     VideosIcon,
 } from "./components/Icons";
 
-export type PanelKind = "quick" | "recent" | "frequent" | "home" | "drives" | "folder" | "share" | "favorites";
+export type PanelKind = "quick" | "recent" | "frequent" | "drives" | "folder" | "share" | "favorites";
 export type ViewMode = "list" | "grid";
 
 /** One block on the overview; several blocks of the same kind are allowed. */
@@ -57,20 +59,28 @@ export interface Panel {
     places?: string[];
     title: string;
     view: ViewMode;
+    /** The height of a grid tile, for a panel that was given its own; the window's default otherwise. */
+    tileSize?: number;
     icon?: string;
     pinned: boolean;
 }
 
-export const DefaultPanels = ["quick", "frequent", "recent", "home", "drives", "share", "favorites"];
+export const DefaultPanels = ["quick", "frequent", "recent", "drives", "share", "favorites"];
 
 /** Panel kinds that can be stored in the layout. */
 export const KnownPanels = [...DefaultPanels];
+
+/**
+ * The home kind an older build saved is a folder panel now, because a folder panel can already
+ * point at any directory. Its ids still have to load, or a layout saved back then would lose the
+ * panel; the layout itself is left alone, so the panel also keeps its title and place.
+ */
+const LegacyHomeKind = "home";
 
 export const DefaultTitles: Record<string, string> = {
     quick: "quick_access",
     recent: "recent",
     frequent: "frequent",
-    home: "home",
     drives: "drives",
     share: "shared",
     favorites: "favorites",
@@ -123,21 +133,27 @@ export const PanelIcons: Record<string, (size: number) => ReactNode> = {
     favorites: (size) => <HeartIcon size={size}/>,
 };
 
+/** True for an id an older build saved as a home panel; it is a folder panel on the user's home now. */
+function isLegacyHome(id: string): boolean {
+    return id.split(":")[0] === LegacyHomeKind;
+}
+
 /** The kind of a panel id: "quick", "quick:2", "folder:D:\x". */
 export function kindOfPanel(id: string): PanelKind {
-    if (id.startsWith("folder:")) return "folder";
+    if (id.startsWith("folder:") || isLegacyHome(id)) return "folder";
 
     return id.split(":")[0] as PanelKind;
 }
 
 /** Every panel, in order, with its title, view, icon and pin state filled in. */
-export function buildPanels(settings: AppSettings | null): Panel[] {
+export function buildPanels(settings: AppSettings | null, homePath = ""): Panel[] {
     const stored = settings?.overviewPanels;
     const hidden = settings?.overviewHidden ?? [];
     const source = stored ?? DefaultPanels;
     // A stored list is the whole truth: deleting a default panel has to keep it deleted.
     const ids = [...new Set(source)].filter((id) => !hidden.includes(id)
-        && (id.startsWith("folder:") || KnownPanels.some((base) => id === base || id.startsWith(`${base}:`))));
+        && (id.startsWith("folder:") || isLegacyHome(id)
+            || KnownPanels.some((base) => id === base || id.startsWith(`${base}:`))));
     const titles = settings?.overviewTitles ?? {};
     const views = settings?.overviewViews ?? {};
     const icons = settings?.overviewIcons ?? {};
@@ -150,11 +166,13 @@ export function buildPanels(settings: AppSettings | null): Panel[] {
         return {
             id,
             kind,
-            path: kind === "folder" ? id.slice("folder:".length) : undefined,
+            // A panel saved under the home kind keeps its place in the layout and points at the
+            // user's home folder, which is exactly where that kind used to read.
+            path: kind === "folder"
+                ? isLegacyHome(id) ? homePath || undefined : id.slice("folder:".length)
+                : undefined,
             places: kind === "quick" && id !== "quick" ? settings?.panelPlaces?.[id] ?? [] : undefined,
-            title: titles[id] ?? (kind === "folder"
-                ? id.slice("folder:".length).split(/[\\/]/).filter(Boolean).pop() ?? id
-                : kind === "home" ? "home" : `${DefaultTitles[kind] ?? kind}${suffix(id)}`),
+            title: titles[id] ?? defaultTitle(id, kind),
             view: views[id] === "grid" ? "grid" : views[id] === "list" ? "list" : (kind === "quick" ? "grid" : "list"),
             icon: icons[id],
             pinned: pinned.includes(id),
@@ -162,10 +180,39 @@ export function buildPanels(settings: AppSettings | null): Panel[] {
     });
 }
 
+/** The title a panel falls back to when the user has not renamed it. */
+function defaultTitle(id: string, kind: PanelKind): string {
+    if (isLegacyHome(id)) return "home";
+    if (kind === "folder") return baseName(id.slice("folder:".length)) || id;
+
+    return `${DefaultTitles[kind] ?? kind}${suffix(id)}`;
+}
+
 /** "quick:2" → " 2", so the second block is told apart from the first. */
 function suffix(id: string): string {
     const parts = id.split(":");
     return parts.length > 1 ? ` ${parts[1]}` : "";
+}
+
+/**
+ * The folders one Quick access panel shows. The overview draws them as cards or rows and the
+ * sidebar as rail entries, but which folders a panel holds is the same question in both, so the
+ * answer lives here once. The factory "quick" panel uses the global places.
+ */
+export function quickItems(panel: Panel, places: Place[], settings: AppSettings | null): Place[] {
+    if (panel.id === "quick")
+        return places;
+
+    return (panel.places ?? []).map((path) => {
+        const known = places.find((place) => samePath(place.path, path));
+
+        return {
+            name: settings?.placeNames?.[path] ?? known?.name ?? (baseName(path) || path),
+            path,
+            kind: "folder",
+            icon: known?.icon ?? settings?.placeIcons?.[path] ?? null,
+        };
+    });
 }
 
 /** A panel's icon, which the sidebar shows too. */
@@ -187,8 +234,6 @@ export function PanelGlyph({panel, size = 16}: { panel: Pick<Panel, "icon" | "ki
             return <StarIcon size={size}/>;
         case "drives":
             return <DriveIcon size={size}/>;
-        case "home":
-            return <HomeIcon size={size}/>;
         case "share":
             return <ServerIcon size={size}/>;
         case "favorites":

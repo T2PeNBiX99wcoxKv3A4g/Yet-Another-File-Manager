@@ -300,12 +300,14 @@ export function PreviewPane({
                             ? <audio controls src={media}/>
                             : image && (imagePreview ?? serverPreview)
                                 ? (
-                                    <img
-                                        alt=""
-                                        decoding="async"
-                                        loading="lazy"
-                                        src={(imagePreview ?? serverPreview)!}
-                                    />
+                                    <PictureStage>
+                                        <img
+                                            alt=""
+                                            decoding="async"
+                                            loading="lazy"
+                                            src={(imagePreview ?? serverPreview)!}
+                                        />
+                                    </PictureStage>
                                 )
                                 : pdf && pdfPreview && !pdfFailed
                                     ? (
@@ -484,7 +486,9 @@ const Media = styled.div`
     border-bottom: 1px solid var(--border-color);
     background: rgba(var(--bg-rgb), 0.34);
 
-    img,
+    /* Only a direct picture is fitted to the box. A picture inside the scrolling layer below is not
+       one of these, and keeps its natural size on purpose. */
+    > img,
     video {
         display: block;
         max-width: 100%;
@@ -498,6 +502,25 @@ const Media = styled.div`
 
     svg {
         color: var(--text-muted);
+    }
+`;
+
+/**
+ * The picture's own layer. The media area is a fixed-height box, and a picture that does not fit it
+ * is meant to be read at its own size rather than shrunk into a stamp, so this layer scrolls in both
+ * directions. The picture is centred by auto margins, which fall back to zero the moment it is
+ * larger than the box: a centred flex or grid child would instead overflow past the scroll origin,
+ * where its top and left pixels can never be reached again.
+ */
+const PictureStage = styled.div`
+    position: absolute;
+    inset: 0;
+    display: flex;
+    overflow: auto;
+
+    img {
+        flex: 0 0 auto;
+        margin: auto;
     }
 `;
 

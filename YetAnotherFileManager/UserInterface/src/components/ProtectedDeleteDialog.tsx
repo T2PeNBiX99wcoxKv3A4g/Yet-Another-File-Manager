@@ -2,7 +2,8 @@ import {useEffect, useRef, useState} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
 import type {ProtectedAction, ProtectedHit} from "../api/safety";
-import {DialogActions, DialogButton, DialogCard, DialogOverlay, DialogTitle} from "../ui/dialog";
+import {DangerButton, TextButton} from "../ui/buttons";
+import {DialogActions, DialogCard, DialogOverlay, DialogTitle} from "../ui/dialog";
 import {useDialogKeys} from "../ui/dialogKeys";
 import {type Translate, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
@@ -61,8 +62,8 @@ export function ProtectedDeleteDialog({action, hits, delaySeconds, permanent, on
                 <Warn>{warningLabel(t, what)}</Warn>
                 <Wait>{t("this_waits_seconds_s_before_the_button_works", {seconds: delaySeconds})}</Wait>
                 <DialogActions>
-                    <DialogButton onClick={onCancel} ref={cancel} type="button">{t("cancel")}</DialogButton>
-                    <Danger $danger disabled={left > 0} onClick={onConfirm} type="button">
+                    <TextButton onClick={onCancel} ref={cancel} type="button">{t("cancel")}</TextButton>
+                    <Danger disabled={left > 0} onClick={onConfirm} type="button">
                         {left > 0 ? confirmLabel(t, what, left) : confirmLabel(t, what, 0)}
                     </Danger>
                 </DialogActions>
@@ -184,7 +185,7 @@ const Wait = styled.p`
 `;
 
 /** The longer red button: its label counts the seconds down, so it needs room for the whole wait. */
-const Danger = styled(DialogButton)`
+const Danger = styled(DangerButton)`
     min-width: 110px;
 
     &:disabled {

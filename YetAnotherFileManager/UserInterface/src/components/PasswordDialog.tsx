@@ -2,7 +2,9 @@ import {useEffect, useRef, useState} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {setPasswordAsker} from "../api/dialogs";
-import {DialogActions, DialogButton, DialogCard, DialogOverlay, DialogTitle} from "../ui/dialog";
+import {PrimaryButton, TextButton} from "../ui/buttons";
+import {DialogActions, DialogCard, DialogOverlay, DialogTitle} from "../ui/dialog";
+import {Field} from "../ui/inputs";
 import {useDialogKeys} from "../ui/dialogKeys";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
@@ -76,10 +78,10 @@ export function PasswordDialog() {
                     value={value}
                 />
                 <Actions>
-                    <DialogButton onClick={() => close(null)} type="button">{t("cancel")}</DialogButton>
-                    <DialogButton $primary disabled={value.length === 0} onClick={submit} type="button">
+                    <TextButton onClick={() => close(null)} type="button">{t("cancel")}</TextButton>
+                    <PrimaryButton disabled={value.length === 0} onClick={submit} type="button">
                         {t("ok")}
-                    </DialogButton>
+                    </PrimaryButton>
                 </Actions>
             </Card>
         </DialogOverlay>,
@@ -108,22 +110,11 @@ const ArchiveName = styled.div`
     white-space: nowrap;
 `;
 
-const Input = styled.input`
+const Input = styled(Field)`
     width: 100%;
     height: 32px;
     padding: 0 9px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    outline: 0;
-    background: var(--bg-input);
-    color: var(--text-primary);
-    font: inherit;
     font-size: 12px;
-
-    &:focus {
-        border-color: var(--border-color-focus);
-        box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.12);
-    }
 `;
 
 const Actions = styled(DialogActions)`

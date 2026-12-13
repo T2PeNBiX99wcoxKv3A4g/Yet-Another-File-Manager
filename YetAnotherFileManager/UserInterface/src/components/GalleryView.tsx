@@ -13,7 +13,7 @@ import {
 import {fetchGalleryPage} from "../api/listing";
 import {Native} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import type {ShortcutMap} from "../shortcuts";
-import {appLocale, formatBytes, formatDate, plural} from "../utils/format";
+import {appLocale, errorText, formatBytes, formatDate, parentLocation, plural} from "../utils/format";
 import {MenuIcon, RefreshIcon} from "./Icons";
 import {FileList} from "./FileList";
 import type {ArchiveExtractMode} from "./FileMenu";
@@ -144,7 +144,7 @@ export function GalleryView({
             setTotal(page.total);
         } catch (cause) {
             if (token === generation.current)
-                setError(cause instanceof Error ? cause.message : String(cause));
+                setError(errorText(cause));
         } finally {
             if (token === generation.current) {
                 loadingRef.current = false;
@@ -345,9 +345,7 @@ export function GalleryView({
     const previewKind = previewEntry && /\.(mp4|webm|mkv|mov|m4v|avi|wmv|ogv)$/i.test(previewEntry.name)
         ? t("video_2")
         : t("picture");
-    const previewLocation = previewEntry
-        ? previewEntry.path.slice(0, Math.max(previewEntry.path.lastIndexOf("\\"), previewEntry.path.lastIndexOf("/")))
-        : "";
+    const previewLocation = previewEntry ? parentLocation(previewEntry.path) ?? "" : "";
     const previewInfo: PreviewInfo | null = previewEntry
         ? {
             name: previewEntry.name,

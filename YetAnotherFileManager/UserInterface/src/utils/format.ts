@@ -1,4 +1,5 @@
 import type {Translate} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
+import {parseShareLocation, shareLocation} from "../shareLocation";
 
 /**
  * Picks the singular or plural English key, so a sentence reads naturally in English instead of
@@ -7,6 +8,14 @@ import type {Translate} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 export function plural<TKey extends string>(t: Translate<TKey>, count: number, one: TKey, many: TKey,
                                             params: Record<string, string | number> = {}): string {
     return t(count === 1 ? one : many, {count, ...params});
+}
+
+/**
+ * The sentence a failed request is reported with. A caught value is not always an Error — the
+ * bridge can throw a string — so the fallback still says something instead of an empty banner.
+ */
+export function errorText(cause: unknown): string {
+    return cause instanceof Error ? cause.message : String(cause);
 }
 
 /** Human-readable file size. An empty file is "0 B", an unknown size is "—". */
@@ -280,6 +289,52 @@ export function parentPath(path: string): string {
 
     return cut > 0 ? trimmed.slice(0, cut) : trimmed;
 }
+
+/**
+ * The folder above a location, or null when there is none. Unlike `parentPath` this answers where
+ * the window would actually navigate: a share stays inside its own scheme, and the root of a drive
+ * keeps its separator (`C:\` rather than `C:`), so the answer is always a location the window can
+ * open instead of a bare letter.
+ */
+export function parentLocation(path: string): string | null {
+    const share = parseShareLocation(path);
+
+    if (share) {
+        if (share.path.length === 0)
+            return null;
+
+        const parent = share.path.split("/").slice(0, -1).join("/");
+        return shareLocation(share.deviceId, share.shareId, parent);
+    }
+
+    const trimmed = path.replace(/[\\/]+$/, "");
+    if (trimmed.length === 0)
+        return null;
+
+    const cut = Math.max(trimmed.lastIndexOf("\\"), trimmed.lastIndexOf("/"));
+    if (cut < 0)
+        return null;
+
+    // C:\foo -> C:\; \\server\share\folder -> \\server\share
+    if (cut === 2 && trimmed[1] === ":")
+        return `${trimmed.slice(0, 2)}\\`;
+
+    return trimmed.slice(0, cut);
+}
+
+/**
+ * The extension of a file name, dot included and lower-cased, or "" when it has none. A leading
+ * dot marks a hidden file, not an extension, and the dot of a name that ends in one is not one
+ * either — both would otherwise make `.gitignore` look like a GITIGNORE file.
+ */
+export function extensionOf(name: string): string {
+    const dot = name.lastIndexOf(".");
+
+    return dot > 0 && dot < name.length - 1 ? name.slice(dot).toLowerCase() : "";
+}
+
+/** The image files the pickers accept, whether the choice is a folder icon or a wallpaper. */
+export const ImageExtensions = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".ico", ".avif"];
 
 const archiveExtensions = [".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".bz2", ".xz"];
 

@@ -448,11 +448,13 @@ internal static class DataPlane
         ".ogg" or ".oga" => "audio/ogg",
         ".aac" => "audio/aac",
         ".png" => "image/png",
-        ".jpg" or ".jpeg" => "image/jpeg",
+        ".jpg" or ".jpeg" or ".jpe" or ".jfif" => "image/jpeg",
         ".gif" => "image/gif",
         ".webp" => "image/webp",
         ".bmp" => "image/bmp",
         ".apng" => "image/apng",
+        ".avif" => "image/avif",
+        ".ico" => "image/x-icon",
         ".svg" => "image/svg+xml",
         _ => null
     };

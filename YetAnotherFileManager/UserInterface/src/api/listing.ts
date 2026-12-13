@@ -1,6 +1,7 @@
 import type {FileEntry, GalleryEntry} from "./files";
 import {dataBase} from "./icons";
 import {readCborBody} from "./cbor";
+import {baseName} from "../utils/format";
 
 /**
  * One page of a folder listing, decoded from the binary block the local server sends.
@@ -142,9 +143,7 @@ export function decodeListing(buffer: ArrayBuffer, total: number, signature: num
             ? stored
             : path.endsWith(separator) ? path + stored : path + separator + stored;
 
-        const name = absolute
-            ? stored.slice(Math.max(stored.lastIndexOf("/"), stored.lastIndexOf("\\")) + 1)
-            : stored;
+        const name = absolute ? baseName(stored) : stored;
 
         entries[index] = {
             name,

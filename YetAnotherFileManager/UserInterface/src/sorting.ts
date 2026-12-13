@@ -1,11 +1,5 @@
 import type {FileEntry, ResolvedView} from "./api/files";
-
-/** The extension a "type" sort orders by, worked out the way the host does it. */
-export function extensionOf(entry: FileEntry): string {
-    const dot = entry.name.lastIndexOf(".");
-
-    return dot < 0 ? "" : entry.name.slice(dot);
-}
+import {extensionOf} from "./utils/format";
 
 /** Case-folded code-unit order, which is the order the host sorts names and extensions in. */
 export function compareNames(left: string, right: string): number {
@@ -27,7 +21,7 @@ export function compareEntries(left: FileEntry, right: FileEntry, sort: string, 
     let result = sort === "size" ? left.size - right.size
         : sort === "modified" ? left.modified - right.modified
             : sort === "created" ? left.created - right.created
-                : sort === "type" ? compareNames(extensionOf(left), extensionOf(right))
+                : sort === "type" ? compareNames(extensionOf(left.name), extensionOf(right.name))
                     : compareNames(left.name, right.name);
 
     if (result === 0 && sort !== "name")

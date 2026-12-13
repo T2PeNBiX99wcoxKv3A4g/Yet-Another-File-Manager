@@ -2,7 +2,7 @@ import {useEffect, useState} from "react";
 import {Native} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {extractArchiveEntry} from "./files";
 import {getArchivePassword} from "./archivePassword";
-import {isArchiveLocation} from "../utils/format";
+import {extensionOf, isArchiveLocation} from "../utils/format";
 
 const iconCache = new Map<string, string | null>();
 const fileCache = new Map<string, string | null>();
@@ -89,9 +89,7 @@ function cacheKey(path: string, isDirectory: boolean, large: boolean): string {
 
     if (isDirectory) return `d:${size}:${path}`;
 
-    const dot = path.lastIndexOf(".");
-    const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
-    const extension = dot > slash ? path.slice(dot).toLowerCase() : "";
+    const extension = extensionOf(path);
 
     return perFileIcons.has(extension) ? `f:${size}:${path}` : `f:${size}:${extension}`;
 }
@@ -286,7 +284,7 @@ export function useThumbnail(path: string | null, size = 128, version = 0): stri
     // Vector and AVIF files are drawn by the web view itself: the shell's thumbnail provider paints
     // them onto an opaque canvas, so what should be transparent comes out black.
     const lower = path.toLowerCase();
-    if (lower.endsWith(".svg") || lower.endsWith(".avif")) {
+    if (lower.endsWith(".svg") || lower.endsWith(".avif") || lower.endsWith(".apng")) {
         const extension = lower.slice(lower.lastIndexOf("."));
         return `${base}/media?path=${encodeURIComponent(path)}&v=${version}&ext=${encodeURIComponent(extension)}`;
     }

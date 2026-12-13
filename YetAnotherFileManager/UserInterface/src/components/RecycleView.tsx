@@ -1,4 +1,4 @@
-import {type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject, useCallback, useEffect, useMemo, useRef, useState} from "react";
+import {type MouseEvent as ReactMouseEvent, type RefObject, useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {
@@ -14,7 +14,7 @@ import {
 } from "../api/files";
 import {useIcon, useThumbnail} from "../api/icons";
 import {showMessage} from "../api/dialogs";
-import {canPreview, PreviewKindLabels, previewKindOf} from "../preview";
+import {canPreview} from "../preview";
 import {
     Dash,
     GridBody,
@@ -41,7 +41,10 @@ import {setSelectionMenu, useSelectionMenu} from "../ui/selectionMenu";
 import {MetaTag} from "../ui/atoms";
 import {matchesName} from "../find";
 import {type PageFind, useTextSearch} from "../ui/textSearch";
-import {formatBytes, formatDate, plural} from "../utils/format";
+import {formatBytes, formatDate, errorText, plural} from "../utils/format";
+import {copyText} from "../utils/clipboard";
+import {groupEntries, GridRules, PreviewKindRules} from "../ui/grouping";
+import {useImageStrip} from "../ui/imageStrip";
 import {readStoredJson, writeStoredJson} from "../storage";
 import {
     CheckIcon,
@@ -65,46 +68,8 @@ import {type LocalizationKey, Native, useTranslation} from "@t2penbix99wcoxkv3a4
 
 type SortColumn = "name" | "original" | "deleted" | "size" | "type";
 
-/** One section of the grid or the strip; the label is a translation key like every other one. */
-interface EntryGroupRule {
-    id: string;
-    label: LocalizationKey;
-    match: (entry: RecycleEntry) => boolean;
-}
-
-/** The bin's grid groups its entries the way a folder's grid does. */
-const GridRules: EntryGroupRule[] = [
-    {id: "folders", label: "folders", match: (entry) => entry.isDirectory},
-    {id: "image", label: "images", match: (entry) => previewKindOf(entry.name) === "image"},
-    {id: "video", label: "videos", match: (entry) => previewKindOf(entry.name) === "video"},
-    {id: "files", label: "other_files", match: () => true},
-];
-
-/** The strip repeats the rows, so only the kinds the shell can draw belong in it. */
-const PreviewRules: EntryGroupRule[] = PreviewKindLabels.map(({kind, label}) => ({
-    id: kind,
-    label: label as LocalizationKey,
-    match: (entry: RecycleEntry) => !entry.isDirectory && previewKindOf(entry.name) === kind,
-}));
-
-/** Splits entries into the first matching section, dropping the sections that stay empty. */
-function groupEntries(entries: RecycleEntry[], rules: EntryGroupRule[]) {
-    const groups = rules.map((rule) => ({id: rule.id, label: rule.label, entries: [] as RecycleEntry[]}));
-
-    for (const entry of entries) {
-        const index = rules.findIndex((rule) => rule.match(entry));
-        if (index >= 0) groups[index].entries.push(entry);
-    }
-
-    return groups.filter((group) => group.entries.length > 0);
-}
-
 /** Every row is this tall, so the windowed list can place the slice without measuring it. */
 const RowHeight = 38;
-
-/** The picture strip keeps the same bounds the folder list gives its own. */
-const DefaultStripHeight = 190;
-const MinStripHeight = 120;
 
 interface RecycleViewProps {
     /** Navigates to the folder that held the selected entry, when it still exists. */
@@ -187,8 +152,7 @@ export function RecycleView({
     const [confirm, setConfirm] = useState<"delete" | "empty" | "purge" | null>(null);
     const [scrollTop, setScrollTop] = useState(0);
     const [viewHeight, setViewHeight] = useState(600);
-    const [stripHeight, setStripHeight] = useState(imageStripHeight);
-    const stripDrag = useRef<{ y: number; height: number } | null>(null);
+    const strip = useImageStrip(imageStripHeight, onImageStripHeight);
     const root = useRef<HTMLDivElement | null>(null);
     const bodyRef = useRef<HTMLDivElement | null>(null);
 
@@ -203,32 +167,6 @@ export function RecycleView({
         "58px",
     ].join(" "), [columns]);
 
-    const startStripDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
-        stripDrag.current = {y: event.clientY, height: stripHeight};
-        event.currentTarget.setPointerCapture(event.pointerId);
-    };
-
-    const dragStrip = (event: ReactPointerEvent<HTMLDivElement>) => {
-        const start = stripDrag.current;
-        if (!start) return;
-
-        const tallest = Math.max(MinStripHeight, Math.round(window.innerHeight * 0.7));
-        setStripHeight(Math.min(tallest, Math.max(MinStripHeight, start.height + start.y - event.clientY)));
-    };
-
-    const endStripDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
-        if (!stripDrag.current) return;
-
-        stripDrag.current = null;
-        event.currentTarget.releasePointerCapture(event.pointerId);
-        onImageStripHeight(stripHeight);
-    };
-
-    const resetStripHeight = () => {
-        setStripHeight(DefaultStripHeight);
-        onImageStripHeight(DefaultStripHeight);
-    };
-
     const reload = useCallback(async () => {
         setLoading(true);
         setError(null);
@@ -236,7 +174,7 @@ export function RecycleView({
         try {
             setEntries(await listRecycle(showOrphans));
         } catch (cause) {
-            setError(cause instanceof Error ? cause.message : String(cause));
+            setError(errorText(cause));
         } finally {
             setLoading(false);
         }
@@ -377,8 +315,11 @@ export function RecycleView({
     );
 
     /** The grid's sections, and the strip's, each drawn with the folder list's own tiles. */
-    const gridGroups = useMemo(() => groupEntries(rows, GridRules), [rows]);
-    const stripGroups = useMemo(() => groupEntries(previewable, PreviewRules), [previewable]);
+    const gridGroups = useMemo(() => groupEntries(rows, GridRules, (entry) => entry), [rows]);
+    const stripGroups = useMemo(
+        () => groupEntries(previewable, PreviewKindRules, (entry) => entry),
+        [previewable],
+    );
     const previewIds = useMemo(() => previewable.map((entry) => entry.id), [previewable]);
     const previewBox = boxOf(previewIds);
 
@@ -545,7 +486,7 @@ export function RecycleView({
     };
 
     const copyPath = (entry: RecycleEntry) => {
-        void navigator.clipboard.writeText(entry.originalPath);
+        void copyText(entry.originalPath);
     };
 
     const openMenu = (event: ReactMouseEvent, entry?: RecycleEntry) => {
@@ -918,7 +859,7 @@ export function RecycleView({
                                     </Message>
                                 )}
                                 {gridGroups.map((group) => {
-                                    const ids = group.entries.map((entry) => entry.id);
+                                    const ids = group.items.map((entry) => entry.id);
                                     const box = boxOf(ids);
 
                                     return (
@@ -935,11 +876,11 @@ export function RecycleView({
                                                     {box.checked ? <CheckIcon size={10}/> : box.partial ? <Dash/> : null}
                                                 </SelectAll>
                                                 {t(group.label)}
-                                                <GridCount>{group.entries.length}</GridCount>
+                                                <GridCount>{group.items.length}</GridCount>
                                                 <GridRule/>
                                             </GridHeader>
                                             <Tiles $size={gridSize}>
-                                                {group.entries.map(renderTile)}
+                                                {group.items.map(renderTile)}
                                             </Tiles>
                                         </GridSection>
                                     );
@@ -1018,13 +959,13 @@ export function RecycleView({
                     {showPreview && mode === "list" && previewable.length > 0 && (
                         <>
                             <Splitter
-                                onDoubleClick={resetStripHeight}
-                                onPointerDown={startStripDrag}
-                                onPointerMove={dragStrip}
-                                onPointerUp={endStripDrag}
+                                onDoubleClick={strip.reset}
+                                onPointerDown={strip.onPointerDown}
+                                onPointerMove={strip.onPointerMove}
+                                onPointerUp={strip.onPointerUp}
                                 title={t("drag_to_resize_double_click_to_reset")}
                             />
-                            <Strip style={{height: stripHeight}}>
+                            <Strip style={{height: strip.height}}>
                                 <StripHead>
                                     {previewIds.length > 0 && (
                                         <SelectAll
@@ -1048,7 +989,7 @@ export function RecycleView({
                                 </StripHead>
                                 <GridBody>
                                     {stripGroups.map((group) => {
-                                        const ids = group.entries.map((entry) => entry.id);
+                                        const ids = group.items.map((entry) => entry.id);
                                         const box = boxOf(ids);
 
                                         return (
@@ -1065,11 +1006,11 @@ export function RecycleView({
                                                         {box.checked ? <CheckIcon size={10}/> : box.partial ? <Dash/> : null}
                                                     </SelectAll>
                                                     {t(group.label)}
-                                                    <GridCount>{group.entries.length}</GridCount>
+                                                    <GridCount>{group.items.length}</GridCount>
                                                     <GridRule/>
                                                 </GridHeader>
                                                 <Tiles $size={gridSize}>
-                                                    {group.entries.map(renderTile)}
+                                                    {group.items.map(renderTile)}
                                                 </Tiles>
                                             </GridSection>
                                         );

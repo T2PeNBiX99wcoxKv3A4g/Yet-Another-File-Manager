@@ -17,6 +17,7 @@ import {
     TextIcon,
     VideoIcon,
 } from "../components/Icons";
+import {extensionOf} from "../utils/format";
 
 /** The icons the app can draw itself, without asking the shell. */
 export const builtinIcons = [
@@ -103,9 +104,7 @@ export const defaultExtensionIcons: Record<string, BuiltinIconName> = {
 
 /** The icon for a file name, using the extension map. */
 export function iconForName(name: string): BuiltinIconName {
-    const dot = name.lastIndexOf(".");
-
-    return dot > 0 ? defaultExtensionIcons[name.slice(dot).toLowerCase()] ?? "file" : "file";
+    return defaultExtensionIcons[extensionOf(name)] ?? "file";
 }
 
 export function BuiltinIcon({name, size}: { name?: string | null; size?: number }) {

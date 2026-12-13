@@ -2,7 +2,8 @@ import {useEffect, useRef, useState} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {setMessageAsker} from "../api/dialogs";
-import {DialogActions, DialogButton, DialogCard, DialogOverlay, DialogTitle} from "../ui/dialog";
+import {TextButton} from "../ui/buttons";
+import {DialogActions, DialogCard, DialogOverlay, DialogTitle} from "../ui/dialog";
 import {useDialogKeys} from "../ui/dialogKeys";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
@@ -43,7 +44,7 @@ export function MessageDialog() {
                 <DialogTitle>{t("notice")}</DialogTitle>
                 <Body>{message}</Body>
                 <DialogActions>
-                    <DialogButton onClick={close} ref={button} type="button">{t("ok")}</DialogButton>
+                    <TextButton onClick={close} ref={button} type="button">{t("ok")}</TextButton>
                 </DialogActions>
             </Card>
         </DialogOverlay>,

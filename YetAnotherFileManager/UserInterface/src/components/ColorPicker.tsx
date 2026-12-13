@@ -11,7 +11,7 @@ import {
 } from "../colors";
 import {CrossIcon, PlusIcon} from "./Icons";
 import {elevatedPanel} from "../ui/panel";
-import {Range, rangeFill} from "../ui/inputs";
+import {InlineInput, Range, rangeFill} from "../ui/inputs";
 import {popInStyle} from "../ui/motion";
 
 interface Hsv {
@@ -440,21 +440,12 @@ const HexRow = styled.div`
     gap: 5px;
 `;
 
-const Hex = styled.input`
+const Hex = styled(InlineInput)`
     flex: 1;
     min-width: 0;
     padding: 4px 6px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    background: var(--bg-input);
-    color: var(--text-primary);
     font-family: var(--font-mono);
     font-size: 11px;
-
-    &:focus {
-        border-color: var(--border-color-focus);
-        outline: none;
-    }
 `;
 
 const RgbRow = styled.div`

@@ -1,3 +1,5 @@
+import {extensionOf} from "./utils/format";
+
 /** The kinds a previewable file can belong to; the grid groups its tiles by these. */
 export type PreviewKind = "image" | "video" | "document" | "audio" | "design";
 
@@ -46,10 +48,4 @@ export function previewKindOf(name: string): PreviewKind | null {
 /** Whether the shell can show this file's content as an icon-sized preview. */
 export function canPreview(name: string): boolean {
     return previewKindOf(name) !== null;
-}
-
-function extensionOf(name: string): string {
-    const dot = name.lastIndexOf(".");
-
-    return dot > 0 && dot < name.length - 1 ? name.slice(dot).toLowerCase() : "";
 }
