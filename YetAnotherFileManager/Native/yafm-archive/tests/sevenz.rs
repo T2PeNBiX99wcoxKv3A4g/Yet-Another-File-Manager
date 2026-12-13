@@ -177,11 +177,12 @@ fn an_lzma2_archive_reads_back_byte_for_byte() {
     let big = entries[find(&entries, "payload.bin")].clone();
     assert_eq!(big.method, Method::Lzma2, "the writer's method is reported");
     assert!(!big.encrypted);
-    assert!(big.compressed > 0, "the writer packed the member");
+    assert!(big.compressed > 0, "a top-level member is a block of its own");
 
-    let report = entries[find(&entries, "docs/deep/report.txt")].clone();
+    // `notes.txt` is a top-level file, so the block size it reports is its own packed size.
+    let notes = entries[find(&entries, "notes.txt")].clone();
     assert!(
-        report.compressed < report.size,
+        notes.compressed < notes.size,
         "a repetitive member comes out smaller"
     );
     drop(archive);
@@ -483,6 +484,8 @@ fn write_tree(root: &Path) -> Vec<(String, Vec<u8>)> {
     std::fs::create_dir_all(root.join("sub")).expect("a folder");
     std::fs::write(root.join("a.txt"), b"hello hello hello").expect("a file");
     std::fs::write(root.join("sub/b.txt"), b"world").expect("a nested file");
+    // A second member of the same top-level entry, so the block is solid rather than one member long.
+    std::fs::write(root.join("sub/c.txt"), b"another member of the same block").expect("a solid join");
     std::fs::write(root.join("empty.txt"), b"").expect("an empty file");
     std::fs::write(root.join("code.bin"), &code).expect("a file of call instructions");
     std::fs::write(root.join("pattern.bin"), &pattern).expect("a file with a stride");
@@ -491,6 +494,10 @@ fn write_tree(root: &Path) -> Vec<(String, Vec<u8>)> {
         ("a.txt".to_string(), b"hello hello hello".to_vec()),
         ("empty.txt".to_string(), Vec::new()),
         ("sub/b.txt".to_string(), b"world".to_vec()),
+        (
+            "sub/c.txt".to_string(),
+            b"another member of the same block".to_vec(),
+        ),
         ("code.bin".to_string(), code),
         ("pattern.bin".to_string(), pattern),
     ];
@@ -731,4 +738,353 @@ fn a_member_whose_size_lies_is_refused() {
         Err(Error::Other(_)) => {}
         other => panic!("expected the half-written archive to be refused, got {other:?}"),
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The block layout the writer produces
+// ---------------------------------------------------------------------------------------------
+
+/// Text that compresses well but not to nothing, so a size comparison means something: every line
+/// repeats the one before except for a token that does not.
+fn prose(len: usize) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(len + 96);
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    let mut row = 0u32;
+
+    while bytes.len() < len {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+
+        let line = format!(
+            "row {row:06} {state:016x}: the quick brown fox jumps over the lazy dog\n"
+        );
+        bytes.extend_from_slice(line.as_bytes());
+        row += 1;
+    }
+
+    bytes.truncate(len);
+    bytes
+}
+
+/// What the archive's next header says about its blocks: the member sizes each folder holds, in the
+/// order the format assigns them.
+struct Layout {
+    folders: Vec<Vec<u64>>,
+}
+
+impl Layout {
+    /// The folder that holds the `ordinal`-th member with data, counting across the archive.
+    fn folder_of(&self, ordinal: usize) -> usize {
+        let mut seen = 0;
+
+        for (folder, members) in self.folders.iter().enumerate() {
+            if ordinal < seen + members.len() {
+                return folder;
+            }
+            seen += members.len();
+        }
+
+        panic!("the archive has no member number {ordinal}");
+    }
+}
+
+/// A cursor over the header, for the checks this suite makes on what the writer emitted.
+struct Field<'a> {
+    data: &'a [u8],
+    position: usize,
+}
+
+impl<'a> Field<'a> {
+    fn byte(&mut self) -> u8 {
+        let byte = self.data[self.position];
+        self.position += 1;
+        byte
+    }
+
+    fn bytes(&mut self, len: usize) -> &'a [u8] {
+        let slice = &self.data[self.position..self.position + len];
+        self.position += len;
+        slice
+    }
+
+    /// The 7z variable-length number.
+    fn number(&mut self) -> u64 {
+        let first = self.byte();
+        let mut value = 0u64;
+        let mut mask = 0x80u8;
+
+        for index in 0..8 {
+            if first & mask == 0 {
+                return value | (u64::from(first & (mask - 1)) << (index * 8));
+            }
+
+            value |= u64::from(self.byte()) << (index * 8);
+            mask >>= 1;
+        }
+
+        value
+    }
+}
+
+/// Parses the archive's own next header and reports one entry per folder with its member sizes.
+///
+/// It is deliberately strict: it walks the exact shape this writer emits, so a change in that shape
+/// fails here rather than in a user's archive.
+fn layout(bytes: &[u8]) -> Layout {
+    assert_eq!(&bytes[..6], b"7z\xBC\xAF\x27\x1C", "the signature header");
+
+    let offset = u64::from_le_bytes(bytes[12..20].try_into().expect("eight bytes")) as usize;
+    let size = u64::from_le_bytes(bytes[20..28].try_into().expect("eight bytes")) as usize;
+    let header = &bytes[32 + offset..32 + offset + size];
+
+    assert_eq!(header[0], 0x01, "the writer stores a plain header");
+    let mut field = Field {
+        data: header,
+        position: 1,
+    };
+
+    let mut unpack_sizes: Vec<Vec<u64>> = Vec::new();
+    let mut counts: Vec<usize> = Vec::new();
+    let mut stored_sizes: Vec<Vec<u64>> = Vec::new();
+
+    match field.number() {
+        // A header with no blocks at all: nothing to look at.
+        0x00 | 0x05 => return Layout { folders: Vec::new() },
+        0x04 => {}
+        other => panic!("unexpected header section {other:#x}"),
+    }
+
+    // PackInfo: position, count, then the sizes.
+    assert_eq!(field.number(), 0x06, "the streams start with the pack info");
+    field.number();
+    let packs = field.number() as usize;
+    assert_eq!(field.number(), 0x09, "the pack sizes");
+    let packed: Vec<u64> = (0..packs).map(|_| field.number()).collect();
+    assert_eq!(field.number(), 0x00, "the end of the pack info");
+    // UnpackInfo: the folders, then one unpack size per coder.
+    assert_eq!(field.number(), 0x07, "the unpack info");
+    assert_eq!(field.number(), 0x0B, "the folders");
+    let folders = field.number() as usize;
+    assert_eq!(field.byte(), 0, "the folders are not external");
+    assert_eq!(packs, folders, "one packed stream per folder");
+
+    let mut coders_per_folder = Vec::with_capacity(folders);
+    for _ in 0..folders {
+        let coders = field.number() as usize;
+        let mut inputs = 0usize;
+
+        for _ in 0..coders {
+            let flags = field.byte();
+            let id_size = usize::from(flags & 0x0F);
+            field.bytes(id_size);
+
+            let mut count = 1usize;
+            if flags & 0x10 != 0 {
+                count = field.number() as usize;
+                field.number();
+            }
+            inputs += count;
+
+            if flags & 0x20 != 0 {
+                let length = field.number() as usize;
+                field.bytes(length);
+            }
+        }
+
+        let bonds = coders - 1;
+        for _ in 0..bonds {
+            field.number();
+            field.number();
+        }
+
+        let packed_streams = inputs - bonds;
+        if packed_streams > 1 {
+            for _ in 0..packed_streams {
+                field.number();
+            }
+        }
+
+        coders_per_folder.push(coders);
+    }
+
+    assert_eq!(field.number(), 0x0C, "the unpack sizes");
+    for coders in &coders_per_folder {
+        unpack_sizes.push((0..*coders).map(|_| field.number()).collect());
+    }
+    assert_eq!(field.number(), 0x00, "the end of the unpack info");
+
+    // SubStreamsInfo: how the members are cut out of the block, then their checksums.
+    assert_eq!(field.number(), 0x08, "the substream info");
+    match field.number() {
+        0x00 => {}
+        0x0D => {
+            counts = (0..folders).map(|_| field.number() as usize).collect();
+            match field.number() {
+                0x00 => {}
+                0x09 => {
+                    stored_sizes = counts
+                        .iter()
+                        .map(|count| (0..count.saturating_sub(1)).map(|_| field.number()).collect())
+                        .collect();
+                    assert_eq!(field.number(), 0x0A, "the member checksums");
+                    read_digests(&mut field, counts.iter().sum());
+                    assert_eq!(field.number(), 0x00, "the end of the substream info");
+                }
+                other => panic!("unexpected substream field {other:#x}"),
+            }
+        }
+        0x09 => panic!("member sizes without member counts"),
+        0x0A => {
+            read_digests(&mut field, folders);
+            assert_eq!(field.number(), 0x00, "the end of the substream info");
+        }
+        other => panic!("unexpected substream field {other:#x}"),
+    }
+    assert_eq!(field.number(), 0x00, "the end of the streams info");
+
+    if counts.is_empty() {
+        counts = vec![1; folders];
+    }
+
+    let mut folders_layout = Vec::with_capacity(folders);
+    for (index, count) in counts.iter().enumerate() {
+        if *count == 0 {
+            folders_layout.push(Vec::new());
+            continue;
+        }
+
+        let total = *unpack_sizes[index].last().expect("a coder's unpack size");
+        let mut sizes = stored_sizes.get(index).cloned().unwrap_or_default();
+        let sum: u64 = sizes.iter().sum();
+        sizes.push(total - sum);
+        assert_eq!(sizes.len(), *count, "the member sizes match the count");
+
+        // Every folder has exactly one packed stream, which is where its bytes live.
+        assert!(
+            packed.get(index).is_some_and(|size| *size > 0),
+            "the folder's packed size is stored"
+        );
+        folders_layout.push(sizes);
+    }
+
+    Layout {
+        folders: folders_layout,
+    }
+}
+
+/// `AllAreDefined`, an optional bit vector, then a checksum per defined member.
+fn read_digests(field: &mut Field, count: usize) {
+    let all = field.byte();
+    let defined = if all != 0 {
+        vec![true; count]
+    } else {
+        let bytes = field.bytes(count.div_ceil(8)).to_vec();
+        (0..count)
+            .map(|index| bytes[index / 8] >> (7 - index % 8) & 1 == 1)
+            .collect()
+    };
+
+    for flag in defined {
+        if flag {
+            field.bytes(4);
+        }
+    }
+}
+
+#[test]
+fn members_of_one_top_level_entry_share_a_solid_folder() {
+    // The same megabyte twice: a shared dictionary makes the second copy nearly free, which is the
+    // whole reason 7-Zip packs a selected folder into one block.
+    let body = prose(1 << 20);
+    let solo = prose(4096);
+
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let path = dir.path().join("solid.7z");
+
+    let mut writer = create(Format::SevenZip, &path, options(Method::Lzma2, None)).expect("a writer");
+    writer
+        .add_file("Dir/a", &mut body.as_slice(), body.len() as u64, None)
+        .expect("the first member of the folder");
+    writer
+        .add_file("Dir/b", &mut body.as_slice(), body.len() as u64, None)
+        .expect("the second member of the folder");
+    writer
+        .add_file("solo.bin", &mut solo.as_slice(), solo.len() as u64, None)
+        .expect("a top-level member");
+    writer.finish().expect("a finished archive");
+
+    let bytes = std::fs::read(&path).expect("the archive");
+
+    // One block for `Dir`, one for the top-level file.
+    let layout = layout(&bytes);
+    assert_eq!(
+        layout.folders.len(),
+        2,
+        "a folder of two members and a file of its own make two blocks: {:?}",
+        layout.folders
+    );
+    assert_eq!(
+        layout.folders[0],
+        vec![body.len() as u64, body.len() as u64],
+        "Dir/a and Dir/b share the first block"
+    );
+    assert_eq!(
+        layout.folders[1],
+        vec![solo.len() as u64],
+        "solo.bin gets a block of its own"
+    );
+
+    // Tie the blocks back to names the way the format does: members with data fill the blocks'
+    // substreams in entry order.
+    let mut archive = open(&path, opening(None)).expect("the archive opens");
+    let entries = archive.entries().to_vec();
+    let ordinal = |name: &str| {
+        entries
+            .iter()
+            .filter(|entry| !entry.is_directory && entry.size > 0)
+            .position(|entry| entry.name == name)
+            .unwrap_or_else(|| panic!("no member called {name}"))
+    };
+
+    assert_eq!(
+        layout.folder_of(ordinal("Dir/a")),
+        layout.folder_of(ordinal("Dir/b")),
+        "the two members of Dir are in one block"
+    );
+    assert_ne!(
+        layout.folder_of(ordinal("solo.bin")),
+        layout.folder_of(ordinal("Dir/a")),
+        "a top-level file is not folded into a folder's block"
+    );
+
+    // What the writer gains: one copy of the megabyte instead of two.
+    let mut single = Vec::new();
+    yafm_archive::codec::lzma2::compress(5, &mut body.as_slice(), &mut single)
+        .expect("an independently compressed copy");
+    let independent = single.len() * 2;
+
+    assert!(
+        bytes.len() < independent,
+        "the archive is {} bytes, no better than two independent copies at {independent}",
+        bytes.len()
+    );
+    assert!(
+        bytes.len() * 4 < independent * 3,
+        "the archive is {} bytes, which is not the saving a shared dictionary gives over {independent}",
+        bytes.len()
+    );
+
+    // And all three members read back through the reader that already understood solid blocks.
+    let a = entries[find(&entries, "Dir/a")].index;
+    let b = entries[find(&entries, "Dir/b")].index;
+    let top = entries[find(&entries, "solo.bin")].index;
+    assert_eq!(extract_all(&mut archive, a), body);
+    assert_eq!(extract_all(&mut archive, b), body, "the second member of the block");
+    assert_eq!(extract_all(&mut archive, top), solo);
+
+    eprintln!(
+        "solid: {} bytes for 3 members; two independent copies of the large one: {independent}",
+        bytes.len()
+    );
 }

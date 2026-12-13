@@ -1458,7 +1458,8 @@ struct WrittenFolder {
     /// The size of the stream the cipher encoded, which is what the folder unpacks to.
     inner_size: u64,
     unpack_size: u64,
-    crc: u32,
+    /// The members inside the block, as `(size, checksum)` in the order they were written.
+    members: Vec<(u64, u32)>,
     iv: Option<[u8; AES_BLOCK]>,
 }
 
@@ -1472,17 +1473,35 @@ impl WrittenFolder {
     }
 }
 
+/// A folder that is still receiving members. Its compressor stays open until the block ends, which is
+/// the whole point: the members share one dictionary, so a second copy of a file costs almost nothing.
+struct OpenFolder {
+    /// The top-level entry this block belongs to.
+    group: String,
+    /// The index the folder takes once it is closed, fixed when it opened.
+    index: usize,
+    /// Where its bytes start, so the next folder can be placed after them.
+    start: u64,
+    stream: FolderStream,
+    members: Vec<(u64, u32)>,
+    unpack_size: u64,
+    iv: Option<[u8; AES_BLOCK]>,
+}
+
 /// An archive being written.
 pub struct SevenZipWriter {
     file: File,
-    password: Option<String>,
+    /// The AES key for the whole archive: 7-Zip's key derivation needs no salt, so only the vector
+    /// differs per folder.
+    key: Option<[u8; 32]>,
     level: u8,
     store: bool,
-    encrypt: bool,
     /// Where the next folder's bytes go, counted from the start of the file.
     position: u64,
     files: Vec<WrittenFile>,
     folders: Vec<WrittenFolder>,
+    /// The block being filled, if a group's members are still arriving.
+    open: Option<OpenFolder>,
     /// Set when a member failed half way through: the bytes are already in the file, so the header
     /// could no longer describe them, and finishing would hand back a broken archive.
     half_written: bool,
@@ -1493,75 +1512,126 @@ pub fn create(path: &Path, options: CreateOptions) -> Result<Box<dyn ArchiveWrit
     let mut file = File::create(path)?;
     file.write_all(&[0u8; SIGNATURE_HEADER])?;
 
-    let encrypt = options.encryption == Encryption::Aes256 && options.password.is_some();
+    let key = match (&options.password, options.encryption) {
+        (Some(password), Encryption::Aes256) => {
+            Some(aes_key(&password_bytes(password), &[], AES_ROUNDS)?)
+        }
+        _ => None,
+    };
 
     Ok(Box::new(SevenZipWriter {
         file,
-        password: options.password,
+        key,
         level: options.level.min(9),
         store: options.method == Method::Store,
-        encrypt,
         position: SIGNATURE_HEADER as u64,
         files: Vec::new(),
         folders: Vec::new(),
+        open: None,
         half_written: false,
     }))
 }
 
 impl SevenZipWriter {
-    /// Compresses one member's bytes into the archive and returns the folder it became.
-    fn write_folder(&mut self, source: &mut dyn Read, size: u64) -> Result<usize> {
-        match self.write_folder_inner(source, size) {
-            Ok(index) => Ok(index),
-            Err(error) => {
-                self.half_written = true;
-                Err(error)
-            }
+    /// Writes one member into the block of `group`, opening a new block when the top-level entry
+    /// changes, and returns the folder the member ended up in.
+    fn write_member(&mut self, group: &str, source: &mut dyn Read, size: u64) -> Result<usize> {
+        if !self.open.as_ref().is_some_and(|open| open.group == group) {
+            self.close_folder()?;
+            self.open_folder(group)?;
         }
-    }
 
-    fn write_folder_inner(&mut self, source: &mut dyn Read, size: u64) -> Result<usize> {
-        let offset = self.position;
-        let iv = if self.encrypt { Some(random_iv()) } else { None };
-
-        let mut counter = Counting::new(&mut self.file);
-        let mut source = CrcReader::new(source.take(size));
-
-        let inner_size = match (&iv, &self.password) {
-            (Some(iv), Some(password)) => {
-                let key = aes_key(&password_bytes(password), &[], AES_ROUNDS)?;
-                let mut cipher = AesWriter::new(&mut counter, key, *iv)?;
-                compress_into(self.store, self.level, &mut source, &mut cipher)?;
-                let inner = cipher.input();
-                cipher.finish()?;
-                inner
-            }
-            _ => {
-                compress_into(self.store, self.level, &mut source, &mut counter)?;
-                counter.count
-            }
+        let mut reader = CrcReader::new(source.take(size));
+        let copied = {
+            let open = self
+                .open
+                .as_mut()
+                .ok_or_else(|| Error::Other("a 7z folder was not opened".to_string()))?;
+            io::copy(&mut reader, &mut open.stream)
         };
 
-        let read = source.count();
-        let crc = source.finish();
+        let read = reader.count();
+        let crc = reader.finish();
+
+        if let Err(error) = copied {
+            self.half_written = true;
+            return Err(Error::Io(error));
+        }
+
         if read != size {
+            self.half_written = true;
             return Err(Error::Other(format!(
                 "{read} of the {size} bytes of a member were readable"
             )));
         }
 
-        let pack_size = counter.count;
-        let index = self.folders.len();
-        self.folders.push(WrittenFolder {
-            pack_size,
-            inner_size,
-            unpack_size: size,
-            crc,
+        let open = self
+            .open
+            .as_mut()
+            .ok_or_else(|| Error::Other("a 7z folder was not opened".to_string()))?;
+        open.members.push((size, crc));
+        open.unpack_size += size;
+
+        Ok(open.index)
+    }
+
+    /// Starts a block for `group`. The compressor writes through its own handle on the archive, so it
+    /// can outlive this call; the writer only has to remember where the block began.
+    fn open_folder(&mut self, group: &str) -> Result<()> {
+        let iv = self.key.map(|_| random_iv());
+        let secret = match (self.key, iv) {
+            (Some(key), Some(iv)) => Some((key, iv)),
+            _ => None,
+        };
+
+        let mut handle = self.file.try_clone()?;
+        handle.seek(SeekFrom::Start(self.position))?;
+        let sink = FolderSink::new(handle, secret)?;
+
+        let stream = if self.store {
+            FolderStream::Stored(Box::new(sink))
+        } else {
+            FolderStream::Lzma2(Box::new(codec::lzma2::Stream::new(self.level, sink)))
+        };
+
+        self.open = Some(OpenFolder {
+            group: group.to_string(),
+            index: self.folders.len(),
+            start: self.position,
+            stream,
+            members: Vec::new(),
+            unpack_size: 0,
             iv,
         });
-        self.position = offset + pack_size;
 
-        Ok(index)
+        Ok(())
+    }
+
+    /// Ends the open block: the compressor writes its end marker, the cipher pads its last block, and
+    /// the folder is recorded with the sizes and checksums its members need.
+    fn close_folder(&mut self) -> Result<()> {
+        let Some(open) = self.open.take() else {
+            return Ok(());
+        };
+
+        let (packed, inner) = match open.stream.finish() {
+            Ok(counts) => counts,
+            Err(error) => {
+                self.half_written = true;
+                return Err(error);
+            }
+        };
+
+        self.position = open.start + packed;
+        self.folders.push(WrittenFolder {
+            pack_size: packed,
+            inner_size: inner,
+            unpack_size: open.unpack_size,
+            members: open.members,
+            iv: open.iv,
+        });
+
+        Ok(())
     }
 
     /// The archive's header: where every folder is, how to decode it, and what the members are.
@@ -1594,17 +1664,42 @@ impl SevenZipWriter {
                     header.number(size);
                 }
             }
+            header.number(nid::END);
+
+            // The members of a block are its substreams, and 7-Zip stores their digests here rather
+            // than a CRC per folder: one block can hold several members, each with its own checksum.
+            header.number(nid::SUBSTREAMS_INFO);
+
+            if self.folders.iter().any(|folder| folder.members.len() != 1) {
+                header.number(nid::NUM_UNPACK_STREAM);
+                for folder in &self.folders {
+                    header.number(folder.members.len() as u64);
+                }
+            }
+
+            if self.folders.iter().any(|folder| folder.members.len() > 1) {
+                header.number(nid::SIZE);
+                for folder in &self.folders {
+                    // Every member but the last is stored; the last is what is left of the folder.
+                    for (size, _) in folder.members.iter().take(folder.members.len().saturating_sub(1)) {
+                        header.number(*size);
+                    }
+                }
+            }
+
             header.number(nid::CRC);
             header.byte(1);
             for folder in &self.folders {
-                header.bytes(&folder.crc.to_le_bytes());
+                for (_, crc) in &folder.members {
+                    header.bytes(&crc.to_le_bytes());
+                }
             }
-            header.number(nid::END);
 
-            // Every folder holds exactly one member, so the substream sizes and digests that section
-            // would carry are the folder's own, and leaving it out means "one member per folder".
             header.number(nid::END);
-        }        header.number(nid::FILES_INFO);
+            header.number(nid::END);
+        }
+
+        header.number(nid::FILES_INFO);
         header.number(self.files.len() as u64);
 
         let empty_stream = self
@@ -1734,6 +1829,8 @@ impl ArchiveWriter for SevenZipWriter {
     ) -> Result<()> {
         let name = archive_name(name)?;
 
+        // A file of zero length has no bytes to store, so it lives in the empty-stream list and does
+        // not interrupt the block a group is filling.
         if size == 0 {
             self.files.push(WrittenFile {
                 name,
@@ -1744,7 +1841,8 @@ impl ArchiveWriter for SevenZipWriter {
             return Ok(());
         }
 
-        let folder = self.write_folder(source, size)?;
+        let group = top_level(&name);
+        let folder = self.write_member(group, source, size)?;
         self.files.push(WrittenFile {
             name,
             is_directory: false,
@@ -1771,9 +1869,15 @@ impl ArchiveWriter for SevenZipWriter {
             ));
         }
 
+        // The last block of the archive ends here.
+        self.close_folder()?;
+
         let header = self.header();
         let offset = self.position - SIGNATURE_HEADER as u64;
 
+        // The blocks were written through their own handle on the file, so the header starts where
+        // the writer says it does rather than wherever that handle left the cursor.
+        self.file.seek(SeekFrom::Start(self.position))?;
         self.file.write_all(&header)?;
 
         let mut signature = [0u8; SIGNATURE_HEADER];
@@ -1823,6 +1927,13 @@ fn archive_name(name: &str) -> Result<String> {
     }
 
     Ok(name)
+}
+
+/// The top-level entry a name belongs to, which is what a solid block is built from: 7-Zip packs a
+/// selected folder into one block, so `Dir/a` and `Dir/b` share a dictionary while `notes.txt`, being
+/// its own selection, gets a block of its own.
+fn top_level(name: &str) -> &str {
+    name.split('/').next().unwrap_or(name)
 }
 
 /// Packs booleans the way 7z stores them: most significant bit first.
@@ -1881,27 +1992,117 @@ impl Builder {
     }
 }
 
-/// Counts what a writer put where, so the header can describe it.
-struct Counting<W> {
-    inner: W,
-    count: u64,
+/// Where a folder's bytes go while its members arrive: the archive file, through the cipher when there
+/// is one, counting what passes so the header can describe the block.
+///
+/// The handle is a clone of the archive's, which is what lets the compressor own it and outlive the
+/// call that opened the block. The writer places the header itself, so the cursor this handle leaves
+/// behind never matters.
+struct FolderSink {
+    file: File,
+    cipher: Option<Aes256CbcEncrypt>,
+    /// The tail of a block that is not a whole cipher block yet.
+    pending: Vec<u8>,
+    /// Bytes the compressor wrote, which is what the cipher encodes.
+    inner: u64,
+    /// Bytes that reached the file, which is the packed size.
+    packed: u64,
 }
 
-impl<W> Counting<W> {
-    fn new(inner: W) -> Self {
-        Self { inner, count: 0 }
+impl FolderSink {
+    fn new(file: File, secret: Option<([u8; 32], [u8; AES_BLOCK])>) -> Result<Self> {
+        let cipher = match secret {
+            Some((key, iv)) => Some(Aes256CbcEncrypt::new_from_slices(&key, &iv).map_err(|_| {
+                Error::Other("the AES key has the wrong length".to_string())
+            })?),
+            None => None,
+        };
+
+        Ok(Self {
+            file,
+            cipher,
+            pending: Vec::with_capacity(AES_BLOCK),
+            inner: 0,
+            packed: 0,
+        })
+    }
+
+    /// Fills the last block with zeroes, flushes, and reports `(packed, inner)`.
+    fn finish(mut self) -> Result<(u64, u64)> {
+        if let Some(cipher) = &mut self.cipher {
+            if !self.pending.is_empty() {
+                let mut block = std::mem::take(&mut self.pending);
+                block.resize(AES_BLOCK, 0);
+                encrypt_blocks(cipher, &mut block);
+                self.file.write_all(&block)?;
+                self.packed += block.len() as u64;
+            }
+        }
+
+        self.file.flush()?;
+        Ok((self.packed, self.inner))
     }
 }
 
-impl<W: Write> Write for Counting<W> {
+impl Write for FolderSink {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let written = self.inner.write(buf)?;
-        self.count += written as u64;
-        Ok(written)
+        self.inner += buf.len() as u64;
+
+        match &mut self.cipher {
+            None => {
+                self.file.write_all(buf)?;
+                self.packed += buf.len() as u64;
+            }
+            Some(cipher) => {
+                self.pending.extend_from_slice(buf);
+
+                let whole = self.pending.len() - self.pending.len() % AES_BLOCK;
+                if whole > 0 {
+                    encrypt_blocks(cipher, &mut self.pending[..whole]);
+                    self.file.write_all(&self.pending[..whole])?;
+                    self.packed += whole as u64;
+                    self.pending.drain(..whole);
+                }
+            }
+        }
+
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
+        self.file.flush()
+    }
+}
+
+/// The compressor of a block that is still filling: the coder itself, or the bytes as they are. Both
+/// sides are boxed because they carry a cipher and a dictionary, and only one is ever alive.
+enum FolderStream {
+    Stored(Box<FolderSink>),
+    Lzma2(Box<codec::lzma2::Stream<FolderSink>>),
+}
+
+impl FolderStream {
+    fn finish(self) -> Result<(u64, u64)> {
+        match self {
+            Self::Stored(sink) => sink.finish(),
+            Self::Lzma2(stream) => stream.finish()?.finish(),
+        }
+    }
+}
+
+impl Write for FolderStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Stored(sink) => sink.write(buf),
+            Self::Lzma2(stream) => stream.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Stored(sink) => sink.flush(),
+            Self::Lzma2(stream) => stream.flush(),
+        }
     }
 }
 
@@ -1936,75 +2137,6 @@ impl<R: Read> Read for CrcReader<R> {
         self.hasher.update(&buf[..read]);
         self.count += read as u64;
         Ok(read)
-    }
-}
-
-fn compress_into(store: bool, level: u8, source: &mut dyn Read, out: &mut dyn Write) -> Result<()> {
-    if store {
-        io::copy(source, out)?;
-        return Ok(());
-    }
-
-    codec::lzma2::compress(level, source, out)
-}
-
-/// The AES coder as a writer. It has no padding of its own, so the last block is filled with zeroes
-/// and the coder that reads it stops at the end of its own stream.
-struct AesWriter<W: Write> {
-    inner: W,
-    cipher: Aes256CbcEncrypt,
-    pending: Vec<u8>,
-    input: u64,
-}
-
-impl<W: Write> AesWriter<W> {
-    fn new(inner: W, key: [u8; 32], iv: [u8; AES_BLOCK]) -> Result<Self> {
-        let cipher = Aes256CbcEncrypt::new_from_slices(&key, &iv)
-            .map_err(|_| Error::Other("the AES key has the wrong length".to_string()))?;
-
-        Ok(Self {
-            inner,
-            cipher,
-            pending: Vec::with_capacity(AES_BLOCK),
-            input: 0,
-        })
-    }
-
-    /// How many bytes were handed to the cipher, which is the length of the stream inside it.
-    fn input(&self) -> u64 {
-        self.input
-    }
-
-    fn finish(mut self) -> Result<W> {
-        if !self.pending.is_empty() {
-            self.pending.resize(AES_BLOCK, 0);
-            encrypt_blocks(&mut self.cipher, &mut self.pending);
-            self.inner.write_all(&self.pending)?;
-            self.pending.clear();
-        }
-
-        self.inner.flush()?;
-        Ok(self.inner)
-    }
-}
-
-impl<W: Write> Write for AesWriter<W> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.input += buf.len() as u64;
-        self.pending.extend_from_slice(buf);
-
-        let whole = self.pending.len() - self.pending.len() % AES_BLOCK;
-        if whole > 0 {
-            encrypt_blocks(&mut self.cipher, &mut self.pending[..whole]);
-            self.inner.write_all(&self.pending[..whole])?;
-            self.pending.drain(..whole);
-        }
-
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
     }
 }
 

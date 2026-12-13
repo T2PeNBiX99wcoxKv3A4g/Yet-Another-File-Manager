@@ -5,12 +5,21 @@
 //! differ in their files here, not in the caller.
 
 pub mod ar;
+pub mod arj;
 pub mod cab;
+pub mod chm;
 pub mod cpio;
+pub mod cramfs;
+pub mod disk;
 pub mod iso;
 pub mod lzh;
+pub mod nsis;
 pub mod sevenz;
+pub mod squashfs;
 pub mod tar;
+pub mod udf;
+pub mod wim;
+pub mod xar;
 pub mod zip;
 
 use std::io::{Read, Write};
@@ -159,6 +168,17 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
         Format::Cab => cab::open(path, options),
         Format::Cpio => cpio::open(path, options),
         Format::Ar | Format::Deb | Format::Rpm => ar::open(path, options),
+        Format::Squashfs => squashfs::open(path, options),
+        Format::Cramfs => cramfs::open(path, options),
+        Format::Xar => xar::open(path, options),
+        Format::Udf => udf::open(path, options),
+        Format::Wim => wim::open(path, options),
+        Format::Chm => chm::open(path, options),
+        Format::Nsis => nsis::open(path, options),
+        Format::Arj => arj::open(path, options),
+        Format::Dmg | Format::Vhd | Format::Vmdk | Format::Qcow2 | Format::Vdi => {
+            disk::open(path, options)
+        }
         Format::Rar => Err(Error::Unsupported(
             "RAR needs the unrar codec, which is not wired into this crate yet".to_string(),
         )),

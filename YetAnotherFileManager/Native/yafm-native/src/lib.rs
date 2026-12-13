@@ -2,9 +2,12 @@
 //!
 //! The library is split by job: the gallery scan, archive creation, and measuring or deleting a
 //! tree. Each job is reached through a small C ABI, so its entry point sits at the top of the module
-//! and the buffers it hands out are released with [`yafm_free`].
+//! and the buffers it hands out are released with [`yafm_free`]. Whole archives are the one job that
+//! has a set of entry points of its own: `archive_ffi` opens, lists, extracts and creates them on
+//! top of the `yafm-archive` engine.
 
 mod archive;
+mod archive_ffi;
 mod gallery;
 mod seven;
 mod thumb;

@@ -12,7 +12,7 @@ use std::io::{self, Read, Write};
 use lzma_rust2::{Lzma2Options, Lzma2Reader, Lzma2Writer};
 
 use super::{Reader, Writer};
-use crate::error::Result;
+use crate::error::{Error, Result};
 
 /// The smallest dictionary LZMA2 allows.
 const DICT_MIN: u32 = 4096;
@@ -58,6 +58,55 @@ pub fn compress(level: u8, input: &mut dyn Read, out: &mut dyn Write) -> Result<
     io::copy(input, &mut writer)?;
     writer.finish()?;
     Ok(())
+}
+
+/// A compression stream a container can keep open across several members and end when their block
+/// does, which is what makes a solid folder possible: the members share one dictionary, so the second
+/// copy of a file is nearly free, and the container only has to stop when the block stops.
+pub struct Stream<W: Write> {
+    inner: Option<Lzma2Writer<W>>,
+}
+
+impl<W: Write> Stream<W> {
+    pub fn new(level: u8, sink: W) -> Self {
+        Self {
+            inner: Some(Lzma2Writer::new(sink, options(level))),
+        }
+    }
+
+    /// Ends the stream and hands the sink back, so the container can learn how much was written.
+    pub fn finish(mut self) -> Result<W> {
+        let writer = self
+            .inner
+            .take()
+            .ok_or_else(|| Error::Other("the LZMA2 stream was already finished".to_string()))?;
+
+        writer.finish().map_err(Error::Io)
+    }
+}
+
+impl<W: Write> Write for Stream<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self.inner.as_mut() {
+            Some(writer) => writer.write(buf),
+            None => Err(io::Error::other("the LZMA2 stream is already finished")),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self.inner.as_mut() {
+            Some(writer) => writer.flush(),
+            None => Ok(()),
+        }
+    }
+}
+
+impl<W: Write> Drop for Stream<W> {
+    fn drop(&mut self) {
+        if let Some(writer) = self.inner.take() {
+            let _ = writer.finish();
+        }
+    }
 }
 
 /// The one property byte a 7z folder stores for an LZMA2 coder: the dictionary size in the reduced

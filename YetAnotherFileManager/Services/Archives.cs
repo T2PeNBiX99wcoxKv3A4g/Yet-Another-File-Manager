@@ -11,6 +11,7 @@ using SharpCompress.Compressors.Xz;
 using SharpCompress.Readers;
 using SharpCompress.Writers.Tar;
 using Serilog;
+using YetAnotherFileManager.Interop;
 using YetAnotherFileManager.Messaging;
 using YetAnotherFileManager.Models;
 using ZstdSharp;
@@ -125,7 +126,8 @@ internal static class Archives
     /// <summary>Each nested archive extracted to temp, mapped back to the archive the user opened.</summary>
     private static readonly ConcurrentDictionary<string, string> NestedOwners = new(StringComparer.OrdinalIgnoreCase);
 
-    private static readonly string TempRoot = Path.Combine(Path.GetTempPath(), "YetAnotherFileManager", "Archives");
+    /// <summary>Where everything an archive needed staged goes; the engine's joined sets land here too.</summary>
+    internal static readonly string TempRoot = Path.Combine(Path.GetTempPath(), "YetAnotherFileManager", "Archives");
 
     /// <summary>The native 7z.dll the package copies beside the executable.</summary>
     private static readonly Lazy<string> SevenZipLibrary = new(() =>
@@ -197,6 +199,20 @@ internal static class Archives
     {
         try
         {
+            // The engine's index already says whether a member is protected, so a lock costs one
+            // index read instead of a decompression attempt.
+            if (ArchiveEngine.IsSupported(archivePath))
+            {
+                try
+                {
+                    return ArchiveEngine.List(archivePath).Encrypted;
+                }
+                catch (ArchiveEngineException fault) when (fault.Unsupported)
+                {
+                    Log.Debug("The archive engine cannot read {Path} yet: {Reason}", archivePath, fault.Message);
+                }
+            }
+
             if (UseSevenZip(archivePath))
             {
                 if (!OperatingSystem.IsWindows())
@@ -346,6 +362,26 @@ internal static class Archives
 
         try
         {
+            if (ArchiveEngine.IsSupported(archivePath))
+            {
+                try
+                {
+                    var opened = ArchiveEngine.ExtractEntry(archivePath, normalized,
+                        SafeDestination(root, Path.GetFileName(normalized)), password,
+                        EngineCodePage(archivePath, codePage, password));
+
+                    if (opened is not null)
+                        return opened;
+
+                    Directory.Delete(root, true);
+                    return null;
+                }
+                catch (ArchiveEngineException fault) when (fault.Unsupported)
+                {
+                    Log.Debug("The archive engine cannot read {Path} yet: {Reason}", archivePath, fault.Message);
+                }
+            }
+
             if (UseSevenZip(archivePath))
             {
                 if (!OperatingSystem.IsWindows())
@@ -418,6 +454,23 @@ internal static class Archives
     {
         SelectedCodePages[Path.GetFullPath(archivePath)] = codePage;
         var (physicalArchive, physicalInner) = ResolveNested(archivePath, inner, codePage, password);
+
+        // The engine reads the container's own index, which is the same index its extraction walks. A
+        // format it names but cannot read yet falls through to the older readers below, so nothing
+        // that opened before stops opening.
+        if (ArchiveEngine.IsSupported(physicalArchive))
+        {
+            try
+            {
+                return EngineList(archivePath, inner, physicalInner,
+                    ArchiveEngine.List(physicalArchive, password,
+                        EngineCodePage(physicalArchive, codePage, password)));
+            }
+            catch (ArchiveEngineException fault) when (fault.Unsupported)
+            {
+                Log.Debug("The archive engine cannot read {Path} yet: {Reason}", physicalArchive, fault.Message);
+            }
+        }
 
         if (UseSevenZip(physicalArchive))
             return OperatingSystem.IsWindows()
@@ -508,12 +561,102 @@ internal static class Archives
             encrypted);
     }
 
+    /// <summary>
+    ///     Shapes the engine's index into the listing the interface draws, one folder at a time. The
+    ///     rules are the ones the managed reader follows: a name that would leave the folder is not
+    ///     shown, folders come first, and a zero-byte file entry with a folder's name is that folder.
+    /// </summary>
+    private static FsListPayload EngineList(string archivePath, string inner, string physicalInner,
+        ArchiveListing listing)
+    {
+        var prefix = physicalInner.Trim(Path.DirectorySeparatorChar).Replace('\\', '/');
+        var folders = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        var files = new List<FileEntry>();
+
+        foreach (var entry in listing.Entries)
+        {
+            var key = entry.Name.Replace('\\', '/').Trim('/');
+
+            // Tar tools commonly prefix every entry with "./"; that is not a traversal.
+            while (key.StartsWith("./", StringComparison.Ordinal))
+                key = key[2..];
+
+            if (key.Length == 0 || Path.IsPathRooted(key)
+                                || key.Split('/').Any(part => part is ".." or "."))
+                continue;
+
+            if (prefix.Length > 0)
+            {
+                if (!key.StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                key = key[(prefix.Length + 1)..];
+            }
+
+            var slash = key.IndexOf('/');
+            if (slash >= 0)
+            {
+                folders.TryAdd(key[..slash], entry.Modified ?? 0);
+                continue;
+            }
+
+            if (entry.IsDirectory)
+            {
+                folders.TryAdd(key, entry.Modified ?? 0);
+                continue;
+            }
+
+            files.Add(new(key, VirtualPath(archivePath, inner, key), false, entry.Size, entry.Modified ?? 0,
+                false, false, null));
+        }
+
+        var entries = folders
+            .Select(folder => new FileEntry(folder.Key, VirtualPath(archivePath, inner, folder.Key), true,
+                0, folder.Value, false, false, null))
+            .Concat(files.Where(file => file.Size > 0 || !folders.ContainsKey(file.Name)))
+            .OrderByDescending(entry => entry.IsDirectory)
+            .ThenBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var parentInner = Path.GetDirectoryName(inner) ?? "";
+
+        return new(
+            VirtualPath(archivePath, inner, ""),
+            inner.Length == 0
+                ? Path.GetDirectoryName(archivePath)
+                : VirtualPath(archivePath, parentInner, ""),
+            entries, new(), null, new(),
+            new(), [], new(), listing.Encrypted);
+    }
+
+    /// <summary>
+    ///     The page the engine reads the member names with. A page the user chose is used as it is;
+    ///     "Auto" is the app's own detection, because a name read with the wrong page is a different
+    ///     name to the user. A container the detection cannot read at all keeps the engine's default.
+    /// </summary>
+    private static int EngineCodePage(string archivePath, int codePage, string? password) =>
+        codePage > 0 ? codePage : Try.Run(() => ResolveCodePage(archivePath, codePage, password)).GetOrElse(_ => 0);
+
     /// <summary>Extracts the whole archive into <paramref name="target" />.</summary>
     public static void Extract(string archivePath, string target, int codePage = 0, string? password = null,
         CancellationToken cancellationToken = default)
     {
         var root = Path.GetFullPath(target).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         Directory.CreateDirectory(root);
+
+        if (ArchiveEngine.IsSupported(archivePath))
+        {
+            try
+            {
+                ArchiveEngine.Extract(archivePath, null, root, password,
+                    EngineCodePage(archivePath, codePage, password), null, cancellationToken);
+                return;
+            }
+            catch (ArchiveEngineException fault) when (fault.Unsupported)
+            {
+                Log.Debug("The archive engine cannot read {Path} yet: {Reason}", archivePath, fault.Message);
+            }
+        }
 
         if (UseSevenZip(archivePath))
         {
@@ -633,12 +776,29 @@ internal static class Archives
     private static string ExtractDirect(string archivePath, string inner, string root,
         int codePage, string? password)
     {
+        var normalized = inner.Replace('\\', '/').TrimStart('/');
+        var destination = SafeDestination(root, Path.GetFileName(normalized));
+
+        if (ArchiveEngine.IsSupported(archivePath))
+        {
+            try
+            {
+                return ArchiveEngine.ExtractEntry(archivePath, normalized, destination, password,
+                           EngineCodePage(archivePath, codePage, password))
+                       ?? throw new FileNotFoundException(
+                           Localization.Get("the_file_is_no_longer_in_the_archive"), inner);
+            }
+            catch (ArchiveEngineException fault) when (fault.Unsupported)
+            {
+                Log.Debug("The archive engine cannot read {Path} yet: {Reason}", archivePath, fault.Message);
+            }
+        }
+
         if (UseSevenZip(archivePath))
             return SevenZipExtractEntry(archivePath, inner, root, password, codePage);
 
         var resolved = ResolveCodePage(archivePath, codePage, password);
         using var archive = Open(archivePath, resolved, password);
-        var normalized = inner.Replace('\\', '/').TrimStart('/');
         var entry = archive.Entries.FirstOrDefault(candidate =>
             string.Equals((candidate.Key ?? "").Replace('\\', '/').TrimStart('/'), normalized,
                 StringComparison.OrdinalIgnoreCase));
@@ -646,7 +806,6 @@ internal static class Archives
         if (entry is null || entry.IsDirectory)
             throw new FileNotFoundException(Localization.Get("the_file_is_no_longer_in_the_archive"), inner);
 
-        var destination = SafeDestination(root, Path.GetFileName(normalized));
         using (var input = entry.OpenEntryStream())
         using (var output = File.Create(destination))
             input.CopyTo(output);
@@ -1117,7 +1276,7 @@ internal static class Archives
         // other archive's leftovers around.
         foreach (var area in new[]
                  {
-                     "opened", "nested", "edit", "streams", "copied"
+                     "opened", "nested", "edit", "streams", "copied", "volumes"
                  })
         {
             var root = Path.Combine(TempRoot, area);

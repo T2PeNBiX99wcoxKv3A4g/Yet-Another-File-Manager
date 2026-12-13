@@ -1,0 +1,333 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
+using PhotinoNetUtils.Localization;
+using Serilog;
+
+namespace YetAnotherFileManager.Interop;
+
+/// <summary>
+///     The archive engine's C ABI: one opened archive lists its members and hands them back one at a
+///     time. Names, passwords and paths cross as UTF-8 in a pointer and length pair, and every string
+///     the library returns is freed here, so no caller owns one.
+/// </summary>
+/// <remarks>
+///     The calls that hand back a handle or a string only answer null when they fail; the reason is
+///     the thread-local last-error text, so it is read on the same thread immediately after the
+///     failure. The calls that answer with a status code are turned into an
+///     <see cref="ArchiveEngineException" /> here, together with the words the interface shows.
+/// </remarks>
+internal static unsafe class ArchiveNative
+{
+    /// <summary>The answer a status-returning call gives, mirroring the engine's own error type.</summary>
+    private enum Served
+    {
+        Ok = 0,
+        Unsupported = 1,
+        Damaged = 2,
+        PasswordRequired = 3,
+        WrongPassword = 4,
+        Io = 5,
+        Cancelled = 6,
+        Failed = 7
+    }
+
+    private static readonly OpenDelegate OpenNative;
+    private static readonly ListDelegate ListNative;
+    private static readonly ExtractDelegate ExtractNative;
+    private static readonly ExtractRangeDelegate ExtractRangeNative;
+    private static readonly CloseDelegate CloseNative;
+    private static readonly LastErrorDelegate LastErrorNative;
+    private static readonly FreeStringDelegate FreeStringNative;
+
+    /// <summary>The engine reports on the thread that called it, so one extraction runs at a time.</summary>
+    private static Action<long, long, string>? _report;
+
+    /// <summary>Asked by the engine whether the caller has stopped waiting.</summary>
+    private static Func<bool>? _cancelled;
+
+    static ArchiveNative()
+    {
+        // The archive entry points live in the same library the filesystem helper already loaded,
+        // so there is one extraction and one load rather than two racing over the same file.
+        var handle = RustNative.Library;
+
+        OpenNative = RustNative.Resolve<OpenDelegate>(handle, "yafm_archive_open");
+        ListNative = RustNative.Resolve<ListDelegate>(handle, "yafm_archive_list");
+        ExtractNative = RustNative.Resolve<ExtractDelegate>(handle, "yafm_archive_extract");
+        ExtractRangeNative = RustNative.Resolve<ExtractRangeDelegate>(handle, "yafm_archive_extract_range");
+        CloseNative = RustNative.Resolve<CloseDelegate>(handle, "yafm_archive_close");
+        LastErrorNative = RustNative.Resolve<LastErrorDelegate>(handle, "yafm_archive_last_error");
+        FreeStringNative = RustNative.Resolve<FreeStringDelegate>(handle, "yafm_archive_free_string");
+
+        Log.Information("The Rust archive engine is ready");
+    }
+
+    /// <summary>Opens the archive at <paramref name="path" />, with an optional password and code page.</summary>
+    public static ArchiveHandle Open(string path, string? password, int codePage)
+    {
+        var pathBytes = Encoding.UTF8.GetBytes(path);
+        var passwordBytes = password is { Length: > 0 } ? Encoding.UTF8.GetBytes(password) : null;
+        nint handle;
+
+        fixed (byte* pathPointer = pathBytes)
+        fixed (byte* passwordPointer = passwordBytes)
+        {
+            handle = OpenNative(pathPointer, (nuint)pathBytes.Length, passwordPointer,
+                (nuint)(passwordBytes?.Length ?? 0), (uint)Math.Max(codePage, 0));
+        }
+
+        return handle != 0
+            ? new(handle)
+            : throw Fault(LastError());
+    }
+
+    /// <summary>The open archive's index as the engine's JSON, which the caller parses.</summary>
+    public static string List(ArchiveHandle archive)
+    {
+        var pointer = ListNative(archive.Pointer);
+
+        if (pointer == 0)
+            throw Fault(LastError());
+
+        try
+        {
+            return Marshal.PtrToStringUTF8(pointer) ?? "";
+        }
+        finally
+        {
+            FreeStringNative(pointer);
+        }
+    }
+
+    /// <summary>
+    ///     Writes one member to <paramref name="destination" />, creating the folders on the way. A
+    ///     non-zero answer from <paramref name="progress" />, or a signalled token, stops the write.
+    /// </summary>
+    public static void Extract(ArchiveHandle archive, int index, string destination,
+        Action<long, long, string>? progress = null, CancellationToken cancellationToken = default)
+    {
+        lock (typeof(ArchiveNative))
+        {
+            _report = progress;
+            _cancelled = cancellationToken.CanBeCanceled
+                ? () => cancellationToken.IsCancellationRequested
+                : null;
+
+            try
+            {
+                var destinationBytes = Encoding.UTF8.GetBytes(destination);
+                int status;
+
+                fixed (byte* pointer = destinationBytes)
+                {
+                    status = ExtractNative(archive.Pointer, (nuint)index, pointer, (nuint)destinationBytes.Length,
+                        Callback(), 0);
+                }
+
+                Check(status);
+            }
+            finally
+            {
+                _report = null;
+                _cancelled = null;
+            }
+        }
+    }
+
+    /// <summary>Writes <paramref name="length" /> bytes starting at <paramref name="offset" /> of one member.</summary>
+    public static void ExtractRange(ArchiveHandle archive, int index, long offset, int length, string destination,
+        Action<long, long, string>? progress = null, CancellationToken cancellationToken = default)
+    {
+        lock (typeof(ArchiveNative))
+        {
+            _report = progress;
+            _cancelled = cancellationToken.CanBeCanceled
+                ? () => cancellationToken.IsCancellationRequested
+                : null;
+
+            try
+            {
+                var destinationBytes = Encoding.UTF8.GetBytes(destination);
+                int status;
+
+                fixed (byte* pointer = destinationBytes)
+                {
+                    status = ExtractRangeNative(archive.Pointer, (nuint)index, (ulong)Math.Max(offset, 0),
+                        (nuint)Math.Max(length, 0), pointer, (nuint)destinationBytes.Length, Callback(), 0);
+                }
+
+                Check(status);
+            }
+            finally
+            {
+                _report = null;
+                _cancelled = null;
+            }
+        }
+    }
+
+    /// <summary>Frees the engine's file and index. Only ever called once per handle.</summary>
+    public static void Close(nint archive) => CloseNative(archive);
+
+    /// <summary>The callback address, or zero when the caller wants neither reports nor a stop.</summary>
+    private static nint Callback() =>
+        _report is null && _cancelled is null
+            ? 0
+            : (nint)(delegate* unmanaged[Cdecl]<ulong, ulong, byte*, nuint, void*, int>)&Report;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static int Report(ulong done, ulong total, byte* name, nuint nameLength, void* user)
+    {
+        var text = name is null || nameLength == 0
+            ? ""
+            : Marshal.PtrToStringUTF8((nint)name, checked((int)nameLength)) ?? "";
+
+        _report?.Invoke((long)done, (long)total, text);
+
+        // The engine stops writing and answers with its cancelled status, which the caller maps to
+        // the stop it already knows.
+        return _cancelled?.Invoke() == true ? 1 : 0;
+    }
+
+    private static void Check(int status)
+    {
+        if (status != 0)
+            throw Fault(status, LastError());
+    }
+
+    /// <summary>The text the last failure on this thread left, which is empty until something fails.</summary>
+    private static string LastError()
+    {
+        var pointer = LastErrorNative();
+        return pointer == 0 ? "" : Marshal.PtrToStringUTF8(pointer) ?? "";
+    }
+
+    /// <summary>
+    ///     A failure of a call that only says null or a number. The status-code calls carry their own
+    ///     answer; the ones that hand back a handle or a string spell the reason in the last error, so
+    ///     it is read back into the same set of statuses here.
+    /// </summary>
+    private static ArchiveEngineException Fault(int status, string detail) =>
+        Fault(Enum.IsDefined(typeof(Served), status) ? (Served)status : Served.Failed, detail);
+
+    private static ArchiveEngineException Fault(string detail) => Fault(StatusOf(detail), detail);
+
+    private static Served StatusOf(string detail) => detail switch
+    {
+        _ when detail.StartsWith("unsupported format", StringComparison.Ordinal) => Served.Unsupported,
+        _ when detail.StartsWith("the archive needs a password", StringComparison.Ordinal) => Served.PasswordRequired,
+        _ when detail.StartsWith("the password is wrong", StringComparison.Ordinal) => Served.WrongPassword,
+        _ when detail.StartsWith("the archive is damaged", StringComparison.Ordinal) => Served.Damaged,
+        _ when detail.StartsWith("i/o error", StringComparison.Ordinal) => Served.Io,
+        "cancelled" => Served.Cancelled,
+        _ => Served.Failed
+    };
+
+    /// <summary>The exception a status becomes, worded the way the interface tells the user.</summary>
+    private static ArchiveEngineException Fault(Served status, string detail)
+    {
+        var message = status switch
+        {
+            // The interface looks for these two in the text before it asks for the password, so a
+            // translated message that says nothing about it would hide the prompt.
+            Served.PasswordRequired => Localization.Get("this_archive_is_encrypted_enter_its_password"),
+            Served.WrongPassword => Localization.Get("that_password_did_not_open_the_archive_try_again"),
+            Served.Unsupported => detail.Length > 0
+                ? detail
+                : Localization.Get("that_archive_format_is_not_supported"),
+            _ => detail.Length > 0 ? detail : Localization.Get("could_not_extract_the_archive")
+        };
+
+        return new(status.ToString(), message, status == Served.Io ? OsError(detail) : null);
+    }
+
+    /// <summary>
+    ///     The operating system's error number when the engine's message names one. A denied write is
+    ///     what makes the app finish an extraction elevated, and the engine answers that as a number
+    ///     instead of throwing the exception, so the number is carried back into the answer.
+    /// </summary>
+    private static int? OsError(string detail)
+    {
+        const string marker = "(os error ";
+        var at = detail.LastIndexOf(marker, StringComparison.Ordinal);
+
+        if (at < 0)
+            return null;
+
+        var end = detail.IndexOf(')', at + marker.Length);
+        var text = end > at ? detail[(at + marker.Length)..end] : "";
+
+        return int.TryParse(text, out var code) ? code : null;
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate nint OpenDelegate(byte* path, nuint pathLength, byte* password, nuint passwordLength,
+        uint codePage);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate nint ListDelegate(nint archive);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int ExtractDelegate(nint archive, nuint index, byte* destination, nuint destinationLength,
+        nint progress, nint user);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int ExtractRangeDelegate(nint archive, nuint index, ulong offset, nuint length,
+        byte* destination, nuint destinationLength, nint progress, nint user);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void CloseDelegate(nint archive);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate nint LastErrorDelegate();
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void FreeStringDelegate(nint text);
+}
+
+/// <summary>
+///     One opened archive. The engine keeps the file and its index inside it and marks nothing as
+///     busy, so a handle is used by one thread at a time.
+/// </summary>
+internal sealed class ArchiveHandle(nint pointer) : IDisposable
+{
+    private nint _pointer = pointer;
+
+    public nint Pointer => _pointer;
+
+    public void Dispose()
+    {
+        var pointer = _pointer;
+        _pointer = 0;
+
+        if (pointer != 0)
+            ArchiveNative.Close(pointer);
+    }
+}
+
+/// <summary>
+///     What an engine call answered, in the words the interface shows. The status is the engine's own
+///     answer, kept so a caller can fall back instead of reporting a failure.
+/// </summary>
+internal sealed class ArchiveEngineException : IOException
+{
+    public ArchiveEngineException(string status, string message, int? osError = null) : base(message)
+    {
+        Status = status;
+
+        // Windows reports "access denied" this way, and the app decides from it whether to finish the
+        // extraction with an elevated copy, so the number the engine named is kept as the answer.
+        if (osError is { } code)
+            HResult = code;
+    }
+
+    /// <summary>The engine's own name for the failure: <c>Unsupported</c>, <c>PasswordRequired</c>, ...</summary>
+    public string Status { get; }
+
+    /// <summary>Whether this engine cannot read the container at all, so an older reader may.</summary>
+    public bool Unsupported => Status == "Unsupported";
+
+    /// <summary>Whether the caller's own stop ended the work.</summary>
+    public bool Cancelled => Status == "Cancelled";
+}

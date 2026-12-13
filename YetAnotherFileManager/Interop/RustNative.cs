@@ -38,6 +38,12 @@ internal static unsafe class RustNative
     private static readonly DeleteDelegate DeleteNative;
     private static readonly ThumbnailDelegate ThumbnailNative;
 
+    /// <summary>
+    ///     The loaded helper. One load serves every entry point, so a second interop class asks for
+    ///     this handle instead of finding, extracting and loading the library again.
+    /// </summary>
+    internal static readonly IntPtr Library;
+
     /// <summary>The delete callback has no per-call state, so one delete runs at a time.</summary>
     private static Action<long, long>? _report;
 
@@ -59,6 +65,7 @@ internal static unsafe class RustNative
 
         // The helper travels inside the assembly; a build that kept it beside the exe still works.
         var handle = NativeLibrary.Load(EmbeddedNative.TryExtract(name) ?? (File.Exists(local) ? local : name));
+        Library = handle;
 
         ScanImagesNative = Resolve<ScanImagesDelegate>(handle, "yafm_scan_images");
         FreeBufferNative = Resolve<FreeBufferDelegate>(handle, "yafm_free");
@@ -381,7 +388,7 @@ internal static unsafe class RustNative
         return value;
     }
 
-    private static T Resolve<T>(IntPtr handle, string name) where T : Delegate =>
+    internal static T Resolve<T>(IntPtr handle, string name) where T : Delegate =>
         Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(handle, name));
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
