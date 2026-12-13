@@ -196,21 +196,66 @@ html.window-rounded body {
   }
 }
 
-// Scrollbar styling for the dark theme
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+// Scrollbars are a hint, not a rail: the thumb is invisible at rest and painted only while the
+// pointer is over the scrolling element. Nothing about the bar's size changes between the two
+// states, so revealing the thumb never reflows the content next to it. A pointer inside a nested
+// panel hovers that panel's scrollers too, which lets a pane and the list inside it reveal
+// together instead of one thumb sliding out from under the cursor.
+html {
+  // Both engines below read these two tokens, so a palette only has to move --accent-rgb and the
+  // thumb follows it; the light theme gets the same rule without a second block.
+  --scrollbar-thumb: rgba(var(--accent-rgb), 0.28);
+  --scrollbar-thumb-active: rgba(var(--accent-rgb), 0.45);
 }
 
-::-webkit-scrollbar-track {
+// The width stays reserved whether or not the thumb is painted, which is what keeps the lists,
+// the details pane and the settings column steady under the pointer.
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
   background: transparent;
+  border: none;
+  box-shadow: none;
+}
+
+// No stepper arrows: the app scrolls by wheel, drag and keyboard, and an arrow at each end is the
+// loudest part of a native bar.
+::-webkit-scrollbar-button {
+  display: none;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(var(--accent-rgb), 0.22);
-  border-radius: 4px;
+  background: transparent;
+  border: none;
+  border-radius: 999px;
+  box-shadow: none;
+}
 
-  &:hover {
-    background: rgba(var(--accent-rgb), 0.38);
+*:hover::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+}
+
+// Resting on the thumb that just appeared, or dragging it, is the moment the user needs to see
+// exactly where it sits, so it gains a little alpha and nothing else.
+*:hover::-webkit-scrollbar-thumb:hover,
+*:hover::-webkit-scrollbar-thumb:active {
+  background: var(--scrollbar-thumb-active);
+}
+
+// Firefox and any engine without the WebKit pseudo-elements above. Chromium understands these
+// standard properties as well, but setting them makes it drop every ::-webkit-scrollbar rule, so
+// they are declared only where those pseudo-elements are unknown.
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+
+  *:hover {
+    scrollbar-color: var(--scrollbar-thumb) transparent;
   }
 }

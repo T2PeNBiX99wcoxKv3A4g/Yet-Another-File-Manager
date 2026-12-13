@@ -3,6 +3,7 @@ import {
     type DragEvent,
     type MouseEvent,
     useEffect,
+    useMemo,
     useRef,
     useState
 } from "react";
@@ -10,10 +11,9 @@ import styled, {css} from "styled-components";
 import {
     clearFrequent,
     clearRecent,
-    defaultDirectoryView,
-    defaultViewSettings,
     type DirectoryListing,
     type Drive,
+    type FileEntry,
     type FrequentEntry,
     listDirectory,
     listFrequent,
@@ -31,8 +31,25 @@ import {MetaTag, Notice, UsageBar} from "../ui/atoms";
 import {requestFile, requestFolder} from "../folder-picker";
 import {useMediaUrl} from "../api/icons";
 import {type LocalizationKey, Native, type ResolvedTheme, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
-import {FileList} from "./FileList";
-import {gridIconSize, Tile, TileCaption, TileIcon, TileMedia, TileName, Tiles} from "./EntryTiles";
+import {
+    Dash,
+    GridBody,
+    GridCount,
+    gridIconSize,
+    GridHeader,
+    GridRule,
+    GridSection,
+    GridSelectAll,
+    SelectAll,
+    SelectionBox,
+    Tile,
+    TileCaption,
+    TileIcon,
+    TileMedia,
+    TileMeta,
+    TileName,
+    Tiles,
+} from "./EntryTiles";
 import {
     ArrowUpIcon,
     CheckIcon,
@@ -42,11 +59,13 @@ import {
     GridIcon,
     ListIcon,
     MenuIcon,
+    PanelIcon,
     PencilIcon,
     PinIcon,
     PlusIcon,
     RefreshIcon,
     ServerIcon,
+    SplitIcon,
     VideoIcon
 } from "./Icons";
 import {BuiltinBanners, builtInUrl, BuiltInVideos, isBuiltInVideo} from "../backgrounds/concepts";
@@ -59,7 +78,24 @@ import {copyPaths} from "../api/operations";
 import {defaultShortcuts, wantsNewTab} from "../shortcuts";
 import {type ArchiveExtractMode, FileMenu, type FileMenuTarget} from "./FileMenu";
 import {baseName, driveLetter, driveName, formatBytes, isRemoteUrl, plural, samePath, usageTone} from "../utils/format";
-import {buildPanels, DefaultPanels, type Panel, PanelGlyph, type PanelKind, quickItems, type ViewMode} from "../panels";
+import {typeLabel} from "../utils/fileType";
+import {groupEntries, GridRules} from "../ui/grouping";
+import {Range, rangeFill} from "../ui/inputs";
+import {PanelBody, PanelClose, PanelHead, PanelSurface, PanelTitle, PanelTrigger} from "../ui/panelChrome";
+import {useDismissable} from "../ui/dismiss";
+import {
+    buildPanels,
+    DefaultPanels,
+    defaultPanelSizes,
+    type Panel,
+    PanelGlyph,
+    type PanelKind,
+    type PanelSizes,
+    quickItems,
+    readPanelSizes,
+    type ViewMode,
+    writePanelSizes,
+} from "../panels";
 import {IconPicker} from "./IconPicker";
 import {getSharePeers, pairShareDevice, refreshSharePeers, shareLocation, type SharePeerInfo} from "../api/share";
 
@@ -869,6 +905,99 @@ const IconButton = styled.button<{ $active?: boolean }>`
     }
 `;
 
+/** Anchors the size card under its button, the way the view menu anchors its own panel. */
+const SizeMenuRoot = styled.div`
+    position: relative;
+    display: inline-flex;
+`;
+
+/**
+ * The panel head is a row of 22px squares, so the shared trigger takes that size instead of the
+ * title bar's full height; its colours and hover are the ones the view menu's button already has.
+ */
+const SizeTrigger = styled(PanelTrigger)`
+    width: 22px;
+    height: 22px;
+    border: 1px solid var(--border-color);
+    border-radius: 5px;
+`;
+
+/** One block of related settings, drawn as the same card the view menu puts its sliders in. */
+const SizeGroup = styled.div`
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 9px 10px;
+    ${cardSurface}
+`;
+
+const SizeField = styled.div`
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+`;
+
+const SizeLabel = styled.span`
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-secondary);
+    font-size: 11px;
+
+    svg {
+        flex-shrink: 0;
+        color: var(--accent-primary);
+    }
+`;
+
+/** The number beside a slider, in the monospaced face the view menu shows it in. */
+const SizeValue = styled.span`
+    margin-left: auto;
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: 10px;
+`;
+
+/** The track and the reset that puts it back where it started. */
+const SizeTrack = styled.div`
+    display: flex;
+    align-items: center;
+    gap: 6px;
+`;
+
+/**
+ * The reset pill beside each slider. It is the view menu's own recipe, which is local to that
+ * file; the two cards are meant to be the same card, so the shape is written out here rather than
+ * invented a second way.
+ */
+const SizeReset = styled.button`
+    padding: 3px 7px;
+    border: 1px solid var(--border-color);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 10px;
+    line-height: 0;
+    cursor: pointer;
+    transition: border-color 130ms ease, background 130ms ease, color 130ms ease;
+
+    svg {
+        display: block;
+    }
+
+    &:hover:not(:disabled) {
+        border-color: var(--border-color-hover);
+        background: rgba(var(--accent-rgb), 0.10);
+        color: var(--text-primary);
+    }
+
+    &:disabled {
+        opacity: 0.4;
+        cursor: default;
+    }
+`;
+
 const Places = styled.div`
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
@@ -944,11 +1073,13 @@ const Rows = styled.div`
     gap: 2px;
 `;
 
-const Row = styled.button<{ $selected?: boolean }>`
+/** A row of a folder panel grows with its icon, the way a folder's list does. */
+const Row = styled.button<{ $selected?: boolean; $height?: number }>`
     display: flex;
     align-items: center;
     gap: 10px;
     width: 100%;
+    min-height: ${({$height}) => $height ? `${$height}px` : "0"};
     padding: 7px 10px;
     border: 1px solid ${({$selected}) => $selected ? "rgba(var(--accent-rgb), 0.55)" : "transparent"};
     border-radius: var(--radius-sm);
@@ -1013,18 +1144,28 @@ const Bar = styled(UsageBar)`
     flex-shrink: 0;
 `;
 
-const Preview = styled.div`
-    display: flex;
-    flex-direction: column;
-    height: 320px;
+/**
+ * A folder panel scrolls the folder it shows, so it borrows the box the file browser's grid
+ * scrolls: the section spacing and the sticky select-all row are measured against that box's
+ * padding. The panel keeps its own frame around that box, because a panel on the overview reads as
+ * a card like every other block there; the frame is what tells the panel apart from the page.
+ */
+const PanelScroll = styled(GridBody)`
+    max-height: 320px;
     border: 1px solid var(--border-color);
     border-radius: var(--radius-md);
     background: var(--bg-card);
-    overflow: hidden;
+`;
 
-    & > div {
-        min-height: 0;
-    }
+/** The check the file browser floats over a tile, in the same corner and on the same glass. */
+const PanelTileCheck = styled(SelectionBox)`
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    z-index: 3;
+    background: ${({$checked}) => $checked ? "rgba(var(--accent-rgb), 0.9)" : "rgba(var(--bg-rgb), 0.6)"};
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
 `;
 
 const Scroller = styled.div`
@@ -1320,6 +1461,9 @@ export function OverviewView({
     const [manualAddress, setManualAddress] = useState("");
     const [selectedPath, setSelectedPath] = useState<string | null>(null);
     const [selectedTarget, setSelectedTarget] = useState<{ path: string; isDirectory: boolean } | null>(null);
+    // A panel's sizes belong to the block on this page, not to the folder it happens to show, so
+    // they are kept in the window's own state rather than in the settings the host stores.
+    const [panelSizes, setPanelSizes] = useState<Record<string, PanelSizes>>(readPanelSizes);
     const selectionMenu = useSelectionMenuGroup("overview");
     const [menu, setMenu] = useState<{ x: number; y: number; target: FileMenuTarget } | null>(null);
     const [bannerDraft, setBannerDraft] = useState<number | null>(null);
@@ -1381,6 +1525,12 @@ export function OverviewView({
     useEffect(() => {
         void getSettings().then(setSettings, () => setSettings(null));
     }, [settingsVersion]);
+
+    // The panel sizes are the interface's own, so they are written as they change instead of being
+    // saved with the layout: dragging a slider must not rewrite the settings the host keeps.
+    useEffect(() => {
+        writePanelSizes(panelSizes);
+    }, [panelSizes]);
 
     // Sharing devices are pushed by the host whenever discovery or a catalogue changes.
     useEffect(() => {
@@ -1592,6 +1742,8 @@ export function OverviewView({
         });
         onPlacesChanged(await listPlaces());
         setEditing(false);
+        // The panels start as the app ships them, so their own sizes go with the rest of the layout.
+        setPanelSizes({});
     };
 
     const chooseBanner = async () => {
@@ -1672,6 +1824,19 @@ export function OverviewView({
         });
     };
 
+    /** Writes one panel's own list and grid sizes; they are the block's, not the folder's. */
+    const setPanelSize = (id: string, patch: Partial<PanelSizes>) =>
+        setPanelSizes((current) => ({...current, [id]: {...(current[id] ?? defaultPanelSizes()), ...patch}}));
+
+    /** Drops a panel's sizes with the rest of its record, so a new block of the same id starts clean. */
+    const forgetPanelSize = (id: string) => {
+        setPanelSizes((current) => {
+            const next = {...current};
+            delete next[id];
+            return next;
+        });
+    };
+
     /** Deletes the panel outright; any kind can be added again from the toolbar. */
     const remove = (id: string) => {
         setIconEditor(null);
@@ -1692,6 +1857,7 @@ export function OverviewView({
             overviewIcons: without(settings?.overviewIcons),
             panelPlaces: without(settings?.panelPlaces),
         });
+        forgetPanelSize(id);
     };
 
     const setIcon = (id: string, icon: string | null) => {
@@ -2478,24 +2644,24 @@ export function OverviewView({
             case "drives":
                 return renderDrives(panel);
 
-            default:
+            default: {
+                const sizes = panelSizes[panel.id] ?? defaultPanelSizes();
+
                 return (
                     <FolderBody
-                        gridSize={panel.tileSize ?? defaultViewSettings().gridSize}
+                        gridSize={sizes.gridSize}
+                        iconSize={sizes.iconSize}
                         mode={panel.view}
                         onContextMenu={openCardMenu}
                         onOpen={onOpen}
                         onPick={onPick}
                         onSelectionChange={onSelectionChange}
-                        selectCards={selectCards}
-                        openOnSingleClick={settings?.openOnSingleClick ?? configDefaults().openOnSingleClick}
                         path={panel.path ?? homePath}
-                        platform={platform}
-                        selectionMenuId={`overview:${panel.id}`}
                         showCheckboxes={settings?.showCheckboxes ?? configDefaults().showCheckboxes}
                         visibilityVersion={visibilityVersion}
                     />
                 );
+            }
         }
     };
 
@@ -2752,6 +2918,7 @@ export function OverviewView({
                     {panels
                         .map((panel) => {
                             const index = ids.indexOf(panel.id);
+                            const sizes = panelSizes[panel.id] ?? defaultPanelSizes();
 
                             return (
                                 <Section key={panel.id}>
@@ -2845,6 +3012,14 @@ export function OverviewView({
                                                     >
                                                         <GridIcon size={13}/>
                                                     </IconButton>
+                                                    {/* Only a folder panel draws tiles and list rows of its own, so only it has sizes to set. */}
+                                                    {panel.kind === "folder" && (
+                                                        <PanelSizeMenu
+                                                            gridSize={sizes.gridSize}
+                                                            iconSize={sizes.iconSize}
+                                                            onChange={(patch) => setPanelSize(panel.id, patch)}
+                                                        />
+                                                    )}
                                                     <IconButton
                                                         disabled={index === 0}
                                                         onClick={() => move(panel.id, -1)}
@@ -3056,42 +3231,148 @@ function FrequentBody({mode, onOpen, onContextMenu, onSelectionChange, selectCar
     );
 }
 
-/** One folder rendered as a panel: a table or a grid of its entries. */
+/**
+ * One folder panel's own sizes, in the card the view menu draws the window-wide ones in: the same
+ * head, the same two sliders and the same reset beside each. A block on the overview can therefore
+ * be smaller than the folder it shows without changing what that folder opens as.
+ */
+function PanelSizeMenu({iconSize, gridSize, onChange}: {
+    iconSize: number;
+    gridSize: number;
+    onChange: (patch: Partial<PanelSizes>) => void;
+}) {
+    const t = useTranslation();
+    const [open, setOpen] = useState(false);
+    const root = useRef<HTMLDivElement | null>(null);
+    const reset = defaultPanelSizes();
+
+    useDismissable(root, () => setOpen(false), {enabled: open, escape: true});
+
+    return (
+        <SizeMenuRoot ref={root}>
+            <SizeTrigger
+                $active={open}
+                onClick={() => setOpen((current) => !current)}
+                title={t("view")}
+                type="button"
+            >
+                <SplitIcon size={12}/>
+            </SizeTrigger>
+
+            {open && (
+                <PanelSurface $maxHeight="min(320px, calc(100vh - 90px))" $width="252px">
+                    <PanelHead>
+                        <PanelTitle><PanelIcon size={12}/>{t("view")}</PanelTitle>
+                        <PanelClose onClick={() => setOpen(false)} title={t("close")} type="button">
+                            <CrossIcon size={10}/>
+                        </PanelClose>
+                    </PanelHead>
+
+                    <PanelBody $gap="8px" $padding="10px 12px 12px">
+                        <SizeGroup>
+                            <SizeField>
+                                <SizeLabel>
+                                    <ListIcon size={11}/>{t("list_icon_size")}
+                                    <SizeValue>{iconSize}px</SizeValue>
+                                </SizeLabel>
+                                <SizeTrack>
+                                    <Range
+                                        $fill={rangeFill(iconSize, 16, 48)}
+                                        aria-label={t("list_icon_size")}
+                                        max={48}
+                                        min={16}
+                                        onChange={(event) => onChange({iconSize: Number(event.target.value)})}
+                                        step={2}
+                                        type="range"
+                                        value={iconSize}
+                                    />
+                                    <SizeReset
+                                        aria-label={t("reset")}
+                                        disabled={iconSize === reset.iconSize}
+                                        onClick={() => onChange({iconSize: reset.iconSize})}
+                                        title={t("reset")}
+                                        type="button"
+                                    >
+                                        <RefreshIcon size={11}/>
+                                    </SizeReset>
+                                </SizeTrack>
+                            </SizeField>
+
+                            <SizeField>
+                                <SizeLabel>
+                                    <GridIcon size={11}/>{t("grid_size")}
+                                    <SizeValue>{gridSize}px</SizeValue>
+                                </SizeLabel>
+                                <SizeTrack>
+                                    <Range
+                                        $fill={rangeFill(gridSize, 100, 260)}
+                                        aria-label={t("grid_size")}
+                                        max={260}
+                                        min={100}
+                                        onChange={(event) => onChange({gridSize: Number(event.target.value)})}
+                                        step={4}
+                                        type="range"
+                                        value={gridSize}
+                                    />
+                                    <SizeReset
+                                        aria-label={t("reset")}
+                                        disabled={gridSize === reset.gridSize}
+                                        onClick={() => onChange({gridSize: reset.gridSize})}
+                                        title={t("reset")}
+                                        type="button"
+                                    >
+                                        <RefreshIcon size={11}/>
+                                    </SizeReset>
+                                </SizeTrack>
+                            </SizeField>
+                        </SizeGroup>
+                    </PanelBody>
+                </PanelSurface>
+            )}
+        </SizeMenuRoot>
+    );
+}
+
+/**
+ * One folder rendered as a panel. Its entries are grouped into the same sections the file browser's
+ * grid draws — folders, pictures, videos, everything else — in either view, so a folder reads the
+ * same here as it does on its own page.
+ *
+ * The selection is kept here rather than in a `FileList`: the list holds its set to itself, so a
+ * panel that reused it could neither group its rows nor keep a selection when the view is toggled,
+ * and its select-all would only reach the rows of one section. The rules are the browser's all the
+ * same — a click selects, a double click opens, Ctrl toggles and Shift takes a range — so the two
+ * pages agree on what a selection means even though the state is the panel's own.
+ */
 function FolderBody({
                         path,
                         mode,
+                        iconSize,
                         gridSize,
                         onOpen,
                         onContextMenu,
                         onPick,
                         onSelectionChange,
-                        selectCards = false,
-                        selectionMenuId,
                         showCheckboxes,
-                        openOnSingleClick,
-                        visibilityVersion,
-                        platform
+                        visibilityVersion
                     }: {
     path: string;
     mode: ViewMode;
+    /** The size of the glyph in a row; a taller icon makes a taller row, the way a folder's list does. */
+    iconSize: number;
     /** The height of a grid tile; its icon scales with it, the way the file browser's grid does. */
     gridSize: number;
     onOpen: (path: string, newTab?: boolean) => void;
     onContextMenu?: (event: MouseEvent<HTMLElement>, path: string, isDirectory: boolean) => void;
     onPick?: (path: string) => void;
     onSelectionChange?: (paths: string[]) => void;
-    /** One click selects, two clicks enter, which is what the picker asks for. */
-    selectCards?: boolean;
-    selectionMenuId?: string;
     showCheckboxes: boolean;
-    openOnSingleClick: boolean;
     visibilityVersion: number;
-    /** The host platform; the Windows share sheet has no Linux equivalent. */
-    platform?: string;
 }) {
     const t = useTranslation();
     const [listing, setListing] = useState<DirectoryListing | null>(null);
-    const [selectedPath, setSelectedPath] = useState<string | null>(null);
+    const [selected, setSelected] = useState<Set<string>>(() => new Set());
+    const anchor = useRef<string | null>(null);
     const quick = useQuickAccess();
 
     useEffect(() => {
@@ -3101,16 +3382,6 @@ function FolderBody({
         setListing(null);
         listDirectory(path).then(setListing, () => setListing(null));
     }, [path, visibilityVersion]);
-
-    const reload = () => void listDirectory(path, false).then(setListing, () => undefined);
-
-    const applyRename = (from: string, to: string) => setListing((current) => current && ({
-        ...current,
-        entries: current.entries.map((entry) =>
-            samePath(entry.fullPath, from)
-                ? {...entry, name: baseName(to), fullPath: to}
-                : entry),
-    }));
 
     // The folder is one of the ones the overview watches, so it keeps itself current.
     useEffect(() => {
@@ -3124,85 +3395,280 @@ function FolderBody({
         });
     }, [path]);
 
+    // A selection belongs to the folder it was made in; another folder starts with nothing picked.
+    useEffect(() => setSelected(new Set()), [path]);
+
+    // The grid looks its sections up in the same engine the file browser groups with, so the two
+    // pages cannot disagree about which section an entry belongs to.
+    const groups = useMemo(
+        () => listing ? groupEntries(listing.entries, GridRules, (entry) => entry) : [],
+        [listing],
+    );
+
+    /** Every entry in the order the panel draws it, so a Shift range follows what is on screen. */
+    const visualPaths = useMemo(
+        () => groups.flatMap((group) => group.items.map((entry) => entry.fullPath)),
+        [groups],
+    );
+
+    // The panel reports what is checked, the way the rest of its state reaches the page around it.
+    useEffect(() => onSelectionChange?.([...selected]), [selected, onSelectionChange]);
+
     if (!listing)
         return <Empty>{t("reading")}</Empty>;
 
-    if (mode === "list")
+    const allSelected = visualPaths.length > 0 && selected.size >= visualPaths.length;
+    const someSelected = selected.size > 0 && !allSelected;
+    const rowHeight = Math.max(34, iconSize + 14);
+
+    /** Explorer's plain, Ctrl and Shift rules, applied to one click the way the file browser does. */
+    const select = (event: MouseEvent<HTMLElement>, entryPath: string) => {
+        const additive = event.ctrlKey || event.metaKey;
+
+        setSelected((current) => {
+            if (event.shiftKey && anchor.current !== null) {
+                const from = visualPaths.indexOf(anchor.current);
+                const to = visualPaths.indexOf(entryPath);
+
+                if (from >= 0 && to >= 0) {
+                    const next = additive ? new Set(current) : new Set<string>();
+
+                    for (let index = Math.min(from, to); index <= Math.max(from, to); index++)
+                        next.add(visualPaths[index]);
+
+                    return next;
+                }
+            }
+
+            if (additive) {
+                const next = new Set(current);
+
+                if (!next.delete(entryPath)) next.add(entryPath);
+
+                anchor.current = entryPath;
+                return next;
+            }
+
+            anchor.current = entryPath;
+            return new Set([entryPath]);
+        });
+    };
+
+    /** The checkbox toggles one entry without disturbing the rest of the selection. */
+    const toggle = (entryPath: string) => {
+        anchor.current = entryPath;
+        setSelected((current) => {
+            const next = new Set(current);
+
+            if (!next.delete(entryPath)) next.add(entryPath);
+
+            return next;
+        });
+    };
+
+    const togglePaths = (paths: string[], take: boolean) => {
+        setSelected((current) => {
+            const next = new Set(current);
+
+            for (const item of paths) {
+                if (take) next.add(item);
+                else next.delete(item);
+            }
+
+            return next;
+        });
+    };
+
+    const toggleAll = () => {
+        if (allSelected) {
+            setSelected(new Set());
+            return;
+        }
+
+        anchor.current = visualPaths[0] ?? null;
+        setSelected(new Set(visualPaths));
+    };
+
+    /** A folder opens though, a file goes to its application; a picker chooses the file instead. */
+    const openEntry = (event: MouseEvent<HTMLElement>, entry: FileEntry) => {
+        if (entry.isDirectory) onOpen(entry.fullPath, wantsNewTab(event));
+        else if (onPick) onPick(entry.fullPath);
+        else void openFile(entry.fullPath);
+    };
+
+    /** What the tile and the row say under the name, in the words the file browser uses. */
+    const metaOf = (entry: FileEntry) => {
+        const type = typeLabel(entry.name, entry.isDirectory, null, t);
+
+        if (!entry.isDirectory)
+            return t("type_size", {type, size: formatBytes(entry.size)});
+
+        const count: number | undefined = listing.counts[entry.name];
+
+        return count === undefined ? type : t("type_count_items", {type, count});
+    };
+
+    const tile = (entry: FileEntry) => {
+        const place = quickPlace(quick, entry.fullPath);
+        const checked = selected.has(entry.fullPath);
+
         return (
-            <Preview>
-                <FileList
-                    platform={platform}
-                    error={null}
-                    listing={listing}
-                    loading={false}
-                    onOpen={onOpen}
-                    onOpenFile={onPick ?? ((file) => void openFile(file))}
-                    onRefresh={reload}
-                    onRename={applyRename}
-                    onSelectionChange={onSelectionChange}
-                    selectionMenuId={selectionMenuId}
-                    onSort={() => undefined}
-                    openOnSingleClick={openOnSingleClick}
-                    enableShortcuts={false}
-                    showCheckboxes={showCheckboxes}
-                    showDetails={false}
-                    showImages={false}
-                    view={{...defaultDirectoryView(), columns: defaultViewSettings().columns ?? []}}
-                />
-            </Preview>
+            <Tile
+                $busy={false}
+                $current={false}
+                $dim={false}
+                $image={false}
+                $selected={checked}
+                data-directory={entry.isDirectory ? "true" : undefined}
+                data-path={entry.fullPath}
+                key={entry.fullPath}
+                onClick={(event) => select(event, entry.fullPath)}
+                onContextMenu={(event) => onContextMenu?.(event, entry.fullPath, entry.isDirectory)}
+                onDoubleClick={(event) => openEntry(event, entry)}
+                title={entry.name}
+            >
+                {showCheckboxes && (
+                    <PanelTileCheck
+                        $checked={checked}
+                        onClick={(event) => {
+                            event.stopPropagation();
+                            toggle(entry.fullPath);
+                        }}
+                        onDoubleClick={(event) => event.stopPropagation()}
+                        title={checked ? t("deselect") : t("select")}
+                        type="button"
+                    >
+                        {checked && <CheckIcon size={10}/>}
+                    </PanelTileCheck>
+                )}
+                <TileMedia>
+                    <TileIcon>
+                        {place && quick.useIcons
+                            ? <PlaceIcon place={place} size={gridIconSize(gridSize)}/>
+                            : <PathIcon isDirectory={entry.isDirectory} name={entry.name}
+                                        path={entry.fullPath} size={gridIconSize(gridSize)}/>}
+                    </TileIcon>
+                </TileMedia>
+                <TileCaption>
+                    <TileName>{place?.name || entry.name}</TileName>
+                    <TileMeta>{metaOf(entry)}</TileMeta>
+                </TileCaption>
+            </Tile>
         );
+    };
+
+    const row = (entry: FileEntry) => {
+        const place = quickPlace(quick, entry.fullPath);
+        const checked = selected.has(entry.fullPath);
+
+        return (
+            <Row
+                as="div"
+                $height={rowHeight}
+                $selected={checked}
+                data-path={entry.fullPath}
+                key={entry.fullPath}
+                onClick={(event) => select(event, entry.fullPath)}
+                onContextMenu={(event) => onContextMenu?.(event, entry.fullPath, entry.isDirectory)}
+                onDoubleClick={(event) => openEntry(event, entry)}
+                title={entry.name}
+            >
+                {showCheckboxes && (
+                    <SelectionBox
+                        $checked={checked}
+                        onClick={(event) => {
+                            event.stopPropagation();
+                            toggle(entry.fullPath);
+                        }}
+                        onDoubleClick={(event) => event.stopPropagation()}
+                        title={checked ? t("deselect") : t("select")}
+                        type="button"
+                    >
+                        {checked && <CheckIcon size={10}/>}
+                    </SelectionBox>
+                )}
+                {place && quick.useIcons
+                    ? <PlaceIcon place={place} size={iconSize}/>
+                    : <PathIcon isDirectory={entry.isDirectory} name={entry.name}
+                                path={entry.fullPath} size={iconSize}/>}
+                <RowText>
+                    <strong>{place?.name || entry.name}</strong>
+                    <Meta>{metaOf(entry)}</Meta>
+                </RowText>
+            </Row>
+        );
+    };
 
     return (
-        <Scroller>
+        <PanelScroll
+            onClick={(event) => {
+                // A click on the folder's own surface takes the selection, as it does in the browser.
+                if (!(event.target instanceof Element) || !event.target.closest("[data-path]"))
+                    setSelected(new Set());
+            }}
+        >
             {listing.entries.length === 0
                 ? <Empty>{t("this_folder_is_empty")}</Empty>
                 : (
-                    <Tiles $size={gridSize}>
-                        {listing.entries.map((entry) => {
-                            const place = quickPlace(quick, entry.fullPath);
-                            const icon = gridIconSize(gridSize);
+                    <>
+                        {showCheckboxes && (
+                            <GridSelectAll>
+                                <SelectAll
+                                    $checked={allSelected}
+                                    $partial={someSelected}
+                                    aria-label={allSelected ? t("select_none") : t("select_all")}
+                                    onClick={(event) => {
+                                        // The scroll box clears the selection on a click that misses
+                                        // an entry; without this the select-all click is undone at once.
+                                        event.stopPropagation();
+                                        toggleAll();
+                                    }}
+                                    title={allSelected ? t("select_none") : t("select_all")}
+                                    type="button"
+                                >
+                                    {allSelected ? <CheckIcon size={10}/> : someSelected ? <Dash/> : null}
+                                </SelectAll>
+                                <span>{allSelected ? t("select_none") : t("select_all")}</span>
+                            </GridSelectAll>
+                        )}
+
+                        {groups.map((group) => {
+                            const paths = group.items.map((entry) => entry.fullPath);
+                            const chosen = paths.filter((item) => selected.has(item)).length;
+                            const every = paths.length > 0 && chosen === paths.length;
 
                             return (
-                                <Tile
-                                    key={entry.fullPath}
-                                    $busy={false}
-                                    $current={false}
-                                    $dim={false}
-                                    $image={false}
-                                    $selected={selectedPath === entry.fullPath}
-                                    onClick={(event) => {
-                                        if (selectCards) {
-                                            setSelectedPath(entry.fullPath);
-                                            onSelectionChange?.([entry.fullPath]);
-                                            return;
-                                        }
+                                <GridSection key={group.id}>
+                                    <GridHeader>
+                                        {showCheckboxes && (
+                                            <SelectAll
+                                                $checked={every}
+                                                $partial={chosen > 0 && !every}
+                                                aria-label={every ? t("select_none") : t("select_all")}
+                                                onClick={(event) => {
+                                                    event.stopPropagation();
+                                                    togglePaths(paths, !every);
+                                                }}
+                                                title={every ? t("select_none") : t("select_all")}
+                                                type="button"
+                                            >
+                                                {every ? <CheckIcon size={10}/> : chosen > 0 ? <Dash/> : null}
+                                            </SelectAll>
+                                        )}
+                                        {t(group.label)}
+                                        <GridCount>{group.items.length}</GridCount>
+                                        <GridRule/>
+                                    </GridHeader>
 
-                                        if (entry.isDirectory) onOpen(entry.fullPath, wantsNewTab(event));
-                                        else void openFile(entry.fullPath);
-                                    }}
-                                    onDoubleClick={() => entry.isDirectory
-                                        ? onOpen(entry.fullPath, false)
-                                        : onPick?.(entry.fullPath)}
-                                    onContextMenu={(event) => onContextMenu?.(event, entry.fullPath, entry.isDirectory)}
-                                    title={entry.name}
-                                >
-                                    <TileMedia>
-                                        <TileIcon>
-                                            {place && quick.useIcons
-                                                ? <PlaceIcon place={place} size={icon}/>
-                                                : <PathIcon isDirectory={entry.isDirectory} name={entry.name}
-                                                            path={entry.fullPath} size={icon}/>}
-                                        </TileIcon>
-                                    </TileMedia>
-                                    <TileCaption>
-                                        <TileName>{place?.name || entry.name}</TileName>
-                                    </TileCaption>
-                                </Tile>
+                                    {mode === "grid"
+                                        ? <Tiles $size={gridSize}>{group.items.map(tile)}</Tiles>
+                                        : <Rows>{group.items.map(row)}</Rows>}
+                                </GridSection>
                             );
                         })}
-                    </Tiles>
+                    </>
                 )}
-        </Scroller>
+        </PanelScroll>
     );
 }
 

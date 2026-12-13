@@ -486,8 +486,8 @@ const Media = styled.div`
     border-bottom: 1px solid var(--border-color);
     background: rgba(var(--bg-rgb), 0.34);
 
-    /* Only a direct picture is fitted to the box. A picture inside the scrolling layer below is not
-       one of these, and keeps its natural size on purpose. */
+    /* Only a direct picture is fitted to the box. A picture in the stage below is not one of these:
+       that stage gives it the full pane width and lets it grow taller than the box instead. */
     > img,
     video {
         display: block;
@@ -506,21 +506,25 @@ const Media = styled.div`
 `;
 
 /**
- * The picture's own layer. The media area is a fixed-height box, and a picture that does not fit it
- * is meant to be read at its own size rather than shrunk into a stamp, so this layer scrolls in both
- * directions. The picture is centred by auto margins, which fall back to zero the moment it is
- * larger than the box: a centred flex or grid child would instead overflow past the scroll origin,
- * where its top and left pixels can never be reached again.
+ * The picture's own layer. The media area is a fixed-height box that is too short for a tall picture,
+ * so this layer only ever scrolls down: the picture is drawn at the width of the pane, its height
+ * follows its own aspect ratio, and the sideways axis is closed off entirely so a wide picture can
+ * never slide out of view. The picture is centred by a block-axis auto margin, which resolves to zero
+ * once the picture is taller than the box: a centred flex or grid child would instead overflow past
+ * the scroll origin, where its top pixels can never be reached again.
  */
 const PictureStage = styled.div`
     position: absolute;
     inset: 0;
     display: flex;
-    overflow: auto;
+    overflow-x: hidden;
+    overflow-y: auto;
 
     img {
-        flex: 0 0 auto;
-        margin: auto;
+        display: block;
+        width: 100%;
+        height: auto;
+        margin-block: auto;
     }
 `;
 

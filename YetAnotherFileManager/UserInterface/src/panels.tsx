@@ -1,7 +1,8 @@
 import type {ReactNode} from "react";
 import type {AppSettings} from "./api/settings";
-import type {Place} from "./api/files";
+import {defaultViewSettings, type Place} from "./api/files";
 import {useIconFile} from "./api/icons";
+import {readStoredJson, writeStoredJson} from "./storage";
 import {baseName, samePath} from "./utils/format";
 import {
     AppIcon,
@@ -59,10 +60,57 @@ export interface Panel {
     places?: string[];
     title: string;
     view: ViewMode;
-    /** The height of a grid tile, for a panel that was given its own; the window's default otherwise. */
-    tileSize?: number;
     icon?: string;
     pinned: boolean;
+}
+
+/**
+ * The sizes one overview panel draws its own folder with. A panel is a glance at a folder rather
+ * than the folder itself, so its list icons and tiles are set on the panel: the window-wide view
+ * says how a folder opens, this says how a block on the overview shows it.
+ */
+export interface PanelSizes {
+    iconSize: number;
+    gridSize: number;
+}
+
+/** Where every panel's sizes live, as one record, so a removed panel can forget its own entry. */
+const PanelSizesKey = "yafm.overview.sizes";
+
+/**
+ * The tile height a panel starts with. The window's 148px is the right size for the folder that
+ * owns the whole page; a block of a few columns reads better at 120px, and the panel's own slider
+ * moves it from there.
+ */
+const PanelGridSize = 120;
+
+/** What a panel that has never been sized draws with, derived from the window's own defaults. */
+export function defaultPanelSizes(): PanelSizes {
+    return {iconSize: defaultViewSettings().iconSize, gridSize: PanelGridSize};
+}
+
+/** Every panel's stored sizes, with the default filled in for anything a saved record is missing. */
+export function readPanelSizes(): Record<string, PanelSizes> {
+    const stored = readStoredJson<Record<string, Partial<PanelSizes>>>(PanelSizesKey);
+    const fallback = defaultPanelSizes();
+    const sizes: Record<string, PanelSizes> = {};
+
+    for (const [id, value] of Object.entries(stored ?? {}))
+        sizes[id] = {
+            iconSize: sizeOr(value?.iconSize, fallback.iconSize),
+            gridSize: sizeOr(value?.gridSize, fallback.gridSize),
+        };
+
+    return sizes;
+}
+
+export function writePanelSizes(sizes: Record<string, PanelSizes>) {
+    writeStoredJson(PanelSizesKey, sizes);
+}
+
+/** A stored size, or the fallback for a value a hand-edited state file could have broken. */
+function sizeOr(value: number | undefined, fallback: number): number {
+    return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
 
 export const DefaultPanels = ["quick", "frequent", "recent", "drives", "share", "favorites"];

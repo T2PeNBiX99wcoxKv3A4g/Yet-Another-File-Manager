@@ -1,5 +1,6 @@
 import styled from "styled-components";
 import {sectionLabel} from "../ui/atoms";
+import {paneSurface} from "../ui/panel";
 
 /**
  * The tile pieces the folder list and the recycle bin share: the grid of square tiles, the sections
@@ -22,15 +23,26 @@ export const Splitter = styled.div`
     }
 `;
 
-/** The strip itself, sitting under the list and above the status bar. */
+/**
+ * The strip itself, sitting under the list and above the status bar. It is a card like the details
+ * pane, not a band bonded to the window: the page shows on every side of it, so the strip reads as
+ * one more panel instead of the floor of the list. The card holds pictures and their captions the
+ * way the details pane does, which is why it takes that pane's surface rather than the toolbar's.
+ *
+ * The margin is all the room it takes. The strip keeps a row of its own in the column and is never
+ * positioned over the listing, so it can only push the list shorter — a folder's last file stays
+ * reachable instead of disappearing under the strip. The height the divider drags out is the
+ * strip's own height, so the value the setting remembers keeps its meaning.
+ */
 export const Strip = styled.div`
     display: flex;
     flex-direction: column;
     flex-shrink: 0;
     min-height: 0;
-    background: rgba(var(--bg-rgb), 0.42);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
+    /* The rounded corners clip the scrolling grid inside, which would square them off again. */
+    overflow: hidden;
+    ${paneSurface}
+    margin: 6px 10px 8px;
 `;
 
 export const StripHead = styled.div`

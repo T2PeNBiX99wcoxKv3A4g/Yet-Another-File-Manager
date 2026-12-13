@@ -1,4 +1,4 @@
-import{A as e,C as t,P as n,S as r,j as i}from"./dist-CYaT4qoF.js";import{V as a,a as o,i as s,r as c}from"./dialog-DB2lpIyg.js";var l=n(i(),1),u=`/assets/attributions-DSj4pXOB.json`,d=t(),f=e.div`
+import{A as e,C as t,P as n,S as r,j as i}from"./dist-CYaT4qoF.js";import{a,i as o,r as s}from"./dialog-BAjBwiua.js";import{j as c}from"./panel-B7GEJYAG.js";var l=n(i(),1),u=`/assets/attributions-DSj4pXOB.json`,d=t(),f=e.div`
     display: flex;
     flex-direction: column;
     width: min(920px, 100%);
@@ -16,7 +16,7 @@ import{A as e,C as t,P as n,S as r,j as i}from"./dist-CYaT4qoF.js";import{V as a
     flex-shrink: 0;
     padding: 16px 18px 14px;
     border-bottom: 1px solid var(--border-color);
-`,m=e(s)`
+`,m=e(o)`
     margin: 0;
     font-size: 13px;
 `,h=e.p`
@@ -89,4 +89,4 @@ import{A as e,C as t,P as n,S as r,j as i}from"./dist-CYaT4qoF.js";import{V as a
     color: var(--text-secondary);
     white-space: pre-wrap;
     word-break: break-word;
-`,T=e=>[e.version,e.license].filter(Boolean).join(` · `);function E({onClose:e}){let t=r(),[n,i]=(0,l.useState)(null),[s,E]=(0,l.useState)(0);(0,l.useEffect)(()=>{let e=!0;return fetch(u).then(e=>e.ok?e.json():[]).then(t=>{e&&i(t)},()=>{e&&i([])}),()=>{e=!1}},[]);let D=n??[],O=D[s]??D[0];return(0,l.useEffect)(()=>{let t=t=>{t.key===`Escape`&&e()};return window.addEventListener(`keydown`,t),()=>window.removeEventListener(`keydown`,t)},[e]),(0,d.jsx)(c,{$zIndex:80,onClick:e,children:(0,d.jsxs)(f,{onClick:e=>e.stopPropagation(),role:`dialog`,children:[(0,d.jsxs)(p,{children:[(0,d.jsxs)(`div`,{children:[(0,d.jsx)(m,{children:t(`open_source_attribution`)}),(0,d.jsx)(h,{children:t(`this_app_ships_count_open_source_projects_pick_one_to_read_its_whole_licence`,{count:D.length})})]}),(0,d.jsx)(o,{$tone:`danger`,onClick:e,title:t(`close`),type:`button`,children:(0,d.jsx)(a,{size:12})})]}),(0,d.jsxs)(g,{children:[(0,d.jsx)(_,{children:D.map((e,t)=>(0,d.jsxs)(v,{$active:t===s,onClick:()=>E(t),type:`button`,children:[(0,d.jsx)(y,{children:e.name}),(0,d.jsx)(b,{children:T(e)})]},e.name+`@`+e.version))}),O&&(0,d.jsxs)(x,{children:[(0,d.jsxs)(S,{children:[(0,d.jsx)(C,{children:O.name}),(0,d.jsx)(b,{children:T(O)})]}),(0,d.jsx)(w,{children:O.text})]})]})]})})}export{E as AttributionDialog};
+`,T=e=>[e.version,e.license].filter(Boolean).join(` · `);function E({onClose:e}){let t=r(),[n,i]=(0,l.useState)(null),[o,E]=(0,l.useState)(0);(0,l.useEffect)(()=>{let e=!0;return fetch(u).then(e=>e.ok?e.json():[]).then(t=>{e&&i(t)},()=>{e&&i([])}),()=>{e=!1}},[]);let D=n??[],O=D[o]??D[0];return(0,l.useEffect)(()=>{let t=t=>{t.key===`Escape`&&e()};return window.addEventListener(`keydown`,t),()=>window.removeEventListener(`keydown`,t)},[e]),(0,d.jsx)(s,{$zIndex:80,onClick:e,children:(0,d.jsxs)(f,{onClick:e=>e.stopPropagation(),role:`dialog`,children:[(0,d.jsxs)(p,{children:[(0,d.jsxs)(`div`,{children:[(0,d.jsx)(m,{children:t(`open_source_attribution`)}),(0,d.jsx)(h,{children:t(`this_app_ships_count_open_source_projects_pick_one_to_read_its_whole_licence`,{count:D.length})})]}),(0,d.jsx)(a,{$tone:`danger`,onClick:e,title:t(`close`),type:`button`,children:(0,d.jsx)(c,{size:12})})]}),(0,d.jsxs)(g,{children:[(0,d.jsx)(_,{children:D.map((e,t)=>(0,d.jsxs)(v,{$active:t===o,onClick:()=>E(t),type:`button`,children:[(0,d.jsx)(y,{children:e.name}),(0,d.jsx)(b,{children:T(e)})]},e.name+`@`+e.version))}),O&&(0,d.jsxs)(x,{children:[(0,d.jsxs)(S,{children:[(0,d.jsx)(C,{children:O.name}),(0,d.jsx)(b,{children:T(O)})]}),(0,d.jsx)(w,{children:O.text})]})]})]})})}export{E as AttributionDialog};

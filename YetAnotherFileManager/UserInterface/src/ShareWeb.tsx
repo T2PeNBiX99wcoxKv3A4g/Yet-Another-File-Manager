@@ -1063,7 +1063,6 @@ const Tabs = styled.div`
     gap: 8px;
     overflow-x: auto;
     padding-bottom: 2px;
-    scrollbar-width: thin;
 `;
 
 const Tab = styled.button<{ $active: boolean }>`
