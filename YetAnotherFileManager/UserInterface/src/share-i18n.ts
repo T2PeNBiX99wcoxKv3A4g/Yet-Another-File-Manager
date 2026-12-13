@@ -21,6 +21,7 @@ export interface ShareStrings {
     name: string;
     size: string;
     modified: string;
+    created: string;
     footnote: string;
     showHidden: string;
     showSystem: string;
@@ -77,6 +78,7 @@ const English: ShareStrings = {
     name: "Name",
     size: "Size",
     modified: "Modified",
+    created: "Created",
     footnote: "Click a file to download it. Uploaded files are written into the folder you are viewing.",
     showHidden: "Show hidden files",
     showSystem: "Show system files",
@@ -132,6 +134,7 @@ const Japanese: ShareStrings = {
     name: "名前",
     size: "サイズ",
     modified: "更新日時",
+    created: "作成日時",
     footnote: "ファイルをクリックするとダウンロードします。アップロードしたファイルは表示中のフォルダーに保存されます。",
     showHidden: "隠しファイルを表示",
     showSystem: "システムファイルを表示",
@@ -187,6 +190,7 @@ const SimplifiedChinese: ShareStrings = {
     name: "名称",
     size: "大小",
     modified: "修改时间",
+    created: "创建时间",
     footnote: "点击文件即可下载。上传的文件会写入当前浏览的文件夹。",
     showHidden: "显示隐藏文件",
     showSystem: "显示系统文件",
@@ -242,6 +246,7 @@ const TraditionalChinese: ShareStrings = {
     name: "名稱",
     size: "大小",
     modified: "修改時間",
+    created: "建立時間",
     footnote: "點擊檔案即可下載。上傳的檔案會寫入目前瀏覽的資料夾。",
     showHidden: "顯示隱藏檔案",
     showSystem: "顯示系統檔案",
@@ -354,6 +359,7 @@ export function shareTranslator(language: ShareLanguage): Translate<string> {
         always_applies_to_every_folder: strings.alwaysAppliesToEveryFolder,
         close: strings.close,
         columns: strings.columns,
+        created: strings.created,
         global: strings.global,
         grid: strings.grid,
         grid_size: strings.gridSize,

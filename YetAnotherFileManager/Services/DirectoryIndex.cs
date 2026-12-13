@@ -41,8 +41,11 @@ internal static class DirectoryIndex
     /// <summary>Per-folder files, unless the user moved the data into the central database.</summary>
     private static bool WritesFolderIndex => SettingsService.Instance.Current.ShouldWriteDirectoryIndex;
 
-    /// <summary>Whether writes should go to a file in this directory.</summary>
-    private static bool HoldsOwnIndex(string directory) =>
+    /// <summary>
+    ///     Whether writes should go to a file in this directory. A walk asks this once per folder to
+    ///     know that a folder without such a file has no numbers to read and none to write.
+    /// </summary>
+    internal static bool HoldsOwnIndex(string directory) =>
         WritesFolderIndex
         && !CentralOnly.ContainsKey(directory)
         && !DirectoryIndexBlacklist.Matches(directory, SettingsService.Instance.Current.DirectoryIndexBlacklist);
@@ -58,7 +61,7 @@ internal static class DirectoryIndex
     public static string PathFor(string directory) => FolderIndex.PathFor(directory);
 
     /// <summary>Excludes the index and SQLite's side files from a listing.</summary>
-    public static bool IsIndexFile(string name) => FolderIndex.IsIndexFile(name);
+    public static bool IsIndexFile(ReadOnlySpan<char> name) => FolderIndex.IsIndexFile(name);
 
     /// <summary>
     ///     True for a folder whose index was written a moment ago: its timestamp change is our own

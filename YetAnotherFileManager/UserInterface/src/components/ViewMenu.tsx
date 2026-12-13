@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState} from "react";
+import {type ReactNode, useEffect, useRef, useState} from "react";
 import styled from "styled-components";
 import {type DirectoryView, type ResolvedView} from "../api/files";
 import {GlobalTag} from "./GlobalTag";
@@ -26,6 +26,8 @@ export interface ViewMenuProps {
     /** The columns this page can show, in menu order; the file list's when absent. */
     columnList?: ViewMenuColumn[];
     onColumns?: (columns: string[]) => void;
+    /** Extra checkboxes a page needs in the panel, drawn with the same rows as the columns. */
+    toggles?: { id: string; label: ReactNode; checked: boolean; onChange: (checked: boolean) => void }[];
     /** The preview strip under the list; a page without one leaves it out. */
     showImages?: boolean;
     onShowImages?: (value: boolean) => void;
@@ -67,6 +69,7 @@ export function ViewMenu({
                              columns,
                              columnList,
                              onColumns,
+                             toggles,
                              showImages,
                              onShowImages,
                              global = true,
@@ -235,6 +238,23 @@ export function ViewMenu({
                                                 type="checkbox"
                                             />
                                             <span>{t(column.label)}</span>
+                                        </Check>
+                                    ))}
+                                </Checks>
+                            </Group>
+                        )}
+
+                        {toggles && toggles.length > 0 && (
+                            <Group>
+                                <Checks>
+                                    {toggles.map((toggle) => (
+                                        <Check key={toggle.id}>
+                                            <input
+                                                checked={toggle.checked}
+                                                onChange={(event) => toggle.onChange(event.currentTarget.checked)}
+                                                type="checkbox"
+                                            />
+                                            <span>{toggle.label}</span>
                                         </Check>
                                     ))}
                                 </Checks>

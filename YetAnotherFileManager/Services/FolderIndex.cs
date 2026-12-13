@@ -176,7 +176,7 @@ internal static class FolderIndex
         && Environment.TickCount64 - at < WriteQuietMilliseconds;
 
     /// <summary>Excludes the index and SQLite's side files from a listing.</summary>
-    public static bool IsIndexFile(string name) =>
+    public static bool IsIndexFile(ReadOnlySpan<char> name) =>
         name.StartsWith(FileName, StringComparison.OrdinalIgnoreCase)
         || name.StartsWith(ConflictPrefix, StringComparison.OrdinalIgnoreCase);
 

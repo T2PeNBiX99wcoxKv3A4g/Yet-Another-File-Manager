@@ -12,6 +12,19 @@ internal sealed record ShareWebConfigPayload(
     string Version,
     string Language);
 
+/// <summary>
+///     Body for <c>/api/appearance</c>: the backdrop the approved page may draw. A local file is
+///     only named as <c>file</c>, never by its path, so a visitor cannot learn where on this machine
+///     the picture lives; the page then asks <c>/api/wallpaper</c> for the picture itself.
+/// </summary>
+internal sealed record ShareWebAppearancePayload(
+    string Kind,
+    string? Source,
+    string? Url,
+    int Blur,
+    int Saturation,
+    int Brightness);
+
 /// <summary>One web-shared folder in the browser page's list.</summary>
 internal sealed record ShareWebShare(string Id, string Name);
 
@@ -19,7 +32,13 @@ internal sealed record ShareWebShare(string Id, string Name);
 internal sealed record ShareWebSharesPayload(IReadOnlyList<ShareWebShare> Shares);
 
 /// <summary>One row in a browser folder listing.</summary>
-internal sealed record ShareWebEntry(string Name, bool IsDirectory, long Size, long Modified, string Path);
+internal sealed record ShareWebEntry(
+    string Name,
+    bool IsDirectory,
+    long Size,
+    long Modified,
+    long Created,
+    string Path);
 
 /// <summary>Body for <c>/api/browse</c>: one folder and its breadcrumb parent.</summary>
 internal sealed record ShareWebListingPayload(

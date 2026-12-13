@@ -297,6 +297,20 @@ internal partial class WebShareServer
                 return;
             }
 
+            // The backdrop is described and sent only to an approved device: what the desktop shows
+            // says something about its owner, so a waiting browser is never told any of it.
+            if (path.Equals("/api/appearance", StringComparison.OrdinalIgnoreCase))
+            {
+                await WriteJsonAsync(context, Appearance(), AppJsonContext.Default.ShareWebAppearancePayload);
+                return;
+            }
+
+            if (path.Equals("/api/wallpaper", StringComparison.OrdinalIgnoreCase))
+            {
+                await WallpaperAsync(context);
+                return;
+            }
+
             if (path.StartsWith("/api/browse/", StringComparison.OrdinalIgnoreCase))
             {
                 await BrowseAsync(context, path["/api/browse/".Length..]);
@@ -373,9 +387,11 @@ internal partial class WebShareServer
                     var child = relative.Length == 0 ? entry.Name : $"{relative}/{entry.Name}";
                     var directory = entry is DirectoryInfo;
 
+                    // A filesystem that keeps no creation time answers 0, which the page draws as "—".
                     return new ShareWebEntry(entry.Name, directory,
                         directory ? 0 : ((FileInfo)entry).Length,
-                        new DateTimeOffset(entry.LastWriteTimeUtc).ToUnixTimeMilliseconds(), child);
+                        new DateTimeOffset(entry.LastWriteTimeUtc).ToUnixTimeMilliseconds(),
+                        new DateTimeOffset(entry.CreationTimeUtc).ToUnixTimeMilliseconds(), child);
                 })
                 .ToList();
         }
@@ -463,9 +479,16 @@ internal partial class WebShareServer
             return;
         }
 
-        context.Response.ContentType = "application/octet-stream";
+        // A picture in the preview strip is shown by an <img>, and Firefox refuses to draw an SVG
+        // that arrives as octet-stream with an attachment disposition. `inline=1` names the real
+        // type and asks the browser to show it; the plain link still downloads.
+        var inline = context.Request.Query["inline"] == "1";
+
+        context.Response.ContentType = inline && ContentTypes.TryGetContentType(target, out var type)
+            ? type
+            : "application/octet-stream";
         context.Response.Headers.ContentDisposition =
-            $"attachment; filename*=UTF-8''{Uri.EscapeDataString(Path.GetFileName(target))}";
+            $"{(inline ? "inline" : "attachment")}; filename*=UTF-8''{Uri.EscapeDataString(Path.GetFileName(target))}";
         await context.Response.SendFileAsync(target);
     }
 
@@ -612,6 +635,69 @@ internal partial class WebShareServer
         {
             Serilog.Log.Debug(ex, "Skipping {Path} in a web share download", folder.FullName);
         }
+    }
+
+    /// <summary>
+    ///     The backdrop the approved page may draw. A built-in is named by its id, because the page
+    ///     draws that artwork itself; a remote picture is named by its address; a file on this machine
+    ///     is only named as one, and the page asks for the picture instead of for its path.
+    /// </summary>
+    private static ShareWebAppearancePayload Appearance()
+    {
+        var settings = SettingsService.Instance.Current;
+        var source = settings.BackgroundSource;
+
+        var look = new ShareWebAppearancePayload("none", null, null,
+            settings.BackgroundBlur ?? AppSettings.Default.BackgroundBlur ?? 12,
+            settings.BackgroundSaturation ?? AppSettings.Default.BackgroundSaturation ?? 120,
+            settings.BackgroundBrightness ?? AppSettings.Default.BackgroundBrightness ?? 100);
+
+        if (string.IsNullOrWhiteSpace(source))
+            return look;
+
+        if (source.StartsWith("builtin:", StringComparison.Ordinal))
+            return look with { Kind = "builtin", Source = source };
+
+        return source.StartsWith("url:", StringComparison.Ordinal)
+            ? look with { Kind = "url", Url = source["url:".Length..] }
+            : source.StartsWith("file:", StringComparison.Ordinal) ? look with { Kind = "file" } : look;
+    }
+
+    /// <summary>
+    ///     Sends the picture or loop the desktop is showing. The file comes from the settings and
+    ///     never from the request, so the route cannot be aimed at anything else on this machine. The
+    ///     answer must not be cached: the address stays the same when the user picks another picture,
+    ///     and a stored copy would keep the old one for the rest of the approval.
+    /// </summary>
+    private static async Task WallpaperAsync(HttpContext context)
+    {
+        var source = SettingsService.Instance.Current.BackgroundSource;
+        var target = source is not null && source.StartsWith("file:", StringComparison.Ordinal)
+            ? source["file:".Length..]
+            : null;
+
+        // File.Exists is false for a directory, so a folder is not streamed by mistake.
+        if (target is null || !File.Exists(target))
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        context.Response.ContentType = ContentTypes.TryGetContentType(target, out var type)
+            ? type
+            : "application/octet-stream";
+        context.Response.Headers.ContentDisposition = "inline";
+        context.Response.Headers.CacheControl = "no-store";
+
+        // The page asks first whether the backdrop is a film, which it cannot tell from an address
+        // that carries no extension; that question wants the headers alone.
+        if (HttpMethods.IsHead(context.Request.Method))
+        {
+            context.Response.ContentLength = new FileInfo(target).Length;
+            return;
+        }
+
+        await context.Response.SendFileAsync(target);
     }
 
     private static async Task ServeAppIconAsync(HttpContext context)

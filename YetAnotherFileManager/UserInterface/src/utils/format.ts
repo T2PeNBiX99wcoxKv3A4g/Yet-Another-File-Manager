@@ -336,6 +336,18 @@ export function extensionOf(name: string): string {
 /** The image files the pickers accept, whether the choice is a folder icon or a wallpaper. */
 export const ImageExtensions = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".ico", ".avif"];
 
+const VideoExtensions = [".mp4", ".webm", ".mov", ".m4v", ".ogv", ".mkv", ".avi", ".wmv"];
+
+/**
+ * Whether a path or an address names a film rather than a picture. The extension is all a stored
+ * backdrop carries, so the callers that can be handed a "?query" strip it first.
+ */
+export function isVideoPath(path: string): boolean {
+    const lower = path.toLowerCase();
+
+    return VideoExtensions.some((extension) => lower.endsWith(extension));
+}
+
 const archiveExtensions = [".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".bz2", ".xz"];
 
 /**

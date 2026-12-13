@@ -124,7 +124,6 @@ import {GlobalTag} from "./GlobalTag";
 import {ViewColumns} from "../ui/viewColumns";
 import {ContextMenuScopes, contextMenuEntriesFor, contextMenuLabel} from "./contextMenuEntries";
 import {BuiltInBackgrounds, BuiltInVideos} from "../backgrounds/concepts";
-import {isVideoPath} from "./Wallpaper";
 import {
     baseName,
     errorText,
@@ -132,6 +131,7 @@ import {
     formatDateWith,
     ImageExtensions,
     isRemoteUrl,
+    isVideoPath,
     plural,
     usageTone
 } from "../utils/format";

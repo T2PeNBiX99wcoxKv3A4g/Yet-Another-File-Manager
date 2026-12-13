@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.IO.Enumeration;
 using PhotinoNetUtils.Extensions;
 using PhotinoNetUtils.Utils;
 using YetAnotherFileManager.Messaging;
@@ -30,6 +31,14 @@ internal partial class FolderMeasureService
 
     private const int Burst = 128;
     private const int FlushDelay = 150;
+
+    /// <summary>
+    ///     How many folders a walk gathers before their numbers are written to their indexes. A
+    ///     Unity project has thousands of folders, and a write transaction of its own inside every
+    ///     one of them put the walk's disk reads behind thousands of commits, while the listing was
+    ///     reading the same indexes.
+    /// </summary>
+    private const int NestedBatch = 256;
 
     /// <summary>How many folders keep their last results for the page to fetch.</summary>
     private const int LatestFolders = 16;
@@ -440,73 +449,210 @@ internal partial class FolderMeasureService
                 return default((long Size, long Count, long Stamp)?);
 
             var started = Environment.TickCount64;
-            var directory = new DirectoryInfo(path);
 
             // Read before the walk, and in the same unit the listing uses for its own timestamps:
             // this number describes the folder as it is now.
-            var stamp = new DateTimeOffset(directory.LastWriteTimeUtc).ToUnixTimeMilliseconds();
-            var cached = await DirectoryIndex.CachedSizesAsync(path);
-            var measured = new Dictionary<string, MeasuredValue>(StringComparer.OrdinalIgnoreCase);
-            long total = 0;
-            long count = 0;
+            var stamp = new DateTimeOffset(Directory.GetLastWriteTimeUtc(path)).ToUnixTimeMilliseconds();
 
-            // One pass collects the count and the size; the old services enumerated the same folder
-            // twice (and the size service split files and directories into two more passes).
-            foreach (var entry in directory.EnumerateFileSystemInfos("*", TopLevel))
-            {
-                if (DirectoryIndex.IsIndexFile(entry.Name))
-                    continue;
+            // The numbers this walk gathered are written once the walk is done with the disk, a batch
+            // of folders at a time, instead of a transaction of its own in the middle of every folder.
+            var nested = new NestedWrites();
 
-                // A big tree is given up on once the folder it was measured for left the screen; a
-                // check every few entries costs nothing next to the walk itself.
-                if (++count % 256 == 0 && !StillWanted(parent, queuedAt))
-                    return default((long Size, long Count, long Stamp)?);
+            var measured = await WalkAsync(path, parent, queuedAt, nested);
 
-                if (entry is DirectoryInfo child)
-                {
-                    var modified = new DateTimeOffset(child.LastWriteTimeUtc).ToUnixTimeMilliseconds();
+            await nested.FlushAsync();
 
-                    // A child the index answers for is trusted only while the folder still carries
-                    // the timestamp the number was measured with. A zero stamp is a row from before
-                    // the column existed, which says nothing and is walked again.
-                    if (!WasChanged(child.FullName) && cached.TryGetValue(child.Name, out var known)
-                                                 && known.Stamp > 0 && known.Stamp == modified)
-                    {
-                        total += known.Size;
-                        continue;
-                    }
-
-                    var nested = await MeasureAsync(child.FullName, parent, queuedAt);
-
-                    // A walk that was given up on must not be stored as a folder that holds nothing.
-                    if (nested is null && !StillWanted(parent, queuedAt))
-                        return default((long Size, long Count, long Stamp)?);
-
-                    // Written even when zero: a folder that was emptied must not keep its old size,
-                    // and a child that cannot be read contributes nothing.
-                    measured[child.Name] = new(nested?.Size ?? 0, nested?.Stamp ?? 0);
-                    total += nested?.Size ?? 0;
-                    continue;
-                }
-
-                if (entry is not FileInfo file)
-                    continue;
-
-                // A single locked file must not abort the walk.
-                total += Try.Run(() => file.Length).GetOrElse(_ => 0L);
-            }
-
-            // Only an index that already exists is updated: a measurement must not seed a database
-            // into every folder of the tree it just walked.
-            if (measured.Count > 0)
-                await DirectoryIndex.SetNestedSizesAsync(path, measured);
+            if (measured is not { } value)
+                return default((long Size, long Count, long Stamp)?);
 
             Settle(path, started);
 
-            return ((long Size, long Count, long Stamp)?)(total, count, stamp);
+            return ((long Size, long Count, long Stamp)?)(value.Size, value.Count, stamp);
         });
 
         return result.GetOrNull();
+    }
+
+    /// <summary>
+    ///     One folder of the walk: the length of the files directly inside it, how many items it holds,
+    ///     and the child folders whose own numbers it had to walk. The folders are collected first
+    ///     because the folder's index is what tells which of them can be trusted, and reading it
+    ///     before the children are known cost a database lookup per folder whether or not anything
+    ///     could be answered from it.
+    /// </summary>
+    private async Task<(long Size, long Count)?> WalkAsync(string path, string parent, long queuedAt,
+        NestedWrites nested)
+    {
+        // The same guard every folder had as its own walk: a tree the window left behind is dropped
+        // before its next folder is read, not only at the next hundredth entry.
+        if (!StillWanted(parent, queuedAt))
+            return default;
+
+        long total = 0;
+        long count = 0;
+        var children = new List<(string Name, long Stamp)>();
+        var holdsIndex = false;
+
+        foreach (var entry in Read(path))
+        {
+            // The folder's own index is its cache for the folders below it, so seeing the file here
+            // is what will allow the read below. The entry never counts as an item or as bytes.
+            if (entry.IsIndex)
+            {
+                holdsIndex = true;
+                continue;
+            }
+
+            // A big tree is given up on once the folder it was measured for left the screen; a
+            // check every few entries costs nothing next to the walk itself.
+            if (++count % 256 == 0 && !StillWanted(parent, queuedAt))
+                return default;
+
+            if (entry.IsDirectory)
+            {
+                children.Add((entry.Name!, entry.Stamp));
+                continue;
+            }
+
+            // A single locked file cannot abort the walk: the length comes from the enumeration's
+            // own data, so a file that is gone by now still reports what the folder said.
+            total += entry.Length;
+        }
+
+        if (children.Count == 0)
+            return (total, count);
+
+        // A folder whose numbers live in the central database still answers from them, and so does
+        // one the blacklist sent there. A folder that keeps its own index and has none yet says
+        // nothing, which is what most of a Unity tree looks like: the read is skipped instead of
+        // costing a stat per folder, because the enumeration above already showed there is no file.
+        var cached = holdsIndex || !DirectoryIndex.HoldsOwnIndex(path)
+            ? await DirectoryIndex.CachedSizesAsync(path)
+            : null;
+
+        var rows = new Dictionary<string, MeasuredValue>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (name, modified) in children)
+        {
+            var child = Path.Combine(path, name);
+
+            // A child the index answers for is trusted only while the folder still carries the
+            // timestamp the number was measured with. A zero stamp is a row from before the column
+            // existed, which says nothing and is walked again.
+            if (!WasChanged(child) && cached is not null
+                                   && cached.TryGetValue(name, out var known)
+                                   && known.Stamp > 0 && known.Stamp == modified)
+            {
+                total += known.Size;
+                continue;
+            }
+
+            // Each child keeps the guard it had as its own walk, so a folder that cannot be read
+            // costs itself and not every folder beside it.
+            var measured = (await Try.Run(() => WalkAsync(child, parent, queuedAt, nested))).GetOrNull();
+
+            // A walk that was given up on must not be stored as a folder that holds nothing.
+            if (measured is null && !StillWanted(parent, queuedAt))
+                return default;
+
+            // Written even when zero: a folder that was emptied must not keep its old size, and a
+            // child that cannot be read contributes nothing.
+            rows[name] = measured is { } value ? new MeasuredValue(value.Size, modified) : new(0, 0);
+            total += measured?.Size ?? 0;
+        }
+
+        if (cached is not null)
+            await nested.AddAsync(path, rows, cached);
+
+        return (total, count);
+    }
+
+    /// <summary>
+    ///     The entries of one folder, as the walk needs them. A <see cref="FileSystemInfo" /> per
+    ///     entry allocated 475 MB of garbage for a tree of a million files and collected it again
+    ///     while the window was waiting, so the length is read straight out of the entry and a name
+    ///     is kept for the folders only, which are one entry in thirty.
+    /// </summary>
+    private static FileSystemEnumerable<WalkEntry> Read(string path) =>
+        new(path,
+            static (ref FileSystemEntry entry) =>
+            {
+                // Looking for the index file costs nothing here, and finding it is what tells the
+                // walk that this folder has numbers of its children to trust.
+                var index = DirectoryIndex.IsIndexFile(entry.FileName);
+
+                return entry.IsDirectory
+                    ? new WalkEntry(entry.FileName.ToString(), 0, entry.LastWriteTimeUtc.ToUnixTimeMilliseconds(),
+                        true, index)
+                    : new WalkEntry(null, entry.Length, 0, false, index);
+            },
+            TopLevel)
+        {
+            // The same skip the options ask for, checked here as well: a link this walk followed
+            // would count a tree twice, or never stop.
+            ShouldIncludePredicate = static (ref FileSystemEntry entry) =>
+                (entry.Attributes & FileAttributes.ReparsePoint) == 0
+        };
+
+    /// <summary>One entry of a walked folder, without a filesystem object behind it.</summary>
+    private readonly record struct WalkEntry(string? Name, long Length, long Stamp, bool IsDirectory, bool IsIndex);
+
+    /// <summary>
+    ///     The nested numbers one walk gathered, written a batch of folders at a time instead of in a
+    ///     write transaction of its own inside every folder of the tree. A walk of a Unity project
+    ///     measures tens of thousands of folders; the folders that can remember their numbers are far
+    ///     fewer, and they were the ones making the walk contend with the listing for the same index.
+    /// </summary>
+    private sealed class NestedWrites
+    {
+        private readonly List<(string Directory, Dictionary<string, MeasuredValue> Rows)> _pending =
+            new(NestedBatch);
+
+        /// <summary>
+        ///     Takes one folder's measured children. A folder whose index already holds exactly these
+        ///     numbers is dropped instead of rewritten: a walk that ran because the folder above it was
+        ///     marked changed meets folders that did not change themselves, and those were most of a
+        ///     repeated walk's writes.
+        /// </summary>
+        public async ValueTask AddAsync(string directory, Dictionary<string, MeasuredValue> rows,
+            Dictionary<string, (long Size, long Stamp, long ComputedAt)> cached)
+        {
+            if (rows.Count == 0 || Unchanged(rows, cached))
+                return;
+
+            _pending.Add((directory, rows));
+
+            if (_pending.Count >= NestedBatch)
+                await FlushAsync();
+        }
+
+        /// <summary>
+        ///     Writes what was gathered. Only an index that already exists is updated: a measurement
+        ///     must not seed a database into every folder of the tree it just walked.
+        /// </summary>
+        public async Task FlushAsync()
+        {
+            if (_pending.Count == 0)
+                return;
+
+            var batch = _pending.ToArray();
+            _pending.Clear();
+
+            foreach (var (directory, rows) in batch)
+                await DirectoryIndex.SetNestedSizesAsync(directory, rows);
+        }
+
+        /// <summary>Whether every measured child already sits in the index exactly as measured.</summary>
+        private static bool Unchanged(Dictionary<string, MeasuredValue> rows,
+            Dictionary<string, (long Size, long Stamp, long ComputedAt)> cached)
+        {
+            foreach (var (name, measured) in rows)
+                if (!cached.TryGetValue(name, out var known)
+                    || known.Size != measured.Value || known.Stamp != measured.Stamp)
+                    return false;
+
+            return true;
+        }
     }
 
     private void Queue<T>(ConcurrentDictionary<string, ConcurrentDictionary<string, T>> pending,

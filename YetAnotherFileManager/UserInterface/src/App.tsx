@@ -567,9 +567,17 @@ export default function App() {
     const [titlePanel, setTitlePanel] = useState<TitleBarPanel | null>(null);
     /** The sidebar, so a shortcut can hand it the keyboard and the arrow keys take over. */
     const sidebarRef = useRef<HTMLElement | null>(null);
-    /** Where the gallery and the recycle bin put their own actions, and their line for the footer. */
+    /** Where the gallery and the recycle bin put their own actions. */
     const [pageActions, setPageActions] = useState<HTMLSpanElement | null>(null);
-    const [pageStatus, setPageStatus] = useState("");
+    /**
+     * The footer line a page reported, kept with the tab and the page that reported it: a page
+     * that reports nothing, like the settings, must not inherit the line of the page shown before.
+     */
+    const [pageStatus, setPageStatus] = useState<{
+        tabId: string;
+        kind: TabKind;
+        text: string;
+    } | null>(null);
     const tasksRef = useRef<TaskInfo[]>([]);
     /** The tabs closed in this session, newest last, for Ctrl+Shift+T. */
     const closedTabs = useRef<string[]>([]);
@@ -2029,6 +2037,14 @@ export default function App() {
     const reportRecyclePreview = useCallback((info: PreviewInfo | null, note?: string) =>
         reportPagePreview("recycle", info, note), [reportPagePreview]);
 
+    /**
+     * A page's line for the footer, tagged with the tab and the page showing it. The identity
+     * changes with the tab, so a page that stays mounted across a switch (the gallery of the
+     * next tab) reports again instead of leaving the previous tab's line on screen.
+     */
+    const reportPageStatus = useCallback((text: string) =>
+        setPageStatus({tabId: activeId, kind, text}), [activeId, kind]);
+
     /** The pane whose selection the shared details panel follows; the other side is the fallback. */
     const detailsInfo = splitActive
         ? activePane === "secondary" ? secondaryPreview ?? primaryPreview : primaryPreview ?? secondaryPreview
@@ -2048,10 +2064,13 @@ export default function App() {
         : pagePreview.kind === kind ? pagePreview.note : undefined;
 
     // The footer sums every size of the folder; the window renders ten times a second while a copy
-    // or a measurement runs, so the sum is only redone when the listing itself changes.
+    // or a measurement runs, so the sum is only redone when the listing itself changes. A page's own
+    // line is only used while the tab and the page that reported it are still the ones on screen.
     const statusText = useMemo(
-        () => kind === "files" && active.listing ? statusLine(t, active.listing) : pageStatus,
-        [kind, active.listing, t, pageStatus]);
+        () => kind === "files" && active.listing
+            ? statusLine(t, active.listing)
+            : pageStatus?.tabId === activeId && pageStatus.kind === kind ? pageStatus.text : "",
+        [kind, active.listing, activeId, t, pageStatus]);
 
     // The repository the visible folder belongs to; null outside one, and in every non-files view.
     const activeGit = kind === "files" ? active.listing?.git ?? null : null;
@@ -4579,7 +4598,7 @@ export default function App() {
                             ) : kind === "gallery" ? (
                                 <GalleryView                                platform={appInfo?.platform}
                                 toolbarSlot={pageActions}
-                                onStatusChange={setPageStatus}
+                                onStatusChange={reportPageStatus}
                                     confirmDelete={settings?.confirmDelete ?? configDefaults().confirmDelete}
                                     find={pageFind}
                                     onSearchMatches={setViewFindTotal}
@@ -4600,7 +4619,7 @@ export default function App() {
                             ) : kind === "history" ? (
                                 <HistoryView
                                     onOpen={(path, newTab) => newTab ? openFiles(path) : navigate(path)}
-                                    onStatusChange={setPageStatus}
+                                    onStatusChange={reportPageStatus}
                                     toolbarSlot={pageActions}
                                 />
                             ) : (
@@ -4613,7 +4632,7 @@ export default function App() {
                                     imageStripHeight={imageStripHeight}
                                     mode={recycleMode}
                                     onImageStripHeight={setImageStripHeight}
-                                    onStatusChange={setPageStatus}
+                                    onStatusChange={reportPageStatus}
                                     onOpenLocation={navigate}
                                     onShowDetails={() => setDetailsVisible(true)}
                                     platform={appInfo?.platform}

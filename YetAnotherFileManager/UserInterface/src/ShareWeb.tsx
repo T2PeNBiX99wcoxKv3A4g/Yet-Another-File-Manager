@@ -1,6 +1,11 @@
 import {type FormEvent, useEffect, useMemo, useRef, useState} from "react";
 import styled, {createGlobalStyle} from "styled-components";
-import {TranslationContext, type LocalizationKey, useTheme} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
+import {
+    TranslationContext,
+    type LocalizationKey,
+    type ResolvedTheme,
+    useTheme
+} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import type {ResolvedView} from "./api/files";
 import {SelectMenu} from "./components/SelectMenu";
 import {ViewMenu} from "./components/ViewMenu";
@@ -25,8 +30,10 @@ import {CheckIcon} from "./components/Icons";
 import {DefaultStripHeight} from "./ui/imageStrip";
 import {ViewColumns} from "./ui/viewColumns";
 import {PrimaryButton} from "./ui/buttons";
+import {WallpaperLayer} from "./ui/wallpaper";
+import {builtInUrl, isBuiltInVideo} from "./backgrounds/concepts";
 import {applyTheme} from "./theme";
-import {errorText, formatBytes, ImageExtensions} from "./utils/format";
+import {errorText, formatBytes, ImageExtensions, isVideoPath} from "./utils/format";
 import {shareProof} from "./share-crypto";
 import {
     detectShareLanguage,
@@ -47,6 +54,30 @@ interface ShareWebConfig {
     secondary: string | null;
     version: string;
     language: string | null;
+}
+
+/**
+ * The backdrop the desktop is showing, as the server is willing to describe it to a visitor. A
+ * local file arrives as `file` with no path at all: only the machine that holds it knows where.
+ */
+interface ShareWebAppearance {
+    kind: "builtin" | "url" | "file" | "none";
+    /** The built-in id, which is what this page needs to draw that artwork itself. */
+    source?: string | null;
+    /** A picture on the network. */
+    url?: string | null;
+    blur: number;
+    saturation: number;
+    brightness: number;
+}
+
+/** What {@link WallpaperLayer} is handed once the appearance has been resolved for this browser. */
+interface ShareWebWallpaper {
+    url: string;
+    video: boolean;
+    blur: number;
+    saturation: number;
+    brightness: number;
 }
 
 interface ShareWebAccess {
@@ -73,6 +104,7 @@ interface ShareWebEntry {
     isDirectory: boolean;
     size: number;
     modified: number;
+    created: number;
     path: string;
 }
 
@@ -104,7 +136,7 @@ const Page = createGlobalStyle`
 
 /** The browser-facing file server: one page that lists the web shares and lets visitors browse,
  *  download and upload, drawn with the same theme tokens as the desktop app. */
-type SortColumn = "name" | "type" | "size" | "modified";
+type SortColumn = "name" | "type" | "size" | "modified" | "created";
 
 interface SortState {
     column: SortColumn;
@@ -121,15 +153,18 @@ interface ShareView {
 }
 
 /**
- * The three columns the share data can fill — a web listing carries a name, a size and a time and
+ * The four columns the share data can fill — a web listing carries a name, a size and two times and
  * nothing else. They are the app's own definitions, taken from the same table the view menu draws,
  * so the page cannot drift from the window it mirrors.
  */
 const ShareColumns: { id: SortColumn; label: LocalizationKey; width: number }[] =
     ViewColumns.filter((column): column is { id: SortColumn; label: LocalizationKey; width: number } =>
-        column.id === "type" || column.id === "size" || column.id === "modified");
+        column.id === "type" || column.id === "size" || column.id === "modified" || column.id === "created");
 
-const SortableColumns = ["name", "type", "size", "modified"] as const;
+const SortableColumns = ["name", "type", "size", "modified", "created"] as const;
+
+/** Where the desktop's own backdrop is served from; the address never carries the file's path. */
+const WallpaperUrl = "/api/wallpaper";
 
 /** A page that has never been shown a view starts where the app starts: a list, no strip. */
 const DefaultView: ShareView = {
@@ -195,6 +230,10 @@ export function ShareWeb() {
     const [config, setConfig] = useState<ShareWebConfig | null>(null);
     // A visitor's browser decides, not the machine that serves the share.
     const theme = useTheme("system");
+    // Kept apart from the gate on purpose: nothing is asked for or drawn until access is allowed.
+    const [appearance, setAppearance] = useState<ShareWebAppearance | null>(null);
+    /** Whether the desktop's own backdrop is a film; its path is never sent, so the type is asked. */
+    const [backdropIsVideo, setBackdropIsVideo] = useState(false);
     const [shares, setShares] = useState<ShareWebShare[]>([]);
     const [active, setActive] = useState<string | null>(null);
     const [listing, setListing] = useState<ShareWebListing | null>(null);
@@ -230,6 +269,11 @@ export function ShareWeb() {
         document.documentElement.lang = language;
     }, [language]);
 
+    // The Shade has a light rendering, and it is picked by this attribute rather than by a prop.
+    useEffect(() => {
+        document.documentElement.dataset.theme = theme;
+    }, [theme]);
+
     useEffect(() => {
         if (config) applyTheme(config.accent, config.secondary, theme);
     }, [config, theme]);
@@ -245,6 +289,15 @@ export function ShareWeb() {
                 setLanguage(normalizeShareLanguage(next.language));
         } catch {
             // The page works with the default theme even when the header config fails.
+        }
+
+        try {
+            const look = await getJson<ShareWebAppearance>("/api/appearance");
+            setAppearance(look);
+            if (look.kind === "file")
+                setBackdropIsVideo(await wallpaperIsVideo());
+        } catch {
+            // A backdrop the server will not describe leaves the page on its plain surface.
         }
 
         try {
@@ -420,7 +473,9 @@ export function ShareWeb() {
                     ? extensionOf(left.name).localeCompare(extensionOf(right.name))
                     : sort.column === "size"
                         ? left.size - right.size
-                        : left.modified - right.modified;
+                        : sort.column === "modified"
+                            ? left.modified - right.modified
+                            : left.created - right.created;
 
             return result * direction;
         });
@@ -551,6 +606,12 @@ export function ShareWeb() {
         sort: sort.column,
         sortDescending: sort.descending,
     }), [view, sort]);
+    // Resolved here rather than in the server: the artwork has a light and a dark rendering, and
+    // only this browser knows which palette it is showing.
+    const wallpaper = useMemo(
+        () => wallpaperOf(appearance, theme, backdropIsVideo),
+        [appearance, theme, backdropIsVideo],
+    );
 
     /** "↑"/"↓" beside the column that is sorted, the arrow the window's own header draws. */
     const markOf = (column: SortColumn) => sort.column === column ? (sort.descending ? " ↓" : " ↑") : "";
@@ -621,6 +682,7 @@ export function ShareWeb() {
         <TranslationContext.Provider value={translate}>
             <Root>
                 <Page/>
+                {wallpaper && <WallpaperLayer {...wallpaper}/>}
                 <Header>
                     <HeaderTop>
                         <Brand>
@@ -693,24 +755,6 @@ export function ShareWeb() {
                                     </Crumbs>
 
                                     <Actions>
-                                        <ToggleLabel title={t.showHidden}>
-                                            <EyeGlyph size={13}/>
-                                            <input
-                                                checked={showHidden}
-                                                onChange={(event) => toggleHidden(event.currentTarget.checked)}
-                                                type="checkbox"
-                                            />
-                                            {t.showHidden}
-                                        </ToggleLabel>
-                                        <ToggleLabel title={t.showSystem}>
-                                            <GearGlyph size={13}/>
-                                            <input
-                                                checked={showSystem}
-                                                onChange={(event) => toggleSystem(event.currentTarget.checked)}
-                                                type="checkbox"
-                                            />
-                                            {t.showSystem}
-                                        </ToggleLabel>
                                         {path.length > 0 && (
                                             <ToolButton
                                                 onClick={() => active && void load(active, crumbs.slice(0, -1).join("/"))}
@@ -739,6 +783,20 @@ export function ShareWeb() {
                                                 onShowImages={(showImages) => changeView({showImages})}
                                                 resetWidths={false}
                                                 showImages={view.showImages}
+                                                toggles={[
+                                                    {
+                                                        id: "hidden",
+                                                        label: t.showHidden,
+                                                        checked: showHidden,
+                                                        onChange: toggleHidden,
+                                                    },
+                                                    {
+                                                        id: "system",
+                                                        label: t.showSystem,
+                                                        checked: showSystem,
+                                                        onChange: toggleSystem,
+                                                    },
+                                                ]}
                                                 view={resolvedView}
                                             />
                                         </ViewBox>
@@ -778,7 +836,7 @@ export function ShareWeb() {
                                             {body ?? (
                                                 <ListScroll>
                                                     <ListInner>
-                                                        <ListHead style={{gridTemplateColumns: template}}>
+                                                        <ListHead $template={template}>
                                                             <NameHead>
                                                                 <SelectAll
                                                                     $checked={allSelected}
@@ -809,9 +867,9 @@ export function ShareWeb() {
                                                                 <Row
                                                                     $height={rowHeight}
                                                                     $selected={selected.has(entry.path)}
+                                                                    $template={template}
                                                                     key={entry.path}
                                                                     onClick={(event) => selectEntry(event, entry.path)}
-                                                                    style={{gridTemplateColumns: template}}
                                                                 >
                                                                     <NameCell>
                                                                         <SelectionBox
@@ -906,7 +964,7 @@ export function ShareWeb() {
                                                             <Tile
                                                                 $dim={false}
                                                                 $current={false}
-                                                                $image={false}
+                                                                $image={!entry.isDirectory && isImage(entry.name)}
                                                                 $selected={selected.has(entry.path)}
                                                                 key={entry.path}
                                                                 onClick={(event) => selectEntry(event, entry.path)}
@@ -926,11 +984,21 @@ export function ShareWeb() {
                                                                     {selected.has(entry.path) && <CheckIcon size={10}/>}
                                                                 </GridCheck>
                                                                 <TileMedia>
-                                                                    <TileIcon>
-                                                                        {entry.isDirectory
-                                                                            ? <FolderGlyph size={gridIconSize(view.gridSize)}/>
-                                                                            : <EntryGlyph name={entry.name} size={gridIconSize(view.gridSize)}/>}
-                                                                    </TileIcon>
+                                                                    {entry.isDirectory || !isImage(entry.name)
+                                                                        ? (
+                                                                            <TileIcon>
+                                                                                {entry.isDirectory
+                                                                                    ? <FolderGlyph size={gridIconSize(view.gridSize)}/>
+                                                                                    : <EntryGlyph name={entry.name} size={gridIconSize(view.gridSize)}/>}
+                                                                            </TileIcon>
+                                                                        )
+                                                                        : (
+                                                                            <TilePicture
+                                                                                name={entry.name}
+                                                                                size={gridIconSize(view.gridSize)}
+                                                                                src={previewUrl(active ?? "", entry.path)}
+                                                                            />
+                                                                        )}
                                                                 </TileMedia>
                                                                 <TileCaption>
                                                                     <TileName>{entry.name}</TileName>
@@ -944,7 +1012,7 @@ export function ShareWeb() {
                                         </ListCard>
                                     )}
 
-                                {view.showImages && previews.length > 0 && (
+                                {view.mode === "list" && view.showImages && previews.length > 0 && (
                                     <Strip style={{height: DefaultStripHeight}}>
                                         <StripHead>
                                             {t.preview}
@@ -969,7 +1037,7 @@ export function ShareWeb() {
                                                         title={entry.name}
                                                     >
                                                         <TileMedia>
-                                                            <img alt="" decoding="async" loading="lazy" src={fileUrl(active ?? "", entry.path)}/>
+                                                            <img alt="" decoding="async" loading="lazy" src={previewUrl(active ?? "", entry.path)}/>
                                                         </TileMedia>
                                                         <TileCaption>
                                                             <TileName>{entry.name}</TileName>
@@ -989,6 +1057,51 @@ export function ShareWeb() {
             </Root>
         </TranslationContext.Provider>
     );
+}
+
+/**
+ * The backdrop this page draws: the same artwork the window is showing, or nothing when the desktop
+ * has none. A source the page cannot resolve costs it the picture, not the listing.
+ */
+function wallpaperOf(appearance: ShareWebAppearance | null, theme: ResolvedTheme,
+                     backdropIsVideo: boolean): ShareWebWallpaper | null {
+    if (!appearance)
+        return null;
+
+    const url = appearance.kind === "builtin"
+        ? appearance.source ? builtInUrl(appearance.source, theme) : null
+        : appearance.kind === "url"
+            ? appearance.url ?? null
+            : appearance.kind === "file" ? WallpaperUrl : null;
+
+    if (!url)
+        return null;
+
+    return {
+        blur: appearance.blur,
+        brightness: appearance.brightness,
+        saturation: appearance.saturation,
+        url,
+        // A built-in loop is known by its id, a remote one by its extension, and the desktop's own
+        // file by the type the server just announced.
+        video: appearance.kind === "builtin"
+            ? !!appearance.source && isBuiltInVideo(appearance.source)
+            : appearance.kind === "file" ? backdropIsVideo : isVideoPath(url.split(/[?#]/)[0]),
+    };
+}
+
+/**
+ * Whether the desktop's own backdrop is a film. Its path never leaves that machine, so the type is
+ * asked for instead of read from an extension this page is never given.
+ */
+async function wallpaperIsVideo(): Promise<boolean> {
+    try {
+        const response = await fetch(WallpaperUrl, {method: "HEAD"});
+
+        return (response.headers.get("Content-Type") ?? "").startsWith("video/");
+    } catch {
+        return false;
+    }
 }
 
 async function getJson<T>(url: string): Promise<T> {
@@ -1011,6 +1124,16 @@ async function failure(response: Response): Promise<string> {
 
 function fileUrl(shareId: string, path: string): string {
     return `/file/${encodeURIComponent(shareId)}/${path.split("/").filter(Boolean).map(encodeURIComponent).join("/")}`;
+}
+
+/**
+ * The same file, asked for as something to look at rather than something to save. The download
+ * route answers octet-stream with an attachment disposition, which Chrome sniffs back into a picture
+ * and Firefox refuses to draw at all, so the preview strip says `inline=1` and gets the real type
+ * with an inline disposition. A link stays on {@link fileUrl}: a click there is a save.
+ */
+function previewUrl(shareId: string, path: string): string {
+    return `${fileUrl(shareId, path)}?inline=1`;
 }
 
 /** Hands a URL to the browser as a download without leaving the page. */
@@ -1044,18 +1167,23 @@ function columnLabel(id: string, strings: ShareStrings): string {
             return strings.size;
         case "modified":
             return strings.modified;
+        case "created":
+            return strings.created;
         default:
             return strings.name;
     }
 }
 
-/** What one column says about an entry; a web listing carries a type, a size and a time. */
+/** What one column says about an entry; a web listing carries a type, a size and two times. */
 function cellText(entry: ShareWebEntry, column: string, strings: ShareStrings, language: ShareLanguage): string {
     if (column === "size")
         return entry.isDirectory ? "—" : formatBytes(entry.size);
 
     if (column === "modified")
         return formatDate(entry.modified, language);
+
+    if (column === "created")
+        return formatDate(entry.created, language);
 
     if (column === "type")
         return entry.isDirectory ? strings.folder : extensionOf(entry.name).toUpperCase() || strings.file;
@@ -1120,6 +1248,32 @@ function EntryGlyph({name, size}: { name: string; size: number }) {
     return <FileGlyph size={size}/>;
 }
 
+/**
+ * One picture in a grid tile. The glyph the tile would otherwise draw stays underneath until the
+ * browser has painted the file, and stays for good if it cannot, so a folder of photos reads as
+ * photos and a slow or broken share still reads as files instead of broken-image marks.
+ */
+function TilePicture({name, size, src}: { name: string; size: number; src: string }) {
+    const [state, setState] = useState<"loading" | "painted" | "failed">("loading");
+
+    if (state === "failed")
+        return <TileIcon><EntryGlyph name={name} size={size}/></TileIcon>;
+
+    return (
+        <>
+            {state === "loading" && <TileIcon><EntryGlyph name={name} size={size}/></TileIcon>}
+            <Thumbnail
+                alt=""
+                decoding="async"
+                loading="lazy"
+                onError={() => setState("failed")}
+                onLoad={() => setState("painted")}
+                src={src}
+            />
+        </>
+    );
+}
+
 function LockGlyph({size}: { size: number }) {
     return (
         <svg fill="none" height={size} stroke="currentColor" strokeLinecap="round" strokeWidth="1.6"
@@ -1136,26 +1290,6 @@ function GlobeGlyph({size}: { size: number }) {
              width={size}>
             <circle cx="12" cy="12" r="8.5"/>
             <path d="M3.5 12h17M12 3.5c2.5 2.6 2.5 14.4 0 17M12 3.5c-2.5 2.6-2.5 14.4 0 17"/>
-        </svg>
-    );
-}
-
-function EyeGlyph({size}: { size: number }) {
-    return (
-        <svg fill="none" height={size} stroke="currentColor" strokeWidth="1.5" viewBox="0 0 24 24"
-             width={size}>
-            <path d="M2.5 12S6 6.5 12 6.5 21.5 12 21.5 12 18 17.5 12 17.5 2.5 12 2.5 12Z"/>
-            <circle cx="12" cy="12" r="2.6"/>
-        </svg>
-    );
-}
-
-function GearGlyph({size}: { size: number }) {
-    return (
-        <svg fill="none" height={size} stroke="currentColor" strokeLinejoin="round" strokeWidth="1.5"
-             viewBox="0 0 24 24" width={size}>
-            <circle cx="12" cy="12" r="3"/>
-            <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2 2 2 0 1 1-4 0 1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3 15a2 2 0 1 1 0-4 1.7 1.7 0 0 0 1.2-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 10 4.6a2 2 0 1 1 4 0 1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.7 1.7 0 0 0 21 11a2 2 0 1 1 0 4Z"/>
         </svg>
     );
 }
@@ -1360,6 +1494,9 @@ const GateError = styled.p`
 `;
 
 const Root = styled.div`
+    /* The backdrop is the page's own zero layer, exactly as it is in the window. */
+    position: relative;
+    isolation: isolate;
     min-height: 100vh;
     padding: 28px clamp(16px, 4vw, 48px) 48px;
     background: radial-gradient(1100px 620px at 8% -12%, rgba(var(--accent-secondary-rgb), 0.14), transparent 62%),
@@ -1368,6 +1505,8 @@ const Root = styled.div`
 `;
 
 const Header = styled.header`
+    position: relative;
+    z-index: 1;
     display: flex;
     flex-direction: column;
     gap: 18px;
@@ -1485,6 +1624,8 @@ const Tab = styled.button<{ $active: boolean }>`
 `;
 
 const Main = styled.main`
+    position: relative;
+    z-index: 1;
     display: flex;
     flex-direction: column;
     gap: 12px;
@@ -1522,6 +1663,11 @@ const CrumbGroup = styled.span`
     display: inline-flex;
     align-items: center;
     gap: 4px;
+
+    @media (max-width: 720px) {
+        min-width: 0;
+        max-width: 100%;
+    }
 `;
 
 const Caret = styled.span`
@@ -1544,6 +1690,15 @@ const Crumb = styled.button<{ $last?: boolean }>`
         background: rgba(var(--accent-rgb), 0.10);
         color: var(--text-primary);
     }
+
+    /* A phone has no room for a deep path: the strip wraps, and one long name is cut short
+       instead of pushing the actions off the screen. */
+    @media (max-width: 720px) {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
 `;
 
 const Actions = styled.div`
@@ -1553,52 +1708,32 @@ const Actions = styled.div`
     flex-wrap: wrap;
 `;
 
-const ToggleLabel = styled.label`
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    height: 32px;
-    padding: 0 9px;
-    border: 1px solid var(--border-color);
-    border-radius: 9px;
-    background: rgba(var(--bg-rgb), 0.42);
-    color: var(--text-muted);
-    font-size: 11px;
-    white-space: nowrap;
-    cursor: pointer;
-    user-select: none;
-
-    &:hover {
-        border-color: var(--border-color-hover);
-        color: var(--text-secondary);
-    }
-
-    input {
-        width: 13px;
-        height: 13px;
-        accent-color: var(--accent-primary);
-        cursor: pointer;
-    }
-`;
-
+/**
+ * The toolbar's bare icon button. It is the view menu's trigger squared to 34px: no fill and no
+ * frame at rest, the accent tint and a quiet border only while the pointer is on it, so the row
+ * reads as one strip of controls instead of a line of framed boxes.
+ */
 const ToolButton = styled.button`
     display: grid;
     place-items: center;
     width: 34px;
     height: 34px;
-    border: 1px solid var(--border-color);
-    border-radius: 9px;
-    background: rgba(var(--bg-rgb), 0.45);
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--radius-md);
+    background: transparent;
     color: var(--text-secondary);
     cursor: pointer;
+    transition: background 130ms ease, border-color 130ms ease, color 130ms ease;
 
     &:hover:not(:disabled) {
         border-color: var(--border-color-hover);
+        background: rgba(var(--accent-rgb), 0.10);
         color: var(--text-primary);
     }
 
     &:disabled {
-        opacity: 0.45;
+        opacity: 0.4;
         cursor: default;
     }
 `;
@@ -1661,18 +1796,30 @@ const ListCard = styled.section`
     backdrop-filter: blur(10px);
 `;
 
-/** A narrow window scrolls the columns sideways rather than squeezing the name out of the row. */
+/**
+ * A wide window scrolls the columns sideways rather than squeezing the name out of the row. A phone
+ * has no sideways room, so the rows stack instead and this box stops scrolling at all.
+ */
 const ListScroll = styled.div`
     overflow-x: auto;
+
+    @media (max-width: 720px) {
+        overflow-x: visible;
+    }
 `;
 
 const ListInner = styled.div`
     min-width: 460px;
+
+    @media (max-width: 720px) {
+        min-width: 0;
+    }
 `;
 
 /** The window's own header row: the same padding, letters and muted ink the file list uses. */
-const ListHead = styled.div`
+const ListHead = styled.div<{ $template: string }>`
     display: grid;
+    grid-template-columns: ${({$template}) => $template};
     gap: 16px;
     align-items: center;
     padding: 10px 22px;
@@ -1682,6 +1829,11 @@ const ListHead = styled.div`
     font-weight: 600;
     letter-spacing: 0.08em;
     text-transform: uppercase;
+
+    /* A phone drops the header: each row carries its column order as metadata under the name. */
+    @media (max-width: 720px) {
+        display: none;
+    }
 `;
 
 const NameHead = styled.div`
@@ -1715,8 +1867,9 @@ const ListBody = styled.div`
 `;
 
 /** One row at the window's metrics: the height, the padding and the accent tint of a chosen entry. */
-const Row = styled.div<{ $height: number; $selected: boolean }>`
+const Row = styled.div<{ $height: number; $selected: boolean; $template: string }>`
     display: grid;
+    grid-template-columns: ${({$template}) => $template};
     gap: 16px;
     align-items: center;
     height: ${({$height}) => $height}px;
@@ -1736,6 +1889,16 @@ const Row = styled.div<{ $height: number; $selected: boolean }>`
         border-color: var(--border-color);
         color: var(--text-primary);
     }
+
+    /* On a phone the row is two lines: the name, then the chosen values as inline metadata. It
+       keeps the padding, the hover and the selected tint, and grows as tall as those two lines. */
+    @media (max-width: 720px) {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 2px 7px;
+        height: auto;
+        overflow: visible;
+    }
 `;
 
 const NameCell = styled.div`
@@ -1743,6 +1906,11 @@ const NameCell = styled.div`
     align-items: center;
     gap: 10px;
     min-width: 0;
+
+    /* The whole first line, so the metadata below it starts a line of its own. */
+    @media (max-width: 720px) {
+        flex: 1 0 100%;
+    }
 `;
 
 const Cell = styled.span`
@@ -1753,6 +1921,19 @@ const Cell = styled.span`
     color: var(--text-muted);
     text-overflow: ellipsis;
     white-space: nowrap;
+
+    /* At this width the values are one wrapping line, so no cell is clipped on its own and the
+       separator is drawn here instead of being a text node the layout would wrap by itself. */
+    @media (max-width: 720px) {
+        flex: 0 0 auto;
+        overflow: visible;
+        text-overflow: clip;
+
+        & + &::before {
+            content: "·";
+            margin-right: 5px;
+        }
+    }
 `;
 
 /** The grid's own bar: the select-all check and the sort, where the list keeps its header row. */
@@ -1808,6 +1989,15 @@ const GridCheck = styled(SelectionBox)`
     background: ${({$checked}) => $checked ? "rgba(var(--accent-rgb), 0.9)" : "rgba(var(--bg-rgb), 0.6)"};
     backdrop-filter: blur(4px);
     -webkit-backdrop-filter: blur(4px);
+`;
+
+/**
+ * The picture itself, laid over the glyph so the tile never jumps as it loads. The size and the
+ * crop come from the media box it sits in, the same rule the window's grid relies on.
+ */
+const Thumbnail = styled.img`
+    position: absolute;
+    inset: 0;
 `;
 
 const NameButton = styled.button`

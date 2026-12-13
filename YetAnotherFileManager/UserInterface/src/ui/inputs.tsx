@@ -46,6 +46,20 @@ export const Range = styled.input<{ $fill: number }>`
         );
     }
 
+    // Firefox has no gradient on its track, so the filled part is its own pseudo-element; without
+    // these two the page showed a bare thumb with no track at all.
+    &::-moz-range-track {
+        height: 4px;
+        border-radius: 999px;
+        background: rgba(var(--accent-rgb), 0.26);
+    }
+
+    &::-moz-range-progress {
+        height: 4px;
+        border-radius: 999px;
+        background: var(--accent-primary);
+    }
+
     &::-webkit-slider-thumb {
         appearance: none;
         -webkit-appearance: none;
@@ -59,7 +73,21 @@ export const Range = styled.input<{ $fill: number }>`
         transition: box-shadow 130ms ease;
     }
 
+    &::-moz-range-thumb {
+        width: 12px;
+        height: 12px;
+        border: 0;
+        border-radius: 50%;
+        background: var(--accent-primary);
+        box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.18), 0 1px 3px rgba(2, 6, 23, 0.5);
+        transition: box-shadow 130ms ease;
+    }
+
     &:hover::-webkit-slider-thumb {
+        box-shadow: 0 0 0 4px rgba(var(--accent-rgb), 0.24), 0 1px 3px rgba(2, 6, 23, 0.5);
+    }
+
+    &:hover::-moz-range-thumb {
         box-shadow: 0 0 0 4px rgba(var(--accent-rgb), 0.24), 0 1px 3px rgba(2, 6, 23, 0.5);
     }
 
@@ -67,6 +95,10 @@ export const Range = styled.input<{ $fill: number }>`
         outline: none;
 
         &::-webkit-slider-thumb {
+            box-shadow: 0 0 0 4px rgba(var(--accent-rgb), 0.32);
+        }
+
+        &::-moz-range-thumb {
             box-shadow: 0 0 0 4px rgba(var(--accent-rgb), 0.32);
         }
     }
