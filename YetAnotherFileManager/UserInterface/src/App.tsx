@@ -490,6 +490,13 @@ export default function App() {
     const [findIndex, setFindIndex] = useState(0);
     const [findFocus, setFindFocus] = useState(0);
     const [selectMatchesToken, setSelectMatchesToken] = useState(0);
+    /** Entries a transfer just created in the folder on screen; the list selects and reveals them. */
+    const [selectRequest, setSelectRequest] = useState<{
+        directory: string;
+        paths: string[];
+        token: number;
+    } | null>(null);
+    const selectRequestToken = useRef(0);
     const [viewFind, setViewFind] = useState<FindState>(EmptyFind);
     const [viewFindFocus, setViewFindFocus] = useState(0);
     const [viewFindIndex, setViewFindIndex] = useState(0);
@@ -2418,6 +2425,21 @@ export default function App() {
         setVisibilityVersion((version) => version + 1);
         refreshAll();
         void refreshClipboard();
+
+        // A drop from the tray leaves its result selected and in view, the way a paste does. Only
+        // when the folder that received it is the one on screen: a drop into a subfolder or onto
+        // another tab has already moved the eye there.
+        const {tabs, activeId, activePane} = stateRef.current;
+        const focused = tabs.find((tab) => tab.id === focusedTabIdOf({tabs, activeId, activePane}));
+
+        if (focused && result.created.length > 0 && samePath(folderOf(focused), target)) {
+            selectRequestToken.current += 1;
+            setSelectRequest({
+                directory: target,
+                paths: result.created,
+                token: selectRequestToken.current
+            });
+        }
     }, [refreshAll, refreshClipboard, removeTrayItems]);
 
     useEffect(() => {
@@ -3677,6 +3699,7 @@ export default function App() {
                     ? {...find, currentPath: findCurrent < 0 ? null : findHits[findCurrent]}
                     : undefined}
                 selectMatchesToken={tab.id === focusedTab.id ? selectMatchesToken : 0}
+                selectRequest={tab.id === focusedTab.id ? selectRequest : null}
                 imageStripHeight={imageStripHeight}
                 listing={tab.listing}
                 loading={tab.loading}

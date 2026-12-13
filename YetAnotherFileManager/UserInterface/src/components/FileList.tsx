@@ -205,6 +205,11 @@ interface FileListProps {
     pendingRenameToken?: number;
     /** Bumped by the find bar's "select all matches" button. */
     selectMatchesToken?: number;
+    /**
+     * Paths the host wants selected in this folder, such as the entries a move from the file tray
+     * just created. The token makes the same paths requestable twice.
+     */
+    selectRequest?: { directory: string; paths: string[]; token: number } | null;
     /** The paths an operation is changing right now; their rows are locked until it ends. */
     busyPaths?: BusyPaths;
 }
@@ -292,6 +297,7 @@ export function FileList({
                              pendingRename = null,
                              pendingRenameToken = 0,
                              selectMatchesToken = 0,
+                             selectRequest = null,
                              onLoadMore,
                              onLoadRest,
                              onEnsureComplete,
@@ -1013,18 +1019,14 @@ export function FileList({
         return false;
     }, [gridLayout]);
 
-    // A paste selects the entries it created, so a mistake is one click from undo and the eye
-    // finds the result right away.
-    useEffect(() => {
-        const wanted = pendingSelect.current;
-        if (!wanted || wanted.length === 0)
-            return;
-
+    // Selecting what an operation just created and bringing it into view is shared by a paste and
+    // by a drop from the file tray: both should leave the result under the eye. Returns false
+    // while the listing has not caught up yet, so the caller can try again with the next rows.
+    const selectAndReveal = useCallback((wanted: string[]) => {
         const present = wanted.filter((path) => rows.some((row) => samePath(row.entry.fullPath, path)));
         if (present.length === 0)
-            return;
+            return false;
 
-        pendingSelect.current = null;
         const first = present[0];
         const index = rows.findIndex((row) => samePath(row.entry.fullPath, first));
 
@@ -1032,10 +1034,41 @@ export function FileList({
         anchor.current = first;
 
         if (view.mode === "list" && body.current && index >= 0)
-            body.current.scrollTop = Math.max(0, index * rowHeight - body.current.clientHeight / 2);
+            body.current.scrollTo({
+                top: Math.max(0, index * rowHeight - body.current.clientHeight / 2),
+                behavior: "instant"
+            });
         else
             scrollGridToPath(first);
+
+        return true;
     }, [rows, rowHeight, view.mode, scrollGridToPath]);
+
+    // A paste selects the entries it created, so a mistake is one click from undo and the eye
+    // finds the result right away.
+    useEffect(() => {
+        const wanted = pendingSelect.current;
+        if (!wanted || wanted.length === 0)
+            return;
+
+        if (selectAndReveal(wanted))
+            pendingSelect.current = null;
+    }, [selectAndReveal]);
+
+    // A drop from the tray lands the same way: the new entries are selected and the first one is
+    // brought into view. The request names its folder, so a pane showing another one ignores it,
+    // and its token keeps the selection from being reapplied on every later refresh.
+    const appliedSelectRequest = useRef(0);
+
+    useEffect(() => {
+        if (!selectRequest || !samePath(selectRequest.directory, listing?.path ?? ""))
+            return;
+        if (selectRequest.token === appliedSelectRequest.current)
+            return;
+
+        if (selectAndReveal(selectRequest.paths))
+            appliedSelectRequest.current = selectRequest.token;
+    }, [selectRequest, listing?.path, selectAndReveal]);
 
     // A new folder starts at the first section; the scrollbar then covers everything it loads.
     useEffect(() => {
