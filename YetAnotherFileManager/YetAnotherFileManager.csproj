@@ -52,11 +52,11 @@
              takes one exact version; the hint paths need that same version. -->
         <PackageDownload Include="Microsoft.Windows.SDK.NET.Ref" Version="[10.0.28000.87]" Condition="$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win')) Or ('$(RuntimeIdentifier)' == '' And $([System.String]::Copy('$(NETCoreSdkPortableRuntimeIdentifier)').StartsWith('win')))" />
         <Reference Include="Microsoft.Windows.SDK.NET" Condition="$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win')) Or ('$(RuntimeIdentifier)' == '' And $([System.String]::Copy('$(NETCoreSdkPortableRuntimeIdentifier)').StartsWith('win')))">
-            <HintPath>$(NuGetPackageRoot)microsoft.windows.sdk.net.ref\10.0.28000.87\lib\net9.0\Microsoft.Windows.SDK.NET.dll</HintPath>
+            <HintPath>$([System.IO.Path]::Combine('$(NuGetPackageRoot)', 'microsoft.windows.sdk.net.ref', '10.0.28000.87', 'lib', 'net9.0', 'Microsoft.Windows.SDK.NET.dll'))</HintPath>
             <Private>true</Private>
         </Reference>
         <Reference Include="WinRT.Runtime" Condition="$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win')) Or ('$(RuntimeIdentifier)' == '' And $([System.String]::Copy('$(NETCoreSdkPortableRuntimeIdentifier)').StartsWith('win')))">
-            <HintPath>$(NuGetPackageRoot)microsoft.windows.sdk.net.ref\10.0.28000.87\lib\net9.0\WinRT.Runtime.dll</HintPath>
+            <HintPath>$([System.IO.Path]::Combine('$(NuGetPackageRoot)', 'microsoft.windows.sdk.net.ref', '10.0.28000.87', 'lib', 'net9.0', 'WinRT.Runtime.dll'))</HintPath>
             <Private>true</Private>
         </Reference>
     </ItemGroup>
