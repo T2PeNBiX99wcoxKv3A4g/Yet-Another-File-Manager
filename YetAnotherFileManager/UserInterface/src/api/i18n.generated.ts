@@ -376,9 +376,12 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "git_ahead": true;
         "git_behind": true;
         "git_changes_inside": true;
+        "git_commit": true;
+        "git_commit_message": true;
         "git_conflict": true;
         "git_deleted": true;
         "git_detached": true;
+        "git_fetch": true;
         "git_ignored": true;
         "git_index": true;
         "git_index_change_failed": true;
@@ -386,6 +389,9 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "git_log_failed": true;
         "git_modified": true;
         "git_no_upstream": true;
+        "git_operation_failed": true;
+        "git_pull": true;
+        "git_push": true;
         "git_renamed": true;
         "git_repository": true;
         "git_stage": true;

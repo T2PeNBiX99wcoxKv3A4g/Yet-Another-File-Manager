@@ -125,7 +125,7 @@ export function Sidebar({
     };
 
     return (
-        <Aside ref={asideRef} onKeyDown={onKeyDown}>
+        <Aside ref={asideRef} data-scrollbar="none" onKeyDown={onKeyDown}>
             <List>
                 {!hiddenViews.includes("home") && (
                     <Item $active={activeKind === "home"}
@@ -172,7 +172,7 @@ export function Sidebar({
                         <Label>{t(panel.title as LocalizationKey)}</Label>
                     </Item>
                     <Sub>
-                        <Inner>
+                        <Inner data-scrollbar="none">
                             {panel.kind === "quick" && quickItems(panel, places, settings).map((place) => (
                                 <Item
                                     key={place.path}

@@ -94,6 +94,21 @@ internal sealed record GitLogPayload(
     List<GitCommitPayload> Commits,
     bool HasMore);
 
+/// <summary>Payload for <c>git.fetch</c>, <c>git.pull</c> and <c>git.push</c>: the folder they belong to.</summary>
+internal sealed record GitRepositoryRequest(string? Path);
+
+/// <summary>
+///     Payload for <c>git.commit</c>: the message, the folder the menu was opened in, and the paths it
+///     was started from so an unstaged change can still be committed.
+/// </summary>
+internal sealed record GitCommitRequest(string? Path, string? Message, IReadOnlyList<string>? Paths = null);
+
+/// <summary>
+///     Body for a repository action a user started: whether git accepted it, git's own message, and
+///     the repository as it is now, so the caller can draw the new statuses.
+/// </summary>
+internal sealed record GitOperationPayload(bool Ok, string? Message = null, GitListingPayload? Git = null);
+
 /// <summary>
 ///     Body for <c>fs.list</c>: the directory that was listed, its parent (null at the root), its
 ///     entries (folders first), and any cached folder sizes from the directory's own index.

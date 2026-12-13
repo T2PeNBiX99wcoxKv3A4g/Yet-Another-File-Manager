@@ -230,11 +230,13 @@ body * {
 // on the bar's own strip — the last few pixels of an edge, which is where a native bar sits — and
 // fades out again a moment after a scroll the pointer did not make. The bar the user sees is an
 // overlay of `src/ui/scrollbars.ts`, not the native one: a scrollbar pseudo-element cannot be
-// transitioned at all, and Chromium does not even repaint one for a hover change. The native bar
-// stays, with a transparent thumb and the same width, so the layout keeps its gutter and nothing
-// shifts when the overlay arrives.
+// transitioned at all, and Chromium does not even repaint one for a hover change.
+//
+// The native bar reserves nothing. Any width here would be a strip the scrollers lose along their
+// right and bottom edges — content that never reaches the edge the eye expects it to reach — so the
+// overlay is what a bar is, painted over the last pixels of the content.
 html {
-  // Both engines below read these two tokens, so a palette only has to move --accent-rgb and the
+  // The overlay thumb reads these two tokens, so a palette only has to move --accent-rgb and the
   // thumb follows it; the light theme gets the same rule without a second block.
   --scrollbar-thumb: rgba(var(--accent-rgb), 0.28);
   --scrollbar-thumb-active: rgba(var(--accent-rgb), 0.45);
@@ -243,38 +245,14 @@ html {
   --scrollbar-fade: 160ms;
 }
 
-// The width stays reserved whether or not the thumb is painted, which is what keeps the lists,
-// the details pane and the settings column steady under the pointer.
+// A native bar of no width and no height: the gutter it would take collapses to nothing, so every
+// scroller owns its whole box and nothing is shifted when the overlay appears or leaves.
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 0;
+  height: 0;
 }
 
-::-webkit-scrollbar-track,
-::-webkit-scrollbar-corner {
-  background: transparent;
-  border: none;
-  box-shadow: none;
-}
-
-// No stepper arrows: the app scrolls by wheel, drag and keyboard, and an arrow at each end is the
-// loudest part of a native bar.
-::-webkit-scrollbar-button {
-  display: none;
-}
-
-// Never painted, not even for the scroller whose bar is up: the overlay is the bar, and a second
-// one underneath it would double the alpha into a stripe the token never promised. The empty gutter
-// is also the room the overlay is painted in, which keeps a press off an invisible native thumb.
-::-webkit-scrollbar-thumb,
-.yafm-scroll-active::-webkit-scrollbar-thumb {
-  background: transparent;
-  border: none;
-  border-radius: 999px;
-  box-shadow: none;
-}
-
-// The overlay thumb: a fixed element the controller positions over that gutter, in viewport
+// The overlay thumb: a fixed element the controller positions over the content edge, in viewport
 // pixels. Its fade is a transition rather than a loop in script, so the engine can run it while the
 // page does something else.
 .yafm-scrollbar-thumb {
@@ -303,14 +281,12 @@ html {
   background: var(--scrollbar-thumb-active);
 }
 
-// Firefox and any engine without the WebKit pseudo-elements above. The native bar is never painted
-// there either: the overlay covers the same gutter, and its width is measured rather than assumed,
-// so a wider platform bar still hides exactly under it. Chromium understands these standard
-// properties as well, but setting them makes it drop every ::-webkit-scrollbar rule, so they are
-// declared only where those pseudo-elements are unknown.
+// Firefox and any engine without the WebKit pseudo-elements above: the standard property is the
+// only way to drop the bar there, and the overlay is the bar in those engines as well. Chromium
+// understands these standard properties too, but setting them makes it drop every
+// ::-webkit-scrollbar rule, so they are declared only where those pseudo-elements are unknown.
 @supports not selector(::-webkit-scrollbar) {
   * {
-    scrollbar-width: thin;
-    scrollbar-color: transparent transparent;
+    scrollbar-width: none;
   }
 }

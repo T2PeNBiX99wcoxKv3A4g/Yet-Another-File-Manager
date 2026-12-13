@@ -35,6 +35,12 @@ internal partial class GitStatus
     /// <summary>Reading history walks the object store, which can be slow on a cold disk.</summary>
     private const int LogTimeoutMilliseconds = 10_000;
 
+    /// <summary>A remote is the slowest thing git does, so a fetch, pull or push gets its own budget.</summary>
+    private const int RemoteTimeoutMilliseconds = 120_000;
+
+    /// <summary>A commit writes objects and moves a branch: local work, but not instant on a big tree.</summary>
+    private const int CommitTimeoutMilliseconds = 60_000;
+
     /// <summary>What <c>git status</c> is asked for; the executable and the paths are added outside.</summary>
     private static readonly string[] StatusArguments =
     [
@@ -93,16 +99,12 @@ internal partial class GitStatus
             return new(false, "Nothing was selected.");
 
         var first = list[0];
-        var anchor = Directory.Exists(first) ? first : Path.GetDirectoryName(first);
-        var root = anchor is null ? null : RootOf(anchor);
+        var root = await RootForAsync(first);
 
         if (root is null)
             return new(false, "This folder is not inside a git repository.");
 
-        var relative = list
-            .Select(path => Path.GetRelativePath(root, path).Replace('\\', '/'))
-            .Where(path => path.Length > 0 && path != "." && !path.StartsWith("..", StringComparison.Ordinal))
-            .ToList();
+        var relative = RelativePaths(root, list);
 
         if (relative.Count == 0)
             return new(false, "The selection is outside the repository.");
@@ -143,6 +145,166 @@ internal partial class GitStatus
         _repositories.TryRemove(root, out _);
         return new(true);
     }
+
+    /// <summary>
+    ///     Fetches every remote, so the branches that moved are the ones the next listing counts
+    ///     ahead and behind from. Nothing in the working tree is touched.
+    /// </summary>
+    public Task<GitOperationPayload> FetchAsync(string? directory) =>
+        OperateAsync(directory, ["fetch", "--all"], RemoteTimeoutMilliseconds);
+
+    /// <summary>
+    ///     Pulls the branch that is checked out. Only a fast-forward is taken: the menu has nowhere to
+    ///     resolve a conflicted merge, and git leaves a half-finished one sitting in the working tree.
+    /// </summary>
+    public Task<GitOperationPayload> PullAsync(string? directory) =>
+        OperateAsync(directory, ["pull", "--ff-only"], RemoteTimeoutMilliseconds);
+
+    /// <summary>Pushes the checked-out branch to the branch it tracks.</summary>
+    public Task<GitOperationPayload> PushAsync(string? directory) =>
+        OperateAsync(directory, ["push"], RemoteTimeoutMilliseconds);
+
+    /// <summary>
+    ///     Commits what the user pointed at. The staged changes go in first, because that is what the
+    ///     index is for; when the working tree holds changes that are not staged yet, the paths
+    ///     themselves are committed, which is what a right click on a modified file means.
+    /// </summary>
+    /// <param name="directory">The folder the menu was opened in, so a commit without a selection knows its repository.</param>
+    /// <param name="message">The one line the user typed.</param>
+    /// <param name="paths">The selection the commit was started from, or none.</param>
+    public async Task<GitOperationPayload> CommitAsync(string? directory, string? message,
+        IReadOnlyList<string>? paths)
+    {
+        var text = message?.Trim() ?? "";
+
+        if (text.Length == 0)
+            return new(false, "The commit message is empty.");
+
+        var list = (paths ?? []).Where(path => !string.IsNullOrWhiteSpace(path)).ToList();
+        var root = await RootForAsync(list.Count > 0 ? list[0] : directory);
+
+        if (root is null)
+            return new(false, "This folder is not inside a git repository.");
+
+        var result = await RunCommandAsync(root, ["commit", "-m", text], CommitTimeoutMilliseconds);
+
+        if (result is null)
+            return new(false, "git could not be started, or it did not answer in time.");
+
+        var relative = RelativePaths(root, list);
+
+        if (result.Code != 0 && relative.Count > 0 && UnstagedChanges(result.Error))
+        {
+            // `-a` and a path list are refused together, and a pathspec commit already records the
+            // working tree of the paths it names. An untracked one has no entry to record yet, so it
+            // is left for the stage action; git refuses the whole list when one path is unknown.
+            var repository = await StatusAsync(root);
+            var commit = relative
+                .Where(path => repository?.Statuses.GetValueOrDefault(path) != "??")
+                .ToList();
+
+            if (commit.Count > 0)
+            {
+                List<string> retry = ["commit", "-m", text, "--"];
+                retry.AddRange(commit);
+
+                result = await RunCommandAsync(root, retry, CommitTimeoutMilliseconds);
+
+                if (result is null)
+                    return new(false, "git could not be started, or it did not answer in time.");
+            }
+        }
+
+        // A commit prints the branch and the change list first and its reason last, so a refusal is
+        // read from the end; the successful summary is the first line, as it is for a remote action.
+        return await ReportAsync(root, directory ?? root, result.Code == 0,
+            Message(result, result.Code != 0));
+    }
+
+    /// <summary>Runs one repository action in the folder's repository and reports what came of it.</summary>
+    private async Task<GitOperationPayload> OperateAsync(string? directory, IReadOnlyList<string> arguments,
+        int timeoutMilliseconds)
+    {
+        var root = await RootForAsync(directory);
+
+        if (root is null)
+            return new(false, "This folder is not inside a git repository.");
+
+        var result = await RunCommandAsync(root, arguments, timeoutMilliseconds);
+
+        if (result is null)
+            return new(false, "git could not be started, or it did not answer in time.");
+
+        return await ReportAsync(root, directory ?? root, result.Code == 0, Message(result));
+    }
+
+    /// <summary>
+    ///     The answer for a finished action: whether git accepted it, its own words, and the listing as
+    ///     it is now, so the caller can draw the new statuses instead of asking for them again.
+    /// </summary>
+    private async Task<GitOperationPayload> ReportAsync(string root, string directory, bool ok, string? message)
+    {
+        // The status read before the action describes a repository that no longer exists.
+        _repositories.TryRemove(root, out _);
+        _unavailable.TryRemove(root, out _);
+
+        return new(ok, message, await ListingAsync(directory, TimeSpan.FromMilliseconds(TimeoutMilliseconds)));
+    }
+
+    /// <summary>
+    ///     The repository the folder or the first selected path belongs to. Resolving it walks up the
+    ///     tree, so it happens off the caller's thread like the rest of the git work.
+    /// </summary>
+    private async Task<string?> RootForAsync(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return null;
+
+        return await Task.Run(() =>
+        {
+            var anchor = Directory.Exists(path) ? path : Path.GetDirectoryName(path);
+            return anchor is null ? null : RootOf(anchor);
+        });
+    }
+
+    /// <summary>
+    ///     The selected paths as git spells them: relative to the repository, with forward slashes, and
+    ///     never something outside it.
+    /// </summary>
+    private static List<string> RelativePaths(string root, IReadOnlyList<string> paths) => paths
+        .Select(path => Path.GetRelativePath(root, path).Replace('\\', '/'))
+        .Where(path => path.Length > 0 && path != "." && !path.StartsWith("..", StringComparison.Ordinal))
+        .ToList();
+
+    /// <summary>
+    ///     Whether git refused a commit only because the tracked changes in the working tree are not
+    ///     staged. Git says "no changes added to commit" for that; when nothing but untracked files is
+    ///     left it says something else, and no commit can record those without staging them first.
+    /// </summary>
+    private static bool UnstagedChanges(string error) =>
+        error.Contains("no changes added to commit", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    ///     Git's own words about what it did: the first line it wrote to its error stream, or to its
+    ///     output when the error stream is empty. <paramref name="last" /> takes the final line instead,
+    ///     for the commands that put their reason after their context.
+    /// </summary>
+    private static string? Message(CommandResult result, bool last = false)
+    {
+        var lines = Lines(result.Error);
+
+        if (lines.Count == 0)
+            lines = Lines(result.Output);
+
+        return lines.Count == 0 ? null : last ? lines[^1] : lines[0];
+    }
+
+    /// <summary>The lines git actually wrote, without the blank ones or the carriage returns.</summary>
+    private static List<string> Lines(string text) => text
+        .Split('\n')
+        .Select(line => line.Trim())
+        .Where(line => line.Length > 0)
+        .ToList();
 
     /// <summary>
     ///     The repository around <paramref name="directory" /> and the status of each of its direct

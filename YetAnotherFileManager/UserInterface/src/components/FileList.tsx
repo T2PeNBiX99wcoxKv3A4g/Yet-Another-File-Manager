@@ -43,6 +43,8 @@ import {CheckIcon, CutIcon, FolderIcon, GitBranchIcon, LinkIcon, LockIcon} from 
 import {type ArchiveExtractMode, FileMenu} from "./FileMenu";
 import {CompressDialog} from "./CompressDialog";
 import {ConfirmDialog} from "./ConfirmDialog";
+import {TextPromptDialog} from "./TextPromptDialog";
+import {commitGit} from "../api/git";
 import {type RunningProgram, RunningProgramsDialog} from "./RunningProgramsDialog";
 import {type PreviewInfo, PreviewPane} from "./PreviewPane";
 import {
@@ -352,6 +354,8 @@ export function FileList({
     const [menu, setMenu] = useState<{ x: number; y: number; paths: string[]; background: boolean } | null>(null);
     const lastSelectionMenu = useRef(0);
     const [compressDialog, setCompressDialog] = useState<{ paths: string[]; name: string } | null>(null);
+    /** The paths a commit was started from, or null while no message is being asked for. */
+    const [gitCommit, setGitCommit] = useState<string[] | null>(null);
     const [pendingConfirm, setPendingConfirm] = useState<{
         paths: string[];
         permanent: boolean;
@@ -1452,6 +1456,26 @@ export function FileList({
         />
     );
 
+    // A commit asks for its message here rather than in the menu, which unmounts as soon as an
+    // entry is chosen and could not keep a prompt on screen.
+    const gitCommitDialog = gitCommit && (
+        <TextPromptDialog
+            confirmLabel={t("git_commit")}
+            initial=""
+            onCancel={() => setGitCommit(null)}
+            onConfirm={(message) => {
+                const paths = gitCommit;
+                setGitCommit(null);
+
+                void commitGit(currentDirectory, message, paths).then((result) => {
+                    if (!result.ok) void showMessage(result.message ?? t("git_operation_failed"));
+                    else refresh();
+                });
+            }}
+            title={t("git_commit_message")}
+        />
+    );
+
     const copy = async (paths: string[], cut = false) => {
         let list = paths.filter((path) => !busyKindOf(busyPaths, path));
 
@@ -2127,7 +2151,9 @@ export function FileList({
                             onAddToStartMenu={onAddToStartMenu}
                             onArchiveCreated={archiveCreated}
                             gitEntries={listing?.git?.entries}
+                            gitRepository={Boolean(listing?.git)}
                             onGitChanged={refresh}
+                            onGitCommit={setGitCommit}
                             onClose={closeMenu}
                             onCompressTo={(paths, name) => setCompressDialog({paths, name})}
                             onCopy={copy}
@@ -2148,6 +2174,7 @@ export function FileList({
                         />
                     )}
                     {compressDialogElement}
+                    {gitCommitDialog}
                     {confirmDialog}
                 </Wrapper>
                 {previewPane}
@@ -2158,6 +2185,7 @@ export function FileList({
         <SplitPane onPointerDown={onActivate}>
             <Wrapper>
                 <Head
+                    data-scrollbar="none"
                     onScroll={(event) => {
                         if (body.current && body.current.scrollLeft !== event.currentTarget.scrollLeft)
                             body.current.scrollLeft = event.currentTarget.scrollLeft;
@@ -2420,7 +2448,9 @@ export function FileList({
                             onAddToStartMenu={onAddToStartMenu}
                         onArchiveCreated={archiveCreated}
                         gitEntries={listing?.git?.entries}
+                        gitRepository={Boolean(listing?.git)}
                         onGitChanged={refresh}
+                        onGitCommit={setGitCommit}
                         onClose={closeMenu}
                         onCompressTo={(paths, name) => setCompressDialog({paths, name})}
                         onCopy={copy}
@@ -2443,6 +2473,7 @@ export function FileList({
                     />
                 )}
                 {compressDialogElement}
+                {gitCommitDialog}
                 {confirmDialog}
             </Wrapper>
             {previewPane}

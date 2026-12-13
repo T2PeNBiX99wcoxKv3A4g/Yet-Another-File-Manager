@@ -1,16 +1,13 @@
 /**
- * Shows a scrollbar only while the pointer is on the bar's own strip, and fades it in and out.
+ * Paints the app's own scrollbar thumb over the content of a scroller, and fades it in and out.
  *
  * The native bar cannot do this. A scrollbar pseudo-element cannot be transitioned, and Chromium
  * does not even repaint one for a hover change, so the thumb the user sees is an overlay of this
- * module's own: one fixed element per axis, painted over the gutter the native bar reserved, faded
- * by a stylesheet transition. The native gutter stays because it is what reserves the layout space,
- * and because covering it with an element of ours is what keeps a press off the invisible native
- * thumb, which would otherwise drag a bar nobody can see.
+ * module's own: one fixed element per axis, faded by a stylesheet transition. The native bar is
+ * given no width at all (see `src/globals.scss`), so the overlay is the whole bar: it is painted
+ * over the last pixels of the content instead of in a gutter of its own, which is what gives every
+ * scroller back the strip a reserved bar used to take.
  */
-
-/** The class the scroller that owns the bar carries. */
-const ACTIVE = "yafm-scroll-active";
 
 /** How long one scroll keeps the bar up after the last movement, in milliseconds. */
 const HOLD = 700;
@@ -18,11 +15,26 @@ const HOLD = 700;
 /** How close to the right or the bottom edge of a scroller the pointer counts as on its bar. */
 const STRIP = 10;
 
+/** How thick the overlay thumb is, in pixels. */
+const THICK = 6;
+
+/** How far the thumb's outer edge sits inside the scroller's edge, so a border stays visible. */
+const INSET = 8;
+
 /** Shortest a thumb may become, so a folder of ten thousand rows still leaves something to grab. */
 const MIN_THUMB = 22;
 
 /** Overflow values that give an element a scrollbar of its own. */
 const SCROLLING = new Set(["auto", "scroll", "overlay"]);
+
+/**
+ * The `data-scrollbar` value of a scroller that hides its own bar on purpose.
+ *
+ * With no gutter left in the layout there is nothing to tell such an element from any other, so it
+ * has to say so itself: the sidebar, the tab strip's scroller and the list's header all scroll
+ * without ever showing a bar, and a thumb over their edge would be one they never asked for.
+ */
+const NO_BAR = "none";
 
 declare global {
     interface Window {
@@ -40,13 +52,11 @@ type Axis = "x" | "y";
 /** What one frame of the overlay needs to know about a scroller. */
 interface Metrics {
     rect: DOMRect;
-    /** Width of the gutter the vertical bar reserves, zero when the element has no vertical bar. */
-    vertical: number;
-    /** Height of the gutter the horizontal bar reserves, zero when there is none. */
-    horizontal: number;
+    /** Whether the element scrolls on that axis, and so owns a bar there. */
+    vertical: boolean;
+    horizontal: boolean;
+    /** The widths of the borders the client box sits inside. */
     borderTop: number;
-    borderRight: number;
-    borderBottom: number;
     borderLeft: number;
 }
 
@@ -76,63 +86,51 @@ function px(value: string): number {
 }
 
 /**
- * Measures a scroller, including the gutters its own bars reserve.
+ * Measures a scroller and decides which axes own a bar.
  *
- * A gutter is the only proof that a bar belongs to the element. The sidebar, the tab strip and the
- * list's header all hide theirs on purpose, and a thumb drawn over the content edge there would be
- * a bar they never asked for.
+ * A bar belongs to an element that can scroll on that axis and has not opted out of showing one.
+ * The reserved gutter no longer proves anything, because there is none: `overflow` alone says
+ * whether an axis can move, and the attribute says whether a bar is wanted over it.
  */
 function measure(element: HTMLElement): Metrics {
     const style = getComputedStyle(element);
-    const borderTop = px(style.borderTopWidth);
-    const borderRight = px(style.borderRightWidth);
-    const borderBottom = px(style.borderBottomWidth);
-    const borderLeft = px(style.borderLeftWidth);
+    const barless = element.dataset.scrollbar === NO_BAR;
 
-    // The border box counts the borders and any bar; the client box counts neither, so what is left
-    // over is the gutter.
-    const gutterX = element.offsetWidth - element.clientWidth - borderLeft - borderRight;
-    const gutterY = element.offsetHeight - element.clientHeight - borderTop - borderBottom;
-
-    // A pixel of slack on the content side, like the gutter test: fractional layout rounds to whole
-    // client sizes, and an element that cannot move by two pixels has nothing a bar could express.
-    const scrollsY = SCROLLING.has(style.overflowY)
-        && gutterX > 1
+    // A pixel of slack on the content side: fractional layout rounds to whole client sizes, and an
+    // element that cannot move by two pixels has nothing a bar could express.
+    const vertical = !barless
+        && SCROLLING.has(style.overflowY)
         && element.scrollHeight > element.clientHeight + 1;
-    const scrollsX = SCROLLING.has(style.overflowX)
-        && gutterY > 1
+    const horizontal = !barless
+        && SCROLLING.has(style.overflowX)
         && element.scrollWidth > element.clientWidth + 1;
 
     return {
         rect: element.getBoundingClientRect(),
-        vertical: scrollsY ? gutterX : 0,
-        horizontal: scrollsX ? gutterY : 0,
-        borderTop,
-        borderRight,
-        borderBottom,
-        borderLeft,
+        vertical,
+        horizontal,
+        borderTop: px(style.borderTopWidth),
+        borderLeft: px(style.borderLeftWidth),
     };
 }
 
 /**
  * Follows the native mapping: the thumb is as long a share of its track as the viewport is of the
  * content, and it sits the same share along that track as the content is scrolled.
+ *
+ * With no gutter the client box is the track, and the content may run underneath both thumbs, so
+ * nothing shortens an axis for the other. The two can therefore meet in a corner, which only shows
+ * at the very end of a scroller that moves in both directions.
  */
 function barOf(element: HTMLElement, metrics: Metrics, axis: Axis): Bar {
     const vertical = axis === "y";
-    // The other axis' gutter shortens this track, which keeps the two thumbs from meeting in the
-    // corner the native bar leaves free.
-    const track = vertical
-        ? metrics.rect.height - metrics.borderTop - metrics.borderBottom - metrics.horizontal
-        : metrics.rect.width - metrics.borderLeft - metrics.borderRight - metrics.vertical;
-    // The visible size, which already excludes the bar on the other axis, against the whole content.
-    const size = vertical ? element.clientHeight : element.clientWidth;
+    const track = vertical ? element.clientHeight : element.clientWidth;
     const content = vertical ? element.scrollHeight : element.scrollWidth;
     const offset = vertical ? element.scrollTop : element.scrollLeft;
 
-    const length = Math.min(track, Math.max(MIN_THUMB, track * size / content));
+    const length = Math.min(track, Math.max(MIN_THUMB, track * track / content));
     const travel = Math.max(0, track - length);
-    const range = Math.max(0, content - size);
+    const range = Math.max(0, content - track);
     const ratio = range === 0 ? 0 : Math.min(1, Math.max(0, offset / range));
     const start = (vertical ? metrics.rect.top + metrics.borderTop : metrics.rect.left + metrics.borderLeft)
         + ratio * travel;
@@ -151,7 +149,7 @@ function place(thumb: HTMLDivElement, box: Box) {
 /**
  * Paints or fades out one thumb through the attribute the stylesheet reads, so the fade runs in the
  * engine instead of being stepped here. Hiding also drops the thumb out of hit testing, which is
- * what lets a press through to whatever is underneath a bar nobody is looking at.
+ * what keeps a bar nobody is looking at from taking a press meant for the content under it.
  */
 function shown(thumb: HTMLDivElement, visible: boolean) {
     // The controller paints every frame, so the attribute is only written when it really changes.
@@ -186,7 +184,7 @@ export function installScrollbars() {
 
     const thumbs = {y: createThumb("y"), x: createThumb("x")};
 
-    /** The scroller that owns the class and the thumbs; at most one, ever. */
+    /** The scroller whose bars are up; at most one, ever. */
     let active: HTMLElement | null = null;
     /** The scroller the pointer is resting on, which owns the bar for as long as it does. */
     let hovered: HTMLElement | null = null;
@@ -199,37 +197,37 @@ export function installScrollbars() {
     let timer = 0;
     let dragging = false;
 
-    /** Paints the thumbs over the gutters of the active scroller, and puts away the axes it lacks. */
+    /** Paints the thumbs over the edges of the active scroller, and puts away the axes it lacks. */
     const paint = () => {
         if (active === null) return;
 
         const element = active;
         const metrics = measure(element);
 
-        if (metrics.vertical === 0) {
+        if (!metrics.vertical) {
             shown(thumbs.y, false);
         } else {
             const bar = barOf(element, metrics, "y");
 
             place(thumbs.y, {
-                left: metrics.rect.right - metrics.borderRight - metrics.vertical,
+                left: metrics.rect.right - INSET,
                 top: bar.start,
-                width: metrics.vertical,
+                width: THICK,
                 height: bar.length,
             });
             shown(thumbs.y, true);
         }
 
-        if (metrics.horizontal === 0) {
+        if (!metrics.horizontal) {
             shown(thumbs.x, false);
         } else {
             const bar = barOf(element, metrics, "x");
 
             place(thumbs.x, {
                 left: bar.start,
-                top: metrics.rect.bottom - metrics.borderBottom - metrics.horizontal,
+                top: metrics.rect.bottom - INSET,
                 width: bar.length,
-                height: metrics.horizontal,
+                height: THICK,
             });
             shown(thumbs.x, true);
         }
@@ -258,20 +256,15 @@ export function installScrollbars() {
         frame = 0;
     };
 
-    /** Puts the class and the thumbs on the element, and takes them off whatever carried them. */
+    /** Points the overlay at the element whose bar is up; it is painted from the frame that follows. */
     const show = (element: HTMLElement) => {
-        if (active !== element) {
-            if (active !== null) active.classList.remove(ACTIVE);
-
-            element.classList.add(ACTIVE);
-            active = element;
-        }
+        active = element;
 
         paint();
         startFollow();
     };
 
-    /** Takes the class and the thumbs off, whether the pointer left or the scroll settled. */
+    /** Takes the thumbs off, whether the pointer left or the scroll settled. */
     const release = (element: Element) => {
         if (hovered === element) hovered = null;
         if (active !== element) return;
@@ -280,7 +273,6 @@ export function installScrollbars() {
         window.clearTimeout(timer);
         timer = 0;
 
-        element.classList.remove(ACTIVE);
         active = null;
 
         stopFollow();
@@ -301,10 +293,10 @@ export function installScrollbars() {
         // its end and chained into it, and the bar being looked at is the one under the pointer.
         if (hovered !== null && hovered !== element) return;
 
-        // A bar hidden on purpose — the tab strip, the sidebar's menus — has nothing to show, so it
-        // does not flash either.
+        // A scroller that hides its own bar — the tab strip, the sidebar's menus — has nothing to
+        // show, so it does not flash either.
         const metrics = measure(element);
-        if (metrics.vertical === 0 && metrics.horizontal === 0) return;
+        if (!metrics.vertical && !metrics.horizontal) return;
 
         show(element);
         window.clearTimeout(timer);
@@ -328,8 +320,8 @@ export function installScrollbars() {
 
             if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) continue;
 
-            if ((metrics.vertical > 0 && x >= rect.right - STRIP)
-                || (metrics.horizontal > 0 && y >= rect.bottom - STRIP))
+            if ((metrics.vertical && x >= rect.right - STRIP)
+                || (metrics.horizontal && y >= rect.bottom - STRIP))
                 return node;
         }
 
@@ -425,9 +417,10 @@ export function installScrollbars() {
     };
 
     /**
-     * The thumb covers the native bar, so a wheel over it has nowhere to go: the browser looks for
-     * a scrollable ancestor and finds the window, which never scrolls in this app. The notch is
-     * passed on by hand, and lands at once, because the user has already made the movement.
+     * The thumb is an element of its own over the content, so a wheel over it has nowhere to go:
+     * the browser looks for a scrollable ancestor and finds the window, which never scrolls in this
+     * app. The notch is passed on by hand, and lands at once, because the user has already made the
+     * movement.
      */
     const step = (event: WheelEvent) => {
         if (active === null) return;

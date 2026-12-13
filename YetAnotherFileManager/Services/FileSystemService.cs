@@ -569,6 +569,26 @@ internal partial class FileSystemService : INativeMessageHandler
                     await GitStatus.Instance.LogAsync(request?.Path, request?.Skip ?? 0, request?.Limit ?? 50));
             }
 
+            case "git.fetch":
+                return context.Reply("git.fetch.result",
+                    await GitStatus.Instance.FetchAsync(context.Payload<GitRepositoryRequest>()?.Path));
+
+            case "git.pull":
+                return context.Reply("git.pull.result",
+                    await GitStatus.Instance.PullAsync(context.Payload<GitRepositoryRequest>()?.Path));
+
+            case "git.push":
+                return context.Reply("git.push.result",
+                    await GitStatus.Instance.PushAsync(context.Payload<GitRepositoryRequest>()?.Path));
+
+            case "git.commit":
+            {
+                var request = context.Payload<GitCommitRequest>();
+
+                return context.Reply("git.commit.result",
+                    await GitStatus.Instance.CommitAsync(request?.Path, request?.Message, request?.Paths));
+            }
+
             case "fs.list.cached":
                 return context.Reply("fs.list.cached.result",
                     await CachedListAsync(context.Payload<FsListRequest>()?.Path,

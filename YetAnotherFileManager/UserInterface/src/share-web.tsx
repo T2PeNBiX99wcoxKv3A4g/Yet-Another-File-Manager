@@ -8,6 +8,11 @@ import "@fontsource/inter/latin-700.css";
 import "@fontsource/jetbrains-mono/latin-400.css";
 import "@fontsource/jetbrains-mono/latin-500.css";
 import {ShareWeb} from "./ShareWeb";
+import {installScrollbars} from "./ui/scrollbars";
+
+// The share page uses the same stylesheet, and that stylesheet leaves the native bar no width, so
+// the overlay is the only bar this page has as well.
+installScrollbars();
 
 const rootElement = document.getElementById("share-root");
 

@@ -4227,7 +4227,6 @@ const Main = styled.div`
     min-width: 0;
     overflow-y: auto;
     padding: 2px 8px 30px 2px;
-    scrollbar-gutter: stable;
 `;
 
 const Section = styled.section`

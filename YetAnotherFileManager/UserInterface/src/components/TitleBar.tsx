@@ -424,6 +424,7 @@ export function TitleBar({
                 )}
 
                 <Scroller
+                    data-scrollbar="none"
                     onScroll={measure}
                     onWheel={(event) => {
                         const element = scroller.current;

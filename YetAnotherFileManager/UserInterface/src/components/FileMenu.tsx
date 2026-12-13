@@ -22,7 +22,7 @@ import {
 } from "../api/operations";
 import {requestFile, requestFolder} from "../folder-picker";
 import {showMessage} from "../api/dialogs";
-import {changeGitIndex} from "../api/git";
+import {changeGitIndex, fetchGit, type GitOperation, pullGit, pushGit} from "../api/git";
 import {prettyShortcuts, type ShortcutMap} from "../shortcuts";
 import {CreateFileTypes} from "../create-types";
 import {baseName, isArchiveLocation, isArchivePath, normalizePath} from "../utils/format";
@@ -127,8 +127,12 @@ interface FileMenuProps {
     onArchiveCreated?: (path: string, rename: boolean) => void;
     /** The repository status of each entry in the folder, by name, so the git entries know what to offer. */
     gitEntries?: Record<string, string>;
+    /** Whether the folder is inside a working tree, so the repository actions are offered even in a clean tree. */
+    gitRepository?: boolean;
     /** Told after a path was staged or unstaged, so the listing reloads with the new statuses. */
     onGitChanged?: () => void;
+    /** Asks for a commit message; a menu cannot keep a dialog open once it has closed. */
+    onGitCommit?: (paths: string[]) => void;
 }
 
 /**
@@ -167,7 +171,9 @@ export function FileMenu({
                              onCompressTo,
                              onArchiveCreated,
                              gitEntries,
+                             gitRepository,
                              onGitChanged,
+                             onGitCommit,
                          }: FileMenuProps) {
     const t = useTranslation();
     const linkSource = useLinkSource();
@@ -331,6 +337,76 @@ export function FileMenu({
         }
 
         onGitChanged?.();
+    };
+
+    /** Runs one repository action; a refusal is shown, and a success only reloads the listing. */
+    const runRepository = async (action: Promise<GitOperation>) => {
+        const result = await action;
+
+        if (!result.ok) {
+            void showMessage(result.message ?? t("git_operation_failed"));
+            return;
+        }
+
+        onGitChanged?.();
+    };
+
+    /**
+     * The Git submenu. The repository actions belong to the folder, so they are there in a clean
+     * working tree too; only staging follows the entries that carry a status.
+     */
+    const gitItems = (paths: string[]): ContextMenuItem[] => {
+        const staged: string[] = [];
+        const unstaged: string[] = [];
+
+        // The menu asks git for each path, so a mix of staged and unstaged files offers both actions.
+        for (const path of paths) {
+            const code = gitCodeOf(path);
+
+            if (code === null || code === "!!")
+                continue;
+
+            if (code === "??" || code[1] !== ".")
+                unstaged.push(path);
+
+            if (code !== "??" && code[0] !== ".")
+                staged.push(path);
+        }
+
+        const entries: ContextMenuItem[] = [
+            {
+                label: t("git_commit"), icon: <GitBranchIcon size={14}/>,
+                onSelect: () => onGitCommit?.(paths),
+            },
+            {
+                label: t("git_fetch"), icon: <GitBranchIcon size={14}/>, separatorBefore: true,
+                onSelect: () => void runRepository(fetchGit(directory)),
+            },
+            {
+                label: t("git_pull"), icon: <GitBranchIcon size={14}/>,
+                onSelect: () => void runRepository(pullGit(directory)),
+            },
+            {
+                label: t("git_push"), icon: <GitBranchIcon size={14}/>,
+                onSelect: () => void runRepository(pushGit(directory)),
+            },
+        ];
+
+        // The two index actions are one block under one rule, whichever of them is offered.
+        if (unstaged.length > 0)
+            entries.push({
+                label: t("git_stage"), icon: <GitBranchIcon size={14}/>, separatorBefore: true,
+                onSelect: () => void changeIndex(unstaged, false),
+            });
+
+        if (staged.length > 0)
+            entries.push({
+                label: t("git_unstage"), icon: <GitBranchIcon size={14}/>,
+                separatorBefore: unstaged.length === 0,
+                onSelect: () => void changeIndex(staged, true),
+            });
+
+        return entries;
     };
 
     const toggleCaseSensitivity = async () => {
@@ -609,6 +685,18 @@ export function FileMenu({
             });
         }
 
+        // The empty area belongs to this folder, so its repository is reachable from here too; with
+        // no selection, a commit takes whatever is staged.
+        if (!archiveView && onGitChanged && gitRepository) {
+            items.push({
+                id: "git",
+                label: t("git"), icon: <GitBranchIcon size={14}/>,
+                separatorBefore: true,
+                children: gitItems([]),
+                onSelect: () => undefined,
+            });
+        }
+
         if (!archiveView && allowCompression) {
             items.push({
                 id: "open_in_terminal",
@@ -693,47 +781,16 @@ export function FileMenu({
             });
         }
 
-        // Paths with a status can be moved between the working tree and the index. The menu asks
-        // git for each one, so a mix of staged and unstaged files offers both actions.
-        if (!archiveView && onGitChanged && menu.paths.length > 0) {
-            const staged: string[] = [];
-            const unstaged: string[] = [];
-
-            for (const path of menu.paths) {
-                const code = gitCodeOf(path);
-
-                if (code === null || code === "!!")
-                    continue;
-
-                if (code === "??" || code[1] !== ".")
-                    unstaged.push(path);
-
-                if (code !== "??" && code[0] !== ".")
-                    staged.push(path);
-            }
-
-            const gitItems: ContextMenuItem[] = [];
-
-            if (unstaged.length > 0)
-                gitItems.push({
-                    label: t("git_stage"), icon: <GitBranchIcon size={14}/>,
-                    onSelect: () => void changeIndex(unstaged, false),
-                });
-
-            if (staged.length > 0)
-                gitItems.push({
-                    label: t("git_unstage"), icon: <GitBranchIcon size={14}/>,
-                    onSelect: () => void changeIndex(staged, true),
-                });
-
-            if (gitItems.length > 0)
-                items.push({
-                    id: "git",
-                    label: t("git"), icon: <GitBranchIcon size={14}/>,
-                    separatorBefore: true,
-                    children: gitItems,
-                    onSelect: () => undefined,
-                });
+        // A folder inside a working tree offers the repository actions even when nothing in it has a
+        // status yet, which is how a user finds them before changing anything.
+        if (!archiveView && onGitChanged && gitRepository) {
+            items.push({
+                id: "git",
+                label: t("git"), icon: <GitBranchIcon size={14}/>,
+                separatorBefore: true,
+                children: gitItems(menu.paths),
+                onSelect: () => undefined,
+            });
         }
 
         if (!archiveView && extractPaths.length > 0 && onExtractArchive) {

@@ -53,3 +53,44 @@ export async function getGitLog(path: string, skip = 0, limit = 50): Promise<Git
 
     return await Native.request<GitLog>("git.log", {path, skip, limit});
 }
+
+/** What git answered after an action that runs on the repository rather than on one entry. */
+export interface GitOperation {
+    ok: boolean;
+    /** Git's own message: what it did, or why it refused. */
+    message?: string | null;
+}
+
+/**
+ * Runs one repository action in the folder's repository. The host gives it a hard time limit and
+ * answers with git's own words, so a slow remote cannot hold the window open forever.
+ */
+async function runGitOperation(channel: string, payload: object): Promise<GitOperation> {
+    if (!Native.available) return {ok: false, message: "Git is unavailable in the browser preview."};
+
+    try {
+        return await Native.request<GitOperation>(channel, payload);
+    } catch (cause) {
+        return {ok: false, message: errorText(cause)};
+    }
+}
+
+/** Fetches every remote, so the ahead and behind counts follow what actually moved there. */
+export async function fetchGit(path: string): Promise<GitOperation> {
+    return await runGitOperation("git.fetch", {path});
+}
+
+/** Pulls the checked-out branch; only a fast-forward is taken, so no merge is left half done. */
+export async function pullGit(path: string): Promise<GitOperation> {
+    return await runGitOperation("git.pull", {path});
+}
+
+/** Pushes the checked-out branch to the branch it tracks. */
+export async function pushGit(path: string): Promise<GitOperation> {
+    return await runGitOperation("git.push", {path});
+}
+
+/** Commits the staged changes, or the given paths when nothing is staged yet. */
+export async function commitGit(path: string, message: string, paths: string[]): Promise<GitOperation> {
+    return await runGitOperation("git.commit", {path, message, paths});
+}

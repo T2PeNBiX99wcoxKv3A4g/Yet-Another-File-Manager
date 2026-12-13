@@ -91,7 +91,8 @@ export const ContextMenuEntries: ContextMenuEntry[] = [
         id: "open_as_archive", label: "open_as_archive", scope: "file", icon: <ArchiveIcon size={14}/>,
     },
     {
-        id: "git", label: "git", scope: "file", submenu: true, icon: <GitBranchIcon size={14}/>,
+        // The submenu belongs to the folder's repository, so it is drawn in both menus.
+        id: "git", label: "git", scope: "both", submenu: true, icon: <GitBranchIcon size={14}/>,
     },
     {
         id: "extract_archive", label: "extract_archive", scope: "file", submenu: true, icon: <ArchiveIcon size={14}/>,
