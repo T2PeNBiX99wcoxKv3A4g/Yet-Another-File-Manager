@@ -680,11 +680,15 @@ export function FolderPicker({
         const folder = paths.length === 1 && (parentPath(paths[0]) !== currentFolder
             || listing?.entries.find((entry) => entry.fullPath === paths[0])?.isDirectory === true);
 
-        if (paths.length === 1 && !(save && folder))
+        // Several picked files have no single name, so the box lists them the way the system's own
+        // picker does: each name quoted, separated by a comma and a space.
+        if (!save && multiple && paths.length > 1)
+            setFileName(paths.map((path) => `"${baseName(path)}"`).join(", "));
+        else if (paths.length === 1 && !(save && folder))
             setFileName(baseName(paths[0]));
         else if (!save)
             setFileName(paths.length === 0 && !isFileMode ? baseName(currentFolder) : "");
-    }, [currentFolder, isFileMode, listing, save]);
+    }, [currentFolder, isFileMode, listing, multiple, save]);
 
     /** The menu's first entry: choose what it points at and end the dialog. */
     const selectEntry = (paths: string[]) => {
@@ -785,6 +789,7 @@ export function FolderPicker({
                         }
                     }}
                     placeholder={multiplePicked ? t("count_items_selected", {count: selected.size}) : undefined}
+                    readOnly={multiplePicked}
                     spellCheck={false}
                     value={fileName}
                 />
