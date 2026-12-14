@@ -688,9 +688,10 @@ internal partial class FileSystemService : INativeMessageHandler
                     string.Format(Localization.Get("extract_named_item"), Path.GetFileName(archive)),
                     cancellable: true);
                 var extracted = await ExtractAsync(archive, request.Target, request.CodePage ?? 0,
-                    request.Password, taskId, TaskCenter.Instance.TokenFor(taskId));
+                    request.Password, request.DeleteAfter, taskId, TaskCenter.Instance.TokenFor(taskId));
 
-                if (extracted.Ok && request.DeleteAfter)
+                // A drain has already given the archive up, so there is nothing left to delete.
+                if (extracted.Ok && request.DeleteAfter && File.Exists(archive))
                 {
                     var removed = await FileOperations.DeleteAsync([archive], false, false);
 
@@ -2079,15 +2080,16 @@ internal partial class FileSystemService : INativeMessageHandler
     /// <summary>
     ///     Extracts an archive; a protected destination is finished by an elevated copy of the app,
     ///     whose progress the status row follows. A finished extraction takes the archives it wrote
-    ///     apart too, when the user asked for that.
+    ///     apart too, when the user asked for that. A delete-after run may give the archive up as it
+    ///     unpacks it when that is the only way the extraction fits.
     /// </summary>
     private static async Task<ArchiveExtractPayload> ExtractAsync(string archive, string target, int codePage,
-        string? password, string taskId, CancellationToken cancellationToken)
+        string? password, bool deleteAfter, string taskId, CancellationToken cancellationToken)
     {
         try
         {
             var written = await Task.Run(
-                () => Archives.Extract(archive, target, codePage, password, cancellationToken),
+                () => ExtractFiles(archive, target, codePage, password, deleteAfter, taskId, cancellationToken),
                 cancellationToken);
             var nested = await RunNestedAsync(archive, target, written, codePage, password, taskId,
                 cancellationToken);
@@ -2126,6 +2128,39 @@ internal partial class FileSystemService : INativeMessageHandler
             return new ArchiveExtractPayload(false, ex.Message);
         }
     }
+
+    /// <summary>
+    ///     The files one extraction wrote, and the way it went. A delete-after run whose drive cannot
+    ///     hold the archive and its contents at once empties the archive instead, when the setting asks
+    ///     for it and the engine can drain that container; every other run is the extraction the app
+    ///     always did, with the archive removed afterwards.
+    /// </summary>
+    private static IReadOnlyList<string> ExtractFiles(string archive, string target, int codePage,
+        string? password, bool deleteAfter, string taskId, CancellationToken cancellationToken)
+    {
+        if (!deleteAfter || !SettingsService.Instance.Current.ExtractsInPlace)
+            return Archives.Extract(archive, target, codePage, password, cancellationToken);
+
+        return InPlaceExtract.Decide(archive, target, password, codePage) switch
+        {
+            ExtractRoute.InPlace => Drain(archive, target, codePage, password, taskId, cancellationToken),
+            ExtractRoute.NoRoom => throw new IOException(
+                Localization.Get("there_is_not_enough_free_space_to_extract_the_archive")),
+            _ => Archives.Extract(archive, target, codePage, password, cancellationToken)
+        };
+    }
+
+    /// <summary>
+    ///     Empties the archive into the folder, following the status row the extraction already has:
+    ///     a drain reports members, so the row counts them instead of bytes.
+    /// </summary>
+    private static IReadOnlyList<string> Drain(string archive, string target, int codePage, string? password,
+        string taskId, CancellationToken cancellationToken) =>
+        Archives.ExtractInPlace(archive, target, codePage, password, progress =>
+        {
+            TaskCenter.Instance.UpdateTotal(taskId, (int)progress.Total, 0);
+            TaskCenter.Instance.Progress(taskId, (int)progress.Done, 0);
+        }, cancellationToken);
 
     /// <summary>
     ///     The one level below a finished extraction: the archives it just wrote come apart too, when

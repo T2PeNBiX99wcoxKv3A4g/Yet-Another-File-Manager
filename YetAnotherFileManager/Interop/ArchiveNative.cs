@@ -57,6 +57,7 @@ internal static unsafe class ArchiveNative
     private static readonly ListDelegate ListNative;
     private static readonly ExtractDelegate ExtractNative;
     private static readonly ExtractRangeDelegate ExtractRangeNative;
+    private static readonly ExtractInPlaceDelegate ExtractInPlaceNative;
     private static readonly CreateDelegate CreateNative;
     private static readonly AddFileDelegate AddFileNative;
     private static readonly AddDirectoryDelegate AddDirectoryNative;
@@ -81,6 +82,7 @@ internal static unsafe class ArchiveNative
         ListNative = RustNative.Resolve<ListDelegate>(handle, "yafm_archive_list");
         ExtractNative = RustNative.Resolve<ExtractDelegate>(handle, "yafm_archive_extract");
         ExtractRangeNative = RustNative.Resolve<ExtractRangeDelegate>(handle, "yafm_archive_extract_range");
+        ExtractInPlaceNative = RustNative.Resolve<ExtractInPlaceDelegate>(handle, "yafm_archive_extract_in_place");
         CreateNative = RustNative.Resolve<CreateDelegate>(handle, "yafm_archive_create");
         AddFileNative = RustNative.Resolve<AddFileDelegate>(handle, "yafm_archive_add_file");
         AddDirectoryNative = RustNative.Resolve<AddDirectoryDelegate>(handle, "yafm_archive_add_directory");
@@ -184,6 +186,56 @@ internal static unsafe class ArchiveNative
                 {
                     status = ExtractRangeNative(archive.Pointer, (nuint)index, (ulong)Math.Max(offset, 0),
                         (nuint)Math.Max(length, 0), pointer, (nuint)destinationBytes.Length, Callback(), 0);
+                }
+
+                Check(status);
+            }
+            finally
+            {
+                _report = null;
+                _cancelled = null;
+            }
+        }
+    }
+
+    /// <summary>
+    ///     Empties the archive at <paramref name="path" /> into the folder
+    ///     <paramref name="destination" />: the members come out from the back of the file and it is
+    ///     cut down behind each one, so the space it held is handed back as the extraction runs and
+    ///     the file is gone once the last member is out. A member that is already on disk is a
+    ///     failure rather than something to write over, and a cancelled run leaves what is left of the
+    ///     archive closed again so it still opens. The engine answers <c>Unsupported</c> for every
+    ///     container but a ZIP and a plain TAR, and for a ZIP that is split into parts.
+    /// </summary>
+    /// <remarks>
+    ///     The progress callback counts members here, not bytes: <c>done</c> of <c>total</c> members
+    ///     are out and <c>name</c> is the one that just landed. A non-zero answer, like a signalled
+    ///     token, stops the run before the next member.
+    /// </remarks>
+    public static void ExtractInPlace(string path, string destination, string? password, int codePage,
+        Action<long, long, string>? progress = null, CancellationToken cancellationToken = default)
+    {
+        lock (typeof(ArchiveNative))
+        {
+            _report = progress;
+            _cancelled = cancellationToken.CanBeCanceled
+                ? () => cancellationToken.IsCancellationRequested
+                : null;
+
+            try
+            {
+                var pathBytes = Encoding.UTF8.GetBytes(path);
+                var destinationBytes = Encoding.UTF8.GetBytes(destination);
+                var passwordBytes = password is { Length: > 0 } ? Encoding.UTF8.GetBytes(password) : null;
+                int status;
+
+                fixed (byte* pathPointer = pathBytes)
+                fixed (byte* destinationPointer = destinationBytes)
+                fixed (byte* passwordPointer = passwordBytes)
+                {
+                    status = ExtractInPlaceNative(pathPointer, (nuint)pathBytes.Length, destinationPointer,
+                        (nuint)destinationBytes.Length, passwordPointer, (nuint)(passwordBytes?.Length ?? 0),
+                        (uint)Math.Max(codePage, 0), Callback(), 0);
                 }
 
                 Check(status);
@@ -378,6 +430,10 @@ internal static unsafe class ArchiveNative
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int ExtractRangeDelegate(nint archive, nuint index, ulong offset, nuint length,
         byte* destination, nuint destinationLength, nint progress, nint user);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int ExtractInPlaceDelegate(byte* path, nuint pathLength, byte* destination,
+        nuint destinationLength, byte* password, nuint passwordLength, uint codePage, nint progress, nint user);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate nint CreateDelegate(uint format, byte* path, nuint pathLength, byte* options);

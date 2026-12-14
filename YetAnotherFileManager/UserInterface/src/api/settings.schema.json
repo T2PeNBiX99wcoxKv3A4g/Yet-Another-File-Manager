@@ -656,6 +656,13 @@
         "null"
       ],
       "description": "Delete an inner archive once it has been extracted."
+    },
+    "extractInPlace": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "Free the archive's space while extracting."
     }
   },
   "additionalProperties": false

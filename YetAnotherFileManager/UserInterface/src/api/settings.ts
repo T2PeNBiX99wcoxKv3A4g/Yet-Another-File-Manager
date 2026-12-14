@@ -194,6 +194,8 @@ export interface AppSettings {
     extractNestedArchives: boolean;
     /** Delete an inner archive once it has been extracted. */
     deleteNestedArchives: boolean;
+    /** Free the archive's space while extracting. Off by default. */
+    extractInPlace: boolean;
 }
 
 /** A file or folder pinned to the overview's Favorites panel. */

@@ -6,6 +6,7 @@ using PhotinoNetUtils.Extensions;
 using PhotinoNetUtils.Localization;
 using PhotinoNetUtils.Utils;
 using Serilog;
+using YetAnotherFileManager.Interop;
 using YetAnotherFileManager.Messaging;
 using YetAnotherFileManager.Models;
 
@@ -406,7 +407,7 @@ internal static class Archives
     ///     "Auto" is the app's own detection, because a name read with the wrong page is a different
     ///     name to the user. A container the detection cannot read at all keeps the engine's default.
     /// </summary>
-    private static int EngineCodePage(string archivePath, int codePage, string? password) =>
+    internal static int EngineCodePage(string archivePath, int codePage, string? password) =>
         codePage > 0 ? codePage : Try.Run(() => ResolveCodePage(archivePath, codePage, password)).GetOrElse(_ => 0);
 
     /// <summary>
@@ -423,6 +424,66 @@ internal static class Archives
 
         return ArchiveEngine.Extract(archivePath, null, root, password,
             EngineCodePage(archivePath, codePage, password), null, cancellationToken);
+    }
+
+    /// <summary>
+    ///     Extracts the whole archive by emptying it: the members come out from the back of the file
+    ///     and it is cut down behind each one, so the run needs room for one member rather than for the
+    ///     archive and everything inside it at once. The archive is gone when this returns, and the
+    ///     files this run wrote are answered back, which is what the nested pass looks at.
+    /// </summary>
+    /// <remarks>
+    ///     The engine names no files for an in-place run, so they are read off the index the drain
+    ///     works from: a member's name under the destination that is a file afterwards is one this run
+    ///     wrote. A container the engine refuses to drain costs nothing, because it refuses before the
+    ///     first cut, so the ordinary extraction answers instead.
+    /// </remarks>
+    public static IReadOnlyList<string> ExtractInPlace(string archivePath, string target, int codePage = 0,
+        string? password = null, Action<ArchiveProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        var root = Path.GetFullPath(target).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+
+        EnsureReadable(archivePath);
+
+        var page = EngineCodePage(archivePath, codePage, password);
+        var entries = ArchiveEngine.List(archivePath, password, page).Entries;
+
+        try
+        {
+            ArchiveEngine.ExtractInPlace(archivePath, root, password, page, progress, cancellationToken);
+        }
+        catch (ArchiveEngineException fault) when (fault.Unsupported && Written(root, entries).Count == 0)
+        {
+            return Extract(archivePath, root, codePage, password, cancellationToken);
+        }
+
+        return Written(root, entries);
+    }
+
+    /// <summary>
+    ///     The files an index left under <paramref name="root" />: a folder member is not a file, and a
+    ///     member whose name would leave the folder, or that the system cannot name at all, is not one
+    ///     the app can point at.
+    /// </summary>
+    private static List<string> Written(string root, IReadOnlyList<ArchiveEntry> entries)
+    {
+        var written = new List<string>(entries.Count);
+
+        foreach (var entry in entries)
+        {
+            if (entry.IsDirectory)
+                continue;
+
+            var path = Try.Run(() => Path.GetFullPath(Path.Combine(root,
+                entry.Name.Replace('/', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar))))
+                .GetOrNull();
+
+            if (path is not null && path.StartsWith(root, StringComparison.OrdinalIgnoreCase) && File.Exists(path))
+                written.Add(path);
+        }
+
+        return written;
     }
 
     /// <summary>

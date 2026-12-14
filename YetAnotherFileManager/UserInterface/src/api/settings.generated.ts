@@ -168,4 +168,6 @@ export interface AppSettingsGenerated {
     extractNestedArchives: boolean | null;
     /** Delete an inner archive once it has been extracted. */
     deleteNestedArchives: boolean | null;
+    /** Free the archive's space while extracting. */
+    extractInPlace: boolean | null;
 }

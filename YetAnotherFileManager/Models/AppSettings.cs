@@ -174,7 +174,9 @@ public sealed record AppSettings(
     [property: Setting(Comment = "Also extract the archives an extraction left behind, one level deep.")]
     bool? ExtractNestedArchives = null,
     [property: Setting(Comment = "Delete an inner archive once it has been extracted.")]
-    bool? DeleteNestedArchives = null)
+    bool? DeleteNestedArchives = null,
+    [property: Setting(Comment = "Free the archive's space while extracting.")]
+    bool? ExtractInPlace = null)
 {
     /// <summary>
     ///     The key bindings a fresh install starts with. The interface reads them from
@@ -252,7 +254,8 @@ public sealed record AppSettings(
             DirectoryIndexSizeDays = 7,
             ContextMenuHidden = [],
             ExtractNestedArchives = false,
-            DeleteNestedArchives = false
+            DeleteNestedArchives = false,
+            ExtractInPlace = false
         };
 
     // The accessors below are derived, so they are kept out of settings.toml entirely; only the
@@ -392,4 +395,11 @@ public sealed record AppSettings(
     /// <summary>Whether an inner archive is removed once its own extraction succeeded.</summary>
     [JsonIgnore]
     public bool DeletesNestedArchives => DeleteNestedArchives ?? false;
+
+    /// <summary>
+    ///     Whether an extract-and-delete run may empty the archive as it unpacks it, which is how an
+    ///     archive that would not fit beside its own contents still comes out.
+    /// </summary>
+    [JsonIgnore]
+    public bool ExtractsInPlace => ExtractInPlace ?? false;
 }

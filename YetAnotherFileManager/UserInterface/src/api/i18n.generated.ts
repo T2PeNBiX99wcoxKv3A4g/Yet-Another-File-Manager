@@ -304,6 +304,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "edit_location": true;
         "edit_tags": true;
         "ember": true;
+        "empties_the_archive_as_it_unpacks_it_so_an_extraction_that_would_not_fit_beside_it_still_comes_out_only_for_zip_and_plain_tar_on_the_same_drive_and_off_by_default": true;
         "empty": true;
         "emptying_the_recycle_bin": true;
         "empty_the_bin": true;
@@ -370,6 +371,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "free_free_of_total": true;
         "free_memory": true;
         "free_space": true;
+        "free_the_archive_s_space_while_extracting": true;
         "frequent": true;
         "full_path": true;
         "gallery": true;
@@ -979,6 +981,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "there_is_nothing_to_compress": true;
         "there_is_nothing_to_copy_or_move": true;
         "there_is_nothing_to_delete": true;
+        "there_is_not_enough_free_space_to_extract_the_archive": true;
         "these_items_already_exist_in_the_target_folder": true;
         "these_paths_are_protected_by_the_safety_settings": true;
         "the_7_zip_command_line_tool_was_not_found_install_p7zip_or_the_7zip_package": true;

@@ -351,7 +351,7 @@ const SectionSettings: Partial<Record<string, (keyof AppSettings)[]>> = {
     "files-view": ["defaultView", "showCheckboxes", "openOnSingleClick", "confirmDelete",
         "previewVideoAudio", "previewVideoAutoplay", "trayAutoShow", "conflictNameStyle",
         "conflictDefaultAction", "conflictRememberChoice", "extractNestedArchives",
-        "deleteNestedArchives"],
+        "deleteNestedArchives", "extractInPlace"],
     "context-menu": ["contextMenuHidden"],
     shortcuts: ["shortcuts", "globalHotkey"],
     overview: ["recentLimit"],
@@ -3126,6 +3126,28 @@ export function SettingsView({
                                 onClick={() => void update({
                                     deleteNestedArchives:
                                         !(settings?.deleteNestedArchives ?? configDefaults().deleteNestedArchives)
+                                })}
+                                type="button"
+                            >
+                                <Knob/>
+                            </Toggle>
+                        </Row>
+                        <Row>
+                            <RowText>
+                                <LabelRow>
+                                    <Label>{t("free_the_archive_s_space_while_extracting")}</Label>
+                                    <GlobalTag/>
+                                </LabelRow>
+                                <Note>
+                                    {t("empties_the_archive_as_it_unpacks_it_so_an_extraction_that_would_not_fit_beside_it_still_comes_out_only_for_zip_and_plain_tar_on_the_same_drive_and_off_by_default")}
+                                </Note>
+                            </RowText>
+                            <Toggle
+                                $on={settings?.extractInPlace ?? configDefaults().extractInPlace}
+                                disabled={!settings}
+                                onClick={() => void update({
+                                    extractInPlace:
+                                        !(settings?.extractInPlace ?? configDefaults().extractInPlace)
                                 })}
                                 type="button"
                             >

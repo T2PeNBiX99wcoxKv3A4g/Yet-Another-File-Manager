@@ -178,6 +178,41 @@ internal static class ArchiveEngine
     }
 
     /// <summary>
+    ///     Empties the archive at <paramref name="path" /> into <paramref name="destination" />: the
+    ///     members come out from the back of the file and it is cut down behind each one, so the space
+    ///     the archive held is handed back while the extraction runs. The file is gone when the last
+    ///     member is out, which is what makes an extraction possible on a drive that could not hold
+    ///     the archive and its contents at the same time.
+    /// </summary>
+    /// <remarks>
+    ///     Only a ZIP and a plain TAR can be drained, and a ZIP split into parts cannot: the call
+    ///     answers <see cref="ArchiveEngineException.Unsupported" /> for everything else, before it
+    ///     touches the file. Progress counts members rather than bytes. A member that would land on a
+    ///     file the user already has there fails the run instead of being skipped, because the member
+    ///     is still inside the archive and the archive is what is being given up.
+    /// </remarks>
+    public static void ExtractInPlace(string path, string destination, string? password = null, int codePage = 0,
+        Action<ArchiveProgress>? progress = null, CancellationToken token = default)
+    {
+        var root = Path.GetFullPath(destination).TrimEnd(Path.DirectorySeparatorChar)
+                   + Path.DirectorySeparatorChar;
+        Directory.CreateDirectory(root);
+
+        Action<long, long, string>? report = progress is null
+            ? null
+            : (done, total, name) => progress(new(done, total, name));
+
+        try
+        {
+            ArchiveNative.ExtractInPlace(path, root, password, codePage, report, token);
+        }
+        catch (ArchiveEngineException fault) when (fault.Cancelled)
+        {
+            throw new OperationCanceledException(token);
+        }
+    }
+
+    /// <summary>
     ///     Writes one member to <paramref name="destination" /> and returns that path, or null when the
     ///     archive holds no such file. A folder answers null as well: there is nothing to write.
     /// </summary>
