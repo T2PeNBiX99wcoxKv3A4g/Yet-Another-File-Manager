@@ -87,12 +87,18 @@ mod windows_impl {
     unsafe fn execute(args: &[String]) -> i32 {
         match args[1].as_str() {
             "--read" if args.len() >= 4 => {
+                let paths = load_paths(&args[3..]);
+
+                if paths.is_empty() {
+                    return 1;
+                }
+
                 // A cold read is sometimes thinner: handlers that start a packaged COM server have
                 // not finished when the first menu is built. The richer of two reads is kept.
                 let mut best: Option<Vec<ShellVerb>> = None;
 
                 for _ in 0..2 {
-                    let Some(session) = open(&args[3..]) else {
+                    let Some(session) = open(&paths) else {
                         continue;
                     };
 
@@ -111,7 +117,7 @@ mod windows_impl {
                 if best.as_ref().map_or(true, |verbs| verbs.len() < 25) {
                     std::thread::sleep(std::time::Duration::from_millis(400));
 
-                    if let Some(session) = open(&args[3..]) {
+                    if let Some(session) = open(&paths) {
                         let mut verbs = Vec::new();
                         walk(&session, session.menu, &mut verbs, &[], &None, 0);
                         dedupe(&mut verbs);
@@ -139,7 +145,13 @@ mod windows_impl {
 
             "--invoke" if args.len() >= 5 => {
                 let offset: i32 = args[2].parse().unwrap_or(0);
-                let Some(session) = open(&args[4..]) else {
+                let paths = load_paths(&args[4..]);
+
+                if paths.is_empty() {
+                    return 1;
+                }
+
+                let Some(session) = open(&paths) else {
                     return 1;
                 };
 
@@ -152,6 +164,24 @@ mod windows_impl {
 
             _ => 2,
         }
+    }
+
+    /// The selection the app handed over, either as arguments or as a file. A selection that does
+    /// not fit a command line is written one path per line; the file is deleted here so a caller
+    /// that does not wait for this process leaves nothing behind.
+    fn load_paths(args: &[String]) -> Vec<String> {
+        if args.len() == 2 && args[0] == "--paths-from" {
+            let text = std::fs::read_to_string(&args[1]).unwrap_or_default();
+            let _ = std::fs::remove_file(&args[1]);
+
+            return text
+                .lines()
+                .filter(|line| !line.is_empty())
+                .map(|line| line.to_string())
+                .collect();
+        }
+
+        args.to_vec()
     }
 
     struct Session {

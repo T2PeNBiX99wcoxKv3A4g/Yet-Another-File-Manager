@@ -1,5 +1,6 @@
 import {useEffect, useRef, useState, useSyncExternalStore} from "react";
 import {
+    cachedShellVerbs,
     type CompressOptions,
     compressPaths,
     createLink,
@@ -197,8 +198,8 @@ export function FileMenu({
     // Junctions, the shell verb list and the "open with" chooser are Windows-only; the menus stay
     // on the actions the host can actually run.
     const windows = platform === "windows";
-    const [shell, setShell] = useState<{ verbs: ShellVerb[]; safe: boolean; loading: boolean }>({
-        verbs: [], safe: true, loading: false,
+    const [shell, setShell] = useState<{ verbs: ShellVerb[]; safe: boolean; covered: number; total: number; loading: boolean }>({
+        verbs: [], safe: true, covered: 0, total: 0, loading: false,
     });
     const [openWithApps, setOpenWithApps] = useState<{
         recommended: OpenWithProgram[];
@@ -218,21 +219,28 @@ export function FileMenu({
 
     useEffect(() => {
         if (!menu) {
-            setShell({verbs: [], safe: true, loading: false});
+            setShell({verbs: [], safe: true, covered: 0, total: 0, loading: false});
             setOpenWithApps({recommended: [], other: [], loading: false});
             return;
         }
 
         const shellToken = ++shellRequest.current;
-        setShell({verbs: [], safe: true, loading: windows && shellPaths.length > 0 && !archiveView});
+        // A selection that was read a moment ago paints its verbs at once; the shell only answers
+        // the first look at a selection.
+        const cached = windows && !archiveView ? cachedShellVerbs(shellPaths) : null;
 
-        if (windows && shellPaths.length > 0 && !archiveView) {
+        setShell(cached
+            ? {...cached, loading: false}
+            : {verbs: [], safe: true, covered: 0, total: 0, loading: windows && shellPaths.length > 0 && !archiveView});
+
+        if (!cached && windows && shellPaths.length > 0 && !archiveView) {
             void listShellVerbs(shellPaths).then(
                 (result) => {
                     if (shellRequest.current === shellToken) setShell({...result, loading: false});
                 },
                 () => {
-                    if (shellRequest.current === shellToken) setShell({verbs: [], safe: true, loading: false});
+                    if (shellRequest.current === shellToken)
+                        setShell({verbs: [], safe: true, covered: 0, total: 0, loading: false});
                 },
             );
         }
@@ -1179,9 +1187,13 @@ export function FileMenu({
             })),
         ];
 
+        // A huge selection of one kind is read from its first paths; the label says how many of it
+        // the menu describes, so a missing entry is not a mystery.
+        const readFrom = shell.total > shell.covered ? ` (${shell.covered}/${shell.total})` : "";
+
         items.push({
             id: "more_actions",
-            label: t(shell.safe ? "more_actions" : "more_actions_extensions"),
+            label: `${t(shell.safe ? "more_actions" : "more_actions_extensions")}${readFrom}`,
             icon: <ExecutableIcon size={14}/>,
             separatorBefore: true,
             children: toItems(root),

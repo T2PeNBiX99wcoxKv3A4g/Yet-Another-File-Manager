@@ -574,8 +574,13 @@ internal sealed record ShellVerb(
     List<string>? GroupPath = null,
     string? GroupIcon = null);
 
-/// <summary>Body for <c>shell.verbs</c>: everything that could be read without showing a menu.</summary>
-internal sealed record ShellVerbsPayload(List<ShellVerb> Verbs, bool Safe);
+/// <summary>
+///     Body for <c>shell.verbs</c>: everything that could be read without showing a menu.
+///     <paramref name="Covered" /> is how many of the selected paths the menu was read from and
+///     <paramref name="Total" /> how many were selected, so a huge selection of one kind can say
+///     that its menu describes only its first paths.
+/// </summary>
+internal sealed record ShellVerbsPayload(List<ShellVerb> Verbs, bool Safe, int Covered = 0, int Total = 0);
 
 /// <summary>Payload for <c>shell.invoke</c>: the command to run for the selected paths.</summary>
 internal sealed record ShellInvokeRequest(List<string> Paths, string? Verb, int Offset, bool Safe);

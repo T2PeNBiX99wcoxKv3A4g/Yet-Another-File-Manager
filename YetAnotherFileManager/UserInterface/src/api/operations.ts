@@ -474,6 +474,36 @@ export interface ShellVerb {
 export interface ShellVerbs {
     verbs: ShellVerb[];
     safe: boolean;
+    /** How many of the selected paths the menu was read from. */
+    covered: number;
+    /** How many paths were selected; both are equal unless a huge selection was represented. */
+    total: number;
+}
+
+/** How long a menu read is reused, matching the host's own window. */
+const SHELL_LIFETIME = 60_000;
+
+/** At most this many selections are kept, so clicking around a folder cannot grow the list. */
+const SHELL_KEPT = 8;
+
+/** Menus read lately, keyed by the selection, so opening one again paints without a round trip. */
+const shellCache = new Map<string, { at: number; value: ShellVerbs }>();
+
+/** The verbs of a selection that were read lately, for painting a menu before asking the host again. */
+export function cachedShellVerbs(paths: string[]): ShellVerbs | null {
+    if (!Native.available || paths.length === 0) return null;
+
+    const key = paths.join("\n");
+    const cached = shellCache.get(key);
+
+    if (!cached) return null;
+
+    if (Date.now() - cached.at > SHELL_LIFETIME) {
+        shellCache.delete(key);
+        return null;
+    }
+
+    return cached.value;
 }
 
 /**
@@ -481,9 +511,14 @@ export interface ShellVerbs {
  * so a misbehaving extension cannot take the window down; a failure falls back to standard verbs.
  */
 export async function listShellVerbs(paths: string[]): Promise<ShellVerbs> {
-    if (!Native.available || paths.length === 0) return {verbs: [], safe: true};
+    if (!Native.available || paths.length === 0) return {verbs: [], safe: true, covered: 0, total: 0};
 
-    return await Native.request<ShellVerbs>("shell.verbs", {paths});
+    const value = await Native.request<ShellVerbs>("shell.verbs", {paths});
+
+    if (shellCache.size >= SHELL_KEPT) shellCache.clear();
+    shellCache.set(paths.join("\n"), {at: Date.now(), value});
+
+    return value;
 }
 
 /** Runs one command that `listShellVerbs` returned. The helper process isolates it again. */
@@ -494,6 +529,10 @@ export async function invokeShellVerb(
     offset: number,
 ): Promise<void> {
     if (!Native.available || paths.length === 0) return;
+
+    // A command can change what the shell offers — a pin, a checked entry — so nothing read before
+    // it is reused; the host drops its own reads for the same reason.
+    shellCache.clear();
 
     await Native.request("shell.invoke", {paths, safe, verb, offset});
 }
