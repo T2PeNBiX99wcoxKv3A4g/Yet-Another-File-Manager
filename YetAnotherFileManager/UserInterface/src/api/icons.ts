@@ -6,6 +6,16 @@ import {extensionOf, isArchiveLocation} from "../utils/format";
 
 const iconCache = new Map<string, string | null>();
 const fileCache = new Map<string, string | null>();
+
+/**
+ * A key whose last answer was "nothing" or a failed call, with the moment it may be asked again.
+ * A shell handler that times out on a slow share is not a file without an icon; forgetting that at
+ * once made every remount of a 5 000-row folder ask again, so it is kept for a short while and
+ * tried once more after that.
+ */
+const iconMisses = new Map<string, number>();
+const MissFor = 20_000;
+
 const listeners = new Set<() => void>();
 
 /** Icons are data URLs of a few kilobytes; a long session over a tree would keep them all. */
@@ -13,8 +23,9 @@ const CacheLimit = 4096;
 
 let version = 0;
 
-/** Stores an answer and drops the oldest ones once the cache outgrows its budget. */
+/** Stores an answer and drops the least recently used one once the cache outgrows its budget. */
 function remember(cache: Map<string, string | null>, key: string, value: string | null) {
+    cache.delete(key);
     cache.set(key, value);
 
     while (cache.size > CacheLimit) {
@@ -26,12 +37,58 @@ function remember(cache: Map<string, string | null>, key: string, value: string 
     }
 }
 
+/**
+ * The cached answer, marked as the most recently used one. A plain lookup leaves the order intact,
+ * so a full folder used to evict the icons still on screen and ask the shell for them again.
+ */
+function cached(cache: Map<string, string | null>, key: string): string | null | undefined {
+    const value = cache.get(key);
+
+    if (value === undefined) return undefined;
+
+    cache.delete(key);
+    cache.set(key, value);
+    return value;
+}
+
+/** Until when a key must not be asked again; zero once its window has passed. */
+function missedUntil(key: string): number {
+    const until = iconMisses.get(key) ?? 0;
+
+    if (until > Date.now()) return until;
+
+    iconMisses.delete(key);
+    return 0;
+}
+
+/** Keeps the missed keys bounded the same way the icons are. */
+function rememberMiss(key: string, ms = MissFor) {
+    iconMisses.set(key, Date.now() + ms);
+
+    while (iconMisses.size > CacheLimit) {
+        const oldest = iconMisses.keys().next().value;
+
+        if (oldest === undefined) break;
+
+        iconMisses.delete(oldest);
+    }
+}
+
 /** Icons depend on the settings, so a change has to invalidate every cached answer. */
 export function clearIconCache() {
     iconCache.clear();
     fileCache.clear();
+    iconMisses.clear();
     version += 1;
     listeners.forEach((notify) => notify());
+}
+
+/** True for a key inside the folder, or for the folder's own entry, but not for a longer sibling. */
+function belongsTo(key: string, folder: string): boolean {
+    const lower = key.toLowerCase();
+    const needle = folder.toLowerCase().replace(/[\\/]+$/, "");
+
+    return lower.includes(`:${needle}\\`) || lower.includes(`:${needle}/`) || lower.endsWith(`:${needle}`);
 }
 
 /**
@@ -42,16 +99,20 @@ export function clearIconCache() {
 export function refreshIconCache(folder: string) {
     if (!folder) return;
 
-    const prefix = folder.toLowerCase();
     let dropped = false;
 
-    // Deleting while walking a Map is safe, and the copy this used to make held every key again.
-    for (const key of iconCache.keys()) {
-        if (!key.toLowerCase().includes(prefix)) continue;
+    // Deleting while walking a Map is safe. A matched prefix used to include a sibling whose name
+    // merely started with the same letters (`C:\Foo` also dropped `C:\Foobar`), which threw away
+    // icons that had not changed.
+    const caches: { keys(): Iterable<string>; delete(key: string): boolean }[] = [iconCache, iconMisses];
 
-        iconCache.delete(key);
-        dropped = true;
-    }
+    for (const cache of caches)
+        for (const key of cache.keys()) {
+            if (!belongsTo(key, folder)) continue;
+
+            cache.delete(key);
+            dropped = true;
+        }
 
     if (!dropped) return;
 
@@ -89,9 +150,16 @@ function cacheKey(path: string, isDirectory: boolean, large: boolean): string {
 
     if (isDirectory) return `d:${size}:${path}`;
 
-    const extension = extensionOf(path);
+    return perFileIcon(path) ? `f:${size}:${path}` : `f:${size}:${extensionOf(path)}`;
+}
 
-    return perFileIcons.has(extension) ? `f:${size}:${path}` : `f:${size}:${extension}`;
+/**
+ * True when the icon lives in the file itself or in the handler it registers, so the shell has to
+ * run a per-path handler. Those are the slow calls: a `.lnk` target on a dead share can hold a
+ * handler for seconds, while every `.txt` shares one extension icon.
+ */
+export function perFileIcon(path: string): boolean {
+    return perFileIcons.has(extensionOf(path));
 }
 
 /**
@@ -115,35 +183,56 @@ export function useIcon(path: string | null, isDirectory: boolean, large = false
 
         if (!Native.available) return;
 
-        if (iconCache.has(id)) {
-            setIcon(iconCache.get(id) ?? null);
+        const known = cached(iconCache, id);
+
+        if (known !== undefined) {
+            setIcon(known);
+            return;
+        }
+
+        // A key that just failed or answered nothing waits out its window. Showing the built-in
+        // glyph meanwhile is better than resending the same slow shell call on every remount.
+        if (missedUntil(id) > 0) {
+            setIcon(null);
             return;
         }
 
         let alive = true;
 
-        // The first ask can race the shell's own start-up, and a folder on a slow volume may need a
-        // moment. A null is retried a couple of times instead of leaving the built-in glyph there
-        // until the row happens to be mounted again.
+        // Sharing one request per key keeps a wall of tiles that all ask for `.exe` from becoming a
+        // wall of round trips through the native bridge.
         let load = iconLoads.get(id);
 
         if (!load) {
             load = (async () => {
-                for (let attempt = 0; attempt < 3; attempt++) {
-                    const data = await Native.request<{ dataUrl: string | null }>("fs.icon",
-                        {path, directory: isDirectory, large}).catch(() => null);
+                const ask = () => Native.request<{ dataUrl: string | null }>("fs.icon",
+                    {path, directory: isDirectory, large}).then((answer) => answer.dataUrl ?? null);
 
-                    if (data?.dataUrl) {
-                        remember(iconCache, id, data.dataUrl);
-                        return data.dataUrl;
-                    }
+                let dataUrl: string | null = null;
+                let failed = false;
 
-                    iconCache.delete(id);
-
-                    if (attempt < 2)
-                        await new Promise((resolve) => window.setTimeout(resolve, 1200));
+                try {
+                    dataUrl = await ask();
+                } catch {
+                    failed = true;
                 }
 
+                // The first ask can race the shell's own start-up, and a folder on a slow volume
+                // may need a moment; one quick second try covers that. A call that failed or timed
+                // out is not repeated here: the old three-attempt loop tripled every hanging
+                // handler and is what kept the apartment threads busy long after the row was gone.
+                if (!failed && dataUrl === null) {
+                    await new Promise((resolve) => window.setTimeout(resolve, 600));
+                    dataUrl = await ask().catch(() => null);
+                }
+
+                if (dataUrl) {
+                    remember(iconCache, id, dataUrl);
+                    iconMisses.delete(id);
+                    return dataUrl;
+                }
+
+                rememberMiss(id);
                 return null;
             })().finally(() => iconLoads.delete(id));
 
@@ -206,8 +295,15 @@ export function useIconFile(path: string | null): string | null {
             return;
         }
 
-        if (fileCache.has(path)) {
-            setData(fileCache.get(path) ?? null);
+        const known = cached(fileCache, path);
+
+        if (known !== undefined) {
+            setData(known);
+            return;
+        }
+
+        if (missedUntil(`file:${path}`) > 0) {
+            setData(null);
             return;
         }
 
@@ -215,10 +311,14 @@ export function useIconFile(path: string | null): string | null {
 
         void Native.request<{ dataUrl: string | null }>("fs.iconFile", {path})
             .then((result) => {
-                remember(fileCache, path, result.dataUrl);
-                if (alive) setData(result.dataUrl);
+                // A chosen icon that cannot be read right now is not a permanent "no icon": only a
+                // real answer is kept, and a miss or a failure waits out the short retry window.
+                if (result.dataUrl) remember(fileCache, path, result.dataUrl);
+                else rememberMiss(`file:${path}`);
+
+                if (alive) setData(result.dataUrl ?? null);
             }, () => {
-                remember(fileCache, path, null);
+                rememberMiss(`file:${path}`, 5_000);
                 if (alive) setData(null);
             });
 

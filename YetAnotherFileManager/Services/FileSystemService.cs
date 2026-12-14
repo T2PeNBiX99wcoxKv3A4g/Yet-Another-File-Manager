@@ -1172,7 +1172,8 @@ internal partial class FileSystemService : INativeMessageHandler
         // A folder's own icon (desktop.ini) is read from its path; the jumbo list is index-based and
         // can hand back a different image for a custom icon, so folders use the HICON directly.
         if (request.Directory && settings.UseCustomFolderIcons && await HasCustomFolderIconAsync(path)
-            && await StaThread.RunAsync(() => ShellIcon.DataUrl(path, true, false)) is { } custom)
+            && await StaThread.RunAsync(() => ShellIcon.DataUrl(path, true, false),
+                ShellWorkPriority.Foreground, StaThread.IconDeadline) is { } custom)
             return custom;
 
         // Shortcuts and executables carry their icon in the file itself, so they must be looked up
@@ -1184,11 +1185,16 @@ internal partial class FileSystemService : INativeMessageHandler
         // the attribute lookup always gives the normal Windows folder icon.
         var byAttributes = !perFile;
 
+        // An extension's icon is one shared shell answer; a .lnk runs a handler that can wait on a
+        // dead share. Cheap work goes first, so a wall of executables cannot hide every folder.
+        var priority = perFile ? ShellWorkPriority.Background : ShellWorkPriority.Foreground;
+
         // Per-file icon handlers need an STA caller; the thread pool silently gets a generic glyph.
         // Only files use the jumbo list; a folder's HICON is always the right one.
         return await StaThread.RunAsync(() => request.Large && !request.Directory
-            ? ShellIcon.JumboDataUrl(path, false, byAttributes)
-            : ShellIcon.DataUrl(path, request.Directory, byAttributes));
+                ? ShellIcon.JumboDataUrl(path, false, byAttributes)
+                : ShellIcon.DataUrl(path, request.Directory, byAttributes),
+            priority, StaThread.IconDeadline);
     }
 
     /// <summary>An icon file chosen by the user, as a data URL.</summary>
@@ -2497,9 +2503,32 @@ internal partial class FileSystemService : INativeMessageHandler
                 ? entry with
                 {
                     LinkTarget = target,
-                    LinkValid = File.Exists(target) || Directory.Exists(target)
+                    LinkValid = TargetExists(target)
                 }
                 : entry).ToList();
+    }
+
+    /// <summary>
+    ///     Whether a shortcut's target is there, without ever waiting on a network path. Asking whether
+    ///     a dead <c>\\server\share</c> path exists blocks for the SMB timeout, and a folder holding a
+    ///     handful of dead shortcuts then took longer to list than the window waits for an answer.
+    ///     A target on anything but a ready local volume stays unknown, which the interface draws
+    ///     without a verdict instead of striking it through.
+    /// </summary>
+    private static bool? TargetExists(string target)
+    {
+        if (target.StartsWith(@"\\", StringComparison.Ordinal))
+            return null;
+
+        var root = Try.Run(() => Path.GetPathRoot(target)).GetOrNull();
+
+        if (root is not { Length: > 0 })
+            return null;
+
+        var local = Try.Run(() => new DriveInfo(root).DriveType is DriveType.Fixed or DriveType.Removable or DriveType.Ram)
+            .GetOrElse(_ => false);
+
+        return local ? File.Exists(target) || Directory.Exists(target) : null;
     }
 
     /// <summary>
@@ -2538,7 +2567,7 @@ internal partial class FileSystemService : INativeMessageHandler
 
         var resolved = Try.Run(() => info.ResolveLinkTarget(true)).GetOrNull();
         var target = resolved?.FullName ?? Try.Run(() => info.LinkTarget).GetOrNull();
-        var valid = target is not null && (File.Exists(target) || Directory.Exists(target));
+        var valid = target is null ? false : TargetExists(target);
 
         return (target, valid);
     }

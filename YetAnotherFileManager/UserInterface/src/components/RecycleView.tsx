@@ -1086,10 +1086,11 @@ function typeOf(entry: RecycleEntry): string {
     return dot > 0 && dot < entry.name.length - 1 ? entry.name.slice(dot + 1).toUpperCase() : "file";
 }
 
-function EntryIcon({entry, size = 18}: { entry: RecycleEntry; size?: number }) {
+function EntryIcon({entry, size = 18, near = true}: { entry: RecycleEntry; size?: number; near?: boolean }) {
     // The stored file no longer exists, so the shell answers from the extension. A tile asks for
-    // the large variant, the way the folder list's own tiles do.
-    const icon = useIcon(entry.originalPath, entry.isDirectory, size > 32);
+    // the large variant, the way the folder list's own tiles do. A tile that is not on screen yet
+    // asks for nothing: the bin can hold thousands of entries and each one is a separate request.
+    const icon = useIcon(near ? entry.originalPath : null, entry.isDirectory, size > 32);
 
     return (
         <IconSlot $size={size}>
@@ -1175,7 +1176,7 @@ function RecycleTile({entry, gridSize, selected, onSelect, onShow, onMenu}: {
                     )
                     : (
                         <TileIcon>
-                            <EntryIcon entry={entry} size={gridIconSize(gridSize)}/>
+                            <EntryIcon entry={entry} near={near} size={gridIconSize(gridSize)}/>
                         </TileIcon>
                     )}
             </TileMedia>

@@ -16,7 +16,7 @@ import {
 import styled from "styled-components";
 import {comboMatches, comboOf, defaultShortcuts, isTyping, type ShortcutMap, wantsNewTab} from "../shortcuts";
 import type {DirectoryListing, FileEntry, Place, ResolvedView} from "../api/files";
-import {useIcon, useIconFile, useThumbnail} from "../api/icons";
+import {perFileIcon, useIcon, useIconFile, useThumbnail} from "../api/icons";
 import {
     type CompressOptions,
     compressPaths,
@@ -2887,6 +2887,11 @@ function EntryIcon({entry, size = 18}: { entry: FileEntry; size?: number }) {
     const slot = useRef<HTMLSpanElement | null>(null);
     const [onScreen, setOnScreen] = useState(false);
 
+    // A per-file handler can hold a shell thread for seconds, so only a row actually in the viewport
+    // asks for one; ordinary files and small icons share an extension's answer and can be preloaded
+    // just outside it. Preloading links and executables is what queued thousands of slow shell calls.
+    const margin = size > 32 || perFileIcon(entry.fullPath) ? "0px" : "250px";
+
     // Only visible icons ask the shell; a cache with hundreds of folders must not do that up front.
     useEffect(() => {
         if (onScreen) return;
@@ -2899,8 +2904,8 @@ function EntryIcon({entry, size = 18}: { entry: FileEntry; size?: number }) {
             return;
         }
 
-        return whenVisible(node, () => setOnScreen(true), "250px");
-    }, [onScreen]);
+        return whenVisible(node, () => setOnScreen(true), margin);
+    }, [onScreen, margin]);
 
     const shellIcon = useIcon(onScreen ? entry.fullPath : null, entry.isDirectory, size > 32);
     const customFile = entry.iconSource?.startsWith("file:") ? entry.iconSource.slice(5) : null;
