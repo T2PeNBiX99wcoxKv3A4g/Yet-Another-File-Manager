@@ -8,6 +8,7 @@ using Microsoft.Win32;
 using PhotinoNetUtils.Extensions;
 using PhotinoNetUtils.Utils;
 using Serilog;
+using YetAnotherFileManager.Interop;
 using YetAnotherFileManager.Models;
 
 namespace YetAnotherFileManager.Services;
@@ -1012,13 +1013,20 @@ internal static class RecycleBin
     }
 
     /// <summary>
-    ///     Deletes a file or a folder for good. Explorer clears the read-only mark first and gives a
-    ///     file another process holds a moment, which is why a plain recursive delete leaves folders
-    ///     behind that "cannot be emptied"; a path past the old length limit is addressed with the
-    ///     extended prefix, and a link is removed without walking into what it points at.
+    ///     Deletes a file or a folder for good. The tree is unlinked by the native helper first, which
+    ///     spreads the work over every core: a recycled folder can hold a hundred thousand files, and
+    ///     the serial walk below costs several times more for the same result. Only what the helper
+    ///     could not finish is retried here, where Explorer clears the read-only mark first and gives
+    ///     a file another process holds a moment, a path past the old length limit is addressed with
+    ///     the extended prefix, and a link is removed without walking into what it points at.
     /// </summary>
     private static void Remove(string path, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (RustNative.DeleteTree([path], cancellationToken) == 0)
+            return;
+
         cancellationToken.ThrowIfCancellationRequested();
 
         var target = Extended(path);

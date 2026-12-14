@@ -338,6 +338,13 @@ internal static unsafe class RustNative
         }
     }
 
+    /// <summary>
+    ///     Deletes the paths, answering how many could not be removed. The file count stays at 0:
+    ///     nothing here draws a progress bar, and counting first would walk every tree twice.
+    /// </summary>
+    public static int DeleteTree(IReadOnlyList<string> paths, CancellationToken cancellationToken = default) =>
+        Delete(paths, 0, static (_, _) => { }, cancellationToken);
+
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static void Report(ulong done, ulong total) => _report?.Invoke((long)done, (long)total);
 
