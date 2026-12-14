@@ -1,0 +1,128 @@
+using PhotinoNetUtils.Extensions;
+using PhotinoNetUtils.Utils;
+using Serilog;
+using YetAnotherFileManager.Interop;
+
+namespace YetAnotherFileManager.Services;
+
+/// <summary>
+///     Deletes a file or a tree for good. The native helper unlinks the files across every core
+///     first — a recycled folder, or the source of a folder moved to another volume, can hold a
+///     hundred thousand files, and the serial walk takes longer for the same result. Only what the
+///     helper could not finish is retried here, where Explorer clears the read-only mark first and
+///     gives a file another process holds a moment, a path past the old length limit is addressed
+///     with the extended prefix, and a link is removed without walking into what it points at.
+///     A folder holding a handful of files costs about a millisecond more this way, which no check
+///     can avoid: telling a tiny tree from a large one means walking it.
+/// </summary>
+internal static class TreeRemoval
+{
+    /// <summary>
+    ///     Deletes the path and answers whether nothing is left behind. A path that was already gone
+    ///     counts as removed, so a caller repeating a half-finished delete is not told it failed.
+    /// </summary>
+    public static bool Run(string path, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // A helper that refuses the call outright is a reason to walk it here, not to fail the
+        // caller: the serial pass below is the floor every delete has to reach anyway.
+        var removed = Try.Run(() => RustNative.DeleteTree([path], cancellationToken) == 0)
+            .GetOrElse(_ => false);
+
+        if (removed)
+            return true;
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        Try.Run(() => RemoveSerially(path, cancellationToken))
+            .OnFailure(ex => Log.Debug(ex, "Could not finish deleting {Path}", path));
+
+        return !File.Exists(path) && !Directory.Exists(path);
+    }
+
+    /// <summary>
+    ///     Contents first, because a folder only goes once it is empty. Every path is tried, so one
+    ///     file another process holds does not stop the rest from going.
+    /// </summary>
+    private static void RemoveSerially(string path, CancellationToken cancellationToken)
+    {
+        var target = Extended(path);
+        var directory = Try.Run(() => File.GetAttributes(target).HasFlag(FileAttributes.Directory))
+            .GetOrElse(_ => false);
+
+        if (!directory || IsLink(target))
+        {
+            RemoveOne(target);
+            return;
+        }
+
+        var folders = new List<string> { target };
+
+        for (var index = 0; index < folders.Count; index++)
+            foreach (var entry in new DirectoryInfo(folders[index]).EnumerateFileSystemInfos())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (entry is DirectoryInfo && !entry.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                    folders.Add(entry.FullName);
+                else
+                    RemoveOne(entry.FullName);
+            }
+
+        for (var index = folders.Count - 1; index >= 0; index--)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            RemoveOne(folders[index]);
+        }
+    }
+
+    private static bool IsLink(string path) =>
+        Try.Run(() => File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)).GetOrElse(_ => false);
+
+    /// <summary>One file or empty folder, with the read-only mark cleared and a short retry for a held file.</summary>
+    private static void RemoveOne(string path)
+    {
+        var target = Extended(path);
+        var directory = Try.Run(() => File.GetAttributes(target).HasFlag(FileAttributes.Directory))
+            .GetOrElse(_ => false);
+
+        if (OperatingSystem.IsWindows())
+            Try.Run(() =>
+            {
+                var attributes = File.GetAttributes(target);
+
+                if (attributes.HasFlag(FileAttributes.ReadOnly))
+                    File.SetAttributes(target, attributes & ~FileAttributes.ReadOnly);
+            });
+
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                if (directory)
+                    Directory.Delete(target);
+                else
+                    File.Delete(target);
+
+                return;
+            }
+            catch (IOException) when (attempt < 4)
+            {
+                // A scanner or an indexer often holds a file for a moment only.
+                Thread.Sleep(100 * (attempt + 1));
+            }
+        }
+    }
+
+    /// <summary>
+    ///     The extended-length form of a path, which is what Windows needs to delete a name past the
+    ///     old limit; shorter paths and paths that already carry it are left alone.
+    /// </summary>
+    private static string Extended(string path) =>
+        OperatingSystem.IsWindows()
+        && path.Length >= 240
+        && !path.StartsWith(@"\\?\", StringComparison.Ordinal)
+            ? @"\\?\" + path
+            : path;
+}

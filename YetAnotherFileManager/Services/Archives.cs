@@ -290,13 +290,13 @@ internal static class Archives
             if (opened is not null)
                 return opened;
 
-            Directory.Delete(root, true);
+            TreeRemoval.Run(root);
             return null;
         }
         catch
         {
             // The temp folder is harmless if another handle still holds it.
-            Try.Run(() => Directory.Delete(root, true));
+            TreeRemoval.Run(root);
 
             throw;
         }
@@ -870,11 +870,7 @@ internal static class Archives
         }
     }
 
-    private static void TryDeleteDirectory(string path) =>
-        Try.Run(() =>
-        {
-            if (Directory.Exists(path)) Directory.Delete(path, true);
-        });
+    private static void TryDeleteDirectory(string path) => TreeRemoval.Run(path);
 
     private static void TryDeleteFile(string path) =>
         Try.Run(() =>

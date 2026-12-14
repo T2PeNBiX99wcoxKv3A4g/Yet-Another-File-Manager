@@ -241,7 +241,7 @@ internal static class NestedExtract
             .GetOrElse(_ => false);
 
     /// <summary>Drops the folder a failed extraction started in; it held nothing before this pass.</summary>
-    private static void RemoveFolder(string folder) => Try.Run(() => Directory.Delete(folder, true));
+    private static void RemoveFolder(string folder) => TreeRemoval.Run(folder);
 
     /// <summary>Removes an inner archive the user asked to have deleted; one still held stays.</summary>
     private static void DeleteArchive(string file) =>

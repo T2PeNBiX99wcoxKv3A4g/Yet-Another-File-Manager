@@ -554,15 +554,15 @@ internal static class FileTransfer
         }
     }
 
-    private static void TryDelete(string source) =>
-        Try.Run(() =>
-            {
-                if (Directory.Exists(source))
-                    Directory.Delete(source, true);
-                else if (File.Exists(source))
-                    File.Delete(source);
-            })
-            .OnFailure(ex => Log.Warning(ex, "Could not remove the moved source {Path}", source));
+    /// <summary>
+    ///     The source of a move across volumes is a whole tree, so it goes through the same delete as
+    ///     everything else; one still there afterwards is the only case worth a word in the log.
+    /// </summary>
+    private static void TryDelete(string source)
+    {
+        if (!TreeRemoval.Run(source))
+            Log.Warning("Could not remove the moved source {Path}", source);
+    }
 
     private static (long Files, long Bytes) Measure(string directory, CancellationToken cancellationToken)
     {

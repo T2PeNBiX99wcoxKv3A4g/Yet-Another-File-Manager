@@ -8,7 +8,6 @@ using Microsoft.Win32;
 using PhotinoNetUtils.Extensions;
 using PhotinoNetUtils.Utils;
 using Serilog;
-using YetAnotherFileManager.Interop;
 using YetAnotherFileManager.Models;
 
 namespace YetAnotherFileManager.Services;
@@ -1003,117 +1002,24 @@ internal static class RecycleBin
         // A content-only leftover has no record to remove; its id is the $R path itself.
         if (Path.GetFileName(infoPath).StartsWith("$R", StringComparison.Ordinal))
         {
-            Remove(infoPath, cancellationToken);
+            RequireGone(infoPath, cancellationToken);
             return;
         }
 
-        Remove(ContentPath(infoPath), cancellationToken);
+        RequireGone(ContentPath(infoPath), cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         File.Delete(infoPath);
     }
 
     /// <summary>
-    ///     Deletes a file or a folder for good. The tree is unlinked by the native helper first, which
-    ///     spreads the work over every core: a recycled folder can hold a hundred thousand files, and
-    ///     the serial walk below costs several times more for the same result. Only what the helper
-    ///     could not finish is retried here, where Explorer clears the read-only mark first and gives
-    ///     a file another process holds a moment, a path past the old length limit is addressed with
-    ///     the extended prefix, and a link is removed without walking into what it points at.
+    ///     Deletes the content and refuses to go on when something of it is still there: the record
+    ///     is what names the entry, so removing it would leave content nobody can restore.
     /// </summary>
-    private static void Remove(string path, CancellationToken cancellationToken)
+    private static void RequireGone(string path, CancellationToken cancellationToken)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-
-        if (RustNative.DeleteTree([path], cancellationToken) == 0)
-            return;
-
-        cancellationToken.ThrowIfCancellationRequested();
-
-        var target = Extended(path);
-        var directory = Try.Run(() => File.GetAttributes(target).HasFlag(FileAttributes.Directory))
-            .GetOrElse(_ => false);
-
-        if (!directory)
-        {
-            RemoveOne(target);
-            return;
-        }
-
-        if (IsLink(target))
-        {
-            RemoveOne(target);
-            return;
-        }
-
-        var folders = new List<string> { target };
-
-        for (var index = 0; index < folders.Count; index++)
-            foreach (var entry in new DirectoryInfo(folders[index]).EnumerateFileSystemInfos())
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                if (entry is DirectoryInfo && !entry.Attributes.HasFlag(FileAttributes.ReparsePoint))
-                    folders.Add(entry.FullName);
-                else
-                    RemoveOne(entry.FullName);
-            }
-
-        // Contents first: a folder only goes once it is empty.
-        for (var index = folders.Count - 1; index >= 0; index--)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            RemoveOne(folders[index]);
-        }
+        if (!TreeRemoval.Run(path, cancellationToken))
+            throw new IOException($"{Path.GetFileName(path)} could not be deleted completely");
     }
-
-    private static bool IsLink(string path) =>
-        Try.Run(() => File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)).GetOrElse(_ => false);
-
-    /// <summary>One file or empty folder, with the read-only mark cleared and a short retry for a held file.</summary>
-    private static void RemoveOne(string path)
-    {
-        var target = Extended(path);
-        var directory = Try.Run(() => File.GetAttributes(target).HasFlag(FileAttributes.Directory))
-            .GetOrElse(_ => false);
-
-        if (OperatingSystem.IsWindows())
-            Try.Run(() =>
-            {
-                var attributes = File.GetAttributes(target);
-
-                if (attributes.HasFlag(FileAttributes.ReadOnly))
-                    File.SetAttributes(target, attributes & ~FileAttributes.ReadOnly);
-            });
-
-        for (var attempt = 0; ; attempt++)
-        {
-            try
-            {
-                if (directory)
-                    Directory.Delete(target);
-                else
-                    File.Delete(target);
-
-                return;
-            }
-            catch (IOException) when (attempt < 4)
-            {
-                // A scanner or an indexer often holds a file for a moment only.
-                Thread.Sleep(100 * (attempt + 1));
-            }
-        }
-    }
-
-    /// <summary>
-    ///     The extended-length form of a path, which is what Windows needs to delete a name past the
-    ///     old limit; shorter paths and paths that already carry it are left alone.
-    /// </summary>
-    private static string Extended(string path) =>
-        OperatingSystem.IsWindows()
-        && path.Length >= 240
-        && !path.StartsWith(@"\\?\", StringComparison.Ordinal)
-            ? @"\\?\" + path
-            : path;
 
     /// <summary>The <c>$R…</c> file that belongs to an <c>$I…</c> record: same name, one letter apart.</summary>
     [SupportedOSPlatform("windows")]
@@ -1294,11 +1200,11 @@ internal static class RecycleBin
         // Content-only leftovers carry the stored path as their id; records carry the .trashinfo path.
         if (IsUnixContent(infoPath))
         {
-            Remove(infoPath, cancellationToken);
+            RequireGone(infoPath, cancellationToken);
             return;
         }
 
-        Remove(StoredPath(new(infoPath), TrashFilesRoot(infoPath)), cancellationToken);
+        RequireGone(StoredPath(new(infoPath), TrashFilesRoot(infoPath)), cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         File.Delete(infoPath);
     }
