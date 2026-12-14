@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.82.4](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.82.3..v0.82.4) - 2026-12-14
+
+### ⚡ Performance
+
+- *(delete)* Make ten files the cutoff, and the native walk the default - ([4823daf](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/4823dafaecd0fd979b6b412138f04b41c144e43d))
+- *(index)* Read a listing's index in two statements, not nine - ([c68126e](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/c68126ea15263086e78db94a3b43cd9af7599dc3))
+- *(list)* Deliver the repository badges after the folder's reply - ([28e78a7](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/28e78a73263e92b12c8b32e769b54f34635eb794))
+- *(listing)* Answer a change from the walk already on screen - ([c07cae8](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/c07cae889e59a9daba45a4b0a092b542d2a7abd9))
+- *(ui)* Keep the usage bar's length out of the stylesheet - ([6905d12](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/6905d1265c3acb7261ce7f3b6496a4ee58adf7b5))
+- *(ui)* Keep the loaded pages and share one read per folder - ([58891d4](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/58891d4dbb549df0238009214139cb7087336680))
+
+
+## [0.82.3](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.82.2..v0.82.3) - 2026-12-14
+
+### ⚡ Performance
+
+- *(delete)* Choose the way from the count the caller already has - ([ce56c6f](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/ce56c6fbbdac566a06233775d22e2decfd9ef21d))
+
+### ⚙️ Miscellaneous Tasks
+
+- Keep workflow-only pushes out of the release trigger - ([966e90d](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/966e90da192cf8fad4e5d9eb1d9abb72dba8b9dd))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([698ac34](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/698ac3454f18d1497a3b1748d85370301162f279))
+
+
 ## [0.82.2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.82.1..v0.82.2) - 2026-12-14
 
 ### ⚡ Performance
