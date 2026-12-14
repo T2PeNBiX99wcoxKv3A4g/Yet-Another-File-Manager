@@ -1,4 +1,4 @@
-import {startTransition, useCallback, useEffect, useMemo, useRef, useState} from "react";
+import {startTransition, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {ToolbarButton, ToolbarSeparator} from "../ui/toolbar";
@@ -310,12 +310,18 @@ export function GalleryView({
 
     const hasMore = entries.length < total;
 
+    // A keystroke filters the whole loaded wall; the deferred query keeps the caret immediate while
+    // the match list follows a frame behind, the same way the file list already does.
+    const deferredQuery = useDeferredValue(find?.query ?? "");
+    const deferredMatchCase = useDeferredValue(find?.matchCase ?? false);
+    const deferredRegex = useDeferredValue(find?.regex ?? false);
     const matching = useMemo(() => {
-        if (!find?.open || find.query.trim().length === 0)
+        if (!find?.open || deferredQuery.trim().length === 0)
             return [];
 
-        return entries.filter((entry) => matchesName(entry.name, find) || matchesName(entry.path, find));
-    }, [entries, find?.open, find?.query, find?.matchCase, find?.regex]);
+        const query = {query: deferredQuery, matchCase: deferredMatchCase, regex: deferredRegex};
+        return entries.filter((entry) => matchesName(entry.name, query) || matchesName(entry.path, query));
+    }, [entries, find?.open, deferredQuery, deferredMatchCase, deferredRegex]);
 
     const findView = useMemo<FindView>(() => find?.open
         ? {
@@ -455,9 +461,18 @@ export function GalleryView({
     );
 }
 
-/** The gallery's rows are ordinary files; only their paths span several folders. */
+/**
+ * The gallery's rows are ordinary files; only their paths span several folders. The wrapper is
+ * cached per entry so appending a page keeps the identity of the entries already on screen, which
+ * is what lets the file list keep its row cache instead of rebuilding the whole wall.
+ */
+const fileEntries = new WeakMap<GalleryEntry, FileEntry>();
+
 function asFileEntry(entry: GalleryEntry): FileEntry {
-    return {
+    const known = fileEntries.get(entry);
+    if (known) return known;
+
+    const file: FileEntry = {
         name: entry.name,
         fullPath: entry.path,
         isDirectory: false,
@@ -471,19 +486,67 @@ function asFileEntry(entry: GalleryEntry): FileEntry {
         linkValid: null,
         linkCount: 0,
     };
+    fileEntries.set(entry, file);
+    return file;
+}
+
+const dayLabelCache = new Map<string, string>();
+const weekdayFormatters = new Map<string, Intl.DateTimeFormat>();
+const fullDateFormatters = new Map<string, Intl.DateTimeFormat>();
+let cachedTodayStart = -1;
+let cachedTodayChecked = 0;
+let cachedDayLabelLocale = "";
+
+function localDayStart(date: Date): number {
+    return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+}
+
+function todayStart(): number {
+    const now = Date.now();
+    if (now - cachedTodayChecked < 60_000 && cachedTodayStart >= 0) return cachedTodayStart;
+
+    cachedTodayChecked = now;
+    cachedTodayStart = localDayStart(new Date(now));
+    return cachedTodayStart;
+}
+
+function dayFormatter(cache: Map<string, Intl.DateTimeFormat>, locale: string | undefined,
+                      options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+    const key = locale ?? "";
+    const known = cache.get(key);
+    if (known) return known;
+
+    const created = new Intl.DateTimeFormat(locale, options);
+    cache.set(key, created);
+    return created;
 }
 
 function dayLabel(unixMilliseconds: number): string {
+    const today = todayStart();
     const date = new Date(unixMilliseconds);
-    const today = new Date();
-    const day = (value: Date) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
-    const days = Math.round((day(today) - day(date)) / 86_400_000);
+    const start = localDayStart(date);
+    const days = Math.round((today - start) / 86_400_000);
+    const locale = appLocale();
 
-    if (days === 0) return "Today";
-    if (days === 1) return "Yesterday";
-    if (days < 7) return date.toLocaleDateString(appLocale(), {weekday: "long"});
+    // A new day (or a language switch) changes every relative label; the cached ones start over.
+    if (cachedDayLabelLocale !== (locale ?? "")) {
+        cachedDayLabelLocale = locale ?? "";
+        dayLabelCache.clear();
+    }
 
-    return date.toLocaleDateString(appLocale(), {year: "numeric", month: "long", day: "numeric"});
+    const key = `${today}|${start}`;
+    const known = dayLabelCache.get(key);
+    if (known) return known;
+
+    const label = days === 0 ? "Today"
+        : days === 1 ? "Yesterday"
+            : days < 7
+                ? dayFormatter(weekdayFormatters, locale, {weekday: "long"}).format(date)
+                : dayFormatter(fullDateFormatters, locale, {year: "numeric", month: "long", day: "numeric"}).format(date);
+
+    if (dayLabelCache.size > 4096) dayLabelCache.clear();
+    dayLabelCache.set(key, label);
+    return label;
 }
 
 const Page = styled.div`

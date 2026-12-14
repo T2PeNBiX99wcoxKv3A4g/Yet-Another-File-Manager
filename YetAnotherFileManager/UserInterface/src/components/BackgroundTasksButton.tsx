@@ -41,20 +41,26 @@ export function BackgroundTasksButton() {
     useEffect(() => {
         let alive = true;
 
-        const load = () => listBackgroundTasks().then(
-            (value) => {
-                if (alive) setTasks(value);
-            },
-            () => {
-                if (alive) setTasks(null);
-            },
-        );
+        const load = () => {
+            if (document.hidden) return;
+
+            listBackgroundTasks().then(
+                (value) => {
+                    if (alive) setTasks(value);
+                },
+                () => {
+                    if (alive) setTasks(null);
+                },
+            );
+        };
 
         load();
         const timer = window.setInterval(load, PollMilliseconds);
+        document.addEventListener("visibilitychange", load);
         return () => {
             alive = false;
             window.clearInterval(timer);
+            document.removeEventListener("visibilitychange", load);
         };
     }, []);
 

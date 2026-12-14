@@ -26,8 +26,12 @@ export function HistoryPanel({open, onOpenChange, shortcut = ""}: {
     useEffect(() => {
         if (!open) return;
 
-        load();
-        const timer = window.setInterval(load, 1000);
+        const tick = () => {
+            if (!document.hidden) load();
+        };
+
+        tick();
+        const timer = window.setInterval(tick, 1000);
         return () => window.clearInterval(timer);
     }, [open]);
 

@@ -228,14 +228,48 @@ export function ColorPicker({value, onChange, disabled = false, title, ariaLabel
         setOpen(true);
     };
 
-    const pickArea = (event: React.PointerEvent<HTMLDivElement>) => {
+    const pickFrame = useRef(0);
+    const pendingPick = useRef<{ x: number; y: number; h: number } | null>(null);
+    const emitRef = useRef(emit);
+    emitRef.current = emit;
+
+    const pickArea = (clientX: number, clientY: number, hue: number) => {
         const rect = area.current?.getBoundingClientRect();
         if (!rect) return;
 
-        const s = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
-        const v = 1 - Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
-        emit({...hsv, s, v});
+        const s = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+        const v = 1 - Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+        emitRef.current({h: hue, s, v});
     };
+
+    const schedulePick = (event: React.PointerEvent<HTMLDivElement>) => {
+        pendingPick.current = {x: event.clientX, y: event.clientY, h: hsv.h};
+
+        if (pickFrame.current === 0)
+            pickFrame.current = requestAnimationFrame(() => {
+                pickFrame.current = 0;
+                const at = pendingPick.current;
+                pendingPick.current = null;
+                if (at) pickArea(at.x, at.y, at.h);
+            });
+    };
+
+    const flushPick = () => {
+        if (pickFrame.current !== 0) {
+            cancelAnimationFrame(pickFrame.current);
+            pickFrame.current = 0;
+        }
+
+        const at = pendingPick.current;
+        pendingPick.current = null;
+        if (at) pickArea(at.x, at.y, at.h);
+    };
+
+    useEffect(() => () => {
+        if (pickFrame.current !== 0) cancelAnimationFrame(pickFrame.current);
+        pickFrame.current = 0;
+        pendingPick.current = null;
+    }, []);
 
     const apply = (color: string) => {
         const rgb = hexToRgb(color);
@@ -266,13 +300,21 @@ export function ColorPicker({value, onChange, disabled = false, title, ariaLabel
                               event.preventDefault();
                               event.currentTarget.setPointerCapture(event.pointerId);
                               dragging.current = true;
-                              pickArea(event);
+                              schedulePick(event);
                           }}
                           onPointerMove={(event) => {
-                              if (dragging.current) pickArea(event);
+                              if (dragging.current) schedulePick(event);
                           }}
                           onPointerUp={(event) => {
                               dragging.current = false;
+                              flushPick();
+
+                              if (event.currentTarget.hasPointerCapture(event.pointerId))
+                                  event.currentTarget.releasePointerCapture(event.pointerId);
+                          }}
+                          onPointerCancel={(event) => {
+                              dragging.current = false;
+                              flushPick();
 
                               if (event.currentTarget.hasPointerCapture(event.pointerId))
                                   event.currentTarget.releasePointerCapture(event.pointerId);

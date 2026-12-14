@@ -25,25 +25,24 @@ export function SharePanel({currentFolder, open, onOpenChange, shortcut = ""}: {
     const root = useRef<HTMLDivElement | null>(null);
     const setOpen = onOpenChange;
 
+    // The badge has to be right before the panel is ever opened, so the count is refreshed even
+    // while it stays closed; an open panel only asks more often. One listener serves both states,
+    // and a hidden window does not poll the host at all.
     useEffect(() => {
-        if (!open) return;
+        const load = () => {
+            if (!document.hidden) void getShares().then(setList, () => undefined);
+        };
 
-        const load = () => void getShares().then(setList, () => undefined);
         load();
-        const timer = window.setInterval(load, 2500);
-        return () => window.clearInterval(timer);
+        const timer = window.setInterval(load, open ? 2500 : 5000);
+        document.addEventListener("visibilitychange", load);
+        return () => {
+            window.clearInterval(timer);
+            document.removeEventListener("visibilitychange", load);
+        };
     }, [open]);
 
     useDismissable(root, () => setOpen(false), {enabled: open});
-
-    // The badge has to be right before the panel is ever opened, so the count is refreshed even
-    // while it stays closed.
-    useEffect(() => {
-        const load = () => void getShares().then(setList, () => undefined);
-        load();
-        const timer = window.setInterval(load, 5000);
-        return () => window.clearInterval(timer);
-    }, []);
 
     const run = async (action: () => Promise<ShareList>) => {
         setBusy(true);

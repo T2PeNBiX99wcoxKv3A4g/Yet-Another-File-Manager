@@ -2251,7 +2251,9 @@ export default function App() {
 
     const resizeDetails = useCallback((width: number) => {
         setDetailsWidth(width);
+    }, []);
 
+    const commitDetailsWidth = useCallback((width: number) => {
         writeStoredNumber("yafm.preview.width", width);
     }, []);
 
@@ -2329,15 +2331,32 @@ export default function App() {
         // stops being a transition and becomes the drag itself.
         setSplitDragging(true);
 
+        let frame = 0;
+        let latest = -1;
+        let moved = false;
+        const apply = () => {
+            frame = 0;
+            if (latest >= 0) setSplitRatio(latest);
+        };
         const move = (moveEvent: PointerEvent) => {
-            const ratio = Math.min(Math.max((moveEvent.clientX - bounds.left) / paneWidth, 0.2), 0.8);
-            setSplitRatio(ratio);
-
-            writeStoredNumber("yafm.split.ratio", ratio);
+            latest = Math.min(Math.max((moveEvent.clientX - bounds.left) / paneWidth, 0.2), 0.8);
+            moved = true;
+            if (frame === 0) frame = requestAnimationFrame(apply);
         };
         const stop = () => {
             window.removeEventListener("pointermove", move);
             window.removeEventListener("pointerup", stop);
+
+            if (frame !== 0) {
+                cancelAnimationFrame(frame);
+                frame = 0;
+            }
+
+            if (moved && latest >= 0) {
+                setSplitRatio(latest);
+                writeStoredNumber("yafm.split.ratio", latest);
+            }
+
             setSplitDragging(false);
         };
 
@@ -2651,10 +2670,11 @@ export default function App() {
     }, [pruneTray, refreshAll]);
 
     const moveTray = useCallback((position: { x: number; y: number }) => {
-        const next = clampTrayPosition(position);
-        setTrayPosition(next);
+        setTrayPosition(clampTrayPosition(position));
+    }, []);
 
-        writeStoredJson("yafm.tray.position", next);
+    const commitTrayPosition = useCallback((position: { x: number; y: number }) => {
+        writeStoredJson("yafm.tray.position", clampTrayPosition(position));
     }, []);
 
     const toggleTray = useCallback(() => {
@@ -2791,7 +2811,7 @@ export default function App() {
         let alive = true;
 
         const poll = async () => {
-            if (!document.hasFocus()) return;
+            if (!document.hasFocus() || document.hidden) return;
 
             try {
                 const files = await getClipboardFiles();
@@ -3222,7 +3242,9 @@ export default function App() {
 
     // Free space changes while the app runs; keep the bars honest without asking for a refresh.
     useEffect(() => {
-        const timer = setInterval(reloadDrives, 30_000);
+        const timer = setInterval(() => {
+            if (!document.hidden) reloadDrives();
+        }, 30_000);
         return () => clearInterval(timer);
     }, [reloadDrives]);
 
@@ -3733,6 +3755,8 @@ export default function App() {
         if (!Native.available) return;
 
         const refreshShares = (activeOnly: boolean) => {
+            if (document.hidden) return;
+
             const {tabs: current, activeId: currentActive} = stateRef.current;
 
             for (const tab of current) {
@@ -4919,6 +4943,7 @@ export default function App() {
                                     emptyNote={t("nothing_selected")}
                                     info={detailsPaneInfo}
                                     onWidth={resizeDetails}
+                                    onWidthCommit={commitDetailsWidth}
                                     open={detailsVisible}
                                     selectionNote={detailsNote}
                                     videoAudio={settings?.previewVideoAudio ?? configDefaults().previewVideoAudio}
@@ -4970,6 +4995,7 @@ export default function App() {
                     onClose={() => setTrayVisible(false)}
                     onCopyToClipboard={(paths) => void copyTrayToClipboard(paths)}
                     onPosition={moveTray}
+                    onPositionCommit={commitTrayPosition}
                     onRemove={removeTrayItems}
                     onTransfer={transferTo}
                     position={trayPosition}

@@ -124,20 +124,35 @@ export function formatDateWith(unixMilliseconds: number, format: string | null |
 
     const date = new Date(unixMilliseconds);
     const mode = normalizeTimeFormat(format);
+    const locale = appLocale();
 
     if (mode === null)
-        return date.toLocaleString(appLocale());
+        return defaultDateFormatter(locale).format(date);
 
     if (mode === "custom") {
         const chosen = pattern?.trim() || currentTimePattern;
 
-        return chosen.length > 0 ? applyTimePattern(date, chosen) : date.toLocaleString(appLocale());
+        return chosen.length > 0 ? applyTimePattern(date, chosen) : defaultDateFormatter(locale).format(date);
     }
 
-    return dateFormatter(appLocale(), mode).format(date);
+    return dateFormatter(locale, mode).format(date);
 }
 
+const defaultDateFormatters = new Map<string, Intl.DateTimeFormat>();
 const dateFormatters = new Map<string, Intl.DateTimeFormat>();
+
+/** `toLocaleString` builds a new formatter on every call, which a listing repaint multiplies by rows. */
+function defaultDateFormatter(locale: string | undefined): Intl.DateTimeFormat {
+    const key = locale ?? "";
+    const known = defaultDateFormatters.get(key);
+
+    if (known) return known;
+
+    const created = new Intl.DateTimeFormat(locale);
+    defaultDateFormatters.set(key, created);
+
+    return created;
+}
 
 /**
  * Building a formatter with its options costs more than formatting a date, and a listing asks for
@@ -166,16 +181,28 @@ function dateFormatter(locale: string | undefined, mode: TimeFormatMode): Intl.D
     return created;
 }
 
+const clockFormatters = new Map<string, Intl.DateTimeFormat>();
+
 /** Time only, for the history panel. */
 export function formatClock(unixMilliseconds: number): string {
     if (unixMilliseconds <= 0) return "—";
 
     const date = new Date(unixMilliseconds);
+    const locale = appLocale();
 
     if (currentTimeFormat === "custom")
         return currentTimePattern.length > 0
             ? applyTimePattern(date, currentTimePattern)
-            : date.toLocaleTimeString(appLocale());
+            : clockFormatter(locale, currentTimeFormat).format(date);
+
+    return clockFormatter(locale, currentTimeFormat).format(date);
+}
+
+function clockFormatter(locale: string | undefined, mode: TimeFormatMode | null): Intl.DateTimeFormat {
+    const key = `${locale ?? ""}|${mode ?? ""}`;
+    const known = clockFormatters.get(key);
+
+    if (known) return known;
 
     const options: Intl.DateTimeFormatOptions = {
         hour: "2-digit",
@@ -183,10 +210,13 @@ export function formatClock(unixMilliseconds: number): string {
         second: "2-digit",
     };
 
-    if (currentTimeFormat === "24") options.hourCycle = "h23";
-    if (currentTimeFormat === "12") options.hour12 = true;
+    if (mode === "24") options.hourCycle = "h23";
+    if (mode === "12") options.hour12 = true;
 
-    return date.toLocaleTimeString(appLocale(), options);
+    const created = new Intl.DateTimeFormat(locale, options);
+    clockFormatters.set(key, created);
+
+    return created;
 }
 
 const TimeTokens = ["yyyy", "yy", "MM", "M", "dd", "d", "HH", "H", "hh", "h", "mm", "m", "ss", "s", "a"];
@@ -255,10 +285,19 @@ function pad2(value: number): string {
     return String(value).padStart(2, "0");
 }
 
+const dayPeriodFormatters = new Map<string, Intl.DateTimeFormat>();
+
 function dayPeriod(date: Date): string {
-    const part = new Intl.DateTimeFormat(appLocale(), {hour: "numeric", hour12: true})
-        .formatToParts(date)
-        .find((piece) => piece.type === "dayPeriod")?.value;
+    const locale = appLocale();
+    const key = locale ?? "";
+    let formatter = dayPeriodFormatters.get(key);
+
+    if (!formatter) {
+        formatter = new Intl.DateTimeFormat(locale, {hour: "numeric", hour12: true});
+        dayPeriodFormatters.set(key, formatter);
+    }
+
+    const part = formatter.formatToParts(date).find((piece) => piece.type === "dayPeriod")?.value;
 
     return part ?? (date.getHours() < 12 ? "AM" : "PM");
 }

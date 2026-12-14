@@ -71,6 +71,10 @@ type SortColumn = "name" | "original" | "deleted" | "size" | "type";
 /** Every row is this tall, so the windowed list can place the slice without measuring it. */
 const RowHeight = 38;
 
+/** Shared collators, so a comparison never allocates an options object again. */
+const NameCollator = new Intl.Collator(undefined, {numeric: true, sensitivity: "base"});
+const BaseCollator = new Intl.Collator(undefined, {sensitivity: "base"});
+
 interface RecycleViewProps {
     /** Navigates to the folder that held the selected entry, when it still exists. */
     onOpenLocation: (path: string) => void;
@@ -220,7 +224,9 @@ export function RecycleView({
         void recycleWatching().then((watching) => {
             if (!alive || watching) return;
 
-            timer = window.setInterval(() => void refreshQuietly(), 30_000);
+            timer = window.setInterval(() => {
+                if (!document.hidden) void refreshQuietly();
+            }, 30_000);
         }).catch(() => undefined);
 
         return () => {
@@ -266,9 +272,14 @@ export function RecycleView({
             ...entries,
             ...adminEntries.filter((entry) => !known.has(entry.id)).map((entry) => ({...entry, removable: false})),
         ];
+        // The key of each row is computed once instead of on every comparison.
+        const keys = new Map<RecycleEntry, string | number>();
+
+        for (const entry of merged)
+            keys.set(entry, sortKey(entry, sort.column));
 
         return merged.sort((left, right) => {
-            const order = compare(left, right, sort.column);
+            const order = compareKeys(keys.get(left)!, keys.get(right)!, sort.column);
             return sort.descending ? -order : order;
         });
     }, [entries, adminEntries, sort]);
@@ -1060,19 +1071,28 @@ export function RecycleView({
     }
 }
 
-function compare(left: RecycleEntry, right: RecycleEntry, column: SortColumn): number {
+function sortKey(entry: RecycleEntry, column: SortColumn): string | number {
     switch (column) {
         case "name":
-            return left.name.localeCompare(right.name, undefined, {numeric: true, sensitivity: "base"});
+            return entry.name;
         case "original":
-            return left.originalPath.localeCompare(right.originalPath, undefined, {numeric: true, sensitivity: "base"});
+            return entry.originalPath;
         case "deleted":
-            return left.deleted - right.deleted;
+            return entry.deleted;
         case "size":
-            return left.size - right.size;
+            return entry.size;
         case "type":
-            return typeOf(left).localeCompare(typeOf(right), undefined, {sensitivity: "base"});
+            return typeOf(entry);
     }
+}
+
+function compareKeys(left: string | number, right: string | number, column: SortColumn): number {
+    if (column === "deleted" || column === "size")
+        return Number(left) - Number(right);
+
+    return column === "type"
+        ? BaseCollator.compare(String(left), String(right))
+        : NameCollator.compare(String(left), String(right));
 }
 
 function mark(sort: { column: SortColumn; descending: boolean }, column: SortColumn): string {

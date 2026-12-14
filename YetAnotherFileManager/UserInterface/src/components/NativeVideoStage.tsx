@@ -213,6 +213,49 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
             };
         };
 
+        let frameHandle = 0;
+        let pendingFrame: { buffer: ArrayBuffer; ptsMs: number } | null = null;
+        let context: CanvasRenderingContext2D | null = null;
+
+        const drawFrame = () => {
+            frameHandle = 0;
+
+            const pending = pendingFrame;
+            pendingFrame = null;
+            if (!alive || !pending)
+                return;
+
+            const frameView = new DataView(pending.buffer);
+            const width = frameView.getInt32(9, true);
+            const height = frameView.getInt32(13, true);
+            const bytes = width * height * 4;
+
+            if (width <= 0 || height <= 0 || pending.buffer.byteLength < 17 + bytes)
+                return;
+
+            const canvas = canvasRef.current;
+            if (!canvas)
+                return;
+
+            if (canvas.width !== width || canvas.height !== height) {
+                canvas.width = width;
+                canvas.height = height;
+                imageDataRef.current = new ImageData(width, height);
+            }
+
+            const image = imageDataRef.current ?? (imageDataRef.current = new ImageData(width, height));
+            image.data.set(new Uint8Array(pending.buffer, 17, bytes));
+            context ??= canvas.getContext("2d");
+            context?.putImageData(image, 0, 0);
+
+            if (!frameShownRef.current) {
+                frameShownRef.current = true;
+                setFrameShown(true);
+            }
+
+            setPosition(pending.ptsMs / 1000);
+        };
+
         const handleBinary = (buffer: ArrayBuffer) => {
             if (buffer.byteLength < 3)
                 return;
@@ -224,35 +267,14 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
                 if (buffer.byteLength < 17)
                     return;
 
-                const ptsMs = Number(view.getBigInt64(1, true));
-                const width = view.getInt32(9, true);
-                const height = view.getInt32(13, true);
-                const bytes = width * height * 4;
+                // Keep only the latest frame and paint it on the next animation frame, so a burst
+                // from the decoder does not copy and upload several full frames between paints.
+                pendingFrame = {buffer, ptsMs: Number(view.getBigInt64(1, true))};
+                if (frameHandle === 0) frameHandle = requestAnimationFrame(drawFrame);
+                return;
+            }
 
-                if (width <= 0 || height <= 0 || buffer.byteLength < 17 + bytes)
-                    return;
-
-                const canvas = canvasRef.current;
-                if (!canvas)
-                    return;
-
-                if (canvas.width !== width || canvas.height !== height) {
-                    canvas.width = width;
-                    canvas.height = height;
-                    imageDataRef.current = new ImageData(width, height);
-                }
-
-                const image = imageDataRef.current ?? (imageDataRef.current = new ImageData(width, height));
-                image.data.set(new Uint8Array(buffer, 17, bytes));
-                canvas.getContext("2d")?.putImageData(image, 0, 0);
-
-                if (!frameShownRef.current) {
-                    frameShownRef.current = true;
-                    setFrameShown(true);
-                }
-
-                setPosition(ptsMs / 1000);
-            } else if (kind === 2) {
+            if (kind === 2) {
                 if (buffer.byteLength < 13)
                     return;
 
@@ -352,6 +374,11 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
 
         return () => {
             alive = false;
+            if (frameHandle !== 0) {
+                cancelAnimationFrame(frameHandle);
+                frameHandle = 0;
+            }
+            pendingFrame = null;
             const socket = socketForCleanup();
             socketRef.current = null;
 

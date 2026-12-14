@@ -157,6 +157,9 @@ import {
 const AttributionDialog = lazy(() =>
     import("./AttributionDialog").then((module) => ({default: module.AttributionDialog})));
 
+/** The settings whose change alters which icon the shell is asked for. */
+const IconSettings = new Set<keyof AppSettings>(["systemIcons", "customFolderIcons", "extensionIcons"]);
+
 interface SettingsViewProps {
     appInfo: AppInfo | null;
     /** A section the footer's update dot asked for. */
@@ -651,7 +654,9 @@ export function SettingsView({
 
     // Usage changes while the page is open, so the numbers refresh themselves.
     useEffect(() => {
-        const load = () => void getMemory().then(setMemory, () => setMemory(null));
+        const load = () => {
+            if (!document.hidden) void getMemory().then(setMemory, () => setMemory(null));
+        };
 
         load();
         const timer = setInterval(load, 4000);
@@ -662,13 +667,18 @@ export function SettingsView({
         if (!settings) return;
 
         const next = {...settings, ...patch};
+        const keys = Object.keys(patch) as (keyof AppSettings)[];
         // A colour well can fire the same value over and over while its dialog is open; saving
         // those would re-render the input and keep the dialog feeding it.
-        if ((Object.keys(patch) as (keyof AppSettings)[]).every((key) => next[key] === settings[key]))
+        if (keys.every((key) => next[key] === settings[key]))
             return;
 
         setSettings(next);
-        clearIconCache();
+        // Only the settings that change which icons are asked for invalidate the icon cache; a
+        // background slider changing 30 times a second must not re-render every icon in the window.
+        if (keys.some((key) => IconSettings.has(key) && next[key] !== settings[key]))
+            clearIconCache();
+
         setSettings(await saveSettings(next));
         // The window keeps its own copy of the settings; a toggle here has to reach it too.
         onSettingsChanged();
@@ -3957,7 +3967,9 @@ function ShareDeviceList({approvalMinutes, denialSeconds}: {
     const [now, setNow] = useState(() => Date.now());
 
     useEffect(() => {
-        const timer = window.setInterval(() => setNow(Date.now()), 1000);
+        const timer = window.setInterval(() => {
+            if (!document.hidden) setNow(Date.now());
+        }, 1000);
         return () => window.clearInterval(timer);
     }, []);
 

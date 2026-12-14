@@ -373,6 +373,8 @@ export function FileList({
 
     const resizePreview = useCallback((width: number) => {
         setPreviewWidth(width);
+    }, []);
+    const commitPreviewWidth = useCallback((width: number) => {
         writeStoredNumber("yafm.preview.width", width);
     }, []);
     const [canPaste, setCanPaste] = useState(false);
@@ -485,11 +487,16 @@ export function FileList({
         });
 
     useEffect(() => {
-        const move = (event: PointerEvent) => {
+        let frame = 0;
+        let latestX = 0;
+
+        const applyMove = () => {
+            frame = 0;
+
             const drag = dragColumn.current;
             if (!drag) return;
 
-            const delta = event.clientX - drag.startX;
+            const delta = latestX - drag.startX;
 
             setWidths((current) => {
                 if (!drag.right) {
@@ -513,8 +520,20 @@ export function FileList({
             });
         };
 
+        const move = (event: PointerEvent) => {
+            if (!dragColumn.current) return;
+
+            latestX = event.clientX;
+            if (frame === 0) frame = requestAnimationFrame(applyMove);
+        };
+
         const stop = () => {
             if (!dragColumn.current) return;
+
+            if (frame !== 0) {
+                cancelAnimationFrame(frame);
+                applyMove();
+            }
 
             dragColumn.current = null;
             setWidths((current) => {
@@ -528,6 +547,7 @@ export function FileList({
         window.addEventListener("pointercancel", stop);
 
         return () => {
+            if (frame !== 0) cancelAnimationFrame(frame);
             window.removeEventListener("pointermove", move);
             window.removeEventListener("pointerup", stop);
             window.removeEventListener("pointercancel", stop);
@@ -2054,6 +2074,7 @@ export function FileList({
         <PreviewPane
             info={previewInfo}
             onWidth={resizePreview}
+            onWidthCommit={commitPreviewWidth}
             selectionNote={selected.size > 1 ? plural(t, selected.size, "k_1_item_selected", "count_items_selected") : undefined}
             videoAudio={previewVideoAudio}
             videoAutoplay={previewVideoAutoplay}
@@ -2626,12 +2647,23 @@ function ErrorPrompt({error, t}: { error: string; t: Translate }) {
 }
 
 function rowComparator(view: ResolvedView, listing: DirectoryListing, t: Translate) {
+    // Sort keys are computed once per row across every comparison the page insertion makes.
+    const keys = new Map<RowModel, string | number>();
+    const keyOf = (row: RowModel) => {
+        let value = keys.get(row);
+        if (value === undefined) {
+            value = sortValue(row.entry, view, listing, t);
+            keys.set(row, value);
+        }
+        return value;
+    };
+
     return (left: RowModel, right: RowModel): number => {
         if (left.entry.isDirectory !== right.entry.isDirectory)
             return left.entry.isDirectory ? -1 : 1;
 
-        const a = sortValue(left.entry, view, listing, t);
-        const b = sortValue(right.entry, view, listing, t);
+        const a = keyOf(left);
+        const b = keyOf(right);
         const order = typeof a === "number" && typeof b === "number"
             ? a - b
             : NameCollator.compare(String(a), String(b));
@@ -2665,22 +2697,20 @@ function insertSorted(sorted: RowModel[], added: RowModel[], compare: (left: Row
         return sorted;
 
     const tail = [...added].sort(compare);
-    const merged = [...sorted];
+    const merged = new Array<RowModel>(sorted.length + tail.length);
+    let left = 0;
+    let right = 0;
+    let at = 0;
 
-    for (const row of tail) {
-        // After the rows that compare equal, so two equal names keep the order they arrived in.
-        let low = 0;
-        let high = merged.length;
-
-        while (low < high) {
-            const middle = (low + high) >>> 1;
-
-            if (compare(merged[middle], row) <= 0) low = middle + 1;
-            else high = middle;
-        }
-
-        merged.splice(low, 0, row);
+    // A linear merge, keeping the existing row first on a tie, matches inserting each new row after
+    // its equals; splicing one row at a time shifted the whole tail for every page entry.
+    while (left < sorted.length && right < tail.length) {
+        if (compare(sorted[left], tail[right]) <= 0) merged[at++] = sorted[left++];
+        else merged[at++] = tail[right++];
     }
+
+    while (left < sorted.length) merged[at++] = sorted[left++];
+    while (right < tail.length) merged[at++] = tail[right++];
 
     return merged;
 }

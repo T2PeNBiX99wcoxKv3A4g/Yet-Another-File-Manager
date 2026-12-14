@@ -166,6 +166,8 @@ const ShareColumns: { id: SortColumn; label: LocalizationKey; width: number }[] 
         column.id === "type" || column.id === "size" || column.id === "modified" || column.id === "created");
 
 const SortableColumns = ["name", "type", "size", "modified", "created"] as const;
+const ShareNameCollator = new Intl.Collator(undefined, {numeric: true, sensitivity: "base"});
+const ShareBaseCollator = new Intl.Collator(undefined, {sensitivity: "base"});
 
 /**
  * The heading over the two file checks. The view menu translates the app's keys, and
@@ -290,36 +292,40 @@ export function ShareWeb() {
     }, [config, theme]);
 
     const loadPage = async () => {
-        try {
-            const next = await getJson<ShareWebConfig>("/api/config");
+        // The three answers are independent; asking them together keeps the first paint from waiting
+        // through three round trips in a row.
+        const [configResult, appearanceResult, sharesResult] = await Promise.allSettled([
+            getJson<ShareWebConfig>("/api/config"),
+            getJson<ShareWebAppearance>("/api/appearance"),
+            getJson<{ shares: ShareWebShare[] }>("/api/shares"),
+        ]);
+
+        if (configResult.status === "fulfilled") {
+            const next = configResult.value;
             setConfig(next);
             document.title = `${next.device} · ${next.app}`;
 
             // A visitor's own choice wins; otherwise follow the app's language setting.
             if (!hasSavedShareLanguage() && next.language)
                 setLanguage(normalizeShareLanguage(next.language));
-        } catch {
-            // The page works with the default theme even when the header config fails.
         }
 
-        try {
-            const look = await getJson<ShareWebAppearance>("/api/appearance");
+        if (appearanceResult.status === "fulfilled") {
+            const look = appearanceResult.value;
             setAppearance(look);
             if (look.kind === "file")
                 setBackdropIsVideo(await wallpaperIsVideo());
-        } catch {
-            // A backdrop the server will not describe leaves the page on its plain surface.
         }
 
-        try {
-            const data = await getJson<{ shares: ShareWebShare[] }>("/api/shares");
+        if (sharesResult.status === "fulfilled") {
+            const data = sharesResult.value;
             setShares(data.shares);
             setActive((current) => current ?? data.shares[0]?.id ?? null);
             if (data.shares.length === 0)
                 setBusy(false);
-        } catch (cause) {
+        } else {
             setBusy(false);
-            setError(errorText(cause));
+            setError(errorText(sharesResult.reason));
         }
     };
 
@@ -479,9 +485,9 @@ export function ShareWeb() {
                 return left.isDirectory ? -1 : 1;
 
             const result = sort.column === "name"
-                ? left.name.localeCompare(right.name, undefined, {numeric: true, sensitivity: "base"})
+                ? ShareNameCollator.compare(left.name, right.name)
                 : sort.column === "type"
-                    ? extensionOf(left.name).localeCompare(extensionOf(right.name))
+                    ? ShareBaseCollator.compare(extensionOf(left.name), extensionOf(right.name))
                     : sort.column === "size"
                         ? left.size - right.size
                         : sort.column === "modified"
@@ -1248,17 +1254,25 @@ function cellText(entry: ShareWebEntry, column: string, strings: ShareStrings, l
     return "";
 }
 
+const shareDateFormatters = new Map<string, Intl.DateTimeFormat>();
+
 /** The date in the page's own language, so an English page does not show a Chinese date. */
 function formatDate(value: number, language: ShareLanguage): string {
     if (!value)
         return "—";
 
     const locale = language === "zh-CN" ? "zh-CN" : language === "zh-TW" ? "zh-TW" : language;
+    let formatter = shareDateFormatters.get(locale);
 
-    return new Intl.DateTimeFormat(locale, {
-        dateStyle: "medium",
-        timeStyle: "short",
-    }).format(new Date(value));
+    if (!formatter) {
+        formatter = new Intl.DateTimeFormat(locale, {
+            dateStyle: "medium",
+            timeStyle: "short",
+        });
+        shareDateFormatters.set(locale, formatter);
+    }
+
+    return formatter.format(new Date(value));
 }
 
 function FolderGlyph({size}: { size: number }) {

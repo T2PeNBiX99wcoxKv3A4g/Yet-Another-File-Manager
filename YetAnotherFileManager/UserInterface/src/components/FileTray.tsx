@@ -26,6 +26,8 @@ interface FileTrayProps {
     position: { x: number; y: number };
     currentDirectory: string;
     onPosition: (position: { x: number; y: number }) => void;
+    /** Called once the drag ends, so the stored position is written once instead of per move. */
+    onPositionCommit?: (position: { x: number; y: number }) => void;
     onAdd: (paths: string[]) => void;
     onRemove: (paths: string[]) => void;
     onClear: () => void;
@@ -143,6 +145,7 @@ export function FileTray({
                              position,
                              currentDirectory,
                              onPosition,
+                             onPositionCommit,
                              onAdd,
                              onRemove,
                              onClear,
@@ -154,6 +157,8 @@ export function FileTray({
     const [selected, setSelected] = useState<Set<string>>(() => new Set());
     const [dragging, setDragging] = useState(false);
     const dragStart = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
+    const moveFrame = useRef(0);
+    const latestMove = useRef<{ x: number; y: number } | null>(null);
     const selectedItems = useMemo(
         () => items.filter((item) => selected.has(item.path)),
         [items, selected]
@@ -199,6 +204,12 @@ export function FileTray({
         };
     }, [visible, onAdd]);
 
+    useEffect(() => () => {
+        if (moveFrame.current !== 0) cancelAnimationFrame(moveFrame.current);
+        moveFrame.current = 0;
+        latestMove.current = null;
+    }, []);
+
     if (!visible)
         return null;
 
@@ -235,13 +246,30 @@ export function FileTray({
 
         const x = Math.max(0, Math.min(window.innerWidth - 120, start.left + event.clientX - start.x));
         const y = Math.max(38, Math.min(window.innerHeight - 80, start.top + event.clientY - start.y));
-        onPosition({x, y});
+        latestMove.current = {x, y};
+
+        if (moveFrame.current === 0)
+            moveFrame.current = requestAnimationFrame(() => {
+                moveFrame.current = 0;
+                if (latestMove.current) onPosition(latestMove.current);
+            });
     };
 
     const endDrag = (event: ReactPointerEvent) => {
         if (!dragStart.current) return;
 
         dragStart.current = null;
+        if (moveFrame.current !== 0) {
+            cancelAnimationFrame(moveFrame.current);
+            moveFrame.current = 0;
+        }
+        if (latestMove.current) {
+            const finished = latestMove.current;
+            latestMove.current = null;
+            onPosition(finished);
+            onPositionCommit?.(finished);
+        }
+
         setDragging(false);
         event.currentTarget.releasePointerCapture(event.pointerId);
     };

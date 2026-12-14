@@ -38,6 +38,8 @@ interface PreviewPaneProps {
     info: PreviewInfo | null;
     width: number;
     onWidth: (width: number) => void;
+    /** Persists the width once the drag ends, instead of on every pointer move. */
+    onWidthCommit?: (width: number) => void;
     /** Open or closed; the width animates instead of the pane disappearing. */
     open?: boolean;
     /** Play video previews with sound; off means muted. */
@@ -80,6 +82,7 @@ export function PreviewPane({
                                 info,
                                 width,
                                 onWidth,
+                                onWidthCommit,
                                 open = true,
                                 videoAudio,
                                 videoAutoplay,
@@ -101,12 +104,23 @@ export function PreviewPane({
     const [pdfFailed, setPdfFailed] = useState(false);
     const videoRef = useRef<HTMLVideoElement | null>(null);
     const panelRef = useRef<HTMLElement | null>(null);
-    const drag = useRef<{ x: number; width: number } | null>(null);
-    const mediaDrag = useRef<{ y: number; height: number } | null>(null);
+    const drag = useRef<{ x: number; width: number; latest: number; applied: number; frame: number; moved: boolean } | null>(null);
+    const mediaDrag = useRef<{ y: number; height: number; latest: number; applied: number; frame: number; moved: boolean } | null>(null);
+    const onWidthRef = useRef(onWidth);
+    onWidthRef.current = onWidth;
+    const onWidthCommitRef = useRef(onWidthCommit);
+    onWidthCommitRef.current = onWidthCommit;
     const [mediaHeight, setMediaHeight] = useState(() => {
         const saved = readStoredNumber("yafm.preview.media.height", 210);
         return Math.min(560, Math.max(80, saved));
     });
+
+    useEffect(() => () => {
+        if (drag.current?.frame) cancelAnimationFrame(drag.current.frame);
+        if (mediaDrag.current?.frame) cancelAnimationFrame(mediaDrag.current.frame);
+        drag.current = null;
+        mediaDrag.current = null;
+    }, []);
 
     // A collapsed pane asks for nothing: holding an arrow key through a folder used to request a
     // thumbnail, a media URL and a text preview for every entry it passed.
@@ -176,10 +190,24 @@ export function PreviewPane({
     if (!info && !emptyNote)
         return null;
 
+    const resetWidth = () => {
+        onWidth(320);
+        onWidthCommit?.(320);
+    };
+
     const start = (event: ReactPointerEvent) => {
         // A narrow window can shrink the pane below its remembered width; dragging starts from
         // what is actually on screen, so the divider does not jump when the pointer moves.
-        drag.current = {x: event.clientX, width: panelRef.current?.getBoundingClientRect().width ?? width};
+        const actual = panelRef.current?.getBoundingClientRect().width ?? width;
+
+        drag.current = {
+            x: event.clientX,
+            width: actual,
+            latest: actual,
+            applied: actual,
+            frame: 0,
+            moved: false,
+        };
         event.currentTarget.setPointerCapture(event.pointerId);
     };
 
@@ -189,16 +217,50 @@ export function PreviewPane({
             return;
 
         // No upper bound: a large monitor may need a panel wider than the old 560px limit.
-        onWidth(Math.max(220, current.width + current.x - event.clientX));
+        const next = Math.max(220, current.width + current.x - event.clientX);
+        if (next === current.latest)
+            return;
+
+        current.latest = next;
+        current.moved = true;
+
+        if (current.frame === 0)
+            current.frame = requestAnimationFrame(() => {
+                current.frame = 0;
+                if (current.applied === current.latest) return;
+
+                current.applied = current.latest;
+                onWidthRef.current(current.latest);
+            });
     };
 
     const end = (event: ReactPointerEvent) => {
+        const current = drag.current;
         drag.current = null;
+
+        if (current) {
+            if (current.frame !== 0) cancelAnimationFrame(current.frame);
+
+            if (current.applied !== current.latest) {
+                current.applied = current.latest;
+                onWidthRef.current(current.latest);
+            }
+
+            if (current.moved) onWidthCommitRef.current?.(current.latest);
+        }
+
         event.currentTarget.releasePointerCapture(event.pointerId);
     };
 
     const startMedia = (event: ReactPointerEvent) => {
-        mediaDrag.current = {y: event.clientY, height: mediaHeight};
+        mediaDrag.current = {
+            y: event.clientY,
+            height: mediaHeight,
+            latest: mediaHeight,
+            applied: mediaHeight,
+            frame: 0,
+            moved: false,
+        };
         event.currentTarget.setPointerCapture(event.pointerId);
     };
 
@@ -209,12 +271,37 @@ export function PreviewPane({
 
         // No upper bound: a large monitor or a wide picture may want the whole pane.
         const next = Math.max(80, current.height + event.clientY - current.y);
-        setMediaHeight(next);
-        writeStoredNumber("yafm.preview.media.height", next);
+        if (next === current.latest)
+            return;
+
+        current.latest = next;
+        current.moved = true;
+
+        if (current.frame === 0)
+            current.frame = requestAnimationFrame(() => {
+                current.frame = 0;
+                if (current.applied === current.latest) return;
+
+                current.applied = current.latest;
+                setMediaHeight(current.latest);
+            });
     };
 
     const endMedia = (event: ReactPointerEvent) => {
+        const current = mediaDrag.current;
         mediaDrag.current = null;
+
+        if (current) {
+            if (current.frame !== 0) cancelAnimationFrame(current.frame);
+
+            if (current.applied !== current.latest) {
+                current.applied = current.latest;
+                setMediaHeight(current.latest);
+            }
+
+            if (current.moved) writeStoredNumber("yafm.preview.media.height", current.latest);
+        }
+
         event.currentTarget.releasePointerCapture(event.pointerId);
     };
 
@@ -226,7 +313,7 @@ export function PreviewPane({
                         onPointerDown={start}
                         onPointerMove={move}
                         onPointerUp={end}
-                        onDoubleClick={() => onWidth(320)}
+                        onDoubleClick={resetWidth}
                         title={t("drag_to_resize_double_click_to_reset")}
                     />
                 )}
@@ -270,7 +357,7 @@ export function PreviewPane({
                     onPointerDown={start}
                     onPointerMove={move}
                     onPointerUp={end}
-                    onDoubleClick={() => onWidth(320)}
+                    onDoubleClick={resetWidth}
                     title={t("drag_to_resize_double_click_to_reset")}
                 />
             )}

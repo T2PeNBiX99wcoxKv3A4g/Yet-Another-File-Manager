@@ -31,19 +31,18 @@ export function loadStoredState() {
 }
 
 function read(key: string): string | null {
-    return Native.available ? values.get(key) ?? null : localStorage.getItem(key);
+    const known = values.get(key);
+    if (known !== undefined) return known;
+
+    return Native.available ? null : localStorage.getItem(key);
 }
 
 function store(key: string, value: string) {
-    if (!Native.available) {
-        localStorage.setItem(key, value);
-        return;
-    }
-
     values.set(key, value);
     pending.set(key, value);
 
-    // A resize fires on every pointer move, so the changes are gathered before one write.
+    // A resize fires on every pointer move, so the changes are gathered before one write. The same
+    // coalescing also keeps the browser fallback from hitting synchronous localStorage per move.
     window.clearTimeout(flushTimer);
     flushTimer = window.setTimeout(flush, 200);
 }
@@ -57,17 +56,23 @@ function flush() {
     const entries = Object.fromEntries(pending);
     pending.clear();
 
+    if (!Native.available) {
+        try {
+            for (const [key, value] of Object.entries(entries))
+                localStorage.setItem(key, value);
+        } catch {
+            // Private mode or a full quota: the in-memory value still applies for this visit.
+        }
+        return;
+    }
+
     void Native.request("ui.state.set", {entries}).catch(() => undefined);
 }
 
 /** Flushes whatever is still waiting, for a window that is about to go away. */
 export function flushStoredState() {
-    if (pending.size === 0) return;
-
-    const entries = Object.fromEntries(pending);
-    pending.clear();
-
-    void Native.request("ui.state.set", {entries}).catch(() => undefined);
+    window.clearTimeout(flushTimer);
+    flush();
 }
 
 export function readStoredNumber(key: string, fallback: number): number {

@@ -94,21 +94,26 @@ function px(value: string): number {
  * The reserved gutter no longer proves anything, because there is none: `overflow` alone says
  * whether an axis can move, and the attribute says whether a bar is wanted over it.
  */
-function measure(element: HTMLElement): Metrics {
+function measure(element: HTMLElement, known?: DOMRect): Metrics {
+    const rect = known ?? element.getBoundingClientRect();
+    const overflowY = element.scrollHeight > element.clientHeight + 1;
+    const overflowX = element.scrollWidth > element.clientWidth + 1;
+
+    // Most ancestors under the pointer do not overflow at all; skipping the computed style for
+    // them keeps a pointer frame from recalculating style on every wrapper in the path.
+    if (!overflowY && !overflowX)
+        return {rect, vertical: false, horizontal: false, borderTop: 0, borderLeft: 0};
+
     const style = getComputedStyle(element);
     const barless = element.dataset.scrollbar === NO_BAR;
 
     // A pixel of slack on the content side: fractional layout rounds to whole client sizes, and an
     // element that cannot move by two pixels has nothing a bar could express.
-    const vertical = !barless
-        && SCROLLING.has(style.overflowY)
-        && element.scrollHeight > element.clientHeight + 1;
-    const horizontal = !barless
-        && SCROLLING.has(style.overflowX)
-        && element.scrollWidth > element.clientWidth + 1;
+    const vertical = !barless && SCROLLING.has(style.overflowY) && overflowY;
+    const horizontal = !barless && SCROLLING.has(style.overflowX) && overflowX;
 
     return {
-        rect: element.getBoundingClientRect(),
+        rect,
         vertical,
         horizontal,
         borderTop: px(style.borderTopWidth),
@@ -198,10 +203,15 @@ export function installScrollbars() {
     let frame = 0;
     let timer = 0;
     let dragging = false;
+    /** When the last interaction or paint happened, so an idle hover does not measure every frame. */
+    let lastInteract = 0;
+    let lastPaint = 0;
 
     /** Paints the thumbs over the edges of the active scroller, and puts away the axes it lacks. */
     const paint = () => {
         if (active === null) return;
+
+        lastPaint = performance.now();
 
         const element = active;
         const metrics = measure(element);
@@ -245,7 +255,11 @@ export function installScrollbars() {
 
         if (active === null) return;
 
-        paint();
+        // A running scroll needs every frame; a bar merely hovering under a still pointer only has
+        // to notice content that grew beneath it, which a few checks a second cover as well.
+        const now = performance.now();
+        if (now - lastInteract < HOLD || now - lastPaint >= 125) paint();
+
         frame = window.requestAnimationFrame(follow);
     };
 
@@ -260,9 +274,11 @@ export function installScrollbars() {
 
     /** Points the overlay at the element whose bar is up; it is painted from the frame that follows. */
     const show = (element: HTMLElement) => {
+        const changed = active !== element;
         active = element;
+        lastInteract = performance.now();
 
-        paint();
+        if (changed) paint();
         startFollow();
     };
 
@@ -317,10 +333,10 @@ export function installScrollbars() {
         for (let node: Element | null = hit; node !== null; node = node.parentElement) {
             if (!(node instanceof HTMLElement)) continue;
 
-            const metrics = measure(node);
-            const {rect} = metrics;
-
+            const rect = node.getBoundingClientRect();
             if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) continue;
+
+            const metrics = measure(node, rect);
 
             if ((metrics.vertical && x >= rect.right - STRIP)
                 || (metrics.horizontal && y >= rect.bottom - STRIP))
@@ -393,6 +409,7 @@ export function installScrollbars() {
         thumb.dataset.dragging = "true";
         thumb.setPointerCapture(event.pointerId);
         dragging = true;
+        lastInteract = performance.now();
 
         const move = (move: PointerEvent) => {
             const moved = (axis === "y" ? move.clientY : move.clientX) - start;
