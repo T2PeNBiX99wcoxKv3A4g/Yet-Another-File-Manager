@@ -789,10 +789,6 @@ export function FolderPicker({
                     value={fileName}
                 />
 
-                {multiplePicked && (
-                    <SelectionHint>{t("count_items_selected", {count: selected.size})}</SelectionHint>
-                )}
-
                 {isFileMode && (
                     <>
                         <FieldLabel>{t("files_of_type")}</FieldLabel>
@@ -1296,12 +1292,6 @@ const FieldLabel = styled.span`
 `;
 
 /** The "2 files selected" line that replaces the empty name box in a multi-pick. */
-const SelectionHint = styled.span`
-    grid-column: 1 / -1;
-    color: var(--text-muted);
-    font-size: 11px;
-`;
-
 /** The picker's name box: a dialog field, so it carries the ring the other dialog fields draw. */
 const NameInput = styled(Field)`
     flex: 1;
