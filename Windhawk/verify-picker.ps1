@@ -33,6 +33,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# The app logs and shows the long form of a path, while $env:TEMP can be the 8.3 one; compare the
+# same shape on both sides.
+$Initial = [IO.Path]::GetFullPath($Initial)
+
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $project = Join-Path $root "picker-probe"
 $exe = Join-Path $project "bin/Release/net11.0-windows/PickerProbe.exe"
@@ -49,11 +53,16 @@ $flag = switch ($Mode) {
 }
 
 $result = Join-Path $env:TEMP "picker-probe-$Mode.txt"
+# Where the app's log stood before the probe: only what it writes from here on describes this call.
+$log = Get-ChildItem (Join-Path $env:APPDATA "YetAnotherFileManager\logs") -Filter "app-*.log" -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$logStart = if ($log) { $log.Length } else { 0 }
 $probe = Start-Process $exe -ArgumentList @($Mode, $Initial) -PassThru -RedirectStandardOutput $result
 
 if ($Mode.StartsWith("explorer")) {
     # The probe returns at once. What it asked for is either an Explorer window or the app: look
-    # for the app's own command line, which the mod wrote in Explorer's place.
+    # for the app's own command line, which the mod wrote in Explorer's place, and fall back to the
+    # app's log because a single running instance makes the new process hand its path over and exit.
     $app = $null
     $deadline = (Get-Date).AddSeconds(10)
     while ((Get-Date) -lt $deadline) {
@@ -65,8 +74,29 @@ if ($Mode.StartsWith("explorer")) {
         Start-Sleep -Milliseconds 100
     }
 
+    # A second launch forwards to the instance already running, which logs the path it was handed
+    # and exits; that is still the mod doing its job. Only the lines written since the probe started
+    # count, or an earlier mode's path would answer for this one.
+    if (-not $app -and $log) {
+        Start-Sleep -Milliseconds 700
+        try {
+            $stream = [IO.File]::Open($log.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read,
+                [IO.FileShare]::ReadWrite)
+            $stream.Seek($logStart, [IO.SeekOrigin]::Begin) | Out-Null
+            $reader = [IO.StreamReader]::new($stream)
+            $newText = $reader.ReadToEnd()
+            $reader.Dispose()
+            if ($newText -like "*arg: $Initial*" -or $newText -like "*Opening $Initial*") {
+                $app = "log"
+            }
+        } catch {
+            # The log is a convenience; a failure to read it leaves the process check as the answer.
+        }
+    }
+
     if ($app) {
-        Write-Host "PASS: the $Mode call started the app instead of File Explorer (process $($app.ProcessId))."
+        $detail = if ($app -is [string]) { "the running instance took the path" } else { "process $($app.ProcessId)" }
+        Write-Host "PASS: the $Mode call started the app instead of File Explorer ($detail)."
     } elseif ($probe.HasExited) {
         Write-Host "FAIL: nothing opened the app; File Explorer was started."
         Write-Host "      Check that 'Open Explorer launches with the app' and 'Open folders with"
