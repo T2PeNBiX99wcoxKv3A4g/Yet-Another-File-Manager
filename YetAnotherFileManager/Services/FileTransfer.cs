@@ -183,14 +183,7 @@ internal static class FileTransfer
 
                 // "Overwrite" replaces the entry in the target; the copy needs the name free.
                 if (job.Overwrite)
-                    Try.Run(() =>
-                        {
-                            if (Directory.Exists(job.Destination))
-                                Directory.Delete(job.Destination, true);
-                            else if (File.Exists(job.Destination))
-                                File.Delete(job.Destination);
-                        })
-                        .OnFailure(ex => Log.Warning(ex, "Could not replace {Target}", job.Destination));
+                    TreeRemoval.Run(job.Destination);
 
                 if (move && TryMoveDirect(job))
                 {
@@ -204,15 +197,17 @@ internal static class FileTransfer
 
                 try
                 {
-                    await CopyTreeAsync(job, move ? () => { } : () => doneFiles++, Report, move, token);
+                    var copied = await CopyTreeAsync(job, move ? () => { } : () => doneFiles++, Report, move, token);
 
                     if (move)
                         doneFiles++;
 
                     created.Add(job.Destination);
 
+                    // The copy already walked the tree, so how many files the source holds is
+                    // known here without walking it again.
                     if (move)
-                        TryDelete(job.Source);
+                        TryDelete(job.Source, copied);
 
                     await MarkEncryptionAsync(job.Destination);
                 }
@@ -429,19 +424,20 @@ internal static class FileTransfer
         return (result.Ok, result.Error, [.. result.Created], false);
     }
 
-    private static async Task CopyTreeAsync(Job job, Action fileDone, Action<long> bytes, bool keepCreation,
+    private static async Task<long> CopyTreeAsync(Job job, Action fileDone, Action<long> bytes, bool keepCreation,
         CancellationToken cancellationToken)
     {
         if (!job.IsDirectory)
         {
             await CopyFileAsync(job.Source, job.Destination, bytes, keepCreation, cancellationToken);
             fileDone();
-            return;
+            return 1;
         }
 
         Directory.CreateDirectory(job.Destination);
 
         var directories = new List<(string Source, string Destination)>();
+        var copied = 0L;
 
         foreach (var directory in Directory.EnumerateDirectories(job.Source, "*", Options))
         {
@@ -466,6 +462,7 @@ internal static class FileTransfer
             // syscall to the copy.
             await CopyFileAsync(file, destination, bytes, keepCreation, cancellationToken);
             fileDone();
+            copied++;
         }
 
         // Directory timestamps are set after their contents, deepest first.
@@ -473,6 +470,8 @@ internal static class FileTransfer
             CopyDirectoryTimes(source, destination);
 
         CopyDirectoryTimes(job.Source, job.Destination);
+
+        return copied;
     }
 
     private static async Task CopyFileAsync(string source, string destination, Action<long> bytes,
@@ -556,11 +555,12 @@ internal static class FileTransfer
 
     /// <summary>
     ///     The source of a move across volumes is a whole tree, so it goes through the same delete as
-    ///     everything else; one still there afterwards is the only case worth a word in the log.
+    ///     everything else, with the file count the copy already produced; one still there afterwards
+    ///     is the only case worth a word in the log.
     /// </summary>
-    private static void TryDelete(string source)
+    private static void TryDelete(string source, long files)
     {
-        if (!TreeRemoval.Run(source))
+        if (!TreeRemoval.Run(source, files: files))
             Log.Warning("Could not remove the moved source {Path}", source);
     }
 

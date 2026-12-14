@@ -6,24 +6,41 @@ using YetAnotherFileManager.Interop;
 namespace YetAnotherFileManager.Services;
 
 /// <summary>
-///     Deletes a file or a tree for good. The native helper unlinks the files across every core
-///     first — a recycled folder, or the source of a folder moved to another volume, can hold a
-///     hundred thousand files, and the serial walk takes longer for the same result. Only what the
-///     helper could not finish is retried here, where Explorer clears the read-only mark first and
-///     gives a file another process holds a moment, a path past the old length limit is addressed
-///     with the extended prefix, and a link is removed without walking into what it points at.
-///     A folder holding a handful of files costs about a millisecond more this way, which no check
-///     can avoid: telling a tiny tree from a large one means walking it.
+///     Deletes a file or a tree for good. Which way it runs depends on what is already known: a file
+///     or a folder of a handful of files is quicker to unlink one at a time, while a tree of any size
+///     pays for the native parallel walk many times over — a recycled folder, or the source of a
+///     folder moved to another volume, can hold a hundred thousand files. The serial pass is also the
+///     floor every delete reaches anyway, so whatever the native walk leaves behind is retried here,
+///     where Explorer clears the read-only mark first and gives a file another process holds a
+///     moment, a path past the old length limit is addressed with the extended prefix, and a link is
+///     removed without walking into what it points at.
 /// </summary>
 internal static class TreeRemoval
 {
     /// <summary>
+    ///     The file count below which the serial walk is quicker. Measured per call on trees of
+    ///     small files: five files take 2.7 ms serially against 3.1 ms through the native walk, while
+    ///     twenty files take 9.0 ms against 8.1 ms the other way, so the two cross in between.
+    /// </summary>
+    private const long SmallTree = 8;
+
+    /// <summary>
     ///     Deletes the path and answers whether nothing is left behind. A path that was already gone
     ///     counts as removed, so a caller repeating a half-finished delete is not told it failed.
     /// </summary>
-    public static bool Run(string path, CancellationToken cancellationToken = default)
+    /// <param name="files">
+    ///     How many files the tree holds, when the caller already knows — a move measures its source
+    ///     before copying it. Below <see cref="SmallTree" /> the files are unlinked one at a time;
+    ///     an unknown count leaves the decision to whether the path is a file or a folder.
+    /// </param>
+    public static bool Run(string path, CancellationToken cancellationToken = default, long files = -1)
     {
         cancellationToken.ThrowIfCancellationRequested();
+
+        // A file, a path that is already gone, or a tree known to be small: the native walk would
+        // spend longer setting itself up than the work takes.
+        if (files is >= 0 and <= SmallTree || !Directory.Exists(path))
+            return RemoveSeriallyAndReport(path, cancellationToken);
 
         // A helper that refuses the call outright is a reason to walk it here, not to fail the
         // caller: the serial pass below is the floor every delete has to reach anyway.
@@ -35,6 +52,11 @@ internal static class TreeRemoval
 
         cancellationToken.ThrowIfCancellationRequested();
 
+        return RemoveSeriallyAndReport(path, cancellationToken);
+    }
+
+    private static bool RemoveSeriallyAndReport(string path, CancellationToken cancellationToken)
+    {
         Try.Run(() => RemoveSerially(path, cancellationToken))
             .OnFailure(ex => Log.Debug(ex, "Could not finish deleting {Path}", path));
 

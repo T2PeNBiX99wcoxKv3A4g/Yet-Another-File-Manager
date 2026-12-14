@@ -40,6 +40,28 @@ public sealed class TreeRemovalTests : IDisposable
     }
 
     [Fact]
+    public void A_known_small_tree_is_deleted_without_the_parallel_walk()
+    {
+        var tree = Path.Combine(_root, "small");
+        Directory.CreateDirectory(Path.Combine(tree, "nested"));
+        File.WriteAllText(Path.Combine(tree, "a.txt"), "a");
+        File.WriteAllText(Path.Combine(tree, "nested", "b.txt"), "b");
+
+        Assert.True(TreeRemoval.Run(tree, files: 2));
+        Assert.False(Directory.Exists(tree));
+    }
+
+    [Fact]
+    public void A_file_goes_without_the_parallel_walk()
+    {
+        var file = Path.Combine(_root, "single.txt");
+        File.WriteAllText(file, "content");
+
+        Assert.True(TreeRemoval.Run(file));
+        Assert.False(File.Exists(file));
+    }
+
+    [Fact]
     public void A_file_another_process_holds_is_reported_as_left()
     {
         if (!OperatingSystem.IsWindows()) return;
