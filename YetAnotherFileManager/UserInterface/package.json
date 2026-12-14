@@ -9,7 +9,7 @@
     "build": "tsc -b && vite build && node node_modules/@t2penbix99wcoxkv3a4g/photino-net-utils/scripts/copy-build.mjs",
     "preview": "vite preview",
     "test": "vitest run",
-    "attributions": "node node_modules/@t2penbix99wcoxkv3a4g/photino-net-utils/scripts/generate-attributions.mjs",
+    "attributions": "node scripts/resolve-package-versions.mjs && node node_modules/@t2penbix99wcoxkv3a4g/photino-net-utils/scripts/generate-attributions.mjs",
     "upgrade": "node -e \"require('fs').rmSync('package-lock.json',{force:true})\" && npx npm-check-updates -u"
   },
   "dependencies": {

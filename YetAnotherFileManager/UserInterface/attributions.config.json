@@ -1,4 +1,12 @@
 {
   "format": "json",
-  "extras": []
+  "project": "../obj/attributions.csproj",
+  "extras": [
+    {
+      "name": "UnRAR",
+      "version": "7.1.0",
+      "license": "UnRAR restriction",
+      "file": "../Native/licenses/UnRAR.txt"
+    }
+  ]
 }
