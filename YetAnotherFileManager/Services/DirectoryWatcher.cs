@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using PhotinoNetUtils.Extensions;
 using PhotinoNetUtils.Utils;
 using YetAnotherFileManager.Messaging;
@@ -22,7 +23,14 @@ internal partial class DirectoryWatcher
 
     /// <summary>The folders on screen right now, as the union of every surface's list.</summary>
     private readonly HashSet<string> _watched = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, FileSystemWatcher> _watchers = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    ///     The live watcher of each folder. Concurrent because the listing asks whether a folder is
+    ///     covered every time it answers from its own walk, and the gate below is held while folders
+    ///     are stamped — a disk call that read must not wait behind.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, FileSystemWatcher> _watchers =
+        new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     ///     How long one folder gathers its events before the interface is told to re-read it. One
@@ -146,6 +154,16 @@ internal partial class DirectoryWatcher
         lock (_gate)
             return _watched.Count == 0 || path is not null && _watched.Contains(Normalized(path));
     }
+
+    /// <summary>
+    ///     Whether a live watcher holds this folder. Every change to a watched folder is reported, so
+    ///     the listing may keep answering from its walk until this says otherwise instead of walking
+    ///     again on a timer; a folder that refused a watcher, or one no surface shows, is not covered
+    ///     and is read normally.
+    /// </summary>
+    internal bool Watches(string? path) =>
+        path is { Length: > 0 }
+        && (_watchers.ContainsKey(path) || _watchers.ContainsKey(Normalized(path)));
 
     private static string Normalized(string path) => Path.TrimEndingDirectorySeparator(path);
 
@@ -368,7 +386,7 @@ internal partial class DirectoryWatcher
 
     private void Remove(string path)
     {
-        if (_watchers.Remove(path, out var watcher))
+        if (_watchers.TryRemove(path, out var watcher))
             watcher.Dispose();
 
         if (_timers.Remove(path, out var timer))
@@ -512,7 +530,7 @@ internal partial class DirectoryWatcher
         Serilog.Log.Warning(args.GetException(), "Folder watcher failed for {Path}", path);
 
         lock (_gate)
-            if (_watchers.Remove(path, out var watcher))
+            if (_watchers.TryRemove(path, out var watcher))
                 watcher.Dispose();
 
         Notify(path);
@@ -528,13 +546,10 @@ internal partial class DirectoryWatcher
         FolderMeasureService.Instance.MarkChanged(path);
 
         // Rows painted from the entries' own numbers leave the entry list as it is, so the walk the
-        // pages read stays valid; anything else drops it.
+        // pages read stays valid; anything else marks it as old news, which the next read answers
+        // from what is on screen while it is walked again in the background.
         if (entries is null)
-        {
-            // The paging route may still be serving the walk made before the change, so the folder is
-            // dropped here as well as reported to the window.
             ListingSource.Invalidate(path);
-        }
 
         // A written file can change what the repository says about it, whatever the row shows.
         GitStatus.Invalidate(path);

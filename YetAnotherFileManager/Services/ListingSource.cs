@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using PhotinoNetUtils.Hosting;
+using Serilog;
 using YetAnotherFileManager.Messaging;
 using YetAnotherFileManager.Models;
 
@@ -15,17 +16,24 @@ namespace YetAnotherFileManager.Services;
 ///     every page after that. Each of those used to walk the directory again: a folder with 100 000
 ///     entries was enumerated once per page, so a quick scroll paid for the same disk work a dozen
 ///     times. The walk is kept here in memory instead (the memory settings already hold thumbnails
-///     and folder walks, so the cost is expected), and a folder is walked again when a listing
-///     explicitly refreshes it or when the watcher reports a change.
+///     and folder walks, so the cost is expected), and a folder is walked again when the watcher
+///     reports a change.
+/// </remarks>
+/// <remarks>
+///     A change does not throw that walk away. Every surface showing the folder — the window, the
+///     sidebar, the overview, the folder picker — is told about it at the same time, and the walk one
+///     of them makes answers the rest: a surface reads what is already there instead of enumerating a
+///     hundred thousand entries again for rows the first walk had. The watched folder's version, not
+///     the clock, says whether the walk is still the disk's answer.
 /// </remarks>
 internal sealed class ListingSource : IListingSource
 {
     public static readonly ListingSource Instance = new();
 
     /// <summary>
-    ///     How long an unused walk stays. Scrolling a folder is usually a few seconds, and a window
-    ///     that comes back later refreshes the listing first, so this only bounds how long a stale
-    ///     walk could be served when the watcher missed a change.
+    ///     How long an unused walk stays when nothing watches the folder. Scrolling a folder is
+    ///     usually a few seconds, so this only bounds how long a walk nobody can vouch for is served
+    ///     before the folder is walked again.
     /// </summary>
     private static readonly TimeSpan Lifetime = TimeSpan.FromSeconds(30);
 
@@ -50,7 +58,12 @@ internal sealed class ListingSource : IListingSource
     private readonly ConcurrentDictionary<string, long> _versions =
         new(StringComparer.OrdinalIgnoreCase);
 
-    private sealed record CachedListing(FsListPayload Payload, long At, int Entries);
+    /// <summary>
+    ///     A walk, when it was taken, the version it answers for, the visibility it was filtered for,
+    ///     and what it costs the budget.
+    /// </summary>
+    private sealed record CachedListing(FsListPayload Payload, long At, long Version,
+        (bool Hidden, bool System) Visibility, int Entries);
 
     /// <summary>
     ///     How long a folder is left alone after a walk, on top of the time that walk took: a folder
@@ -67,16 +80,27 @@ internal sealed class ListingSource : IListingSource
     private long _version;
 
     /// <summary>
-    ///     Metadata for the window. A navigation or a refresh asks for the disk's current answer, so
-    ///     it walks the folder and replaces whatever the pages were reading from. A folder being read
-    ///     again waits for the rest of its own pace when it arrives before the last walk could have
-    ///     paid off; a folder being entered never waits.
+    ///     Metadata for the window. A folder the watcher covers, whose walk landed within the folder's
+    ///     own pace, is answered from that walk: every surface showing a changed folder asks within a
+    ///     few milliseconds of the others, so the walk the first one makes answers all of them instead
+    ///     of each paying a walk of its own. Anything else walks, and a request that arrives while
+    ///     that walk runs shares it. A folder being read again waits for the rest of its own pace when
+    ///     it arrives before the last walk could have paid off; a folder being entered never waits.
     /// </summary>
     public async Task<FsListPayload> RefreshAsync(string path, bool measure, bool repeated,
         CancellationToken cancellationToken)
     {
+        var asked = Environment.TickCount64;
+
+        if (KeptSince(path, asked) is { } walked)
+            return walked;
+
         if (repeated)
             await WaitForPaceAsync(path, cancellationToken);
+
+        // The pace this waited out is the window another surface's walk had to land in.
+        if (KeptSince(path, asked) is { } paced)
+            return paced;
 
         return await WalkAsync(path, measure).WaitAsync(cancellationToken);
     }
@@ -90,8 +114,7 @@ internal sealed class ListingSource : IListingSource
         if (!_walks.TryGetValue(path, out var walk))
             return;
 
-        var pace = Math.Max(MinimumPace.TotalMilliseconds, walk.Took * 3);
-        var wait = pace - (Environment.TickCount64 - walk.At);
+        var wait = Pace(walk) - (Environment.TickCount64 - walk.At);
 
         if (wait <= 0)
             return;
@@ -106,7 +129,19 @@ internal sealed class ListingSource : IListingSource
         }
     }
 
-    /// <summary>A page is cut from the walk the metadata call just made, not from a new one.</summary>
+    /// <summary>
+    ///     How long a folder is left alone after a walk, counted from the moment it finished: a folder
+    ///     that reads in a few milliseconds is ready again at once, one that takes a second is not
+    ///     read four times in it.
+    /// </summary>
+    private static double Pace((long At, long Took) walk) =>
+        Math.Max(MinimumPace.TotalMilliseconds, walk.Took * 3);
+
+    /// <summary>
+    ///     A page is cut from the walk the metadata call just made, not from a new one. A walk a change
+    ///     overtook is still the rows the window shows, so it is answered as it is and read again once
+    ///     in the background: a scroll never waits for a walk of the whole folder.
+    /// </summary>
     public async Task<FsListPayload> PayloadAsync(string path, CancellationToken cancellationToken)
     {
         if (TryRead(path) is { } cached)
@@ -123,30 +158,88 @@ internal sealed class ListingSource : IListingSource
             [.. payload.Entries.Select(ToEntry)]);
     }
 
-    /// <summary>Drops a folder's walk after something changed it, so the next page reads the disk.</summary>
+    /// <summary>
+    ///     Marks a folder's walk as old news after something changed it, so the next read answers from
+    ///     what is on screen and reads the disk once in the background.
+    /// </summary>
     public static void Invalidate(string? path)
     {
         if (string.IsNullOrWhiteSpace(path))
             return;
 
         Instance._versions[path] = Interlocked.Increment(ref Instance._version);
-        Instance.Remove(path);
         Instance._inflight.TryRemove(path, out _);
     }
 
+    /// <summary>
+    ///     The walk kept for a folder, when there is one to answer from. A watched folder keeps
+    ///     answering from the walk a change overtook — those rows are already on screen — and that
+    ///     walk is read again in the background. A folder nothing watches has nobody to report a
+    ///     change, so its walk is served for the lifetime only; after that it is not trusted at all.
+    /// </summary>
     private FsListPayload? TryRead(string path)
     {
         if (path.Length == 0 || IsVirtual(path) || !_cache.TryGetValue(path, out var cached))
             return null;
 
-        if (Environment.TickCount64 - cached.At > (long)Lifetime.TotalMilliseconds)
+        if (!Watched(path, cached.Payload.Path)
+            && Environment.TickCount64 - cached.At > (long)Lifetime.TotalMilliseconds)
         {
             Remove(path);
             return null;
         }
 
+        // The pages read the previous walk while it is being read again: that is what turns a change
+        // into one walk for the folder instead of a walk per surface that noticed the change.
+        if (!Answers(cached, path))
+            Revalidate(path);
+
         return cached.Payload;
     }
+
+    /// <summary>
+    ///     The walk kept for a folder, when the watcher can vouch for it — the folder is watched and
+    ///     nothing invalidated the walk since — and it landed within the folder's own pace before the
+    ///     given moment. A request made then would have collected those rows again, so the walk is
+    ///     its answer rather than one more enumeration of the same folder.
+    /// </summary>
+    private FsListPayload? KeptSince(string path, long asked)
+    {
+        if (path.Length == 0 || IsVirtual(path) || !_cache.TryGetValue(path, out var cached)
+            || !Watched(path, cached.Payload.Path) || !Answers(cached, path))
+            return null;
+
+        var pace = _walks.TryGetValue(path, out var walk) ? Pace(walk) : MinimumPace.TotalMilliseconds;
+
+        return cached.At >= asked - (long)pace ? cached.Payload : null;
+    }
+
+    /// <summary>Whether the walk kept for a folder already answers for the folder as it is now.</summary>
+    private static bool Settled(string path) =>
+        Instance._cache.TryGetValue(path, out var cached) && Answers(cached, path);
+
+    /// <summary>
+    ///     Whether a live watcher covers this folder, under the name it was asked for or the one it
+    ///     resolved to. Only a watched folder reports every change to it, so only its walk can be
+    ///     kept until the watcher says otherwise instead of until the clock runs out.
+    /// </summary>
+    private static bool Watched(string path, string resolved) =>
+        DirectoryWatcher.Instance.Watches(resolved) || DirectoryWatcher.Instance.Watches(path);
+
+    /// <summary>
+    ///     Whether a walk was taken after the last change reported for its folder, and under the
+    ///     settings that decide whether hidden and system entries are in it. A window that turned
+    ///     hidden files on needs the folder read again whatever the watcher says: the walk it already
+    ///     has was filtered the other way.
+    /// </summary>
+    private static bool Answers(CachedListing cached, string path) =>
+        cached.Version == VersionOf(path)
+        && cached.Version == VersionOf(cached.Payload.Path)
+        && cached.Visibility == Visibility();
+
+    /// <summary>The settings a walk's rows are filtered by, read from the one place that owns them.</summary>
+    private static (bool Hidden, bool System) Visibility() =>
+        (FileVisibility.ShowHidden, FileVisibility.ShowSystem);
 
     private Task<FsListPayload> WalkAsync(string path, bool measure)
     {
@@ -168,6 +261,9 @@ internal sealed class ListingSource : IListingSource
     private async Task<FsListPayload> LoadAsync(string path, bool measure)
     {
         var version = VersionOf(path);
+        // Taken before the walk: a visibility that changes while the folder is being read is then
+        // older than the walk and costs one more read, rather than being kept as if it matched.
+        var visibility = Visibility();
         var started = Environment.TickCount64;
         var payload = await FileSystemService.List(path, measure);
 
@@ -178,22 +274,64 @@ internal sealed class ListingSource : IListingSource
         if (!string.Equals(payload.Path, path, StringComparison.OrdinalIgnoreCase))
             RememberWalk(path, started);
 
+        // The walk answers for the folder it started on. A change that landed while it was reading
+        // makes it old news, and reading the folder once more in the background is what keeps the
+        // listing current without a request the change itself does not make.
+        if (version != VersionOf(path) || version != VersionOf(payload.Path))
+        {
+            Revalidate(path);
+            return payload;
+        }
+
         // The page requests the path the metadata reply carried (a request may be "~" or a relative
         // path), so the walk is filed under the resolved folder as well as under the request.
-        if (path.Length > 0 && !IsVirtual(path) && version == VersionOf(path)
-                                                       && version == VersionOf(payload.Path))
+        if (path.Length > 0 && !IsVirtual(path))
         {
-            Store(payload.Path, payload, payload.Entries.Count);
+            Store(payload.Path, payload, payload.Entries.Count, version, visibility);
 
             // An alias costs no entries: the budget counts the walk once, not once per name.
             if (!string.Equals(payload.Path, path, StringComparison.OrdinalIgnoreCase))
-                Store(path, payload, 0);
+                Store(path, payload, 0, version, visibility);
         }
 
         return payload;
     }
 
-    private long VersionOf(string path) => _versions.TryGetValue(path, out var version) ? version : 0;
+    /// <summary>
+    ///     Reads a folder again after its walk went stale, so the next read finds the disk's answer
+    ///     without having waited for it. The pace keeps a folder something writes into from being
+    ///     read once per change, and a change that lands during this pass schedules the next one: a
+    ///     burst of them costs one pass, not one per change.
+    /// </summary>
+    private void Revalidate(string path)
+    {
+        // A virtual folder is never cached here, so reading it again would only repeat itself.
+        if (path.Length == 0 || IsVirtual(path))
+            return;
+
+        _ = Task.Run(async () =>
+        {
+            await WaitForPaceAsync(path, CancellationToken.None);
+
+            // The read may already have been made by a request that got there first.
+            if (Settled(path))
+                return;
+
+            try
+            {
+                await WalkAsync(path, false);
+            }
+            catch (Exception ex)
+            {
+                // Nobody asked for this read, so a folder that refused it is left to the next request
+                // that does; the walk the pages are showing is still there.
+                Log.Debug(ex, "Could not read {Path} again", path);
+            }
+        });
+    }
+
+    private static long VersionOf(string path) =>
+        Instance._versions.TryGetValue(path, out var version) ? version : 0;
 
     /// <summary>Records how long one walk took, for the pace the next request for it waits out.</summary>
     private void RememberWalk(string path, long started)
@@ -208,9 +346,10 @@ internal sealed class ListingSource : IListingSource
         _walks[path] = (at, at - started);
     }
 
-    private void Store(string path, FsListPayload payload, int entries)
+    private void Store(string path, FsListPayload payload, int entries, long version,
+        (bool Hidden, bool System) visibility)
     {
-        var entry = new CachedListing(payload, Environment.TickCount64, entries);
+        var entry = new CachedListing(payload, Environment.TickCount64, version, visibility, entries);
 
         if (_cache.TryGetValue(path, out var previous))
             Interlocked.Add(ref _cachedEntries, entry.Entries - previous.Entries);

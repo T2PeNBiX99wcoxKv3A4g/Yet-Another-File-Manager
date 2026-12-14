@@ -44,8 +44,22 @@ internal sealed class ListingPages
                 known.Used = Environment.TickCount64;
                 return known;
             }
+        }
 
-            var folder = new Folder(payload, DirectoryIndex.SignatureOf(payload.Entries));
+        // Mapping a walk of a big folder costs as much as sorting it, so it happens outside the gate
+        // too: one folder's hundred thousand rows must never hold another folder's scroll.
+        var folder = new Folder(payload, DirectoryIndex.SignatureOf(payload.Entries));
+
+        lock (_gate)
+        {
+            // Another request may have mapped this walk while this one was busy. Both answer the
+            // same pages, and the one already kept is the one the page orders are cached on.
+            if (_folders.TryGetValue(path, out var raced) && ReferenceEquals(raced.Payload, payload))
+            {
+                raced.Used = Environment.TickCount64;
+                return raced;
+            }
+
             _folders[path] = folder;
 
             while (_folders.Count > Keep)
@@ -69,13 +83,37 @@ internal sealed class ListingPages
         {
             if (folder.Sorted.TryGetValue(key, out var known))
                 return known;
+        }
 
-            var list = new List<ListingEntry>(folder.Entries);
-            list.Sort((left, right) => Compare(left, right, sort, descending));
+        // Built outside the gate: sorting one folder's hundred thousand entries would otherwise hold
+        // every other page request for as long as it takes.
+        var list = Order(folder, sort, descending);
+
+        lock (_gate)
+        {
+            // A second request may have built this same order meanwhile; either copy is that order,
+            // and keeping the one already there is what makes the two agree from then on.
+            if (folder.Sorted.TryGetValue(key, out var raced))
+                return raced;
 
             folder.Sorted[key] = list;
             return list;
         }
+    }
+
+    /// <summary>
+    ///     The folder in one page order. The walk already arrives folders-first and then by name, for
+    ///     a folder on disk and inside an archive alike, so that order is the walk itself: neither a
+    ///     copy nor a sort is spent on the order a listing opens with.
+    /// </summary>
+    private static List<ListingEntry> Order(Folder folder, string sort, bool descending)
+    {
+        if (sort == "name" && !descending)
+            return folder.Entries;
+
+        var list = new List<ListingEntry>(folder.Entries);
+        list.Sort((left, right) => Compare(left, right, sort, descending));
+        return list;
     }
 
     private static int Compare(ListingEntry left, ListingEntry right, string sort, bool descending)
@@ -128,6 +166,10 @@ internal sealed class ListingPages
 
         public long Used { get; set; } = Environment.TickCount64;
 
+        /// <summary>
+        ///     The walk's own order, which the name order is served from as it is: it is read by
+        ///     every request on this walk, so nothing may sort or change it.
+        /// </summary>
         public List<ListingEntry> Entries { get; } = [.. payload.Entries.Select(ToEntry)];
 
         /// <summary>The same list under one sort, so scrolling never re-sorts.</summary>
