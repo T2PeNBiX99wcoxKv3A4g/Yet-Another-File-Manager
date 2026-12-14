@@ -1,7 +1,7 @@
 import {type ReactNode, useEffect, useLayoutEffect, useRef, useState} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
-import {listDirectory, type Place} from "../api/files";
+import {listNames, type Place} from "../api/files";
 import {isShareLocation, parseShareLocation, shareLocation} from "../api/share";
 import {openWith, showProperties} from "../api/operations";
 import {useQuickAccess} from "../quick";
@@ -115,8 +115,10 @@ export function PathBar({path, label, icon, focusToken, onNavigate, onContextMen
         if (target.length > 0 && (target !== path || newTab)) onNavigate(target, newTab);
     };
 
-    // Explorer's address bar suggests the folders beside what is being typed. The listing is
-    // debounced so holding a key down does not ask the disk for every character.
+    // Explorer's address bar suggests the names beside what is being typed. The host reads the
+    // folder's names alone, after a short pause, so holding a key down does not ask the disk for
+    // every character; a request the next keystroke supersedes is aborted so its answer can never
+    // paint over the newer one.
     useEffect(() => {
         if (!editing) {
             setSuggestions([]);
@@ -129,30 +131,31 @@ export function PathBar({path, label, icon, focusToken, onNavigate, onContextMen
             return;
         }
 
-        let cancelled = false;
+        const request = new AbortController();
         const timer = window.setTimeout(() => {
-            void listDirectory(query.parent, false).then(
-                (listing) => {
-                    if (cancelled) return;
+            void listNames(query.parent, request.signal).then(
+                (names) => {
+                    if (request.signal.aborted) return;
 
                     const prefix = query.prefix.toLowerCase();
-                    const matches = listing.entries
-                        .filter((entry) => entry.isDirectory && entry.name.toLowerCase().startsWith(prefix))
-                        .sort((left, right) => left.name.localeCompare(right.name))
+                    // The host answers with the folder names already sorted, which is the order the
+                    // suggestions read in.
+                    const matches = names
+                        .filter((name) => name.toLowerCase().startsWith(prefix))
                         .slice(0, 40)
-                        .map((entry) => ({name: entry.name, path: entry.fullPath}));
+                        .map((name) => ({name, path: `${query.parent}${name}`}));
 
                     setSuggestions(matches);
                     setActiveSuggestion(0);
                 },
                 () => {
-                    if (!cancelled) setSuggestions([]);
+                    if (!request.signal.aborted) setSuggestions([]);
                 },
             );
         }, 120);
 
         return () => {
-            cancelled = true;
+            request.abort();
             window.clearTimeout(timer);
         };
     }, [draft, editing]);

@@ -20,6 +20,7 @@ import {
     forceArchive,
     extractArchiveEntry,
     type FileEntry,
+    forgetListing,
     listDirectory,
     listDirectoryCached,
     listDrives,
@@ -436,6 +437,101 @@ function statusLine(t: Translate, listing: DirectoryListing): string {
 
     return plural(t, listing.entries.length, "k_1_item_size", "count_items_size",
         {size: formatBytes(total)});
+}
+
+/** True when two rows would draw the same, so a refresh can keep the object the list already has. */
+function sameRow(left: FileEntry, right: FileEntry): boolean {
+    return left.fullPath === right.fullPath && left.isDirectory === right.isDirectory
+        && left.size === right.size && left.modified === right.modified && left.created === right.created
+        && left.isHidden === right.isHidden && left.isSystem === right.isSystem
+        && left.linkCount === right.linkCount && left.iconSource === right.iconSource
+        && left.linkTarget === right.linkTarget && left.linkValid === right.linkValid
+        && left.isEncrypted === right.isEncrypted;
+}
+
+/**
+ * Folds a fresh read of a folder into the listing on screen instead of replacing it, so the pages
+ * the user already scrolled through stay and the view no longer jumps back to the first page.
+ *
+ * A read only covers the folder's first page. The last of its rows that the list on screen also
+ * holds is the anchor: every row before the anchor was read again, so a row the read no longer has
+ * is gone and a name only the read has is new. Every row after the anchor still follows it in the
+ * folder and is kept as it is — a row that disappeared there is only noticed once it is read again,
+ * which is what keeps a refresh from throwing away pages the user fetched.
+ */
+function mergeListing(previous: DirectoryListing | null, fresh: DirectoryListing,
+                      view: ResolvedView): DirectoryListing {
+    // Another folder: the rows on screen are not this one's.
+    if (!previous || !samePath(previous.path, fresh.path))
+        return fresh;
+
+    // Nothing loaded beyond what the read brought, or the folder read in another order (sorting a
+    // column replaces every page), so there is nothing that could stay where it is.
+    if (previous.entries.length <= fresh.entries.length
+        || previous.view?.sort !== fresh.view?.sort
+        || previous.view?.sortDescending !== fresh.view?.sortDescending)
+        return fresh;
+
+    const reread = new Set(fresh.entries.map((entry) => normalizePath(entry.fullPath)));
+
+    let anchor = previous.entries.length - 1;
+    while (anchor >= 0 && !reread.has(normalizePath(previous.entries[anchor].fullPath)))
+        anchor--;
+
+    // The read shares no row with the list on screen: it has to replace it.
+    if (anchor < 0)
+        return fresh;
+
+    // The rows of the window as the list already has them, so one that did not move keeps its
+    // object and the list's row cache survives the refresh.
+    const before = new Map<string, FileEntry>();
+
+    for (let index = 0; index <= anchor && before.size < reread.size; index++) {
+        const row = previous.entries[index];
+        const key = normalizePath(row.fullPath);
+
+        if (reread.has(key))
+            before.set(key, row);
+    }
+
+    const rows: FileEntry[] = [];
+    let moved = false;
+
+    for (const entry of fresh.entries) {
+        const row = before.get(normalizePath(entry.fullPath));
+
+        if (!row) {
+            rows.push(entry);
+            continue;
+        }
+
+        const same = sameRow(row, entry);
+
+        rows.push(same ? row : entry);
+
+        if (!same) moved = true;
+    }
+
+    const merged = [...rows, ...previous.entries.slice(anchor + 1)];
+
+    // A folder that lost rows past the read's page no longer adds up to the count the read brought.
+    if (merged.length > fresh.total)
+        merged.length = Math.max(fresh.total, 0);
+
+    // Nothing moved: the list keeps the array it has, and with it its row cache and its scroll.
+    const still = merged.length === previous.entries.length
+        && merged.every((row, index) => row === previous.entries[index]);
+
+    return {
+        ...fresh,
+        entries: still ? previous.entries : merged,
+        signature: still ? previous.signature : previous.signature + 1,
+        // A row whose numbers moved has moved in a modified or created order too, and only a whole
+        // read knows where to; a list in that order puts its rows back in place itself.
+        ordered: moved && (view.sort === "modified" || view.sort === "created") ? false : fresh.ordered,
+        folderSizes: {...previous.folderSizes, ...fresh.folderSizes},
+        counts: {...previous.counts, ...fresh.counts},
+    };
 }
 
 /**
@@ -1044,8 +1140,11 @@ export default function App() {
         }
     }, [includeLinks, patch, withMeasurements]);
 
+    /** The reads that are still running in each tab, so a change can be painted after them. */
+    const reads = useRef(new Map<string, Promise<void>>());
+
     /** Opens a folder in a tab, recording it in that tab's history. */
-    const load = useCallback(async (id: string, path?: string, keepFresh = false) => {
+    const readTab = useCallback(async (id: string, path?: string, keepFresh = false) => {
         const current = beginLoad(id);
 
         resetFind();
@@ -1110,7 +1209,10 @@ export default function App() {
             }
 
             patch(id, (tab) => ({
-                listing: withMeasurements(listing),
+                // A refresh keeps the pages the user already fetched; only a new folder starts over.
+                listing: withMeasurements(keepFresh && tab.listing
+                    ? mergeListing(tab.listing, listing, resolveView(tab, viewDefaults))
+                    : listing),
                 view: listing.view ?? null,
                 loading: false,
                 fresh: false,
@@ -1169,7 +1271,21 @@ export default function App() {
                     }),
             }));
         }
-    }, [beginLoad, includeLinks, patch, reportFocus, resetFind, showCached, withMeasurements]);
+    }, [beginLoad, includeLinks, patch, reportFocus, resetFind, showCached, viewDefaults, withMeasurements]);
+
+    /**
+     * The same read, kept per tab. A change that arrives while a folder is still being read has to
+     * be painted after that read, or the read's older answer would land on top of it.
+     */
+    const load = useCallback((id: string, path?: string, keepFresh = false): Promise<void> => {
+        const read: Promise<void> = readTab(id, path, keepFresh).finally(() => {
+            if (reads.current.get(id) === read)
+                reads.current.delete(id);
+        });
+
+        reads.current.set(id, read);
+        return read;
+    }, [readTab]);
 
     /** The pages being fetched right now, so a scroll that fires every frame asks once. */
     const loadingMore = useRef(new Set<string>());
@@ -3763,58 +3879,41 @@ export default function App() {
 
             if (targets.length === 0) return;
 
+            // Whatever the window already answered for this folder predates the change; the read
+            // below is the one that replaces it.
+            forgetListing(changed);
+
             // The entries refresh right away; asking for sizes here also queues the new folders for
             // a background measurement instead of leaving them unsized until the folder is reopened.
             void listDirectory(changed, true, includeLinks, 0, undefined, undefined, true)
                 .then((listing) => {
-                    // A refresh reads the index before a pending measurement write lands; keep the
-                    // numbers the window already has so they do not blink away.
-                    const refreshed = (previous?: DirectoryListing): DirectoryListing => withMeasurements({
-                        ...listing,
-                        folderSizes: {...(previous?.folderSizes ?? {}), ...listing.folderSizes},
-                        counts: {...(previous?.counts ?? {}), ...listing.counts},
-                    });
+                    // A read that started before this change may still be in flight. Painting after
+                    // it is what keeps the change from being overwritten a moment later.
+                    const paint = async (id: string) => {
+                        const running = reads.current.get(id);
 
-                    // A read that started before this change may still be in flight. Waiting for it
-                    // and painting afterwards is what keeps the change from being lost, which used
-                    // to leave a folder looking right only after walking out and back into it.
-                    const patchOnceLoaded = (id: string, attempts: number) => {
-                        window.setTimeout(() => {
-                            const after = stateRef.current.tabs.find((item) => item.id === id);
+                        if (running)
+                            await running;
 
-                            if (!after || kindOf(after) !== "files" || !samePath(folderOf(after), listing.path))
-                                return;
+                        const latest = stateRef.current.tabs.find((item) => item.id === id);
 
-                            if (after.loading) {
-                                if (attempts > 1)
-                                    patchOnceLoaded(id, attempts - 1);
+                        if (!latest || kindOf(latest) !== "files" || !latest.listing
+                            || !samePath(latest.listing.path, listing.path))
+                            return;
 
-                                return;
-                            }
-
-                            patch(id, () => ({listing: refreshed(after.listing ?? undefined)}));
-                        }, 300);
+                        // The rows the user already scrolled through stay; only what the read
+                        // changed is renewed, so the view is never thrown back to the first page.
+                        patch(id, () => ({
+                            listing: withMeasurements(
+                                mergeListing(latest.listing, listing, resolveView(latest, viewDefaults))),
+                        }));
                     };
 
-                    for (const tab of targets) {
-                        const latest = stateRef.current.tabs.find((item) => item.id === tab.id);
-
-                        if (!latest || kindOf(latest) !== "files")
-                            continue;
-
-                        if (!samePath(folderOf(latest), listing.path))
-                            continue;
-
-                        if (latest.loading) {
-                            patchOnceLoaded(tab.id, 10);
-                            continue;
-                        }
-
-                        patch(tab.id, () => ({listing: refreshed(latest.listing ?? undefined)}));
-                    }
+                    for (const tab of targets)
+                        void paint(tab.id);
                 }, () => undefined);
         });
-    }, [includeLinks, load, patch, patchEntries, withMeasurements]);
+    }, [includeLinks, load, patch, patchEntries, viewDefaults, withMeasurements]);
 
     const canBack = active.index > 0;
     const canForward = active.index < active.history.length - 1;

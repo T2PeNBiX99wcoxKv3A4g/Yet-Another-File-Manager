@@ -3403,7 +3403,8 @@ function FolderBody({
         listDirectory(path).then(setListing, () => setListing(null));
     }, [path, visibilityVersion]);
 
-    // The folder is one of the ones the overview watches, so it keeps itself current.
+    // The folder is one of the ones the overview watches, so it keeps itself current. A change makes
+    // the last answer old news, so this read asks the disk rather than reusing it.
     useEffect(() => {
         if (!Native.available) return;
 
@@ -3411,7 +3412,8 @@ function FolderBody({
             if (typeof data?.path !== "string") return;
             if (!samePath(data.path, path)) return;
 
-            void listDirectory(path, false).then(setListing, () => undefined);
+            void listDirectory(path, false, false, 0, undefined, undefined, true)
+                .then(setListing, () => undefined);
         });
     }, [path]);
 

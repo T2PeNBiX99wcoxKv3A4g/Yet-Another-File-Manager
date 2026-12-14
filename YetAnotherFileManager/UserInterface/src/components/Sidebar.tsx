@@ -419,7 +419,9 @@ function FolderItems({path, onNavigate}: { path: string; onNavigate: (path: stri
         listDirectory(path, false).then(setListing, () => setListing(null));
     }, [path]);
 
-    // A pinned folder is one of the folders the overview watches, so it stays current too.
+    // A pinned folder is one of the folders the overview watches, so it stays current too. The
+    // change is the host's word that the folder is not what the window last read, so this asks the
+    // disk again instead of reusing an answer that predates it.
     useEffect(() => {
         if (!path || !Native.available) return;
 
@@ -427,7 +429,8 @@ function FolderItems({path, onNavigate}: { path: string; onNavigate: (path: stri
             if (typeof data?.path !== "string") return;
             if (!samePath(data.path, path)) return;
 
-            void listDirectory(path, false).then(setListing, () => undefined);
+            void listDirectory(path, false, false, 0, undefined, undefined, true)
+                .then(setListing, () => undefined);
         });
     }, [path]);
 

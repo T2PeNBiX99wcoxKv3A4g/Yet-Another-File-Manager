@@ -4,7 +4,7 @@ import {fetchListing} from "./listing";
 import {configDefaults} from "./settings";
 import {decodeBlock} from "./data";
 import {dataBase} from "./icons";
-import {isArchiveLocation} from "../utils/format";
+import {isArchiveLocation, normalizePath} from "../utils/format";
 
 export interface FileEntry {
     name: string;
@@ -271,13 +271,10 @@ export async function listMeta(path?: string, sizes = true, includeLinks = false
     });
 }
 
-/**
- * Lists one directory: its metadata from the host, then the first page of entries over the data
- * plane. Further pages come from {@link listPage} as the window scrolls.
- */
-export async function listDirectory(path?: string, sizes = true, includeLinks = false,
-                                    codePage = 0, password?: string, id?: string,
-                                    refresh = false): Promise<DirectoryListing> {
+/** One read of a folder: its metadata from the host, then the first page of entries. */
+async function readDirectory(path: string | undefined, sizes: boolean, includeLinks: boolean,
+                             codePage: number, password: string | undefined, id: string | undefined,
+                             refresh: boolean): Promise<DirectoryListing> {
     // A folder inside an archive is still opened by the host: it is a virtual path the data plane
     // does not walk, and it may need a password that must not travel in a URL.
     if (path && isArchiveLocation(path))
@@ -299,6 +296,132 @@ export async function listDirectory(path?: string, sizes = true, includeLinks = 
     });
 
     return {...meta, entries: page.entries, ordered: true};
+}
+
+/**
+ * A read every surface shares. A tab, the sidebar, the overview and the folder picker all ask for
+ * the same folder within a few milliseconds of each other, and each of those used to walk the disk
+ * on its own.
+ */
+interface SharedListing {
+    /** The read itself; every caller gets this one answer. */
+    promise: Promise<DirectoryListing>;
+    /** When it landed, in Unix milliseconds. 0 while it is still running. */
+    at: number;
+    running: boolean;
+}
+
+/** What a folder answers right now, by everything that changes the rows. */
+const SharedListings = new Map<string, SharedListing>();
+
+/** How long a read that landed answers the next surface; anything later asks the disk again. */
+const ListingReuse = 500;
+
+/** Marks the reads that measured child folders. */
+const MeasuredSuffix = "\u0000sizes";
+
+/**
+ * The key one read is shared under: everything that changes the rows, and nothing about how the
+ * read is paced. Two spellings of one folder are one key, so the address bar and a tab that typed
+ * the path differently still share the walk.
+ */
+function listingKey(path: string | undefined, includeLinks: boolean, codePage: number,
+                    password?: string): string {
+    return `${normalizePath(path ?? "")}\u0000${includeLinks ? 1 : 0}\u0000${codePage}\u0000${password ?? ""}`;
+}
+
+/**
+ * Drops the answers that landed before a change, so the next read walks the disk. A read that is
+ * still in flight is left alone: every surface already shares it, and the host forgets its own
+ * copy of the folder on the same event.
+ */
+export function forgetListing(path: string): void {
+    const prefix = `${normalizePath(path)}\u0000`;
+
+    for (const [key, shared] of SharedListings)
+        if (!shared.running && key.startsWith(prefix))
+            SharedListings.delete(key);
+}
+
+/** Keeps only the folders of the current burst; an answer that landed is useless after a moment. */
+function sweepListings(now: number): void {
+    for (const [key, shared] of SharedListings)
+        if (!shared.running && now - shared.at > ListingReuse)
+            SharedListings.delete(key);
+}
+
+/**
+ * Lists one directory: its metadata from the host, then the first page of entries over the data
+ * plane. Further pages come from {@link listPage} as the window scrolls.
+ *
+ * Callers asking for the same folder at the same time share one walk, and a caller that arrives
+ * right after one landed gets that answer instead of a second walk. Only a refresh reads the disk
+ * again: it shares what is still in flight, a landed answer no longer.
+ */
+export async function listDirectory(path?: string, sizes = true, includeLinks = false,
+                                    codePage = 0, password?: string, id?: string,
+                                    refresh = false): Promise<DirectoryListing> {
+    const key = listingKey(path, includeLinks, codePage, password);
+    const measured = key + MeasuredSuffix;
+
+    // A measured read carries the child sizes an unmeasured one lacks, so it answers both.
+    const candidates = sizes ? [measured] : [measured, key];
+    const now = Date.now();
+
+    sweepListings(now);
+
+    for (const candidate of candidates) {
+        const shared = SharedListings.get(candidate);
+
+        if (!shared)
+            continue;
+
+        if (!shared.running && refresh)
+            continue;
+
+        return await shared.promise;
+    }
+
+    const target = sizes ? measured : key;
+    const entry: SharedListing = {
+        promise: readDirectory(path, sizes, includeLinks, codePage, password, id, refresh),
+        at: 0,
+        running: true,
+    };
+
+    SharedListings.set(target, entry);
+
+    try {
+        const listing = await entry.promise;
+
+        entry.running = false;
+        entry.at = Date.now();
+        return listing;
+    } catch (cause) {
+        // A failed read answers nobody twice; the next surface asks the disk itself.
+        if (SharedListings.get(target) === entry)
+            SharedListings.delete(target);
+
+        throw cause;
+    }
+}
+
+/**
+ * The names directly inside a folder, for the address bar. The host answers the names alone, so
+ * typing a path never pays for a walk, a folder index and a page of rows.
+ */
+export async function listNames(path: string, signal?: AbortSignal): Promise<string[]> {
+    if (!Native.available) return [];
+
+    // A superseded request is dropped here as well as at the caller, so a reply that arrives after
+    // the user typed on cannot paint the old folder's names.
+    if (signal?.aborted) throw new DOMException("The request was superseded.", "AbortError");
+
+    const data = await Native.request<{ names: string[] }>("fs.list.names", {path});
+
+    if (signal?.aborted) throw new DOMException("The request was superseded.", "AbortError");
+
+    return data.names ?? [];
 }
 
 /** One more page of a folder, appended to what a listing already has. */
