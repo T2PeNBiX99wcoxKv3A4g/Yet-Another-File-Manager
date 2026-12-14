@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.82.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.82.0..v0.82.1) - 2026-12-14
+
+### 🐛 Bug Fixes
+
+- *(archive)* Read the RAR path the way the Linux library wants it - ([715c60f](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/715c60f7d6cf2e40e8cbcb603551dbfbedf72877))
+
+### ⚙️ Miscellaneous Tasks
+
+- *(notices)* List the archive engine and UnRAR in the notices - ([7d2755e](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/7d2755e268f418c7c6d7f51993ad7699aec8f59e))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([68933c9](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/68933c9e7651fb6d4f40e98d80bca765aa0c8ab2))
+
+
 ## [0.82.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.81.0..v0.82.0) - 2026-12-14
 
 ### ⛰️  Features
