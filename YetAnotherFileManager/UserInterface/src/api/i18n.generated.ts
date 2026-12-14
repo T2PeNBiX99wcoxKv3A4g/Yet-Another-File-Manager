@@ -266,6 +266,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "delete_count_items": true;
         "delete_every_orphan": true;
         "delete_group": true;
+        "delete_nested_archives": true;
         "delete_n_items": true;
         "delete_permanently": true;
         "deleting": true;
@@ -324,10 +325,12 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "expand_sidebar": true;
         "extension": true;
         "extension_and_the_icon_to_draw_for_it": true;
+        "extracts_the_archives_that_came_out_of_the_one_you_just_extracted_each_into_a_folder_beside_itself_one_level_only_and_off_by_default": true;
         "extract_archive": true;
         "extract_here": true;
         "extract_here_and_delete": true;
         "extract_named_item": true;
+        "extract_nested_archives": true;
         "extract_to": true;
         "extract_to_a_folder_and_delete_archive": true;
         "extract_to_a_folder_named_after_the_archive": true;
@@ -534,6 +537,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "multi_version_smart_copy": true;
         "name": true;
         "native_and_runtime": true;
+        "nested_extraction_stopped_at_the_size_limit": true;
         "new": true;
         "new_file": true;
         "new_folder": true;
@@ -760,6 +764,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "reload_interface": true;
         "remember_the_last_conflict_choice": true;
         "remove": true;
+        "removes_an_inner_archive_once_it_has_been_extracted_the_archive_you_extracted_is_not_affected": true;
         "remove_banner": true;
         "remove_everything_from_the_tray": true;
         "remove_from_favorites": true;
@@ -920,6 +925,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "smart_copy": true;
         "smart_mirror": true;
         "software_update": true;
+        "some_inner_archives_were_not_extracted": true;
         "some_items_could_not_be_deleted": true;
         "some_items_could_not_be_restored": true;
         "source": true;
@@ -1002,6 +1008,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "the_hidden_cache_that_makes_a_folder_open_instantly_next_time": true;
         "the_home_tab_s_history_and_how_much_of_it_it_shows": true;
         "the_icon_in_the_list_rows": true;
+        "the_inner_archive_needs_a_password": true;
         "the_installer_downloads_installs_itself_and_closes_the_app": true;
         "the_language_the_interface_uses_english_is_the_default_the_system_option_follows_the_operating_system": true;
         "the_mode_every_folder_starts_with_a_folder_can_still_remember_its_own_list_or_grid_mode_from_the_title_bar": true;
@@ -1046,7 +1053,6 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "this_pc": true;
         "this_platform_cannot_create_a_per_user_startup_entry": true;
         "this_waits_seconds_s_before_the_button_works": true;
-        "this_zip_was_split_by_another_tool_and_its_parts_cannot_be_read_as_one_archive": true;
         "tide": true;
         "time_format": true;
         "titles": true;

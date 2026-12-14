@@ -19,7 +19,7 @@
 use std::fs::File;
 use std::fs::OpenOptions as FileOptions;
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -30,6 +30,7 @@ use hmac::{Hmac, Mac};
 use sha1::Sha1;
 use zeroize::Zeroizing;
 
+use super::inplace::Drain;
 use super::{Archive, ArchiveWriter, CreateOptions, Encryption, Entry, Method, OpenOptions};
 use crate::codec;
 use crate::error::{Error, Result};
@@ -68,14 +69,40 @@ const AES_TAG: usize = 10;
 /// How much is read or written at a time while streaming a member.
 const BLOCK: usize = 128 * 1024;
 
+/// How many parts of a set are followed before the names are taken as a mistake rather than as an
+/// archive: a set is numbered from one, three digits at a time.
+const MAX_PARTS: u32 = 999;
+
 /// Opens a ZIP and builds its index without decompressing anything.
 pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
-    let file = File::open(path)?;
-    let length = file.metadata()?.len();
+    let bytes = match set_bytes(path)? {
+        Some(bytes) => bytes,
+        None => Bytes::single(path)?,
+    };
 
+    Ok(Box::new(index_of(bytes, options)?))
+}
+
+/// Opens a ZIP so its members can be taken out of the file itself: the same index as [`open`], over a
+/// handle that may also cut the file.
+///
+/// A set is several files with one index across them, so there is no single file to cut and the call
+/// answers [`Error::Unsupported`]: joining the parts first is the caller's move.
+pub(crate) fn open_for_drain(path: &Path, options: OpenOptions) -> Result<Box<dyn Drain>> {
+    if set_bytes(path)?.is_some() {
+        return Err(Error::Unsupported(
+            "a ZIP split into several parts cannot be extracted in place".to_string(),
+        ));
+    }
+
+    Ok(Box::new(index_of(Bytes::single_writable(path)?, options)?))
+}
+
+/// The index every reader starts from: the central directory, or the local headers when a broken
+/// download left no directory at all.
+fn index_of(bytes: Bytes, options: OpenOptions) -> Result<ZipArchive> {
     let mut archive = ZipArchive {
-        file,
-        length,
+        bytes,
         entries: Vec::new(),
         records: Vec::new(),
         comment: None,
@@ -99,7 +126,292 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
         }
     }
 
-    Ok(Box::new(archive))
+    Ok(archive)
+}
+
+/// One file of a set, with where it sits in the whole.
+struct Part {
+    path: PathBuf,
+    file: File,
+    /// The part's own length.
+    length: u64,
+    /// Where the part's first byte sits in the whole archive.
+    start: u64,
+}
+
+/// An archive's bytes: one file, or the parts of a spanned set read as one.
+///
+/// The parts sit end to end, so a byte position is a part and an offset inside it. Nothing above
+/// this struct has to know that a member can start in one file and end in the next.
+struct Bytes {
+    parts: Vec<Part>,
+    /// The whole set's length, which is the sum of its parts.
+    length: u64,
+}
+
+impl Bytes {
+    /// The archive at `path`, read as the single file it is.
+    fn single(path: &Path) -> Result<Self> {
+        let file = File::open(path)?;
+        let length = file.metadata()?.len();
+
+        Ok(Self {
+            parts: vec![Part {
+                path: path.to_path_buf(),
+                file,
+                length,
+                start: 0,
+            }],
+            length,
+        })
+    }
+
+    /// The archive at `path`, opened for the cuts an in-place extraction makes: everything here reads
+    /// it, and the drain cuts the same handle it reads through.
+    fn single_writable(path: &Path) -> Result<Self> {
+        let file = FileOptions::new().read(true).write(true).open(path)?;
+        let length = file.metadata()?.len();
+
+        Ok(Self {
+            parts: vec![Part {
+                path: path.to_path_buf(),
+                file,
+                length,
+                start: 0,
+            }],
+            length,
+        })
+    }
+
+    /// The parts of a set, in the order they were cut, as one run of bytes.
+    fn spanned(paths: Vec<PathBuf>) -> Result<Self> {
+        let mut parts = Vec::with_capacity(paths.len());
+        let mut length = 0;
+
+        for path in paths {
+            let file = File::open(&path)?;
+            let size = file.metadata()?.len();
+
+            // A disk with no room on it is not a part of anything: the writer would have put the
+            // next member on it.
+            if size == 0 {
+                return Err(Error::Damaged(format!("{} is an empty part", path.display())));
+            }
+
+            parts.push(Part {
+                path,
+                file,
+                length: size,
+                start: length,
+            });
+
+            length += size;
+        }
+
+        Ok(Self { parts, length })
+    }
+
+    /// Whether the bytes are more than one file.
+    fn spanned_set(&self) -> bool {
+        self.parts.len() > 1
+    }
+
+    /// The part a byte position falls in.
+    fn part_at(&self, offset: u64) -> Option<&Part> {
+        // The parts are in order and contiguous, so the last one that starts at or before the
+        // position is the one holding it.
+        self.parts.iter().rev().find(|part| part.start <= offset)
+    }
+
+    /// The four-byte signature at `offset`, when the set is long enough to hold one.
+    fn signature(&self, offset: u64) -> Option<u32> {
+        let mut bytes = [0u8; 4];
+        self.read_at(offset, &mut bytes).ok()?;
+
+        Some(read_u32(&bytes, 0))
+    }
+
+    /// Fills `buf` from `offset`, across part boundaries.
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        if offset.saturating_add(buf.len() as u64) > self.length {
+            return Err(Error::Damaged(format!(
+                "a read of {} bytes at {offset} runs past the end of the set ({} bytes)",
+                buf.len(),
+                self.length
+            )));
+        }
+
+        let mut at = offset;
+        let mut done = 0;
+
+        while done < buf.len() {
+            let part = self
+                .part_at(at)
+                .ok_or_else(|| Error::Damaged(format!("the set holds nothing at {at}")))?;
+
+            let within = at - part.start;
+            let want = ((part.length - within) as usize).min(buf.len() - done);
+
+            let mut file = part.file.try_clone()?;
+            file.seek(SeekFrom::Start(within))?;
+
+            match file.read_exact(&mut buf[done..done + want]) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                    return Err(Error::Damaged(format!(
+                        "{} is shorter than the {} bytes the set was built from",
+                        part.path.display(),
+                        part.length
+                    )))
+                }
+                Err(error) => return Err(Error::Io(error)),
+            }
+
+            at += want as u64;
+            done += want;
+        }
+
+        Ok(())
+    }
+
+    /// Reads as much of `buf` as the set holds from `offset`, across part boundaries.
+    fn read_upto(&self, offset: u64, buf: &mut [u8]) -> Result<usize> {
+        let mut at = offset;
+        let mut done = 0;
+
+        while done < buf.len() && at < self.length {
+            let Some(part) = self.part_at(at) else { break };
+
+            let within = at - part.start;
+            let want = ((part.length - within) as usize).min(buf.len() - done);
+
+            let mut file = part.file.try_clone()?;
+            file.seek(SeekFrom::Start(within))?;
+
+            let read = file.read(&mut buf[done..done + want])?;
+            if read == 0 {
+                break;
+            }
+
+            at += read as u64;
+            done += read;
+        }
+
+        Ok(done)
+    }
+
+    /// A reader that runs from `offset` to the end of the set.
+    fn reader(&self, offset: u64) -> Result<codec::Reader> {
+        if offset > self.length {
+            return Err(Error::Damaged(format!(
+                "a member starts at {offset}, past the end of the set ({} bytes)",
+                self.length
+            )));
+        }
+
+        if !self.spanned_set() {
+            let part = &self.parts[0];
+            let mut file = part.file.try_clone()?;
+            file.seek(SeekFrom::Start(offset))?;
+
+            return Ok(Box::new(file.take(self.length - offset)));
+        }
+
+        Ok(Box::new(PartsReader::new(self, offset)?))
+    }
+
+    /// Where a record that stores its position per disk sits in the whole set. `signature` is the
+    /// record that has to be at the answer, and `what` names the record in a failure.
+    fn global_offset(&self, disk: u32, offset: u64, signature: u32, what: &str) -> Result<u64> {
+        if !self.spanned_set() {
+            return Ok(offset);
+        }
+
+        let part = usize::try_from(disk)
+            .ok()
+            .and_then(|disk| self.parts.get(disk))
+            .ok_or_else(|| {
+                Error::Damaged(format!(
+                    "{what} sits on disk {disk}, but the set has {} parts",
+                    self.parts.len()
+                ))
+            })?;
+
+        let global = part.start + offset;
+
+        if offset < part.length && self.signature(global) == Some(signature) {
+            return Ok(global);
+        }
+
+        // A writer that stored the offset from the start of the whole set instead of from the disk
+        // still names the same record, which is what a reader of a joined set would have found.
+        if self.signature(offset) == Some(signature) {
+            return Ok(offset);
+        }
+
+        if offset >= part.length {
+            return Err(Error::Damaged(format!(
+                "{what} starts {offset} bytes into disk {disk}, which holds {} bytes",
+                part.length
+            )));
+        }
+
+        // Inside its part, so the read that follows is the one that says what is wrong there.
+        Ok(global)
+    }
+}
+
+/// Reads a spanned set from the middle of one part to the end of the last, so a member whose bytes
+/// sit in two parts is still one stream.
+struct PartsReader {
+    /// The parts still to read, each with the bytes still to come from it.
+    parts: Vec<(File, u64)>,
+    index: usize,
+}
+
+impl PartsReader {
+    fn new(bytes: &Bytes, offset: u64) -> Result<Self> {
+        let mut parts = Vec::new();
+
+        for part in &bytes.parts {
+            if part.start + part.length <= offset {
+                continue;
+            }
+
+            let within = offset.saturating_sub(part.start);
+            let mut file = part.file.try_clone()?;
+            file.seek(SeekFrom::Start(within))?;
+
+            parts.push((file, part.length - within));
+        }
+
+        Ok(Self { parts, index: 0 })
+    }
+}
+
+impl Read for PartsReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        while let Some((file, remaining)) = self.parts.get_mut(self.index) {
+            if *remaining == 0 {
+                self.index += 1;
+                continue;
+            }
+
+            let want = buf.len().min(*remaining as usize);
+            let read = file.read(&mut buf[..want])?;
+
+            // A part the set was built from that no longer holds its bytes: the read stops here,
+            // and the size or CRC check above turns that into the damaged member it is.
+            if read == 0 {
+                return Ok(0);
+            }
+
+            *remaining -= read as u64;
+            return Ok(read);
+        }
+
+        Ok(0)
+    }
 }
 
 /// What the central directory says about a member beyond the [`Entry`] the window sees.
@@ -109,11 +421,16 @@ struct Record {
     flags: u16,
     /// The real compression method: for AES this is the one the extra field names, not 99.
     method: u16,
+    /// The host and version that wrote the member, which a rebuilt directory repeats.
+    made_by: u16,
     dos_time: u16,
+    dos_date: u16,
     crc32: u32,
     /// Bytes on disk, including an encryption header and its authentication code.
     compressed: u64,
     size: u64,
+    /// The attribute word as the directory stores it, which a rebuilt directory repeats.
+    external: u32,
     encryption: Encryption,
     /// The strength of an AES member, which decides the salt length.
     aes: Option<u8>,
@@ -135,8 +452,7 @@ impl Record {
 }
 
 struct ZipArchive {
-    file: File,
-    length: u64,
+    bytes: Bytes,
     entries: Vec<Entry>,
     records: Vec<Record>,
     comment: Option<String>,
@@ -238,9 +554,8 @@ impl Archive for ZipArchive {
 
         // A stored member is its own bytes, so the slice is a seek and a copy.
         if record.method == 0 && record.encryption == Encryption::None {
-            let mut file = self.file.try_clone()?;
-            file.seek(SeekFrom::Start(data_offset + offset))?;
-            io::copy(&mut file.take(wanted), out)?;
+            let reader = self.bytes.reader(data_offset + offset)?;
+            io::copy(&mut reader.take(wanted), out)?;
             return Ok(());
         }
 
@@ -281,6 +596,60 @@ impl Archive for ZipArchive {
     }
 }
 
+/// In-place extraction: the members come out from the back, and each cut takes the local header with
+/// it.
+impl Drain for ZipArchive {
+    fn offsets(&self) -> Vec<u64> {
+        self.records
+            .iter()
+            .map(|record| record.local_offset)
+            .collect()
+    }
+
+    fn cut(&mut self, at: u64) -> Result<()> {
+        let part = &mut self.bytes.parts[0];
+        part.file.set_len(at)?;
+        part.length = at;
+        self.bytes.length = at;
+
+        Ok(())
+    }
+
+    /// Writes a fresh central directory and end record for the members that are still below the cut.
+    ///
+    /// The directory that came with the archive went with the members it described, so the index this
+    /// reader holds is the only copy of what is left. Offsets stay 64-bit: a member past the 4 GiB
+    /// mark keeps its Zip64 record instead of being written with a saturated 32-bit one.
+    fn seal(&mut self, length: u64) -> Result<()> {
+        let mut directory = Vec::new();
+        let mut count = 0u64;
+
+        for (entry, record) in self.entries.iter().zip(&self.records) {
+            if record.local_offset >= length {
+                continue;
+            }
+
+            directory.extend_from_slice(&rebuilt_central(entry, record));
+            count += 1;
+        }
+
+        let size = directory.len() as u64;
+        let end = end_records(count, length, size);
+        let whole = length + size + end.len() as u64;
+
+        let part = &mut self.bytes.parts[0];
+        part.file.seek(SeekFrom::Start(length))?;
+        part.file.write_all(&directory)?;
+        part.file.write_all(&end)?;
+        part.file.flush()?;
+
+        part.length = whole;
+        self.bytes.length = whole;
+
+        Ok(())
+    }
+}
+
 impl ZipArchive {
     fn record(&self, index: usize) -> Result<Record> {
         self.records
@@ -298,8 +667,7 @@ impl ZipArchive {
         let local_offset = self.records[index].local_offset;
         let mut header = [0u8; 30];
 
-        self.file.seek(SeekFrom::Start(local_offset))?;
-        self.file.read_exact(&mut header)?;
+        self.bytes.read_at(local_offset, &mut header)?;
 
         if read_u32(&header, 0) != LOCAL {
             return Err(Error::Damaged(format!(
@@ -317,8 +685,7 @@ impl ZipArchive {
 
     /// The member's bytes on disk, already decrypted when the member is protected.
     fn payload(&self, record: &Record, data_offset: u64) -> Result<codec::Reader> {
-        let mut file = self.file.try_clone()?;
-        file.seek(SeekFrom::Start(data_offset))?;
+        let mut file = self.bytes.reader(data_offset)?;
 
         match record.encryption {
             Encryption::None => Ok(Box::new(file.take(record.compressed))),
@@ -407,12 +774,13 @@ impl ZipArchive {
             )));
         }
 
-        let mut file = self.file.try_clone()?;
-        file.seek(SeekFrom::Start(data_offset))?;
+        let mut file = self.bytes.reader(data_offset)?;
 
         let mut salt = vec![0u8; salt_length];
         file.read_exact(&mut salt)?;
-        file.seek(SeekFrom::Current(2))?;
+
+        let mut verifier = [0u8; 2];
+        file.read_exact(&mut verifier)?;
 
         let keys = derive(self.password()?, &salt, strength)?;
         let mut mac = <Hmac<Sha1> as Mac>::new_from_slice(&keys.mac)
@@ -452,8 +820,14 @@ impl ZipArchive {
     /// Reads the central directory, which is the whole index.
     fn read_directory(&mut self) -> Result<()> {
         let end = self.find_end()?;
-        let mut file = BufReader::new(self.file.try_clone()?);
-        file.seek(SeekFrom::Start(end.directory_offset))?;
+        let start = self.bytes.global_offset(
+            end.directory_disk,
+            end.directory_offset,
+            CENTRAL,
+            "the central directory",
+        )?;
+
+        let mut file = BufReader::new(self.bytes.reader(start)?);
 
         let mut entries = Vec::new();
         let mut records = Vec::new();
@@ -481,6 +855,7 @@ impl ZipArchive {
             let name_length = usize::from(read_u16(&header, 28));
             let extra_length = usize::from(read_u16(&header, 30));
             let comment_length = usize::from(read_u16(&header, 32));
+            let disk = u32::from(read_u16(&header, 34));
             let external = read_u32(&header, 38);
             let offset = u64::from(read_u32(&header, 42));
 
@@ -491,7 +866,16 @@ impl ZipArchive {
             file.read_exact(&mut extra)?;
             file.read_exact(&mut comment)?;
 
-            let parsed = parse_extra(&extra, &name, size, compressed, offset);
+            let parsed = parse_extra(&extra, &name, size, compressed, offset, disk);
+
+            // The directory stores a member's local header offset relative to the disk the member
+            // starts on, so the part table turns it into one position in the whole set.
+            let local = self.bytes.global_offset(
+                parsed.disk,
+                parsed.offset,
+                LOCAL,
+                "a member's local header",
+            )?;
             let name = decode_name(&name, flags, self.codepage, parsed.unicode_name.as_deref());
 
             let (encryption, method, aes) = match parsed.aes {
@@ -530,13 +914,16 @@ impl ZipArchive {
             });
 
             records.push(Record {
-                local_offset: parsed.offset,
+                local_offset: local,
                 flags,
                 method,
+                made_by,
                 dos_time: time,
+                dos_date: date,
                 crc32: crc,
                 compressed: parsed.compressed,
                 size: parsed.size,
+                external,
                 encryption,
                 aes,
                 data_offset: None,
@@ -563,87 +950,94 @@ impl ZipArchive {
     /// Finds the end of central directory record by scanning back from the end, then takes the
     /// Zip64 record when the fields are saturated.
     fn find_end(&self) -> Result<End> {
-        if self.length < 22 {
-            return Err(Error::Damaged("the file is too short to be a ZIP".to_string()));
-        }
+        let raw = find_raw_end(&self.bytes)?
+            .ok_or_else(|| Error::Damaged("there is no end of central directory record".to_string()))?;
 
-        let tail_length = self.length.min(22 + 0xFFFF);
-        let mut tail = vec![0u8; tail_length as usize];
-
-        let mut file = self.file.try_clone()?;
-        file.seek(SeekFrom::Start(self.length - tail_length))?;
-        file.read_exact(&mut tail)?;
-
-        let mut found = None;
-        let mut index = tail.len() - 22;
-        loop {
-            if read_u32(&tail, index) == END {
-                let comment = usize::from(read_u16(&tail, index + 20));
-                if index + 22 + comment <= tail.len() {
-                    found = Some(index);
-                    break;
-                }
-            }
-            if index == 0 {
-                break;
-            }
-            index -= 1;
-        }
-
-        let index = found.ok_or_else(|| {
-            Error::Damaged("there is no end of central directory record".to_string())
-        })?;
-
-        let comment = usize::from(read_u16(&tail, index + 20));
-        let eocd_offset = self.length - tail_length + index as u64;
-
-        // A ZIP split over several volumes keeps only part of its members here, so it must not be
-        // mistaken for a complete archive.
-        let disk = read_u16(&tail, index + 4);
-        let directory_disk = read_u16(&tail, index + 6);
-        if (disk != 0 && disk != MAX16 as u16) || (directory_disk != 0 && directory_disk != MAX16 as u16) {
+        // A ZIP split over several volumes that this reader has no part table for keeps only part
+        // of its members here, so it must not be mistaken for a complete archive.
+        if !self.bytes.spanned_set()
+            && ((raw.disk != 0 && raw.disk != u32::from(MAX16 as u16))
+                || (raw.directory_disk != 0 && raw.directory_disk != u32::from(MAX16 as u16)))
+        {
             return Err(Error::Unsupported(
-                "a ZIP split over several volumes".to_string(),
+                "a ZIP split over several volumes whose other parts are missing".to_string(),
             ));
         }
 
         let mut end = End {
-            count: u64::from(read_u16(&tail, index + 10)),
-            directory_offset: u64::from(read_u32(&tail, index + 16)),
-            comment: tail[index + 22..index + 22 + comment].to_vec(),
+            count: raw.count,
+            directory_disk: raw.directory_disk,
+            directory_offset: raw.directory_offset,
+            comment: raw.comment,
         };
 
-        let saturated = read_u16(&tail, index + 8) == MAX16 as u16
-            || read_u16(&tail, index + 10) == MAX16 as u16
-            || read_u32(&tail, index + 12) == MAX32 as u32
-            || read_u32(&tail, index + 16) == MAX32 as u32;
+        let saturated = raw.entries_on_disk == u64::from(MAX16 as u16)
+            || raw.count == u64::from(MAX16 as u16)
+            || raw.directory_size == MAX32
+            || raw.directory_offset == MAX32;
 
-        if saturated && eocd_offset >= 20 {
-            let mut file = self.file.try_clone()?;
-
+        if saturated && raw.offset >= 20 {
             let mut locator = [0u8; 20];
-            file.seek(SeekFrom::Start(eocd_offset - 20))?;
-            file.read_exact(&mut locator)?;
+            self.bytes.read_at(raw.offset - 20, &mut locator)?;
 
             if read_u32(&locator, 0) == ZIP64_LOCATOR {
+                let at = self.zip64_offset(read_u32(&locator, 4), read_u64(&locator, 8))?;
+
                 let mut record = [0u8; 56];
-                file.seek(SeekFrom::Start(read_u64(&locator, 8)))?;
-                file.read_exact(&mut record)?;
+                self.bytes.read_at(at, &mut record)?;
 
                 if read_u32(&record, 0) == ZIP64_END {
-                    if read_u32(&record, 16) != 0 || read_u32(&record, 20) != 0 {
+                    if !self.bytes.spanned_set()
+                        && (read_u32(&record, 16) != 0 || read_u32(&record, 20) != 0)
+                    {
                         return Err(Error::Unsupported(
-                            "a ZIP split over several volumes".to_string(),
+                            "a ZIP split over several volumes whose other parts are missing"
+                                .to_string(),
                         ));
                     }
 
+                    let with_directory = read_u32(&record, 20);
+
                     end.count = read_u64(&record, 32);
+
+                    if with_directory != MAX32 as u32 {
+                        end.directory_disk = with_directory;
+                    }
+
                     end.directory_offset = read_u64(&record, 48);
                 }
             }
         }
 
         Ok(end)
+    }
+
+    /// Where the Zip64 end record sits. Its locator stores an offset relative to the disk it names,
+    /// exactly like the directory stores one per disk.
+    fn zip64_offset(&self, disk: u32, offset: u64) -> Result<u64> {
+        if !self.bytes.spanned_set() {
+            return Ok(offset);
+        }
+
+        if let Some(part) = usize::try_from(disk)
+            .ok()
+            .and_then(|disk| self.bytes.parts.get(disk))
+        {
+            let global = part.start + offset;
+
+            if self.bytes.signature(global) == Some(ZIP64_END) {
+                return Ok(global);
+            }
+        }
+
+        // A writer that stored the offset from the start of the whole set still names the record.
+        if self.bytes.signature(offset) == Some(ZIP64_END) {
+            return Ok(offset);
+        }
+
+        Err(Error::Damaged(format!(
+            "the Zip64 end record is not {offset} bytes into disk {disk}, where its locator says"
+        )))
     }
 
     /// Walks the local headers when there is no usable central directory. The sizes and the CRC come
@@ -654,11 +1048,8 @@ impl ZipArchive {
         let mut offset = 0u64;
 
         while let Some(header) = self.find_signature(offset, LOCAL)? {
-            let mut file = self.file.try_clone()?;
-            file.seek(SeekFrom::Start(header))?;
-
             let mut fixed = [0u8; 30];
-            if file.read_exact(&mut fixed).is_err() {
+            if self.bytes.read_at(header, &mut fixed).is_err() {
                 break;
             }
 
@@ -678,7 +1069,10 @@ impl ZipArchive {
 
             let mut name = vec![0u8; name_length as usize];
             let mut extra = vec![0u8; extra_length as usize];
-            if file.read_exact(&mut name).is_err() || file.read_exact(&mut extra).is_err() {
+            let fields = header + 30;
+            if self.bytes.read_at(fields, &mut name).is_err()
+                || self.bytes.read_at(fields + name_length, &mut extra).is_err()
+            {
                 break;
             }
 
@@ -686,7 +1080,7 @@ impl ZipArchive {
 
             // The local header carries the same extra fields the directory would, which is how a
             // recovered member can still be Zip64 or AES.
-            let parsed = parse_extra(&extra, &name, size, compressed, 0);
+            let parsed = parse_extra(&extra, &name, size, compressed, 0, 0);
             size = parsed.size;
             compressed = parsed.compressed;
 
@@ -700,9 +1094,7 @@ impl ZipArchive {
                 match self.find_signature(data, DESCRIPTOR)? {
                     Some(at) => {
                         let mut descriptor = [0u8; 16];
-                        let mut reader = self.file.try_clone()?;
-                        reader.seek(SeekFrom::Start(at))?;
-                        reader.read_exact(&mut descriptor)?;
+                        self.bytes.read_at(at, &mut descriptor)?;
                         compressed = u64::from(read_u32(&descriptor, 8));
                         size = u64::from(read_u32(&descriptor, 12));
                     }
@@ -739,10 +1131,19 @@ impl ZipArchive {
                 local_offset: header,
                 flags,
                 method,
+                // A header walked from the file names no host, so the attribute word below is the
+                // one this crate's own writer puts in a directory record.
+                made_by: 30 | (3 << 8),
                 dos_time: time,
+                dos_date: date,
                 crc32: crc,
                 compressed,
                 size,
+                external: if is_directory {
+                    (0o040755 << 16) | 0x10
+                } else {
+                    (0o100644 << 16) | 0x20
+                },
                 encryption,
                 aes,
                 data_offset: None,
@@ -771,13 +1172,11 @@ impl ZipArchive {
     /// memory.
     fn find_signature(&self, from: u64, signature: u32) -> Result<Option<u64>> {
         let wanted = signature.to_le_bytes();
-        let mut file = self.file.try_clone()?;
         let mut offset = from;
         let mut buffer = vec![0u8; 64 * 1024 + 3];
 
-        while offset + 4 <= self.length {
-            file.seek(SeekFrom::Start(offset))?;
-            let read = file.read(&mut buffer)?;
+        while offset + 4 <= self.bytes.length {
+            let read = self.bytes.read_upto(offset, &mut buffer)?;
             if read < 4 {
                 return Ok(None);
             }
@@ -796,7 +1195,7 @@ impl ZipArchive {
     /// Where the next member — or the directory, or the end record — starts. Used only while walking
     /// local headers that have no sizes.
     fn next_header(&self, from: u64) -> Result<u64> {
-        let mut next = self.length;
+        let mut next = self.bytes.length;
 
         for signature in [LOCAL, CENTRAL, END] {
             if let Some(at) = self.find_signature(from, signature)? {
@@ -811,8 +1210,223 @@ impl ZipArchive {
 /// The end of central directory record, after Zip64 lifted the saturated fields.
 struct End {
     count: u64,
+    /// The disk the directory starts on, and where it starts on that disk.
+    directory_disk: u32,
     directory_offset: u64,
     comment: Vec<u8>,
+}
+
+/// The end of central directory record as it sits in the file, before Zip64 lifts anything.
+struct RawEnd {
+    /// Where the record itself starts.
+    offset: u64,
+    /// The disk this record was written on.
+    disk: u32,
+    /// The disk the directory starts on.
+    directory_disk: u32,
+    entries_on_disk: u64,
+    count: u64,
+    directory_size: u64,
+    directory_offset: u64,
+    comment: Vec<u8>,
+}
+
+impl RawEnd {
+    /// Whether the record says the archive was cut over several disks, which only a part table can
+    /// read. A plain cut of a finished archive leaves every one of these at zero.
+    fn spanned(&self) -> bool {
+        self.disk != 0
+            || self.directory_disk != 0
+            || self.entries_on_disk != self.count
+            || self.entries_on_disk == u64::from(MAX16 as u16)
+    }
+}
+
+/// The end of central directory record that closes `bytes`, if there is one.
+fn find_raw_end(bytes: &Bytes) -> Result<Option<RawEnd>> {
+    if bytes.length < 22 {
+        return Ok(None);
+    }
+
+    let tail_length = bytes.length.min(22 + 0xFFFF);
+    let mut tail = vec![0u8; tail_length as usize];
+    bytes.read_at(bytes.length - tail_length, &mut tail)?;
+
+    let mut index = tail.len() - 22;
+    loop {
+        if read_u32(&tail, index) == END {
+            let comment = usize::from(read_u16(&tail, index + 20));
+
+            // A record whose comment runs past the end of the file is not this archive's: it is
+            // inside a member that happens to hold the signature.
+            if index + 22 + comment <= tail.len() {
+                return Ok(Some(RawEnd {
+                    offset: bytes.length - tail_length + index as u64,
+                    disk: u32::from(read_u16(&tail, index + 4)),
+                    directory_disk: u32::from(read_u16(&tail, index + 6)),
+                    entries_on_disk: u64::from(read_u16(&tail, index + 8)),
+                    count: u64::from(read_u16(&tail, index + 10)),
+                    directory_size: u64::from(read_u32(&tail, index + 12)),
+                    directory_offset: u64::from(read_u32(&tail, index + 16)),
+                    comment: tail[index + 22..index + 22 + comment].to_vec(),
+                }));
+            }
+        }
+
+        if index == 0 {
+            return Ok(None);
+        }
+
+        index -= 1;
+    }
+}
+
+/// The bytes of a spanned set when `path` is one of its parts, or `None` when it is a file of its
+/// own.
+///
+/// A set is recognised by its names: `name.001`, `name.002`, … the way this app and 7-Zip number
+/// parts, or `name.z01`, `name.z02`, … closed by `name.zip`, the way WinZip does. The names alone do
+/// not make a spanned archive, though — the first part's spanning marker or the disk numbers in the
+/// last part's end record do. Without either, the parts are a plain cut of one finished archive that
+/// only joining can rebuild, which is what the caller is told to do.
+fn set_bytes(path: &Path) -> Result<Option<Bytes>> {
+    let Some(names) = part_names(path)? else {
+        return Ok(None);
+    };
+
+    if names.len() < 2 {
+        return Ok(None);
+    }
+
+    let bytes = Bytes::spanned(names)?;
+
+    let Some(raw) = find_raw_end(&bytes)? else {
+        return Err(Error::Unsupported(format!(
+            "{} is one part of a set that is not spanned: join the parts in order and open the joined file",
+            path.display()
+        )));
+    };
+
+    if raw.spanned() || bytes.signature(0) == Some(DESCRIPTOR) {
+        return Ok(Some(bytes));
+    }
+
+    Err(Error::Unsupported(format!(
+        "{} is one part of a ZIP that was cut by bytes, not a spanned archive: join the parts in order and open the joined file",
+        path.display()
+    )))
+}
+
+/// The parts of the set `path` belongs to, in order, when its name numbers it as one.
+fn part_names(path: &Path) -> Result<Option<Vec<PathBuf>>> {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return Ok(None);
+    };
+    let directory = path.parent().unwrap_or_else(|| Path::new(""));
+
+    let Some((stem, suffix)) = name.rsplit_once('.') else {
+        return Ok(None);
+    };
+
+    // `name.NNN`: the numbering this app and 7-Zip give a set's parts.
+    if suffix.len() == 3 && suffix.bytes().all(|byte| byte.is_ascii_digit()) {
+        return numbered(directory, stem).map(Some);
+    }
+
+    // `name.zNN`: WinZip's numbering, closed by `name.zip`.
+    if suffix.len() == 3
+        && suffix.starts_with(['z', 'Z'])
+        && suffix[1..].bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return zipped(directory, stem).map(Some);
+    }
+
+    // `name.zip`, which is the last part of a `name.z01` set and otherwise a file of its own.
+    if name.len() > 4 && name.to_ascii_lowercase().ends_with(".zip") {
+        let stem = &name[..name.len() - 4];
+
+        if !directory.join(format!("{stem}.z01")).is_file()
+            && !directory.join(format!("{stem}.Z01")).is_file()
+        {
+            return Ok(None);
+        }
+
+        return zipped(directory, stem).map(Some);
+    }
+
+    Ok(None)
+}
+
+/// The `stem.001`, `stem.002`, … parts, up to the first number that is not on the disk.
+fn numbered(directory: &Path, stem: &str) -> Result<Vec<PathBuf>> {
+    let mut parts = Vec::new();
+    let mut number = 1;
+
+    while number <= MAX_PARTS {
+        let part = directory.join(format!("{stem}.{number:03}"));
+
+        if !part.is_file() {
+            break;
+        }
+
+        parts.push(part);
+        number += 1;
+    }
+
+    // A number past the hole says the set is there but one of its parts is not: reading what is
+    // left as the whole set would hide every member behind the hole.
+    for later in (number + 1)..=MAX_PARTS {
+        if directory.join(format!("{stem}.{later:03}")).is_file() {
+            return Err(Error::Damaged(format!(
+                "{} is missing from the set, so its parts cannot be read as one archive",
+                directory.join(format!("{stem}.{number:03}")).display()
+            )));
+        }
+    }
+
+    Ok(parts)
+}
+
+/// The `stem.z01`, `stem.z02`, … parts and the final `stem.zip`.
+fn zipped(directory: &Path, stem: &str) -> Result<Vec<PathBuf>> {
+    let mut parts = Vec::new();
+    let mut number = 1;
+
+    while number < 100 {
+        let part = directory.join(format!("{stem}.z{number:02}"));
+
+        if !part.is_file() {
+            break;
+        }
+
+        parts.push(part);
+        number += 1;
+    }
+
+    // The same hole the numbered parts can have.
+    for later in (number + 1)..100 {
+        if directory.join(format!("{stem}.z{later:02}")).is_file() {
+            return Err(Error::Damaged(format!(
+                "{} is missing from the set, so its parts cannot be read as one archive",
+                directory.join(format!("{stem}.z{number:02}")).display()
+            )));
+        }
+    }
+
+    let last = directory.join(format!("{stem}.zip"));
+
+    if !parts.is_empty() {
+        if !last.is_file() {
+            return Err(Error::Damaged(format!(
+                "the set has no final {} part",
+                last.display()
+            )));
+        }
+
+        parts.push(last);
+    }
+
+    Ok(parts)
 }
 
 /// The extra fields a member's records can carry.
@@ -820,6 +1434,8 @@ struct Extras {
     size: u64,
     compressed: u64,
     offset: u64,
+    /// The disk the member starts on, which a Zip64 extra can lift from its own field.
+    disk: u32,
     unicode_name: Option<String>,
     ntfs_time: Option<i64>,
     aes: Option<AesExtra>,
@@ -841,11 +1457,12 @@ impl AesExtra {
     }
 }
 
-fn parse_extra(extra: &[u8], name: &[u8], size: u64, compressed: u64, offset: u64) -> Extras {
+fn parse_extra(extra: &[u8], name: &[u8], size: u64, compressed: u64, offset: u64, disk: u32) -> Extras {
     let mut extras = Extras {
         size,
         compressed,
         offset,
+        disk,
         unicode_name: None,
         ntfs_time: None,
         aes: None,
@@ -880,6 +1497,12 @@ fn parse_extra(extra: &[u8], name: &[u8], size: u64, compressed: u64, offset: u6
                         *value = read_u64(field, cursor);
                         cursor += 8;
                     }
+                }
+
+                // The disk a member starts on is the last field, lifted only when its own field
+                // saturated: four bytes, after the three eight-byte ones.
+                if extras.disk == u32::from(MAX16 as u16) && cursor + 4 <= field.len() {
+                    extras.disk = read_u32(field, cursor);
                 }
             }
 
@@ -1157,7 +1780,7 @@ fn read_u64(bytes: &[u8], at: usize) -> u64 {
 /// The member's bytes on disk with ZipCrypto undone, one byte at a time because every byte rolls the
 /// keys.
 struct ZipCryptoReader {
-    inner: io::Take<File>,
+    inner: io::Take<codec::Reader>,
     keys: codec::crypt::ZipCrypto,
 }
 
@@ -1247,7 +1870,7 @@ impl Ctr {
 }
 
 struct AesReader {
-    inner: io::Take<File>,
+    inner: io::Take<codec::Reader>,
     ctr: Ctr,
 }
 
@@ -1419,42 +2042,7 @@ impl ArchiveWriter for ZipWriter {
         }
 
         let directory_size = self.position()? - directory_offset;
-        let zip64 = count > MAX16 || directory_offset >= MAX32 || directory_size >= MAX32;
-
-        if zip64 {
-            let end_offset = self.position()?;
-
-            let mut record = Vec::with_capacity(56);
-            record.extend_from_slice(&ZIP64_END.to_le_bytes());
-            record.extend_from_slice(&44u64.to_le_bytes());
-            record.extend_from_slice(&(30u16 | (3 << 8)).to_le_bytes());
-            record.extend_from_slice(&45u16.to_le_bytes());
-            record.extend_from_slice(&0u32.to_le_bytes());
-            record.extend_from_slice(&0u32.to_le_bytes());
-            record.extend_from_slice(&count.to_le_bytes());
-            record.extend_from_slice(&count.to_le_bytes());
-            record.extend_from_slice(&directory_size.to_le_bytes());
-            record.extend_from_slice(&directory_offset.to_le_bytes());
-            self.write_all(&record)?;
-
-            let mut locator = Vec::with_capacity(20);
-            locator.extend_from_slice(&ZIP64_LOCATOR.to_le_bytes());
-            locator.extend_from_slice(&0u32.to_le_bytes());
-            locator.extend_from_slice(&end_offset.to_le_bytes());
-            locator.extend_from_slice(&1u32.to_le_bytes());
-            self.write_all(&locator)?;
-        }
-
-        let mut end = Vec::with_capacity(22);
-        end.extend_from_slice(&END.to_le_bytes());
-        end.extend_from_slice(&0u16.to_le_bytes());
-        end.extend_from_slice(&0u16.to_le_bytes());
-        end.extend_from_slice(&saturate16(count).to_le_bytes());
-        end.extend_from_slice(&saturate16(count).to_le_bytes());
-        end.extend_from_slice(&saturate32(directory_size).to_le_bytes());
-        end.extend_from_slice(&saturate32(directory_offset).to_le_bytes());
-        end.extend_from_slice(&0u16.to_le_bytes());
-        self.write_all(&end)?;
+        self.write_all(&end_records(count, directory_offset, directory_size))?;
 
         self.flush()?;
         self.finished = true;
@@ -1740,6 +2328,118 @@ impl ZipWriter {
     }
 }
 
+/// The Zip64 end record and its locator when the archive needs them, then the end of central
+/// directory record itself. `directory_offset` and `directory_size` are where the directory starts in
+/// the file and how long it is.
+fn end_records(count: u64, directory_offset: u64, directory_size: u64) -> Vec<u8> {
+    let zip64 = count > u64::from(MAX16 as u16)
+        || directory_offset >= MAX32
+        || directory_size >= MAX32;
+
+    let mut end = Vec::with_capacity(if zip64 { 98 } else { 22 });
+
+    if zip64 {
+        // The Zip64 record names where it sits through the locator that follows it.
+        end.extend_from_slice(&ZIP64_END.to_le_bytes());
+        end.extend_from_slice(&44u64.to_le_bytes());
+        end.extend_from_slice(&(30u16 | (3 << 8)).to_le_bytes());
+        end.extend_from_slice(&45u16.to_le_bytes());
+        end.extend_from_slice(&0u32.to_le_bytes());
+        end.extend_from_slice(&0u32.to_le_bytes());
+        end.extend_from_slice(&count.to_le_bytes());
+        end.extend_from_slice(&count.to_le_bytes());
+        end.extend_from_slice(&directory_size.to_le_bytes());
+        end.extend_from_slice(&directory_offset.to_le_bytes());
+
+        end.extend_from_slice(&ZIP64_LOCATOR.to_le_bytes());
+        end.extend_from_slice(&0u32.to_le_bytes());
+        end.extend_from_slice(&(directory_offset + directory_size).to_le_bytes());
+        end.extend_from_slice(&1u32.to_le_bytes());
+    }
+
+    end.extend_from_slice(&END.to_le_bytes());
+    end.extend_from_slice(&0u16.to_le_bytes());
+    end.extend_from_slice(&0u16.to_le_bytes());
+    end.extend_from_slice(&saturate16(count).to_le_bytes());
+    end.extend_from_slice(&saturate16(count).to_le_bytes());
+    end.extend_from_slice(&saturate32(directory_size).to_le_bytes());
+    end.extend_from_slice(&saturate32(directory_offset).to_le_bytes());
+    end.extend_from_slice(&0u16.to_le_bytes());
+
+    end
+}
+
+/// One member's central directory record, rebuilt from the index of an archive being emptied in
+/// place instead of from the writer that put it there.
+///
+/// The name goes out as UTF-8 with the flag that says so, because the index holds decoded text and
+/// the bytes the local header carries may be in the code page the archive was read with.
+fn rebuilt_central(entry: &Entry, record: &Record) -> Vec<u8> {
+    let mut fields = Vec::new();
+    let mut size = record.size;
+    let mut compressed = record.compressed;
+    let mut offset = record.local_offset;
+
+    let mut lifted = Vec::new();
+    if size >= MAX32 {
+        lifted.extend_from_slice(&size.to_le_bytes());
+        size = MAX32;
+    }
+    if compressed >= MAX32 {
+        lifted.extend_from_slice(&compressed.to_le_bytes());
+        compressed = MAX32;
+    }
+    if offset >= MAX32 {
+        lifted.extend_from_slice(&offset.to_le_bytes());
+        offset = MAX32;
+    }
+
+    if !lifted.is_empty() {
+        fields.extend_from_slice(&EXTRA_ZIP64.to_le_bytes());
+        fields.extend_from_slice(&(lifted.len() as u16).to_le_bytes());
+        fields.extend_from_slice(&lifted);
+    }
+
+    if let Some(strength) = record.aes {
+        fields.extend_from_slice(&aes_extra(strength, record.method));
+    }
+
+    let zip64 = !lifted.is_empty();
+    let name = entry.name.as_bytes();
+
+    let mut header = Vec::with_capacity(46 + name.len() + fields.len());
+    header.extend_from_slice(&CENTRAL.to_le_bytes());
+    header.extend_from_slice(&record.made_by.to_le_bytes());
+    header.extend_from_slice(&version_for(record.method, record.aes.is_some(), zip64).to_le_bytes());
+    header.extend_from_slice(&(record.flags | FLAG_UTF8).to_le_bytes());
+    header.extend_from_slice(&record_method_id(record).to_le_bytes());
+    header.extend_from_slice(&record.dos_time.to_le_bytes());
+    header.extend_from_slice(&record.dos_date.to_le_bytes());
+    header.extend_from_slice(&record.crc32.to_le_bytes());
+    header.extend_from_slice(&(compressed as u32).to_le_bytes());
+    header.extend_from_slice(&(size as u32).to_le_bytes());
+    header.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    header.extend_from_slice(&(fields.len() as u16).to_le_bytes());
+    header.extend_from_slice(&0u16.to_le_bytes());
+    header.extend_from_slice(&0u16.to_le_bytes());
+    header.extend_from_slice(&0u16.to_le_bytes());
+    header.extend_from_slice(&record.external.to_le_bytes());
+    header.extend_from_slice(&(offset as u32).to_le_bytes());
+    header.extend_from_slice(name);
+    header.extend_from_slice(&fields);
+
+    header
+}
+
+/// The method a record's headers name: AES members say 99 and keep the real method in the extra.
+fn record_method_id(record: &Record) -> u16 {
+    if record.aes.is_some() {
+        AES_METHOD
+    } else {
+        record.method
+    }
+}
+
 fn local_header(record: &Written, zip64: bool) -> Vec<u8> {
     let mut extra = Vec::new();
 
@@ -1857,14 +2557,19 @@ fn aes_extra(strength: u8, method: u16) -> Vec<u8> {
 }
 
 fn version_needed(record: &Written, zip64: bool) -> u16 {
-    let mut version = match record.method {
+    version_for(record.method, record.aes.is_some(), zip64)
+}
+
+/// The version a reader needs to hold a member with this method and protection.
+fn version_for(method: u16, aes: bool, zip64: bool) -> u16 {
+    let mut version = match method {
         9 => 21,
         12 => 46,
         14 | 33 | 93 | 95 | 98 => 63,
         _ => 20,
     };
 
-    if record.aes.is_some() {
+    if aes {
         version = version.max(51);
     }
 

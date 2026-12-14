@@ -319,8 +319,21 @@ export async function forceArchive(path: string): Promise<boolean> {
 /** Extracts an archive, or a folder inside one, into a folder on disk. */
 export async function extractArchive(path: string, target: string, codePage = 0,
                                      password?: string,
-                                     deleteAfter = false): Promise<{ ok: boolean; error: string | null; cancelled?: boolean }> {
-    type Reply = GuardedChange & { ok: boolean; error: string | null };
+                                     deleteAfter = false): Promise<{
+    ok: boolean;
+    error: string | null;
+    cancelled?: boolean;
+    /** Inner archives the nested pass left alone, one line each. */
+    nestedSkipped?: string[] | null;
+    /** How many inner archives the nested pass extracted. */
+    nestedExtracted?: number;
+}> {
+    type Reply = GuardedChange & {
+        ok: boolean;
+        error: string | null;
+        nestedSkipped?: string[] | null;
+        nestedExtracted?: number;
+    };
 
     // Extracting writes into the target, so a protected folder asks first.
     let result = await Native.request<Reply>(
@@ -343,7 +356,13 @@ export async function extractArchive(path: string, target: string, codePage = 0,
             "fs.archive.extract", {path, target, codePage, password, deleteAfter, confirm: result.token});
     }
 
-    return {ok: result.ok, error: result.error, cancelled: result.cancelled === true};
+    return {
+        ok: result.ok,
+        error: result.error,
+        cancelled: result.cancelled === true,
+        nestedSkipped: result.nestedSkipped ?? [],
+        nestedExtracted: result.nestedExtracted ?? 0,
+    };
 }
 
 /** Extracts one archive entry to a temporary file and returns its physical path for the shell. */

@@ -445,9 +445,14 @@ internal sealed record ArchiveExtractRequest(string Path, string Target, int? Co
     string? Password = null, string? Confirm = null, bool DeleteAfter = false);
 
 /// <summary>Body for <c>fs.archive.extract</c>.</summary>
+/// <param name="NestedSkipped">
+///     The inner archives the nested pass left alone, one line each. The outer extraction succeeded
+///     either way, so this is reported beside it rather than instead of it.
+/// </param>
 internal sealed record ArchiveExtractPayload(bool Ok, string? Error = null,
     bool Required = false, string? Token = null, IReadOnlyList<ProtectedHit>? Protected = null,
-    int DelaySeconds = 0, bool Cancelled = false);
+    int DelaySeconds = 0, bool Cancelled = false, IReadOnlyList<string>? NestedSkipped = null,
+    int NestedExtracted = 0);
 
 /// <summary>Payload for opening one file or applying edits to an archive.</summary>
 internal sealed record ArchivePathRequest(string Path, int? CodePage = null, string? Password = null);

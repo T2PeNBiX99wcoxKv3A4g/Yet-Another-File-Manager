@@ -3937,7 +3937,10 @@ export default function App() {
     const archiveWritable = archived && isZipArchiveLocation(activeFolder);
     const archiveEncrypted = archived && active.listing?.archiveEncrypted === true;
 
-    /** Extracts one archive into a target folder; returns the error text when it failed. */
+    /**
+     * Extracts one archive into a target folder; answers the error text when it failed, plus the
+     * inner archives the nested pass left alone. The extraction itself is finished either way.
+     */
     const extractInto = async (archivePath: string, target: string, deleteAfter = false) => {
         const archive = archiveFile(archivePath);
         let result = await extractArchive(archive, target, archiveEncodingRef.current,
@@ -3956,9 +3959,14 @@ export default function App() {
 
         // The user stopped it from the status center; that is not a failure to report.
         if (result.cancelled)
-            return null;
+            return {error: null, nested: [] as string[]};
 
-        return result.ok ? null : result.error ?? "";
+        return {
+            error: result.ok ? null : result.error ?? "",
+            // An inner archive the nested pass could not take apart is reported beside the result,
+            // never instead of it: the outer extraction already happened.
+            nested: result.ok ? result.nestedSkipped ?? [] : [],
+        };
     };
 
     /** Where one archive goes for a mode that does not ask the user for a folder. */
@@ -4003,20 +4011,30 @@ export default function App() {
         }
 
         const failed: string[] = [];
+        const innerSkipped: string[] = [];
         for (const {archive, target} of targets) {
-            const error = await extractInto(archive, target, deleteAfter);
-            if (error === null) continue;
-            failed.push(error.length > 0 && targets.length > 1 ? `${baseName(archive)}: ${error}` : error);
+            const outcome = await extractInto(archive, target, deleteAfter);
+            innerSkipped.push(...outcome.nested);
+            if (outcome.error === null) continue;
+            failed.push(outcome.error.length > 0 && targets.length > 1 ? `${baseName(archive)}: ${outcome.error}` : outcome.error);
         }
 
         clearIconCache();
         for (const target of new Set([...targets.map((item) => item.target), activeFolder]))
             refreshFolderTabs(target);
 
-        if (failed.length > 0) {
-            void showMessage(`${t("could_not_extract_the_archive")}\n${failed.join("\n")}`);
+        // An inner archive that stayed an archive is not a failed extraction; it is reported beside
+        // one, in the same dialog, and the folder it was extracted into stays as it is.
+        const notices: string[] = [];
+        if (failed.length > 0)
+            notices.push(`${t("could_not_extract_the_archive")}\n${failed.join("\n")}`);
+        if (innerSkipped.length > 0)
+            notices.push(`${t("some_inner_archives_were_not_extracted")}\n${innerSkipped.join("\n")}`);
+        if (notices.length > 0)
+            void showMessage(notices.join("\n\n"));
+
+        if (failed.length > 0)
             return;
-        }
 
         // An extraction never opens the folder it wrote: the target folder was refreshed above, so
         // the result is already on screen where the user was. Only a tab showing an archive that the

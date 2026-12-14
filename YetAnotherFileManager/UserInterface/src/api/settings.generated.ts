@@ -164,4 +164,8 @@ export interface AppSettingsGenerated {
     directoryIndexSizeDays: number | null;
     /** Right-click menu entries the user hid, by the id the menu and the settings page share. */
     contextMenuHidden: string[] | null;
+    /** Also extract the archives an extraction left behind, one level deep. */
+    extractNestedArchives: boolean | null;
+    /** Delete an inner archive once it has been extracted. */
+    deleteNestedArchives: boolean | null;
 }

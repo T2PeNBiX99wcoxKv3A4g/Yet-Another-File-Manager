@@ -190,6 +190,10 @@ export interface AppSettings {
     memoryTrimIntervalSeconds: number;
     /** Collect the heap once the window is hidden to the tray. */
     memoryTrimOnTray: boolean;
+    /** Also extract the archives an extraction left behind, one level deep. Off by default. */
+    extractNestedArchives: boolean;
+    /** Delete an inner archive once it has been extracted. */
+    deleteNestedArchives: boolean;
 }
 
 /** A file or folder pinned to the overview's Favorites panel. */

@@ -11,6 +11,8 @@
 //! * [`detect`] names a file's format, by its signature first and its extension only as a fallback.
 //! * [`open`] returns an [`Archive`]: the entries plus a way to extract one at a time.
 //! * [`create`] returns an [`ArchiveWriter`]: add entries, finish.
+//! * [`extract_in_place`] empties an archive as it unpacks it, so the room a full disk does not have
+//!   is handed back member by member instead of needed all at once.
 //!
 //! None of the containers load an entry into memory: [`Archive::extract`] streams, and a format that
 //! can answer a random read implements [`Archive::extract_range`], which is what a huge archive wants
@@ -29,6 +31,7 @@ pub use container::{
     CreateOptions,
     Encryption,
     Entry,
+    InPlaceOptions,
     Method,
     OpenOptions,
 };
@@ -43,6 +46,21 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
 /// Starts an archive of the given format.
 pub fn create(format: Format, path: &Path, options: CreateOptions) -> Result<Box<dyn ArchiveWriter>> {
     container::create(format, path, options)
+}
+
+/// Extracts every member into `destination`, truncating the archive as each member is done.
+///
+/// The archive is deleted when nothing is left of it, so the space it held is handed back while the
+/// extraction runs. `progress` is told the members completed and the name of the last one, and
+/// `cancel` is asked before each member; a cancellation closes what is left so the rest still opens.
+pub fn extract_in_place(
+    archive: &Path,
+    destination: &Path,
+    options: &InPlaceOptions,
+    progress: &mut dyn FnMut(u64, u64, &str),
+    cancel: &dyn Fn() -> bool,
+) -> Result<usize> {
+    container::extract_in_place(archive, destination, options, progress, cancel)
 }
 
 /// The format a file is, from its signature and then its name.

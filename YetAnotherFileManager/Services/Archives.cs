@@ -409,16 +409,19 @@ internal static class Archives
     private static int EngineCodePage(string archivePath, int codePage, string? password) =>
         codePage > 0 ? codePage : Try.Run(() => ResolveCodePage(archivePath, codePage, password)).GetOrElse(_ => 0);
 
-    /// <summary>Extracts the whole archive into <paramref name="target" />.</summary>
-    public static void Extract(string archivePath, string target, int codePage = 0, string? password = null,
-        CancellationToken cancellationToken = default)
+    /// <summary>
+    ///     Extracts the whole archive into <paramref name="target" /> and answers the files this run
+    ///     wrote, which is what the nested pass looks at.
+    /// </summary>
+    public static IReadOnlyList<string> Extract(string archivePath, string target, int codePage = 0,
+        string? password = null, CancellationToken cancellationToken = default)
     {
         var root = Path.GetFullPath(target).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         Directory.CreateDirectory(root);
 
         EnsureReadable(archivePath);
 
-        ArchiveEngine.Extract(archivePath, null, root, password,
+        return ArchiveEngine.Extract(archivePath, null, root, password,
             EngineCodePage(archivePath, codePage, password), null, cancellationToken);
     }
 

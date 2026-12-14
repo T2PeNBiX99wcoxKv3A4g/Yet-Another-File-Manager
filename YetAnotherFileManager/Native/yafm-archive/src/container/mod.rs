@@ -11,6 +11,7 @@ pub mod chm;
 pub mod cpio;
 pub mod cramfs;
 pub mod disk;
+pub mod inplace;
 pub mod iso;
 pub mod lzh;
 pub mod nsis;
@@ -28,6 +29,8 @@ use std::path::Path;
 
 use crate::error::{Error, Result};
 use crate::format::Format;
+
+pub use inplace::{extract_in_place, InPlaceOptions};
 
 /// How a member was compressed, named in the terms every container agrees on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

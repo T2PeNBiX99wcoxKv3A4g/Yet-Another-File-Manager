@@ -1,6 +1,5 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using PhotinoNetUtils.Localization;
 using PhotinoNetUtils.Utils;
 using YetAnotherFileManager.Interop;
 
@@ -118,8 +117,9 @@ internal static class ArchiveEngine
     /// <summary>
     ///     Whether the engine reads the container at <paramref name="path" />. It is decided by the
     ///     name, because a wrong guess only costs the engine one failed open. A numbered part is
-    ///     always tried: the parts of a set are joined first, and a lone part is opened as the file it
-    ///     is, which is how a complete archive renamed <c>name.001</c> still opens.
+    ///     always tried: a spanned set is read through its parts, the parts of a plain cut are joined
+    ///     first, and a lone part is opened as the file it is, which is how a complete archive renamed
+    ///     <c>name.001</c> still opens.
     /// </summary>
     public static bool IsSupported(string path)
     {
@@ -144,9 +144,10 @@ internal static class ArchiveEngine
     ///     Writes the members of the archive under <paramref name="destination" />, keeping their
     ///     names. A null <paramref name="indexes" /> means all of them. A file the user already has
     ///     there is left alone, and a member that is a folder wins over a zero-byte file of the same
-    ///     name, which is how an archive with both is read everywhere else.
+    ///     name, which is how an archive with both is read everywhere else. The files this run wrote
+    ///     are answered back, so a caller can look at exactly what it produced.
     /// </summary>
-    public static void Extract(string path, IReadOnlyList<int>? indexes, string destination,
+    public static List<string> Extract(string path, IReadOnlyList<int>? indexes, string destination,
         string? password = null, int codePage = 0, Action<ArchiveProgress>? progress = null,
         CancellationToken token = default)
     {
@@ -160,6 +161,7 @@ internal static class ArchiveEngine
         Action<long, long, string>? report = progress is null
             ? null
             : (done, total, name) => progress(new(done, total, name));
+        var written = new List<string>();
 
         foreach (var entry in archive.Entries)
         {
@@ -168,8 +170,11 @@ internal static class ArchiveEngine
             if (selected is not null && !selected.Contains(entry.Index))
                 continue;
 
-            Write(archive.Handle, entry, root, folders, report, token);
+            if (Write(archive.Handle, entry, root, folders, report, token) is { } file)
+                written.Add(file);
         }
+
+        return written;
     }
 
     /// <summary>
@@ -210,21 +215,25 @@ internal static class ArchiveEngine
         return destination;
     }
 
-    /// <summary>Writes one member where the caller asked for it, unless that file already exists.</summary>
-    private static void Write(ArchiveHandle handle, ArchiveEntry entry, string root, HashSet<string> folders,
+    /// <summary>
+    ///     Writes one member where the caller asked for it, unless that file already exists. The path
+    ///     of the file this call wrote is answered back; a folder, or a file that was left alone,
+    ///     answers null.
+    /// </summary>
+    private static string? Write(ArchiveHandle handle, ArchiveEntry entry, string root, HashSet<string> folders,
         Action<long, long, string>? report, CancellationToken token)
     {
         var name = entry.Name.Replace('/', Path.DirectorySeparatorChar)
             .TrimStart(Path.DirectorySeparatorChar);
 
         if (name.Length == 0)
-            return;
+            return null;
 
         var destination = Path.GetFullPath(Path.Combine(root, name));
         var prefix = root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
 
         if (!destination.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-            return;
+            return null;
 
         // A zero-byte entry named like a folder other entries live in is that folder: writing it as
         // a file would make every one of those entries fail.
@@ -236,7 +245,7 @@ internal static class ArchiveEngine
             if (!File.Exists(destination))
                 Directory.CreateDirectory(destination);
 
-            return;
+            return null;
         }
 
         if (Path.GetDirectoryName(destination) is { Length: > 0 } parent)
@@ -244,12 +253,14 @@ internal static class ArchiveEngine
 
         // A second extraction must never replace a file the user already has there.
         if (File.Exists(destination))
-            return;
+            return null;
 
         ExtractMember(handle, entry.Index, destination, report, token);
 
         if (entry.Modified is { } modified && modified > 0)
             File.SetLastWriteTime(destination, DateTimeOffset.FromUnixTimeMilliseconds(modified).LocalDateTime);
+
+        return destination;
     }
 
     /// <summary>One member through the engine, with its stop answer turned into the app's own.</summary>
@@ -300,21 +311,41 @@ internal static class ArchiveEngine
     private static string Normalize(string name) => (name ?? "").Replace('\\', '/').Trim('/');
 
     /// <summary>
-    ///     The file the engine should open, plus the joined copy it has to remove afterwards. The parts
-    ///     of a set are a plain cut of the finished archive, so writing them one after the other
-    ///     rebuilds exactly the file the engine expects — a ZIP set included, which is why a
-    ///     <c>name.zip.001</c> opens as the archive it was cut from.
+    ///     The file the engine should open, plus the joined copy it has to remove afterwards.
     /// </summary>
+    /// <remarks>
+    ///     A ZIP is the one container whose parts the engine reads as one run of bytes: a spanned set
+    ///     repeats the container's headers in every part, so joining it cannot rebuild one archive.
+    ///     The first part is therefore offered to the engine first, which answers that the part is not
+    ///     a complete archive when the set is only a plain cut of one finished file — those parts are
+    ///     a slice of the finished file written in order, so joining them rebuilds exactly the file
+    ///     the engine expects. Every other format is joined straight away, because a part of a stream
+    ///     can open on its own and would list only half its members.
+    /// </remarks>
     private static Opened Open(string path, string? password, int codePage)
     {
-        // A ZIP another tool split repeats the container's headers in every part, so joining the
-        // parts cannot rebuild it: there is no reader left that could walk them one by one, and
-        // pretending the first part is an archive would report a damaged file instead.
-        if (IsSpanningZip(path))
-            throw new ArchiveEngineException("Unsupported",
-                Localization.Get("this_zip_was_split_by_another_tool_and_its_parts_cannot_be_read_as_one_archive"));
+        var parts = Parts(path);
 
-        var (source, joined) = Joined(path);
+        if (parts.Count > 1 && IsZipStart(parts[0]))
+        {
+            try
+            {
+                return OpenFile(path, null, password, codePage);
+            }
+            catch (ArchiveEngineException fault) when (fault.Unsupported)
+            {
+                // A plain cut of a ZIP, which only joining can rebuild.
+            }
+        }
+
+        var (source, joined) = Joined(path, parts);
+
+        return OpenFile(source, joined, password, codePage);
+    }
+
+    /// <summary>One file through the engine, with the index it hands back.</summary>
+    private static Opened OpenFile(string source, string? joined, string? password, int codePage)
+    {
         ArchiveHandle? handle = null;
 
         try
@@ -334,13 +365,8 @@ internal static class ArchiveEngine
         }
     }
 
-    private static (string Path, string? Joined) Joined(string path)
+    private static (string Path, string? Joined) Joined(string path, List<string> parts)
     {
-        if (!Volume.IsMatch(Path.GetFileName(path)))
-            return (path, null);
-
-        var parts = Parts(path);
-
         if (parts.Count <= 1)
             return (path, null);
 
@@ -366,9 +392,36 @@ internal static class ArchiveEngine
         }
     }
 
+    /// <summary>
+    ///     Whether the set's first part starts as a ZIP: the local header of its first member, or the
+    ///     spanning marker a spanned writer puts in front of it. A span marker and a data descriptor
+    ///     share the signature, and both mean a ZIP here.
+    /// </summary>
+    private static bool IsZipStart(string path)
+    {
+        try
+        {
+            using var stream = File.OpenRead(path);
+            Span<byte> head = stackalloc byte[4];
+
+            return stream.ReadAtLeast(head, head.Length, false) == head.Length
+                   && head[0] == (byte)'P' && head[1] == (byte)'K'
+                   && (head[2] == 3 && head[3] == 4
+                       || head[2] == 7 && head[3] == 8);
+        }
+        catch
+        {
+            // A part that cannot be read is not one to second-guess; joining reports what is wrong.
+            return false;
+        }
+    }
+
     /// <summary>Every part of a set from the first one up, the way 7-Zip numbers them.</summary>
     private static List<string> Parts(string path)
     {
+        if (!Volume.IsMatch(Path.GetFileName(path)))
+            return [];
+
         var name = Volume.Match(Path.GetFileName(path));
         var directory = Path.GetDirectoryName(path) ?? "";
         var stem = name.Groups["stem"].Value;
@@ -385,32 +438,6 @@ internal static class ArchiveEngine
         }
 
         return parts;
-    }
-
-    /// <summary>
-    ///     Whether the first part is the start of a ZIP another tool split, which joining cannot
-    ///     rebuild. Such a set repeats the container's headers in every part and each part begins
-    ///     with the spanning signature <c>PK\x07\x08</c>; a set cut by this app begins with the
-    ///     local header of the archive's first member.
-    /// </summary>
-    private static bool IsSpanningZip(string path)
-    {
-        try
-        {
-            if (!Volume.IsMatch(Path.GetFileName(path)))
-                return false;
-
-            using var stream = File.OpenRead(path);
-            Span<byte> head = stackalloc byte[4];
-
-            return stream.ReadAtLeast(head, head.Length, false) == head.Length
-                   && head[0] == (byte)'P' && head[1] == (byte)'K' && head[2] == 7 && head[3] == 8;
-        }
-        catch
-        {
-            // A part that cannot be read is not one to second-guess; opening it says what is wrong.
-            return false;
-        }
     }
 
     /// <summary>The extension the archive itself carries, before the <c>.001</c> of a set.</summary>

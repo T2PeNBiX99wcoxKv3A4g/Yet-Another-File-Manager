@@ -2078,17 +2078,21 @@ internal partial class FileSystemService : INativeMessageHandler
 
     /// <summary>
     ///     Extracts an archive; a protected destination is finished by an elevated copy of the app,
-    ///     whose progress the status row follows.
+    ///     whose progress the status row follows. A finished extraction takes the archives it wrote
+    ///     apart too, when the user asked for that.
     /// </summary>
     private static async Task<ArchiveExtractPayload> ExtractAsync(string archive, string target, int codePage,
         string? password, string taskId, CancellationToken cancellationToken)
     {
         try
         {
-            await Task.Run(() => Archives.Extract(archive, target, codePage, password, cancellationToken),
+            var written = await Task.Run(
+                () => Archives.Extract(archive, target, codePage, password, cancellationToken),
+                cancellationToken);
+            var nested = await RunNestedAsync(archive, target, written, codePage, password, taskId,
                 cancellationToken);
             TaskCenter.Instance.Complete(taskId);
-            return new(true);
+            return new(true, NestedSkipped: nested.Skipped, NestedExtracted: nested.Extracted.Count);
         }
         catch (OperationCanceledException)
         {
@@ -2098,6 +2102,8 @@ internal partial class FileSystemService : INativeMessageHandler
         catch (Exception ex) when (OperatingSystem.IsWindows() && !ElevatedOperation.IsHelper
                                                          && Access.IsAccessDenied(ex))
         {
+            // The elevated copy writes the files as the administrator; the nested pass would have to
+            // create folders beside them with the same rights, so it stays out of this path.
             var elevated = await ElevatedOperation.ExtractArchiveAsync(archive, target, codePage, password,
                 progress =>
                 {
@@ -2119,6 +2125,25 @@ internal partial class FileSystemService : INativeMessageHandler
             FailExtraction(taskId, ex.Message);
             return new ArchiveExtractPayload(false, ex.Message);
         }
+    }
+
+    /// <summary>
+    ///     The one level below a finished extraction: the archives it just wrote come apart too, when
+    ///     the user asked for that. The pass follows the extraction's own status row, so its progress
+    ///     and its stop button are the same ones.
+    /// </summary>
+    private static Task<NestedExtractResult> RunNestedAsync(string archive, string target,
+        IReadOnlyList<string> written, int codePage, string? password, string taskId,
+        CancellationToken cancellationToken)
+    {
+        var settings = SettingsService.Instance.Current;
+
+        return Task.Run(() => NestedExtract.Run(archive, target, written, settings.ExtractsNestedArchives,
+            settings.DeletesNestedArchives, codePage, password, progress: report =>
+            {
+                TaskCenter.Instance.UpdateTotal(taskId, report.Total, report.BytesTotal);
+                TaskCenter.Instance.Progress(taskId, report.Done, report.BytesDone);
+            }, cancellationToken), cancellationToken);
     }
 
     /// <summary>

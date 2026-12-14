@@ -87,13 +87,33 @@
 //! `name` is the member's name, not NUL-terminated, and borrowed for the duration of the call. A
 //! non-zero return cancels the extraction, which ends with status 6.
 //!
+//! # In-place extraction
+//!
+//! [`yafm_archive_extract_in_place`] empties an archive as it unpacks it: the members come out from
+//! the back of the file and the archive is cut down after each one, so a disk that could not hold the
+//! archive and its contents at the same time can still unpack it. The archive file is deleted when
+//! nothing is left of it.
+//!
+//! It takes a path rather than a handle, because the file it reads is the file it rewrites. The
+//! members come out under `destination`, never over a file that is already there. A member that
+//! fails — a bad CRC, an i/o error — is left in the archive: the cut behind it is not made, so the
+//! archive is exactly what it was before that member.
+//!
+//! For this call the progress callback counts members, not bytes: `done` of `total` members are out
+//! and `name` is the one that just landed. Cancelling stops before the next member, closes what is
+//! left so it still opens as a complete archive, and ends with status 6.
+//!
+//! A ZIP and a plain TAR can be emptied this way. Anything else answers with status 1: another
+//! format, a compressed TAR (`.tar.gz` and friends, whose offsets live in the decompressed stream),
+//! and a ZIP split into several parts (there is no single file to cut).
+//!
 //! # Panics
 //!
 //! Every exported function catches a panic and reports it as a failure, because an abort in this
 //! library would take the whole file manager down with it. The release profile therefore keeps the
 //! default `panic = "unwind"`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -104,8 +124,8 @@ use encoding_rs::Encoding;
 use serde::Serialize;
 use serde_json::Value;
 use yafm_archive::{
-    Archive, ArchiveWriter, CreateOptions, Encryption, Entry, Error, Format, Method, OpenOptions,
-    Result,
+    Archive, ArchiveWriter, CreateOptions, Encryption, Entry, Error, Format, InPlaceOptions, Method,
+    OpenOptions, Result,
 };
 
 /// `done` out of `total` bytes were written for the member called `name`; a non-zero return cancels.
@@ -202,6 +222,40 @@ pub unsafe extern "C" fn yafm_archive_extract_range(
     caught(OTHER, || {
         status(extract_range(
             handle, index, offset, len, out_path, out_len, progress, user,
+        ))
+    })
+}
+
+/// Empties `path` into `destination`: every member is written out under its own name and the archive
+/// is cut down behind it, so the file shrinks as the extraction runs. The archive is deleted when
+/// nothing is left of it.
+///
+/// For this call the progress callback counts members rather than bytes, and a non-zero return
+/// cancels before the next member: what is still inside is closed again and opens as a whole
+/// archive, and the call answers with status 6.
+#[no_mangle]
+pub unsafe extern "C" fn yafm_archive_extract_in_place(
+    path: *const u8,
+    path_len: usize,
+    destination: *const u8,
+    dest_len: usize,
+    password: *const u8,
+    password_len: usize,
+    codepage: u32,
+    progress: Option<ProgressCallback>,
+    user: *mut c_void,
+) -> i32 {
+    caught(OTHER, || {
+        status(in_place(
+            path,
+            path_len,
+            destination,
+            dest_len,
+            password,
+            password_len,
+            codepage,
+            progress,
+            user,
         ))
     })
 }
@@ -453,6 +507,55 @@ fn member(archive: &dyn Archive, index: usize) -> Result<Entry> {
         .get(index)
         .cloned()
         .ok_or_else(|| Error::Other(format!("the archive has no member {index}")))
+}
+
+/// The in-place drain, with the caller's callback turned into the two things the engine asks: a
+/// report for each member that comes out, and a flag that says the caller has had enough.
+///
+/// The callback is asked after a member has landed, so the cancellation it causes stops the run
+/// before the next one is written or cut.
+#[allow(clippy::too_many_arguments)]
+unsafe fn in_place(
+    path: *const u8,
+    path_len: usize,
+    destination: *const u8,
+    dest_len: usize,
+    password: *const u8,
+    password_len: usize,
+    codepage: u32,
+    progress: Option<ProgressCallback>,
+    user: *mut c_void,
+) -> Result<usize> {
+    let path = text(path, path_len)?;
+    let destination = text(destination, dest_len)?;
+    let password = text(password, password_len)?;
+
+    let options = InPlaceOptions {
+        password: if password.is_empty() {
+            None
+        } else {
+            Some(password.to_string())
+        },
+        codepage: encoding_for(codepage),
+    };
+
+    let stop = Cell::new(false);
+
+    let mut report = |done: u64, total: u64, name: &str| {
+        if let Some(callback) = progress {
+            if callback(done, total, name.as_ptr(), name.len(), user) != 0 {
+                stop.set(true);
+            }
+        }
+    };
+
+    yafm_archive::extract_in_place(
+        Path::new(path),
+        Path::new(destination),
+        &options,
+        &mut report,
+        &|| stop.get(),
+    )
 }
 
 /// Where an extraction writes: the file, plus the byte count the progress callback is fed.
@@ -784,9 +887,9 @@ unsafe fn writer(handle: *mut ArchiveHandle) -> Result<&'static mut Box<dyn Arch
 }
 
 /// The status an error is reported as, and the same text `yafm_archive_last_error` will hand back.
-fn status(result: Result<()>) -> i32 {
+fn status<T>(result: Result<T>) -> i32 {
     match result {
-        Ok(()) => 0,
+        Ok(_) => 0,
         Err(error) => remember(&error),
     }
 }
@@ -911,6 +1014,92 @@ mod tests {
 
     extern "C" fn cancelling(_: u64, _: u64, _: *const u8, _: usize, _: *mut c_void) -> i32 {
         1
+    }
+
+    /// Counts the members an in-place extraction reported. Its own counter, so the tests next to it
+    /// cannot see each other's reports.
+    static IN_PLACE_REPORTS: AtomicUsize = AtomicUsize::new(0);
+
+    extern "C" fn counting_members(_: u64, _: u64, _: *const u8, _: usize, _: *mut c_void) -> i32 {
+        IN_PLACE_REPORTS.fetch_add(1, Ordering::SeqCst);
+        0
+    }
+
+    #[test]
+    fn the_abi_empties_an_archive_in_place() {
+        let folder = scratch("in-place");
+        let source = folder.join("hello.txt");
+        fs::write(&source, HELLO).expect("the source file");
+
+        let archive = folder.join("in-place.zip");
+        let archive_text = archive.to_string_lossy().into_owned();
+        let options = text_option(r#"{"method":"deflate","level":6}"#);
+
+        // One ZIP with one member, written through the same export the window uses.
+        let writer = unsafe {
+            yafm_archive_create(
+                ZIP,
+                archive_text.as_ptr(),
+                archive_text.len(),
+                options.as_ptr(),
+            )
+        };
+        assert!(!writer.is_null(), "the writer failed: {}", last_error());
+
+        let name = "articles/hello.txt";
+        let source_text = source.to_string_lossy().into_owned();
+
+        assert_eq!(
+            0,
+            unsafe {
+                yafm_archive_add_file(
+                    writer,
+                    name.as_ptr(),
+                    name.len(),
+                    source_text.as_ptr(),
+                    source_text.len(),
+                    HELLO.len() as u64,
+                    1_700_000_000_000,
+                )
+            },
+            "{}",
+            last_error()
+        );
+
+        assert_eq!(0, unsafe { yafm_archive_finish(writer) }, "{}", last_error());
+        unsafe { yafm_archive_close(writer) };
+
+        // Emptying it, into a folder the call has to make for itself.
+        let out = folder.join("out");
+        let out_text = out.to_string_lossy().into_owned();
+
+        IN_PLACE_REPORTS.store(0, Ordering::SeqCst);
+
+        assert_eq!(
+            0,
+            unsafe {
+                yafm_archive_extract_in_place(
+                    archive_text.as_ptr(),
+                    archive_text.len(),
+                    out_text.as_ptr(),
+                    out_text.len(),
+                    std::ptr::null(),
+                    0,
+                    0,
+                    Some(counting_members),
+                    std::ptr::null_mut(),
+                )
+            },
+            "{}",
+            last_error()
+        );
+
+        let landed = out.join("articles").join("hello.txt");
+        assert_eq!(HELLO.as_bytes(), fs::read(&landed).expect("the extracted file"));
+        assert!(!archive.exists(), "an archive with nothing left is deleted");
+        assert_eq!(1, IN_PLACE_REPORTS.load(Ordering::SeqCst), "one report per member");
+
+        fs::remove_dir_all(&folder).ok();
     }
 
     #[test]

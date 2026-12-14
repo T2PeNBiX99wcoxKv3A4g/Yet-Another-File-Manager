@@ -212,20 +212,134 @@ public sealed class ArchiveEngineTests : IDisposable
     }
 
     [Fact]
-    public void A_zip_another_tool_spanned_is_refused_with_its_own_reason()
+    public void A_zip_another_tool_spanned_is_read_through_its_parts()
     {
-        // A spanned ZIP repeats the container's headers in every part, so joining it would not
-        // rebuild one archive: it starts with the spanning signature instead of a local header.
+        // A spanned ZIP repeats the container's headers in every part and numbers the disks in each
+        // record, so joining the parts would not rebuild one archive: the engine reads the parts as
+        // one run of bytes instead.
         var first = Path.Combine(_root, "spanned.zip.001");
-        File.WriteAllBytes(first, [(byte)'P', (byte)'K', 7, 8, 0, 0, 0, 0]);
-        File.WriteAllBytes(Path.Combine(_root, "spanned.zip.002"), [0, 0, 0, 0]);
+        var second = Path.Combine(_root, "spanned.zip.002");
+
+        var (part1, part2) = SpannedZip(Text, Note);
+
+        File.WriteAllBytes(first, part1);
+        File.WriteAllBytes(second, part2);
 
         Assert.True(ArchiveEngine.IsSupported(first));
 
-        // The parts cannot be read as one archive, and no older reader is left to pretend otherwise.
-        var fault = Assert.Throws<ArchiveEngineException>(() => Archives.List(first, ""));
-        Assert.True(fault.Unsupported);
-        Assert.Contains("split", fault.Message, StringComparison.OrdinalIgnoreCase);
+        var listing = Archives.List(first, "");
+
+        Assert.Contains(listing.Entries, entry => entry.Name == "readme.txt" && entry.Size == Text.Length);
+        Assert.Contains(listing.Entries, entry => entry.Name == "second.txt" && entry.Size == Note.Length);
+
+        var target = Path.Combine(_root, "spanned-out");
+        Archives.Extract(first, target);
+
+        Assert.Equal(Text, File.ReadAllText(Path.Combine(target, "readme.txt")));
+        Assert.Equal(Note, File.ReadAllText(Path.Combine(target, "second.txt")));
+    }
+
+    /// <summary>
+    ///     A spanned ZIP as a writer lays one out: part 1 opens with the spanning marker, each part
+    ///     holds the members that fit on it, and the central directory closes the last part with the
+    ///     disk numbers that say the set was never one file. The second member's local header starts
+    ///     at offset zero of disk 1, so reading it needs the disk translation.
+    /// </summary>
+    private static (byte[] First, byte[] Second) SpannedZip(string firstText, string secondText)
+    {
+        var firstName = Encoding.ASCII.GetBytes("readme.txt");
+        var secondName = Encoding.ASCII.GetBytes("second.txt");
+        var firstData = Encoding.UTF8.GetBytes(firstText);
+        var secondData = Encoding.UTF8.GetBytes(secondText);
+
+        using var firstPart = new MemoryStream();
+
+        using (var writer = new BinaryWriter(firstPart, Encoding.UTF8, true))
+        {
+            // The spanning marker sits in front of the first disk's first member, which is why that
+            // member's offset inside the disk is four bytes and not zero.
+            writer.Write(0x08074B50u);
+            WriteLocal(writer, firstName, firstData);
+        }
+
+        using var secondPart = new MemoryStream();
+
+        using (var writer = new BinaryWriter(secondPart, Encoding.UTF8, true))
+        {
+            WriteLocal(writer, secondName, secondData);
+
+            var directoryOffset = (uint)secondPart.Length;
+
+            WriteCentral(writer, firstName, firstData, 0, 4);
+            WriteCentral(writer, secondName, secondData, 1, 0);
+
+            var directorySize = (uint)secondPart.Length - directoryOffset;
+
+            writer.Write(0x06054B50u);
+            writer.Write((ushort)1); // this disk
+            writer.Write((ushort)1); // the disk the directory is on
+            writer.Write((ushort)2); // entries on this disk
+            writer.Write((ushort)2); // entries in all
+            writer.Write(directorySize);
+            writer.Write(directoryOffset);
+            writer.Write((ushort)0);
+        }
+
+        return (firstPart.ToArray(), secondPart.ToArray());
+    }
+
+    private static void WriteLocal(BinaryWriter writer, byte[] name, byte[] data)
+    {
+        writer.Write(0x04034B50u);
+        writer.Write((ushort)20);
+        writer.Write((ushort)0);
+        writer.Write((ushort)0);
+        writer.Write((ushort)0);
+        writer.Write((ushort)0x5A21);
+        writer.Write(Crc32(data));
+        writer.Write((uint)data.Length);
+        writer.Write((uint)data.Length);
+        writer.Write((ushort)name.Length);
+        writer.Write((ushort)0);
+        writer.Write(name);
+        writer.Write(data);
+    }
+
+    private static void WriteCentral(BinaryWriter writer, byte[] name, byte[] data, ushort disk, uint offset)
+    {
+        writer.Write(0x02014B50u);
+        writer.Write((ushort)(20 | (3 << 8)));
+        writer.Write((ushort)20);
+        writer.Write((ushort)0);
+        writer.Write((ushort)0);
+        writer.Write((ushort)0);
+        writer.Write((ushort)0x5A21);
+        writer.Write(Crc32(data));
+        writer.Write((uint)data.Length);
+        writer.Write((uint)data.Length);
+        writer.Write((ushort)name.Length);
+        writer.Write((ushort)0);
+        writer.Write((ushort)0);
+        writer.Write(disk);
+        writer.Write((ushort)0);
+        writer.Write(0x81A4_0000u);
+        writer.Write(offset);
+        writer.Write(name);
+    }
+
+    private static uint Crc32(byte[] data)
+    {
+        var crc = 0xFFFF_FFFFu;
+
+        foreach (var value in data)
+        {
+            crc ^= value;
+
+            for (var bit = 0; bit < 8; bit++)
+                crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB8_8320u : crc >> 1;
+        }
+
+        return ~crc;
     }
 
     [Fact]

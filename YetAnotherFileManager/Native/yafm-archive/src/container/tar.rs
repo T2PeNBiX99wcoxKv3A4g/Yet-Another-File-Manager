@@ -10,6 +10,7 @@
 //! window shows when a `.gz` is opened rather than unpacked.
 
 use std::fs::File;
+use std::fs::OpenOptions as FileOptions;
 use std::io::{self, BufRead, BufReader, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
@@ -18,6 +19,7 @@ use flate2::bufread::DeflateDecoder;
 use flate2::write::DeflateEncoder;
 use flate2::Compression;
 
+use super::inplace::Drain;
 use super::{Archive, ArchiveWriter, CreateOptions, Entry, Method, OpenOptions};
 use crate::codec::{self, Reader};
 use crate::error::{Error, Result};
@@ -92,12 +94,43 @@ pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {
         entries: vec![entry],
         members: vec![Spot {
             data: 0,
+            header: 0,
             unsupported: None,
         }],
         source: Source::Stream {
             kind,
             path: path.to_path_buf(),
         },
+    }))
+}
+
+/// Opens a plain TAR so its members can be taken out of the file itself: the same index as [`open`],
+/// over a handle that may also cut the file.
+///
+/// A TAR inside a compressor has no headers in the file at all — the offsets belong to the
+/// decompressed stream — so there is nothing to cut and the call answers [`Error::Unsupported`].
+pub(crate) fn open_for_drain(path: &Path, _options: OpenOptions) -> Result<Box<dyn Drain>> {
+    let mut source = FileOptions::new().read(true).write(true).open(path)?;
+
+    let mut head = vec![0u8; BLOCK];
+    let read = read_up_to(&mut source, &mut head)?;
+    head.truncate(read);
+
+    if let Some(kind) = Kind::sniff(&head, path) {
+        return Err(Error::Unsupported(format!(
+            "a {:?} archive cannot be extracted in place",
+            kind.format()
+        )));
+    }
+
+    source.seek(SeekFrom::Start(0))?;
+    let (entries, members) = split(index(&mut source)?);
+
+    Ok(Box::new(TarArchive {
+        format: Format::Tar,
+        entries,
+        members,
+        source: Source::Plain(source),
     }))
 }
 
@@ -128,6 +161,9 @@ struct TarArchive {
 struct Spot {
     /// The offset of the member's first byte in the uncompressed stream.
     data: u64,
+    /// The offset of the member's own header, or of the PAX or GNU long-name header in front of it:
+    /// in-place extraction cuts there, because the metadata belongs to the member it describes.
+    header: u64,
     unsupported: Option<&'static str>,
 }
 
@@ -198,6 +234,41 @@ impl Archive for TarArchive {
             }
             Source::Stream { .. } => Err(Error::Unsupported(
                 "a compressed tar cannot read a member from the middle".to_string(),
+            )),
+        }
+    }
+}
+
+/// In-place extraction: a TAR needs no closing records, so a cut is the whole of it, and the two zero
+/// blocks only come back when a cancellation leaves a prefix behind.
+impl Drain for TarArchive {
+    fn offsets(&self) -> Vec<u64> {
+        self.members.iter().map(|spot| spot.header).collect()
+    }
+
+    fn cut(&mut self, at: u64) -> Result<()> {
+        self.file_mut()?.set_len(at)?;
+        Ok(())
+    }
+
+    fn seal(&mut self, length: u64) -> Result<()> {
+        let file = self.file_mut()?;
+        file.seek(SeekFrom::Start(length))?;
+        file.write_all(&[0u8; BLOCK * 2])?;
+        file.flush()?;
+
+        Ok(())
+    }
+}
+
+impl TarArchive {
+    /// The archive's own file, which only a plain TAR has: a stream's offsets are into its
+    /// decompressed bytes, and there is no file to cut.
+    fn file_mut(&mut self) -> Result<&mut File> {
+        match &mut self.source {
+            Source::Plain(file) => Ok(file),
+            Source::Stream { .. } => Err(Error::Unsupported(
+                "a compressed tar cannot be extracted in place".to_string(),
             )),
         }
     }
@@ -339,6 +410,8 @@ fn index<S: Skippable>(input: &mut S) -> Result<Vec<(Entry, Spot)>> {
     let mut pos = 0u64;
     let mut global = Pax::default();
     let mut pending = Pending::default();
+    // Where the metadata headers of the member being described started, when it has any.
+    let mut meta_start: Option<u64> = None;
 
     loop {
         let mut block = [0u8; BLOCK];
@@ -368,8 +441,12 @@ fn index<S: Skippable>(input: &mut S) -> Result<Vec<(Entry, Spot)>> {
         let mut advance = BLOCK as u64 + padded(size)?;
 
         match flag {
-            // A PAX header describes the member after it; a global one describes all of them.
+            // A PAX header describes the member after it; a global one describes all of them, so it
+            // is not part of any single member and cutting at it would take the rest with it.
             b'x' | b'g' => {
+                if flag == b'x' {
+                    meta_start.get_or_insert(pos);
+                }
                 let payload = metadata(input, size)?;
                 let records = pax(&payload)?;
                 if flag == b'g' {
@@ -381,10 +458,12 @@ fn index<S: Skippable>(input: &mut S) -> Result<Vec<(Entry, Spot)>> {
             }
             // A GNU long name sits in its own member, NUL-terminated.
             b'L' => {
+                meta_start.get_or_insert(pos);
                 pending.name = Some(text(&metadata(input, size)?));
                 input.skip(padded(size)? - size)?;
             }
             b'K' => {
+                meta_start.get_or_insert(pos);
                 metadata(input, size)?;
                 input.skip(padded(size)? - size)?;
             }
@@ -443,6 +522,7 @@ fn index<S: Skippable>(input: &mut S) -> Result<Vec<(Entry, Spot)>> {
                     entry,
                     Spot {
                         data: pos + BLOCK as u64,
+                        header: meta_start.take().unwrap_or(pos),
                         unsupported: sparse.then_some("GNU sparse members"),
                     },
                 ));

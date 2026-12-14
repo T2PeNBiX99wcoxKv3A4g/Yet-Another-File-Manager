@@ -170,7 +170,11 @@ public sealed record AppSettings(
     [property: Setting(Comment = "Days a cached folder size is trusted before it is measured again; 0 trusts it forever.")]
     int? DirectoryIndexSizeDays = null,
     [property: Setting(Comment = "Right-click menu entries the user hid, by the id the menu and the settings page share.")]
-    List<string>? ContextMenuHidden = null)
+    List<string>? ContextMenuHidden = null,
+    [property: Setting(Comment = "Also extract the archives an extraction left behind, one level deep.")]
+    bool? ExtractNestedArchives = null,
+    [property: Setting(Comment = "Delete an inner archive once it has been extracted.")]
+    bool? DeleteNestedArchives = null)
 {
     /// <summary>
     ///     The key bindings a fresh install starts with. The interface reads them from
@@ -246,7 +250,9 @@ public sealed record AppSettings(
             MemoryTrimIntervalSeconds = 15,
             MemoryTrimOnTray = false,
             DirectoryIndexSizeDays = 7,
-            ContextMenuHidden = []
+            ContextMenuHidden = [],
+            ExtractNestedArchives = false,
+            DeleteNestedArchives = false
         };
 
     // The accessors below are derived, so they are kept out of settings.toml entirely; only the
@@ -378,4 +384,12 @@ public sealed record AppSettings(
     /// <summary>Windows only: the Properties action opens the shell sheet instead of the app page.</summary>
     [JsonIgnore]
     public bool UsesSystemPropertiesSheet => SystemPropertiesSheet ?? false;
+
+    /// <summary>Whether a finished extraction also takes apart the archives it wrote, one level down.</summary>
+    [JsonIgnore]
+    public bool ExtractsNestedArchives => ExtractNestedArchives ?? false;
+
+    /// <summary>Whether an inner archive is removed once its own extraction succeeded.</summary>
+    [JsonIgnore]
+    public bool DeletesNestedArchives => DeleteNestedArchives ?? false;
 }

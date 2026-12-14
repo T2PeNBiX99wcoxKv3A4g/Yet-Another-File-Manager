@@ -350,7 +350,8 @@ const SectionSettings: Partial<Record<string, (keyof AppSettings)[]>> = {
     safety: ["protectedPaths", "deleteDelaySeconds"],
     "files-view": ["defaultView", "showCheckboxes", "openOnSingleClick", "confirmDelete",
         "previewVideoAudio", "previewVideoAutoplay", "trayAutoShow", "conflictNameStyle",
-        "conflictDefaultAction", "conflictRememberChoice"],
+        "conflictDefaultAction", "conflictRememberChoice", "extractNestedArchives",
+        "deleteNestedArchives"],
     "context-menu": ["contextMenuHidden"],
     shortcuts: ["shortcuts", "globalHotkey"],
     overview: ["recentLimit"],
@@ -3086,6 +3087,50 @@ export function SettingsView({
                                     <span>{t("link_target_after_the_name")}</span>
                                 </ColumnCheck>
                             </ColumnGrid>
+                        </Row>
+                        <Row>
+                            <RowText>
+                                <LabelRow>
+                                    <Label>{t("extract_nested_archives")}</Label>
+                                    <GlobalTag/>
+                                </LabelRow>
+                                <Note>
+                                    {t("extracts_the_archives_that_came_out_of_the_one_you_just_extracted_each_into_a_folder_beside_itself_one_level_only_and_off_by_default")}
+                                </Note>
+                            </RowText>
+                            <Toggle
+                                $on={settings?.extractNestedArchives ?? configDefaults().extractNestedArchives}
+                                disabled={!settings}
+                                onClick={() => void update({
+                                    extractNestedArchives:
+                                        !(settings?.extractNestedArchives ?? configDefaults().extractNestedArchives)
+                                })}
+                                type="button"
+                            >
+                                <Knob/>
+                            </Toggle>
+                        </Row>
+                        <Row>
+                            <RowText>
+                                <LabelRow>
+                                    <Label>{t("delete_nested_archives")}</Label>
+                                    <GlobalTag/>
+                                </LabelRow>
+                                <Note>
+                                    {t("removes_an_inner_archive_once_it_has_been_extracted_the_archive_you_extracted_is_not_affected")}
+                                </Note>
+                            </RowText>
+                            <Toggle
+                                $on={settings?.deleteNestedArchives ?? configDefaults().deleteNestedArchives}
+                                disabled={!settings || !(settings?.extractNestedArchives ?? configDefaults().extractNestedArchives)}
+                                onClick={() => void update({
+                                    deleteNestedArchives:
+                                        !(settings?.deleteNestedArchives ?? configDefaults().deleteNestedArchives)
+                                })}
+                                type="button"
+                            >
+                                <Knob/>
+                            </Toggle>
                         </Row>
                     </Rows>
                     <Footnote>
