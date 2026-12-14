@@ -44,6 +44,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "all_files": true;
         "all_tabs": true;
         "also_in_use_by_actions_pressing_it_runs_each_of_them": true;
+        "also_unpack_the_archives_inside": true;
         "always_applies_to_every_folder": true;
         "amber": true;
         "another_pairing_is_already_in_progress": true;
@@ -326,10 +327,14 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "expand_sidebar": true;
         "extension": true;
         "extension_and_the_icon_to_draw_for_it": true;
+        "extract": true;
         "extracts_the_archives_that_came_out_of_the_one_you_just_extracted_each_into_a_folder_beside_itself_one_level_only_and_off_by_default": true;
         "extract_archive": true;
         "extract_here": true;
         "extract_here_and_delete": true;
+        "extract_here_and_free_the_archive_s_space": true;
+        "extract_here_and_unpack_the_inner_archives": true;
+        "extract_here_free_the_space_and_unpack_the_inner_archives": true;
         "extract_named_item": true;
         "extract_nested_archives": true;
         "extract_to": true;
@@ -989,6 +994,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "the_administrator_view_is_already_loaded": true;
         "the_app_s_settings_folder_which_usually_sits_on_the_system_drive": true;
         "the_archive_could_not_be_rebuilt": true;
+        "the_archive_is_removed_and_only_zip_and_plain_tar_on_the_same_drive_can_give_its_space_up_while_extracting_anything_else_is_extracted_and_then_deleted": true;
         "the_build_its_yafm_links_and_what_reopens_at_launch": true;
         "the_changelog_could_not_be_loaded": true;
         "the_defaults_every_folder_starts_with_a_folder_can_still_override_them": true;
@@ -996,6 +1002,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "the_delete_button_in_the_protected_folder_dialog_stays_disabled_for_this_many_seconds_at_least_1": true;
         "the_delete_button_in_the_protected_folder_dialog_stays_disabled_for_this_many_seconds_at_least_2": true;
         "the_destination_folder_is_no_longer_there": true;
+        "the_destination_is_used_for_every_selected_archive": true;
         "the_device_is_not_paired": true;
         "the_device_is_unknown": true;
         "the_entries_you_hide_here_leave_the_right_click_menu_of_the_file_list_copy_cut_paste_delete_rename_and_properties_always_stay_and_everything_else_keeps_its_place": true;
@@ -1077,6 +1084,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "undo": true;
         "undoes_the_last_file_operation_in_this_session": true;
         "ungroup": true;
+        "unpacks_the_archives_that_came_out_of_this_one_each_into_a_folder_beside_itself_one_level_only": true;
         "unpin_from_the_sidebar": true;
         "unpin_tab": true;
         "unpin_tabs": true;

@@ -73,8 +73,9 @@ import {ContextMenu, type ContextMenuItem} from "./components/ContextMenu";
 import {folderName, LocationGlyph} from "./components/LocationGlyph";
 import {type PreviewInfo, PreviewPane} from "./components/PreviewPane";
 import {FileTray, isPathDrag, type TrayItem} from "./components/FileTray";
-import {type ArchiveExtractMode, FileMenu} from "./components/FileMenu";
+import {type ArchiveExtractOptions, FileMenu} from "./components/FileMenu";
 import {CompressDialog} from "./components/CompressDialog";
+import {ExtractDialog} from "./components/ExtractDialog";
 import {Wallpaper} from "./components/Wallpaper";
 import {ProtectedDeleteDialog} from "./components/ProtectedDeleteDialog";
 import {TextPromptDialog} from "./components/TextPromptDialog";
@@ -125,7 +126,6 @@ import {
 } from "./components/Icons";
 import {PathBar} from "./components/PathBar";
 import {SelectMenu} from "./components/SelectMenu";
-import {requestFolder} from "./folder-picker";
 import {Sidebar} from "./components/Sidebar";
 import {TitleBar, type TitleBarPanel} from "./components/TitleBar";
 import {TooltipLayer} from "./components/TooltipLayer";
@@ -290,6 +290,29 @@ type TabMenuTarget = { x: number; y: number } & ({ tab: string } | { group: stri
 type TabPrompt =
     | { kind: "new-group"; tabs: string[] }
     | { kind: "rename-group"; group: string; value: string };
+
+/**
+ * What one extraction run does besides writing its members. Every archive of a run shares these, and
+ * a flag left out follows the settings page.
+ */
+interface ExtractFlags {
+    /** Remove the archive when the extraction is done. */
+    deleteAfter: boolean;
+    /** Free the archive's space by giving it up as it unpacks; the delete comes with it. */
+    inPlace: boolean;
+    /** Also unpack the archives that came out of this one, one level deep. */
+    nested?: boolean;
+}
+
+/** The options dialog of one extraction: the archives it takes and the answers it opens on. */
+interface ExtractDialogState {
+    paths: string[];
+    destination: string;
+    count: number;
+    deleteAfter: boolean;
+    inPlace: boolean;
+    nested: boolean;
+}
 
 /**
  * How many remaining entries one backfill request asks for. Pages are cut from the walk the
@@ -557,6 +580,8 @@ export default function App() {
         refresh: () => void;
     } | null>(null);
     const [extractMenu, setExtractMenu] = useState<{ x: number; y: number } | null>(null);
+    // The options dialog of one extraction, opened where a destination is chosen.
+    const [extractDialog, setExtractDialog] = useState<ExtractDialogState | null>(null);
     // Right-clicking Back or Forward lists the folders behind (or ahead of) the one on screen.
     const [historyMenu, setHistoryMenu] = useState<{
         x: number;
@@ -3889,7 +3914,7 @@ export default function App() {
                 onAddFavorite={(paths) => void addFavoritePaths(paths)}
                 onRemoveFavorite={(paths) => void removeFavoritePaths(paths)}
                 favoritePaths={favoritePaths}
-                onExtractArchive={(paths, mode) => void extractArchivesTo(paths, mode)}
+                onExtractArchive={(paths, options) => void extractArchivesTo(paths, options)}
                 onOpenAsArchive={(path) => void openAsArchive(path)}
                 onAddToStartMenu={(path, scope, pin) => void addToStartMenu(path, scope, pin)}
                 openOnSingleClick={settings?.openOnSingleClick ?? configDefaults().openOnSingleClick}
@@ -3941,10 +3966,10 @@ export default function App() {
      * Extracts one archive into a target folder; answers the error text when it failed, plus the
      * inner archives the nested pass left alone. The extraction itself is finished either way.
      */
-    const extractInto = async (archivePath: string, target: string, deleteAfter = false) => {
+    const extractInto = async (archivePath: string, target: string, run: ExtractFlags) => {
         const archive = archiveFile(archivePath);
         let result = await extractArchive(archive, target, archiveEncodingRef.current,
-            archivePasswordFor(archive), deleteAfter);
+            archivePasswordFor(archive), run.deleteAfter, run);
 
         if (!result.ok && isArchivePasswordError(result.error)) {
             const stored = getArchivePassword(archive);
@@ -3953,7 +3978,8 @@ export default function App() {
 
             if (typed) {
                 setArchivePassword(archive, typed);
-                result = await extractArchive(archive, target, archiveEncodingRef.current, typed, deleteAfter);
+                result = await extractArchive(archive, target, archiveEncodingRef.current, typed,
+                    run.deleteAfter, run);
             }
         }
 
@@ -3969,13 +3995,13 @@ export default function App() {
         };
     };
 
-    /** Where one archive goes for a mode that does not ask the user for a folder. */
-    const extractionTarget = async (archive: string, mode: "here" | "named" | "auto") => {
+    /** Where one archive goes for a base that does not ask the user for a folder. */
+    const extractionTarget = async (archive: string, base: "here" | "named" | "auto") => {
         const parent = parentLocation(archive);
         if (!parent) return null;
 
-        let named = mode === "named";
-        if (mode === "auto") {
+        let named = base === "named";
+        if (base === "auto") {
             const entries = samePath(archive, activeFolder)
                 ? active.listing?.entries ?? []
                 : (await listDirectory(archive, false, false, archiveEncodingRef.current,
@@ -3988,32 +4014,16 @@ export default function App() {
     };
 
     /**
-     * Runs one extraction mode over every selected archive: into the folder that holds each one,
-     * into a folder named after it, automatically (no extra folder when the archive already wraps
-     * everything in one top-level folder), or into one folder the user picks for all of them.
+     * Runs one extraction over the archives it was given: into the folder that holds each one, into
+     * a folder named after it, or automatically (no extra folder when the archive already wraps
+     * everything in one top-level folder). The destination the options settle on is the same for all
+     * of them, and so are the flags: they are one click, not one archive at a time.
      */
-    const extractArchivesTo = async (paths: string[], mode: ArchiveExtractMode) => {
-        const deleteAfter = mode.endsWith("-delete");
-        const base = (deleteAfter ? mode.slice(0, -7) : mode) as "here" | "named" | "auto" | "choose";
-        const archives = paths.map(archiveFile);
-        const targets: { archive: string; target: string }[] = [];
-
-        if (base === "choose") {
-            const first = parentLocation(archives[0]);
-            const target = first ? await requestFolder(first) : null;
-            if (!target) return;
-            for (const archive of archives) targets.push({archive, target});
-        } else {
-            for (const archive of archives) {
-                const target = await extractionTarget(archive, base);
-                if (target) targets.push({archive, target});
-            }
-        }
-
+    const runExtraction = async (targets: { archive: string; target: string }[], run: ExtractFlags) => {
         const failed: string[] = [];
         const innerSkipped: string[] = [];
         for (const {archive, target} of targets) {
-            const outcome = await extractInto(archive, target, deleteAfter);
+            const outcome = await extractInto(archive, target, run);
             innerSkipped.push(...outcome.nested);
             if (outcome.error === null) continue;
             failed.push(outcome.error.length > 0 && targets.length > 1 ? `${baseName(archive)}: ${outcome.error}` : outcome.error);
@@ -4041,7 +4051,7 @@ export default function App() {
         // extract-and-delete modes removed has nothing left to show; it goes to the folder that held
         // the archive, never into the extracted one, and the history entry the archive occupied
         // becomes that folder so Back still returns to where the user came from.
-        const removed = deleteAfter && isArchiveLocation(activeFolder)
+        const removed = run.deleteAfter && isArchiveLocation(activeFolder)
             ? targets.find((item) => samePath(archiveFile(activeFolder), item.archive))
             : undefined;
 
@@ -4056,9 +4066,47 @@ export default function App() {
         }
     };
 
-    /** Extracts one archive with the mode the toolbar and the menu share. */
-    const extractArchiveTo = async (path: string, mode: ArchiveExtractMode) => {
-        await extractArchivesTo([path], mode);
+    /**
+     * Extract with the options a menu entry or the dialog named: a base that asks for a folder opens
+     * the options dialog on the folder the extraction would use, and every other base writes straight
+     * away. A flag the options leave out follows the settings, which is what a plain entry does.
+     */
+    const extractArchivesTo = async (paths: string[], options: ArchiveExtractOptions) => {
+        const archives = paths.map(archiveFile);
+        const run: ExtractFlags = {
+            deleteAfter: options.deleteAfter ?? false,
+            inPlace: options.inPlace ?? false,
+            nested: options.nested,
+        };
+
+        if (options.base === "choose") {
+            const first = archives[0] ? await extractionTarget(archives[0], "here") : null;
+            if (!first) return;
+
+            // One dialog for the whole selection: its destination is every archive's destination.
+            setExtractDialog({
+                paths,
+                destination: first,
+                count: archives.length,
+                deleteAfter: run.deleteAfter,
+                inPlace: run.inPlace,
+                nested: run.nested ?? settings?.extractNestedArchives ?? false,
+            });
+            return;
+        }
+
+        const targets: { archive: string; target: string }[] = [];
+        for (const archive of archives) {
+            const target = await extractionTarget(archive, options.base);
+            if (target) targets.push({archive, target});
+        }
+
+        await runExtraction(targets, run);
+    };
+
+    /** Extracts one archive with the options the toolbar and the menu share. */
+    const extractArchiveTo = async (path: string, options: ArchiveExtractOptions) => {
+        await extractArchivesTo([path], options);
     };
 
     /** Adds the selected entry to one of the Start menus; pinning is best effort. */
@@ -4085,17 +4133,16 @@ export default function App() {
         void load(active.id, path);
     };
 
-    /** The toolbar's three automatic modes for the archive the active tab shows. */
-    const extractActiveArchive = async (mode: "here" | "named" | "auto"
-        | "here-delete" | "named-delete" | "auto-delete") => {
+    /** The toolbar's extract entries for the archive the active tab shows. */
+    const extractActiveArchive = async (options: ArchiveExtractOptions) => {
         if (!archived) return;
-        await extractArchiveTo(activeFolder, mode);
+        await extractArchiveTo(activeFolder, options);
     };
 
     /** The toolbar's plain click keeps letting the user choose where the archive goes. */
     const chooseExtractFolder = async () => {
         if (!archived) return;
-        await extractArchiveTo(activeFolder, "choose");
+        await extractArchiveTo(activeFolder, {base: "choose"});
     };
 
     const changeArchiveEncoding = (value: string) => {
@@ -4697,7 +4744,7 @@ export default function App() {
                                     onAddFavorite={(paths) => void addFavoritePaths(paths)}
                                     onRemoveFavorite={(paths) => void removeFavoritePaths(paths)}
                                     favoritePaths={favoritePaths}
-                                    onExtractArchive={(paths, mode) => void extractArchivesTo(paths, mode)}
+                                    onExtractArchive={(paths, options) => void extractArchivesTo(paths, options)}
                 onOpenAsArchive={(path) => void openAsArchive(path)}
                 onAddToStartMenu={(path, scope, pin) => void addToStartMenu(path, scope, pin)}
                                     settingsVersion={settingsVersion}
@@ -4731,7 +4778,7 @@ export default function App() {
                                     onAddFavorite={(paths) => void addFavoritePaths(paths)}
                                     onRemoveFavorite={(paths) => void removeFavoritePaths(paths)}
                                     favoritePaths={favoritePaths}
-                                    onExtractArchive={(paths, mode) => void extractArchivesTo(paths, mode)}
+                                    onExtractArchive={(paths, options) => void extractArchivesTo(paths, options)}
                 onOpenAsArchive={(path) => void openAsArchive(path)}
                 onAddToStartMenu={(path, scope, pin) => void addToStartMenu(path, scope, pin)}
                                     shortcuts={shortcuts}
@@ -4851,7 +4898,7 @@ export default function App() {
                         onAddFavorite={(paths) => void addFavoritePaths(paths)}
                         onRemoveFavorite={(paths) => void removeFavoritePaths(paths)}
                         favoritePaths={favoritePaths}
-                        onExtractArchive={(paths, mode) => void extractArchivesTo(paths, mode)}
+                        onExtractArchive={(paths, options) => void extractArchivesTo(paths, options)}
                 onOpenAsArchive={(path) => void openAsArchive(path)}
                 onAddToStartMenu={(path, scope, pin) => void addToStartMenu(path, scope, pin)}
                         onArchiveCreated={(created) => {
@@ -4967,35 +5014,74 @@ export default function App() {
                 {extractMenu && (
                     <ContextMenu
                         items={[
+                            // The same quick group the archive menu offers, for the open archive.
                             {
                                 label: t("extract_here"),
-                                onSelect: () => void extractActiveArchive("here"),
+                                onSelect: () => void extractActiveArchive({base: "here"}),
+                            },
+                            {
+                                label: t("extract_here_and_free_the_archive_s_space"),
+                                onSelect: () => void extractActiveArchive(
+                                    {base: "here", deleteAfter: true, inPlace: true}),
+                            },
+                            {
+                                label: t("extract_here_and_unpack_the_inner_archives"),
+                                onSelect: () => void extractActiveArchive({base: "here", nested: true}),
+                            },
+                            {
+                                label: t("extract_here_free_the_space_and_unpack_the_inner_archives"),
+                                onSelect: () => void extractActiveArchive(
+                                    {base: "here", deleteAfter: true, inPlace: true, nested: true}),
                             },
                             {
                                 label: t("extract_to_a_folder_named_after_the_archive"),
-                                onSelect: () => void extractActiveArchive("named"),
+                                separatorBefore: true,
+                                onSelect: () => void extractActiveArchive({base: "named"}),
                             },
                             {
                                 label: t("auto_extract_to_the_current_folder"),
-                                onSelect: () => void extractActiveArchive("auto"),
+                                onSelect: () => void extractActiveArchive({base: "auto"}),
                             },
                             {
                                 label: t("extract_here_and_delete"),
                                 separatorBefore: true,
-                                onSelect: () => void extractActiveArchive("here-delete"),
+                                onSelect: () => void extractActiveArchive({base: "here", deleteAfter: true}),
                             },
                             {
                                 label: t("extract_to_a_folder_and_delete_archive"),
-                                onSelect: () => void extractActiveArchive("named-delete"),
+                                onSelect: () => void extractActiveArchive({base: "named", deleteAfter: true}),
                             },
                             {
                                 label: t("auto_extract_and_delete_archive"),
-                                onSelect: () => void extractActiveArchive("auto-delete"),
+                                onSelect: () => void extractActiveArchive({base: "auto", deleteAfter: true}),
+                            },
+                            {
+                                label: t("extract_to"),
+                                separatorBefore: true,
+                                onSelect: () => void extractActiveArchive({base: "choose"}),
                             },
                         ]}
                         onClose={() => setExtractMenu(null)}
                         x={extractMenu.x}
                         y={extractMenu.y}
+                    />
+                )}
+
+                {extractDialog && (
+                    <ExtractDialog
+                        count={extractDialog.count}
+                        destination={extractDialog.destination}
+                        inPlace={extractDialog.inPlace || extractDialog.deleteAfter}
+                        nested={extractDialog.nested}
+                        onCancel={() => setExtractDialog(null)}
+                        onExtract={(choices) => {
+                            const paths = extractDialog.paths;
+                            setExtractDialog(null);
+                            void runExtraction(
+                                paths.map((path) => ({archive: archiveFile(path), target: choices.destination})),
+                                {deleteAfter: choices.deleteAfter, inPlace: choices.inPlace, nested: choices.nested},
+                            );
+                        }}
                     />
                 )}
 

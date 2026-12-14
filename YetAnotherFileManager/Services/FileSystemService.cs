@@ -687,11 +687,19 @@ internal partial class FileSystemService : INativeMessageHandler
                 var taskId = TaskCenter.Instance.Start("extract",
                     string.Format(Localization.Get("extract_named_item"), Path.GetFileName(archive)),
                     cancellable: true);
+
+                // The run says which of the three things it does besides writing the members: give the
+                // archive up, empty it as it unpacks, take the inner archives apart. A flag the caller
+                // named wins, and the two settings answer for the rest.
+                var settings = SettingsService.Instance.Current;
+                var run = ExtractRun.Resolve(request.DeleteAfter, request.InPlace, request.Nested,
+                    settings.ExtractsInPlace, settings.ExtractsNestedArchives);
+
                 var extracted = await ExtractAsync(archive, request.Target, request.CodePage ?? 0,
-                    request.Password, request.DeleteAfter, taskId, TaskCenter.Instance.TokenFor(taskId));
+                    request.Password, run, taskId, TaskCenter.Instance.TokenFor(taskId));
 
                 // A drain has already given the archive up, so there is nothing left to delete.
-                if (extracted.Ok && request.DeleteAfter && File.Exists(archive))
+                if (extracted.Ok && run.DeleteAfter && File.Exists(archive))
                 {
                     var removed = await FileOperations.DeleteAsync([archive], false, false);
 
@@ -2084,14 +2092,14 @@ internal partial class FileSystemService : INativeMessageHandler
     ///     unpacks it when that is the only way the extraction fits.
     /// </summary>
     private static async Task<ArchiveExtractPayload> ExtractAsync(string archive, string target, int codePage,
-        string? password, bool deleteAfter, string taskId, CancellationToken cancellationToken)
+        string? password, ExtractRun run, string taskId, CancellationToken cancellationToken)
     {
         try
         {
             var written = await Task.Run(
-                () => ExtractFiles(archive, target, codePage, password, deleteAfter, taskId, cancellationToken),
+                () => ExtractFiles(archive, target, codePage, password, run, taskId, cancellationToken),
                 cancellationToken);
-            var nested = await RunNestedAsync(archive, target, written, codePage, password, taskId,
+            var nested = await RunNestedAsync(archive, target, written, codePage, password, run.Nested, taskId,
                 cancellationToken);
             TaskCenter.Instance.Complete(taskId);
             return new(true, NestedSkipped: nested.Skipped, NestedExtracted: nested.Extracted.Count);
@@ -2130,18 +2138,18 @@ internal partial class FileSystemService : INativeMessageHandler
     }
 
     /// <summary>
-    ///     The files one extraction wrote, and the way it went. A delete-after run whose drive cannot
-    ///     hold the archive and its contents at once empties the archive instead, when the setting asks
-    ///     for it and the engine can drain that container; every other run is the extraction the app
-    ///     always did, with the archive removed afterwards.
+    ///     The files one extraction wrote, and the way it went. A run that gives the archive up on a
+    ///     drive that cannot hold both empties it instead, when this run asked for that and the engine
+    ///     can drain that container; every other run is the extraction the app always did, with the
+    ///     archive removed afterwards.
     /// </summary>
     private static IReadOnlyList<string> ExtractFiles(string archive, string target, int codePage,
-        string? password, bool deleteAfter, string taskId, CancellationToken cancellationToken)
+        string? password, ExtractRun run, string taskId, CancellationToken cancellationToken)
     {
-        if (!deleteAfter || !SettingsService.Instance.Current.ExtractsInPlace)
+        if (!run.DeleteAfter)
             return Archives.Extract(archive, target, codePage, password, cancellationToken);
 
-        return InPlaceExtract.Decide(archive, target, password, codePage) switch
+        return InPlaceExtract.Decide(archive, target, run.InPlace, password, codePage) switch
         {
             ExtractRoute.InPlace => Drain(archive, target, codePage, password, taskId, cancellationToken),
             ExtractRoute.NoRoom => throw new IOException(
@@ -2164,16 +2172,17 @@ internal partial class FileSystemService : INativeMessageHandler
 
     /// <summary>
     ///     The one level below a finished extraction: the archives it just wrote come apart too, when
-    ///     the user asked for that. The pass follows the extraction's own status row, so its progress
-    ///     and its stop button are the same ones.
+    ///     this run asked for that. The pass follows the extraction's own status row, so its progress
+    ///     and its stop button are the same ones. Removing an inner archive once it is unpacked is the
+    ///     settings page's own row, and has no per-run flag.
     /// </summary>
     private static Task<NestedExtractResult> RunNestedAsync(string archive, string target,
-        IReadOnlyList<string> written, int codePage, string? password, string taskId,
+        IReadOnlyList<string> written, int codePage, string? password, bool enabled, string taskId,
         CancellationToken cancellationToken)
     {
         var settings = SettingsService.Instance.Current;
 
-        return Task.Run(() => NestedExtract.Run(archive, target, written, settings.ExtractsNestedArchives,
+        return Task.Run(() => NestedExtract.Run(archive, target, written, enabled,
             settings.DeletesNestedArchives, codePage, password, progress: report =>
             {
                 TaskCenter.Instance.UpdateTotal(taskId, report.Total, report.BytesTotal);

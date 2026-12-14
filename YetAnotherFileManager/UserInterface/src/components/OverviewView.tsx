@@ -76,7 +76,7 @@ import {PlaceIcon} from "./PlaceIcon";
 import {quickPlace, useQuickAccess} from "../quick";
 import {copyPaths} from "../api/operations";
 import {defaultShortcuts, wantsNewTab} from "../shortcuts";
-import {type ArchiveExtractMode, FileMenu, type FileMenuTarget} from "./FileMenu";
+import {type ArchiveExtractOptions, FileMenu, type FileMenuTarget} from "./FileMenu";
 import {baseName, driveLetter, driveName, formatBytes, isRemoteUrl, plural, samePath, usageTone} from "../utils/format";
 import {typeLabel} from "../utils/fileType";
 import {groupEntries, GridRules} from "../ui/grouping";
@@ -142,7 +142,7 @@ interface OverviewViewProps {
     /** Normalized favorite paths, so the menu can pick Add or Remove. */
     favoritePaths?: string[];
     /** Extracts the archives selected in a folder panel. */
-    onExtractArchive?: (paths: string[], mode: ArchiveExtractMode) => void;
+    onExtractArchive?: (paths: string[], options: ArchiveExtractOptions) => void;
     onOpenAsArchive?: (path: string) => void;
     onAddToStartMenu?: (path: string, scope: "user" | "machine", pin: boolean) => void;
     /** Bumped when the app reloaded settings, so the favorites (and layout) stay in step. */

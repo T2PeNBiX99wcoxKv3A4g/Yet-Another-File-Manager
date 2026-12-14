@@ -316,10 +316,14 @@ export async function forceArchive(path: string): Promise<boolean> {
     return data.ok;
 }
 
-/** Extracts an archive, or a folder inside one, into a folder on disk. */
+/**
+ * Extracts an archive, or a folder inside one, into a folder on disk. The flags say what this one run
+ * does beyond writing the members; leaving them out follows the settings page.
+ */
 export async function extractArchive(path: string, target: string, codePage = 0,
                                      password?: string,
-                                     deleteAfter = false): Promise<{
+                                     deleteAfter = false,
+                                     flags?: { inPlace?: boolean; nested?: boolean }): Promise<{
     ok: boolean;
     error: string | null;
     cancelled?: boolean;
@@ -337,7 +341,7 @@ export async function extractArchive(path: string, target: string, codePage = 0,
 
     // Extracting writes into the target, so a protected folder asks first.
     let result = await Native.request<Reply>(
-        "fs.archive.extract", {path, target, codePage, password, deleteAfter});
+        "fs.archive.extract", {path, target, codePage, password, deleteAfter, ...flags});
 
     for (let attempt = 0; attempt < 2 && result.required; attempt++) {
         if (!result.token || !result.protected?.length)
@@ -353,7 +357,8 @@ export async function extractArchive(path: string, target: string, codePage = 0,
             return {ok: false, error: null, cancelled: true};
 
         result = await Native.request<Reply>(
-            "fs.archive.extract", {path, target, codePage, password, deleteAfter, confirm: result.token});
+            "fs.archive.extract",
+            {path, target, codePage, password, deleteAfter, ...flags, confirm: result.token});
     }
 
     return {

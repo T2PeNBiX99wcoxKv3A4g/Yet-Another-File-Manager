@@ -206,12 +206,22 @@ public sealed class InPlaceExtractTests : IDisposable
 
         // This machine has far more room than the archive holds, so the ordinary way is chosen and
         // the archive is not emptied.
-        Assert.Equal(ExtractRoute.Normal, InPlaceExtract.Decide(archive, target));
+        Assert.Equal(ExtractRoute.Normal, InPlaceExtract.Decide(archive, target, inPlace: true));
 
         var seven = Path.Combine(_root, "bundle.7z");
         ArchiveEngine.Create(seven, ArchiveFormat.SevenZip, new("lzma2", 5, "none", null),
             [ArchiveMember.File("readme.txt", Path.Combine(_root, "source", "readme.txt"))]);
 
-        Assert.Equal(ExtractRoute.Normal, InPlaceExtract.Decide(seven, Path.Combine(_root, "seven")));
+        Assert.Equal(ExtractRoute.Normal, InPlaceExtract.Decide(seven, Path.Combine(_root, "seven"), inPlace: true));
+    }
+
+    [Fact]
+    public void A_run_that_did_not_ask_for_the_drain_is_never_emptied()
+    {
+        var archive = Zip();
+
+        // The same archive and folder as above, but this run kept the setting off: whatever the drive
+        // would allow, the archive stays whole until the extraction is done.
+        Assert.Equal(ExtractRoute.Normal, InPlaceExtract.Decide(archive, Path.Combine(_root, "kept"), inPlace: false));
     }
 }

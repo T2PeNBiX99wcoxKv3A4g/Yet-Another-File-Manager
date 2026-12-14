@@ -16,7 +16,7 @@ import type {ShortcutMap} from "../shortcuts";
 import {appLocale, errorText, formatBytes, formatDate, parentLocation, plural} from "../utils/format";
 import {MenuIcon, RefreshIcon} from "./Icons";
 import {FileList} from "./FileList";
-import type {ArchiveExtractMode} from "./FileMenu";
+import type {ArchiveExtractOptions} from "./FileMenu";
 import {useSelectionMenu} from "../ui/selectionMenu";
 import {type PreviewInfo} from "./PreviewPane";
 import {type FindView, matchesName, NoFind} from "../find";
@@ -75,7 +75,7 @@ interface GalleryViewProps {
     /** Normalized favorite paths, so the menu can pick Add or Remove. */
     favoritePaths?: string[];
     /** Extracts the archives selected in the gallery. */
-    onExtractArchive?: (paths: string[], mode: ArchiveExtractMode) => void;
+    onExtractArchive?: (paths: string[], options: ArchiveExtractOptions) => void;
     onOpenAsArchive?: (path: string) => void;
     onAddToStartMenu?: (path: string, scope: "user" | "machine", pin: boolean) => void;
     /** Reports the selection to the window-level details pane. */

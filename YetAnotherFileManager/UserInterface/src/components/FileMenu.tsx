@@ -77,9 +77,20 @@ export interface FileMenuState {
     background?: boolean;
 }
 
-/** What the extraction entry should do; "choose" asks for a target folder first. */
-export type ArchiveExtractMode = "here" | "named" | "auto" | "choose"
-    | "here-delete" | "named-delete" | "auto-delete";
+/**
+ * What one extraction run does besides writing the members where they go. The base says where they
+ * go; the flags say what else happens, and one the caller leaves out follows the settings page.
+ */
+export interface ArchiveExtractOptions {
+    /** Where the members land: beside the archive, in a folder named after it, or where it reads best. */
+    base: "here" | "named" | "auto" | "choose";
+    /** Remove the archive when the extraction is done. */
+    deleteAfter?: boolean;
+    /** Free the archive's space while extracting; it is given up, so the delete happens with it. */
+    inPlace?: boolean;
+    /** Also unpack the archives that came out of this one, one level deep. */
+    nested?: boolean;
+}
 
 interface FileMenuProps {
     menu: FileMenuState | null;
@@ -117,8 +128,8 @@ interface FileMenuProps {
     onRemoveFavorite?: (paths: string[]) => void;
     /** Normalized favorite paths, so the menu can offer the opposite action. */
     favoritePaths?: string[];
-    /** Extracts the selected archives to the chosen place; "choose" asks for a folder first. */
-    onExtractArchive?: (paths: string[], mode: ArchiveExtractMode) => void;
+    /** Extracts the selected archives to the chosen place; "choose" asks the dialog for a folder first. */
+    onExtractArchive?: (paths: string[], options: ArchiveExtractOptions) => void;
     onOpenAsArchive?: (path: string) => void;
     /** Windows only: writes a shortcut into the current user's or the all-users Start menu. */
     onAddToStartMenu?: (path: string, scope: "user" | "machine", pin: boolean) => void;
@@ -800,34 +811,52 @@ export function FileMenu({
                 icon: <ArchiveIcon size={14}/>,
                 separatorBefore: true,
                 children: [
+                    // The quick ones come first: the same place the plain entry uses, with one thing
+                    // more done to the archive, so the usual choices need no dialog.
                     {
                         label: t("extract_here"), icon: <ArchiveIcon size={14}/>,
-                        onSelect: () => onExtractArchive(extractPaths, "here"),
+                        onSelect: () => onExtractArchive(extractPaths, {base: "here"}),
+                    },
+                    {
+                        label: t("extract_here_and_free_the_archive_s_space"), icon: <ArchiveIcon size={14}/>,
+                        onSelect: () => onExtractArchive(extractPaths,
+                            {base: "here", deleteAfter: true, inPlace: true}),
+                    },
+                    {
+                        label: t("extract_here_and_unpack_the_inner_archives"), icon: <ArchiveIcon size={14}/>,
+                        onSelect: () => onExtractArchive(extractPaths, {base: "here", nested: true}),
+                    },
+                    {
+                        label: t("extract_here_free_the_space_and_unpack_the_inner_archives"),
+                        icon: <ArchiveIcon size={14}/>,
+                        onSelect: () => onExtractArchive(extractPaths,
+                            {base: "here", deleteAfter: true, inPlace: true, nested: true}),
                     },
                     {
                         label: t("extract_to_a_folder_named_after_the_archive"), icon: <ArchiveIcon size={14}/>,
-                        onSelect: () => onExtractArchive(extractPaths, "named"),
+                        separatorBefore: true,
+                        onSelect: () => onExtractArchive(extractPaths, {base: "named"}),
                     },
                     {
                         label: t("auto_extract_to_the_current_folder"), icon: <ArchiveIcon size={14}/>,
-                        onSelect: () => onExtractArchive(extractPaths, "auto"),
+                        onSelect: () => onExtractArchive(extractPaths, {base: "auto"}),
                     },
                     {
                         label: t("extract_here_and_delete"), icon: <ArchiveIcon size={14}/>,
                         separatorBefore: true,
-                        onSelect: () => onExtractArchive(extractPaths, "here-delete"),
+                        onSelect: () => onExtractArchive(extractPaths, {base: "here", deleteAfter: true}),
                     },
                     {
                         label: t("extract_to_a_folder_and_delete_archive"), icon: <ArchiveIcon size={14}/>,
-                        onSelect: () => onExtractArchive(extractPaths, "named-delete"),
+                        onSelect: () => onExtractArchive(extractPaths, {base: "named", deleteAfter: true}),
                     },
                     {
                         label: t("auto_extract_and_delete_archive"), icon: <ArchiveIcon size={14}/>,
-                        onSelect: () => onExtractArchive(extractPaths, "auto-delete"),
+                        onSelect: () => onExtractArchive(extractPaths, {base: "auto", deleteAfter: true}),
                     },
                     {
                         label: t("extract_to"), icon: <FolderIcon size={14}/>, separatorBefore: true,
-                        onSelect: () => onExtractArchive(extractPaths, "choose"),
+                        onSelect: () => onExtractArchive(extractPaths, {base: "choose"}),
                     },
                 ],
                 onSelect: () => undefined,

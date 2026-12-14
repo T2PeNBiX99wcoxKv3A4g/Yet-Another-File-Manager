@@ -1503,6 +1503,11 @@ export function SettingsView({
         await update({fonts});
     };
 
+    // A field is only drawn once the settings behind it are known: a box that starts with no value
+    // and gains one a frame later is a controlled input React would have to adopt, and the page
+    // would flash its defaults before the stored ones arrive.
+    if (!settings) return null;
+
     return (
         <Page>
             <Main ref={page}>
@@ -2580,7 +2585,7 @@ export function SettingsView({
                                                 }
                                             }}
                                             spellCheck={false}
-                                            value={ruleDraft?.from === pattern ? ruleDraft.value : pattern}
+                                            value={(ruleDraft?.from === pattern ? ruleDraft.value : pattern) ?? ""}
                                         />
                                         <RemoveButton
                                             onClick={() => removeProtected(pattern)}
@@ -3717,7 +3722,7 @@ export function SettingsView({
                                                 }
                                             }}
                                             spellCheck={false}
-                                            value={directoryRuleDraft?.from === pattern ? directoryRuleDraft.value : pattern}
+                                            value={(directoryRuleDraft?.from === pattern ? directoryRuleDraft.value : pattern) ?? ""}
                                         />
                                         <RemoveButton
                                             onClick={() => removeDirectoryRule(pattern)}

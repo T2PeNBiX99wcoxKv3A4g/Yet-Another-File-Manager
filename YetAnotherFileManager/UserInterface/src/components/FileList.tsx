@@ -40,7 +40,7 @@ import {typeLabel} from "../utils/fileType";
 import {Timestamp} from "./Timestamp";
 import {readStoredJson, readStoredNumber, writeStoredJson, writeStoredNumber} from "../storage";
 import {CheckIcon, CutIcon, FolderIcon, GitBranchIcon, LinkIcon, LockIcon} from "./Icons";
-import {type ArchiveExtractMode, FileMenu} from "./FileMenu";
+import {type ArchiveExtractOptions, FileMenu} from "./FileMenu";
 import {CompressDialog} from "./CompressDialog";
 import {ConfirmDialog} from "./ConfirmDialog";
 import {TextPromptDialog} from "./TextPromptDialog";
@@ -148,7 +148,7 @@ interface FileListProps {
     /** Normalized favorite paths, so the menu can pick Add or Remove. */
     favoritePaths?: string[];
     /** Extracts the archives selected in the list to the chosen place. */
-    onExtractArchive?: (paths: string[], mode: ArchiveExtractMode) => void;
+    onExtractArchive?: (paths: string[], options: ArchiveExtractOptions) => void;
     onOpenAsArchive?: (path: string) => void;
     onAddToStartMenu?: (path: string, scope: "user" | "machine", pin: boolean) => void;
     /** Called after a paste, so the tray can drop entries the move consumed. */

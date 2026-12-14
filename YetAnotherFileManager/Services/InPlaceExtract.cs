@@ -116,13 +116,15 @@ internal static class InPlaceExtract
     }
 
     /// <summary>
-    ///     The route for a real archive and folder: the format and the drive rule out emptying it
-    ///     first, and only then is the space question worth an index read. The setting itself is the
-    ///     caller's; this is only what the machine allows.
+    ///     The route for a real archive and folder: the caller's own flag, the format and the drive
+    ///     rule out emptying it first, and only then is the space question worth an index read. The
+    ///     flag itself is the caller's — a dialog or a quick entry can ask for the drain of one run,
+    ///     whatever the setting says — so this is only what the machine allows.
     /// </summary>
-    public static ExtractRoute Decide(string archivePath, string target, string? password = null, int codePage = 0)
+    public static ExtractRoute Decide(string archivePath, string target, bool inPlace,
+        string? password = null, int codePage = 0)
     {
-        if (!Drains(archivePath) || !SameVolume(archivePath, target))
+        if (!inPlace || !Drains(archivePath) || !SameVolume(archivePath, target))
             return ExtractRoute.Normal;
 
         // The index is read with the page the drain itself would use, because the names are what the

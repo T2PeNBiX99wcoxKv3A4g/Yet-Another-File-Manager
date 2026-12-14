@@ -441,8 +441,17 @@ internal sealed record DeletePayload(
 internal sealed record ProtectedHit(string Path, string Pattern);
 
 /// <summary>Payload for <c>fs.archive.extract</c>: the archive (or a folder inside it) and where to write.</summary>
+/// <param name="InPlace">
+///     Whether this run may empty the archive so it does not need room for it and its members at
+///     once. Null follows the setting, which is what the plain entries leave it at.
+/// </param>
+/// <param name="Nested">
+///     Whether the archives that came out are taken apart too. Null follows the setting, so a plain
+///     extraction keeps asking the settings page.
+/// </param>
 internal sealed record ArchiveExtractRequest(string Path, string Target, int? CodePage = null,
-    string? Password = null, string? Confirm = null, bool DeleteAfter = false);
+    string? Password = null, string? Confirm = null, bool DeleteAfter = false, bool? InPlace = null,
+    bool? Nested = null);
 
 /// <summary>Body for <c>fs.archive.extract</c>.</summary>
 /// <param name="NestedSkipped">

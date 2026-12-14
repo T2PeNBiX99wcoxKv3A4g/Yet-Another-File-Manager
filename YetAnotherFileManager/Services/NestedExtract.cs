@@ -47,8 +47,9 @@ internal static class NestedExtract
 
     /// <summary>
     ///     Extracts the archives among <paramref name="written" />, each into a folder beside itself.
-    ///     <paramref name="enabled" /> is the setting: a pass that is off writes nothing, so the
-    ///     caller never has to ask about it first.
+    ///     <paramref name="enabled" /> is this run's own flag: a pass that is off writes nothing, so the
+    ///     caller never has to ask about it first. It comes from the settings for a plain extraction,
+    ///     and from the dialog or the quick entry for a run that named it.
     /// </summary>
     public static NestedExtractResult Run(string archivePath, string destination,
         IReadOnlyList<string> written, bool enabled, bool deleteNested, int codePage = 0,
