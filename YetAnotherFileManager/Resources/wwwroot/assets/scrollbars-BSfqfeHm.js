@@ -19,21 +19,11 @@ Error generating stack: `+e.message+`
     animation: ${pt} ${({$duration:e})=>e}ms linear infinite;
 `;function ht({size:e,width:t,track:n,head:r,duration:i,className:a,...o}){return(0,D.jsx)(mt,{$duration:i,$head:r,$size:e,$track:n,$width:t,className:a,...o})}var gt=a.span`
     display: block;
-    width: ${({$width:e})=>e??`100%`};
-    height: ${({$height:e})=>e??3}px;
-    border-radius: ${({$radius:e})=>e??2}px;
     overflow: hidden;
-    background: ${({$track:e})=>e??`rgba(148, 163, 184, 0.18)`};
 `,_t=a.span`
     display: block;
-    width: ${({$ratio:e,$floor:t})=>{let n=Math.min(Math.max(e,0),1)*100;return t?`max(${n}%, ${t}px)`:`${n}%`}};
     height: 100%;
-    border-radius: ${({$radius:e})=>e??2}px;
-    background: ${({$tone:e})=>e};
-    /* A refreshed figure slides to its new length instead of snapping, so the bar reads as the
-       same bar getting longer or shorter rather than a different one being drawn. */
-    transition: ${({$duration:e})=>e?`width ${e}ms ease`:`none`};
-`;function vt({ratio:e,tone:t,height:n,radius:r,track:i,width:a,duration:o,floor:s,className:c,...l}){return(0,D.jsx)(gt,{$height:n,$radius:r,$track:i,$width:a,className:c,...l,children:(0,D.jsx)(_t,{$duration:o,$floor:s,$radius:r,$ratio:e,$tone:t})})}var yt={accent:{border:`rgba(var(--accent-rgb), 0.4)`,tint:`rgba(var(--accent-rgb), 0.14)`,ink:`var(--accent-primary)`},amber:{border:`rgba(251, 191, 36, 0.5)`,tint:`rgba(251, 191, 36, 0.15)`,ink:`#fbbf24`},danger:{border:`rgba(248, 113, 113, 0.5)`,tint:`rgba(248, 113, 113, 0.16)`,ink:`#f87171`},violet:{border:`rgba(167, 139, 250, 0.5)`,tint:`rgba(167, 139, 250, 0.15)`,ink:`#a78bfa`}},bt=a.span`
+`;function vt({ratio:e,tone:t,height:n,radius:r,track:i,width:a,duration:o,floor:s,className:c,style:l,...u}){let d=`${r??2}px`,f=Math.min(Math.max(e,0),1)*100;return(0,D.jsx)(gt,{className:c,style:{width:a??`100%`,height:`${n??3}px`,borderRadius:d,background:i??`rgba(148, 163, 184, 0.18)`,...l},...u,children:(0,D.jsx)(_t,{style:{width:s?`max(${f}%, ${s}px)`:`${f}%`,borderRadius:d,background:t,transition:o?`width ${o}ms ease`:`none`}})})}var yt={accent:{border:`rgba(var(--accent-rgb), 0.4)`,tint:`rgba(var(--accent-rgb), 0.14)`,ink:`var(--accent-primary)`},amber:{border:`rgba(251, 191, 36, 0.5)`,tint:`rgba(251, 191, 36, 0.15)`,ink:`#fbbf24`},danger:{border:`rgba(248, 113, 113, 0.5)`,tint:`rgba(248, 113, 113, 0.16)`,ink:`#f87171`},violet:{border:`rgba(167, 139, 250, 0.5)`,tint:`rgba(167, 139, 250, 0.15)`,ink:`#a78bfa`}},bt=a.span`
     display: inline-flex;
     align-items: center;
     gap: ${({$gap:e})=>e??3}px;

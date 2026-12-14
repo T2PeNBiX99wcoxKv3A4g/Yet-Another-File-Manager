@@ -95,39 +95,14 @@ export interface UsageBarProps extends HTMLAttributes<HTMLSpanElement> {
     floor?: number;
 }
 
-const UsageTrack = styled.span<{
-    $height?: number;
-    $radius?: number;
-    $track?: string;
-    $width?: string;
-}>`
+const UsageTrack = styled.span`
     display: block;
-    width: ${({$width}) => $width ?? "100%"};
-    height: ${({$height}) => $height ?? 3}px;
-    border-radius: ${({$radius}) => $radius ?? 2}px;
     overflow: hidden;
-    background: ${({$track}) => $track ?? "rgba(148, 163, 184, 0.18)"};
 `;
 
-const UsageFill = styled.span<{
-    $ratio: number;
-    $tone: string;
-    $radius?: number;
-    $duration?: number;
-    $floor?: number;
-}>`
+const UsageFill = styled.span`
     display: block;
-    width: ${({$ratio, $floor}) => {
-        const percent = Math.min(Math.max($ratio, 0), 1) * 100;
-
-        return $floor ? `max(${percent}%, ${$floor}px)` : `${percent}%`;
-    }};
     height: 100%;
-    border-radius: ${({$radius}) => $radius ?? 2}px;
-    background: ${({$tone}) => $tone};
-    /* A refreshed figure slides to its new length instead of snapping, so the bar reads as the
-       same bar getting longer or shorter rather than a different one being drawn. */
-    transition: ${({$duration}) => $duration ? `width ${$duration}ms ease` : "none"};
 `;
 
 /**
@@ -135,18 +110,36 @@ const UsageFill = styled.span<{
  * overview page, a folder's size in the properties dialog and the memory gauge in the settings
  * page. The track and the fill are one element to the site, so no caller can draw the two halves
  * at different heights.
+ *
+ * The length, colour and transition change with every figure, so they are set as values on the
+ * element rather than woven into the stylesheet: a percentage per redraw would ask
+ * styled-components for one class per figure, and a drive whose free space moves all day fills
+ * the sheet with hundreds of them.
  */
-export function UsageBar({ratio, tone, height, radius, track, width, duration, floor, className, ...rest}: UsageBarProps) {
+export function UsageBar({ratio, tone, height, radius, track, width, duration, floor, className, style, ...rest}: UsageBarProps) {
+    const ends = `${radius ?? 2}px`;
+    const percent = Math.min(Math.max(ratio, 0), 1) * 100;
+
     return (
         <UsageTrack
-            $height={height}
-            $radius={radius}
-            $track={track}
-            $width={width}
             className={className}
+            style={{
+                width: width ?? "100%",
+                height: `${height ?? 3}px`,
+                borderRadius: ends,
+                background: track ?? "rgba(148, 163, 184, 0.18)",
+                ...style,
+            }}
             {...rest}
         >
-            <UsageFill $duration={duration} $floor={floor} $radius={radius} $ratio={ratio} $tone={tone}/>
+            <UsageFill
+                style={{
+                    width: floor ? `max(${percent}%, ${floor}px)` : `${percent}%`,
+                    borderRadius: ends,
+                    background: tone,
+                    transition: duration ? `width ${duration}ms ease` : "none",
+                }}
+            />
         </UsageTrack>
     );
 }
