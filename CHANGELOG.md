@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.82.2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.82.1..v0.82.2) - 2026-12-14
+
+### ⚡ Performance
+
+- *(delete)* Send every tree through the native walk - ([cb09bdf](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/cb09bdf8a38b0037fce9a92918635acd8aa8d91a))
+- *(recycle)* Empty a tree with the native walk - ([9fe8069](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/9fe80698fbfddeef7d3ebb5241b9b4e93394a579))
+
+### ⚙️ Miscellaneous Tasks
+
+- *(dependabot)* Align the auto-merge caller with the shared definition - ([92cb471](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/92cb471bf17f16496ff4656f8ce9633767af2e18))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([b0d84dd](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/b0d84dd8b328683e8fc95e1a7f5e0989f7a0e1c8))
+
+
 ## [0.82.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.82.0..v0.82.1) - 2026-12-14
 
 ### 🐛 Bug Fixes
