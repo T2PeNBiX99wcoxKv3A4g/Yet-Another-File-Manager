@@ -78,6 +78,17 @@ internal partial class GitStatus
     private static readonly ConcurrentDictionary<string, (bool Repository, long At)> ChildRepositories =
         new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>
+    ///     The repository badges of each folder that was scanned, so a folder painted again shows them
+    ///     without probing a single child. The timestamp is when a scan started or answered, which is
+    ///     what keeps a folder from being probed twice in a row.
+    /// </summary>
+    private static readonly ConcurrentDictionary<string, RepositoryScan> RepositoryScans =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>What one scan of a folder's children found, and when it answered.</summary>
+    private sealed record RepositoryScan(List<string> Names, long At);
+
     /// <summary>Drops a repository's status after something changed in it.</summary>
     public static void Invalidate(string? path)
     {
@@ -346,9 +357,9 @@ internal partial class GitStatus
     }
 
     /// <summary>
-    ///     Asks the interface to read a folder again once its repository's status arrived, so the
-    ///     badges follow the rows instead of holding them back. The status is deliberately left in
-    ///     the cache: dropping it here would start the run all over again.
+    ///     Asks the interface to read a folder again once a status or a scan that was too slow to wait
+    ///     for arrived, so the badges follow the rows instead of holding them back. Both answers are
+    ///     deliberately left in the cache: dropping them here would start the run all over again.
     /// </summary>
     private static void AskToReadAgain(string directory)
     {
@@ -357,6 +368,60 @@ internal partial class GitStatus
         Try.Run(() => WindowManager.Instance.RunOnMainWindow(() =>
                 WindowManager.Instance.Notify("fs.changed", new FsChangedPayload(directory))))
             .OnFailure(ex => Serilog.Log.Debug(ex, "Could not report the git status of {Directory}", directory));
+    }
+
+    /// <summary>
+    ///     The repository badges a folder was last found to have, or null while no scan has answered
+    ///     for it. An answer that is older than a moment is still served: probing every child for a
+    ///     marker is what a listing must not wait for, and the scan started behind it corrects them.
+    /// </summary>
+    public static List<string>? KnownRepositories(string directory) =>
+        RepositoryScans.TryGetValue(directory, out var scan) ? scan.Names : null;
+
+    /// <summary>
+    ///     Probes the folder's children for repository markers behind a listing instead of inside it.
+    ///     The folder is asked to be read again only when the answer differs from the badges it
+    ///     already carries, so a scan that confirms what is on screen never starts another round.
+    /// </summary>
+    public Task ScanRepositoriesAsync(string directory, IReadOnlyList<string> children)
+    {
+        RepositoryScans.TryGetValue(directory, out var scan);
+
+        // A scan that started or answered a moment ago is still the answer this folder carries.
+        var stale = scan is null
+                    || Environment.TickCount64 - scan.At > (long)ChildRepositoryLifetime.TotalMilliseconds;
+
+        if (children.Count == 0 || !stale)
+            return Task.CompletedTask;
+
+        // The start is recorded with the badges still on screen, so two reads of one folder share one
+        // round of probes instead of doubling it, and the folder keeps what it shows meanwhile.
+        RepositoryScans[directory] = new(scan?.Names ?? [], Environment.TickCount64);
+
+        return ProbeRepositoriesAsync(directory, children);
+    }
+
+    private async Task ProbeRepositoriesAsync(string directory, IReadOnlyList<string> children)
+    {
+        try
+        {
+            var found = await RepositoriesAsync(directory, children);
+            var known = KnownRepositories(directory) ?? [];
+
+            // A long session that walks a whole tree must not keep one entry per folder forever.
+            if (RepositoryScans.Count > 2048)
+                RepositoryScans.Clear();
+
+            RepositoryScans[directory] = new(found, Environment.TickCount64);
+
+            // Equal means the folder already shows these badges, so a second read would only repeat it.
+            if (!found.SequenceEqual(known, StringComparer.OrdinalIgnoreCase))
+                AskToReadAgain(directory);
+        }
+        catch (Exception ex)
+        {
+            Serilog.Log.Debug(ex, "Could not scan {Directory} for repositories", directory);
+        }
     }
 
     /// <summary>

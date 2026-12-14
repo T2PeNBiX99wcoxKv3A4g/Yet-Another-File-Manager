@@ -43,6 +43,8 @@ namespace YetAnotherFileManager.Messaging;
 [JsonSerializable(typeof(FsListRequest))]
 [JsonSerializable(typeof(FsListPayload))]
 [JsonSerializable(typeof(FsListMetaPayload))]
+[JsonSerializable(typeof(FsNamesRequest))]
+[JsonSerializable(typeof(FsNamesPayload))]
 [JsonSerializable(typeof(GitListingPayload))]
 [JsonSerializable(typeof(GitPathsRequest))]
 [JsonSerializable(typeof(GitChangePayload))]

@@ -553,6 +553,16 @@ internal partial class FileSystemService : INativeMessageHandler
             case "fs.list.meta":
                 return await ListMetaAsync(context);
 
+            case "fs.list.names":
+            {
+                // The address bar only needs the names that can be typed next, so it is served a plain
+                // enumeration instead of the walk, the folder index and a page of rows.
+                var path = context.Payload<FsNamesRequest>()?.Path;
+
+                return context.Reply("fs.list.names.result",
+                    new FsNamesPayload(await Task.Run(() => ChildNames(path))));
+            }
+
             case "git.stage":
                 return context.Reply("git.stage.result",
                     await GitStatus.Instance.ChangeAsync(context.Payload<GitPathsRequest>()?.Paths, false));
@@ -1657,8 +1667,9 @@ internal partial class FileSystemService : INativeMessageHandler
         var request = context.Payload<FsListRequest>();
 
         // The window asks for metadata before it paints a folder, and that call is the one that
-        // decides whether the saved listing is still current. It always walks the disk; the pages
-        // that follow are cut from this walk instead of starting one of their own.
+        // decides whether the saved listing is still current. A watched folder answers from the walk
+        // that is already on screen while one background pass refreshes it; the pages that follow
+        // are cut from that walk instead of starting one of their own.
         var path = request?.Path ?? "";
         var listing = ListingSource.Instance.RefreshAsync(path, request?.Sizes ?? true,
             request?.Refresh ?? false, CancellationToken.None);
@@ -1678,9 +1689,14 @@ internal partial class FileSystemService : INativeMessageHandler
             _ = HistoryService.Instance.RecordRecentAsync(payload.Path);
 
         // Looking at the parent of a repository is the usual way to find it, so the children are
-        // checked after the walk, in parallel; a folder with no child folders skips this entirely.
-        var repositories = GitStatus.Instance.RepositoriesAsync(payload.Path,
-            [.. payload.Entries.Where(entry => entry.IsDirectory).Select(entry => entry.Name)]);
+        // probed for markers — but behind this reply. Probing up to 512 children and reading a status
+        // per repository takes far longer than the walk, so the reply carries the badges a previous
+        // scan found and the scan is started beside it. A scan that changes the answer asks for this
+        // folder to be read again, which is how the badges arrive after the rows instead of before.
+        var children = payload.Entries.Where(entry => entry.IsDirectory).Select(entry => entry.Name).ToList();
+        var repositories = GitStatus.KnownRepositories(payload.Path);
+
+        _ = GitStatus.Instance.ScanRepositoriesAsync(payload.Path, children);
 
         return context.Reply("fs.list.meta.result", new FsListMetaPayload(
             payload.Path,
@@ -1694,7 +1710,7 @@ internal partial class FileSystemService : INativeMessageHandler
             payload.Counts,
             payload.FolderSizes,
             payload.ArchiveEncrypted,
-            await repositories,
+            repositories,
             await git));
     }
 
@@ -1756,11 +1772,61 @@ internal partial class FileSystemService : INativeMessageHandler
         return infos;
     }
 
+    /// <summary>
+    ///     The names a folder holds, files and folders alike, for the address bar's completion. Nothing
+    ///     is measured, tagged, indexed or paged: a plain enumeration is what a suggestion list is
+    ///     worth, so this deliberately does not go through <see cref="ListAsync" />.
+    /// </summary>
+    private static List<string> ChildNames(string? path)
+    {
+        // An archive's inner folder only exists once its container is parsed, which is far more than a
+        // suggestion list is worth, so an archive location completes nothing instead of stalling.
+        if (Archives.TrySplit(path ?? "", out _, out _))
+            return [];
+
+        // A path the shell cannot spell is nothing to complete, not a failed request.
+        var directory = Try.Run(() => new DirectoryInfo(ResolvePath(path))).GetOrNull();
+
+        if (directory is not { Exists: true })
+            return [];
+
+        var names = new List<string>();
+
+        try
+        {
+            foreach (var info in directory.EnumerateFileSystemInfos())
+            {
+                // The address bar completes the folders beside what is being typed, like Explorer's
+                // does, and the app's own hidden index is not one of them.
+                if (info is not DirectoryInfo || DirectoryIndex.IsIndexFile(info.Name))
+                    continue;
+
+                names.Add(info.Name);
+            }
+        }
+        catch (Exception ex)
+        {
+            // A folder this account cannot read completes nothing rather than failing the bar.
+            Instance.Log.Debug(ex, "Could not read the names in {Path}", path);
+            return [];
+        }
+
+        names.Sort(StringComparer.OrdinalIgnoreCase);
+        return names;
+    }
+
     /// <summary>Folders first, then names, the way Explorer orders a listing.</summary>
     private static int SortEntries(FileEntry left, FileEntry right) =>
-        left.IsDirectory == right.IsDirectory
-            ? StringComparer.OrdinalIgnoreCase.Compare(left.Name, right.Name)
-            : left.IsDirectory ? -1 : 1;
+        CompareEntries(left.IsDirectory, left.Name, right.IsDirectory, right.Name);
+
+    /// <summary>
+    ///     Folders before files and then names ignoring case, whatever kind of entry is being ordered,
+    ///     so a suggestion list reads in the same order as the rows below it.
+    /// </summary>
+    private static int CompareEntries(bool leftDirectory, string leftName, bool rightDirectory, string rightName) =>
+        leftDirectory == rightDirectory
+            ? StringComparer.OrdinalIgnoreCase.Compare(leftName, rightName)
+            : leftDirectory ? -1 : 1;
 
     /// <summary>How long a listing waits for a repository status that is not answered yet.</summary>
     private static readonly TimeSpan GitGrace = TimeSpan.FromMilliseconds(80);

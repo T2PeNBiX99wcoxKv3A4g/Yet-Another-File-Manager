@@ -26,6 +26,16 @@ internal sealed record FsListRequest(
     // A folder being read again rather than entered: only this may wait for a folder's own pace.
     bool? Refresh = false);
 
+/// <summary>Payload for <c>fs.list.names</c>: the folder the address bar wants the child names of.</summary>
+internal sealed record FsNamesRequest(string? Path = null);
+
+/// <summary>
+///     Body for <c>fs.list.names</c>: the folder names beside what the address bar is typing. Like
+///     Explorer's completion list it holds folders only, and nothing else about them travels,
+///     because a suggestion is a name that can be typed next and nothing more.
+/// </summary>
+internal sealed record FsNamesPayload(IReadOnlyList<string> Names);
+
 /// <summary>
 ///     Body for <c>fs.list.meta</c>: everything about a folder except its entries, which travel as
 ///     paged columnar blocks from the data plane. <paramref name="Total" /> lets the window know how
@@ -43,7 +53,9 @@ internal sealed record FsListMetaPayload(
     Dictionary<string, long> Counts,
     Dictionary<string, long> FolderSizes,
     bool? ArchiveEncrypted = null,
-    // The direct child folders that are git repository roots, by name.
+    // The direct child folders that are git repository roots, by name. Null while the folder's scan
+    // has not answered yet: probing every child is what the listing must not wait for, so the badges
+    // arrive with the read that scan asks for.
     List<string>? Repositories = null,
     // The repository this folder is in and the status of its direct children, when there is one.
     GitListingPayload? Git = null);
