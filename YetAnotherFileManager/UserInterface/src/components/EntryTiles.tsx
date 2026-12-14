@@ -168,6 +168,21 @@ export const TileMedia = styled.div`
     }
 `;
 
+/**
+ * The decoded preview, laid over the fallback glyph. It stays invisible until its pixels are
+ * painted, so a tile waiting on the thumbnail server still shows the entry's icon instead of an
+ * empty box.
+ */
+export const TilePreview = styled.img<{ $shown: boolean }>`
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    opacity: ${({$shown}) => $shown ? 1 : 0};
+`;
+
 /** A directory's or file's glyph, aligned to the top-left of the tile like a file-manager icon. */
 export const TileIcon = styled.span`
     display: grid;

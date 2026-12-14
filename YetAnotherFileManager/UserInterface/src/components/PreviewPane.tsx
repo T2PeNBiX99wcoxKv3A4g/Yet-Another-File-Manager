@@ -1,10 +1,24 @@
-import {type PointerEvent as ReactPointerEvent, useEffect, useRef, useState} from "react";
+import {type PointerEvent as ReactPointerEvent, useEffect, useRef, useState, useSyncExternalStore} from "react";
 import styled from "styled-components";
 import {previewText, type TextPreview} from "../api/files";
 import {useArchiveEntryPath, useIcon, useMediaUrl, usePdfPreview, useThumbnail} from "../api/icons";
+import {latestSettings, subscribeSettings} from "../api/settings";
 import {readStoredNumber, writeStoredNumber} from "../storage";
+import {isArchiveLocation} from "../utils/format";
 import {paneSurface} from "../ui/panel";
 import {Range, rangeFill} from "../ui/inputs";
+import {
+    CenterControl,
+    formatTime,
+    MediaControlRow,
+    MediaControls,
+    MediaIconButton,
+    MediaTimes,
+    VideoStage,
+} from "../ui/mediaControls";
+import {SpeakerIcon, SpeakerMutedIcon} from "../ui/mediaIcons";
+import {AudioPlayer} from "./AudioPlayer";
+import {NativeVideoStage} from "./NativeVideoStage";
 import {FileIcon, FolderIcon, PlayIcon} from "./Icons";
 import {Timestamp} from "./Timestamp";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
@@ -73,7 +87,11 @@ export function PreviewPane({
                                 emptyNote
                             }: PreviewPaneProps) {
     const t = useTranslation();
-    const [videoFailed, setVideoFailed] = useState(false);
+    const settings = useSyncExternalStore(subscribeSettings, latestSettings, latestSettings);
+    // Audio previews have their own autoplay setting; before the settings arrive the default stays off.
+    const audioAutoplay = settings?.previewAudioAutoplay ?? false;
+    const [nativeMedia, setNativeMedia] = useState<string | null>(null);
+    const [audioOn, setAudioOn] = useState(videoAudio);
     const [playing, setPlaying] = useState(false);
     const [videoHover, setVideoHover] = useState(false);
     const [duration, setDuration] = useState(0);
@@ -93,7 +111,10 @@ export function PreviewPane({
     // A collapsed pane asks for nothing: holding an arrow key through a folder used to request a
     // thumbnail, a media URL and a text preview for every entry it passed.
     const path = open ? info?.path ?? null : null;
-    const previewPath = useArchiveEntryPath(path);
+    const archivePath = useArchiveEntryPath(path);
+    // A normal path is usable at once; the archive copy lags the selection by one render, which
+    // used to start a video on the previous entry's URL.
+    const previewPath = !path ? null : isArchiveLocation(path) ? archivePath : path;
     const extension = info ? extensionOf(info.name) : "";
     const video = !!info && !info.isDirectory && VideoExtensions.has(extension);
     const audio = !!info && !info.isDirectory && AudioExtensions.has(extension);
@@ -111,13 +132,18 @@ export function PreviewPane({
     const icon = useIcon(!video && !audio && !image && !text && !pdf ? previewPath : null, info?.isDirectory ?? false);
 
     useEffect(() => {
-        setVideoFailed(false);
+        setNativeMedia(null);
         setPlaying(false);
         setVideoHover(false);
         setDuration(0);
         setPosition(0);
+    }, [media]);
+
+    useEffect(() => {
+        setNativeMedia(null);
+        setAudioOn(videoAudio);
         setPdfFailed(false);
-    }, [path]);
+    }, [path, videoAudio]);
 
     useEffect(() => {
         if (!previewPath || !text) {
@@ -225,6 +251,18 @@ export function PreviewPane({
             element.pause();
     };
 
+    const toggleVideoAudio = () => {
+        const element = videoRef.current;
+        const next = !audioOn;
+
+        // The property is set directly too, so the change takes effect even while the element is
+        // already playing and React only patches the attribute after the click.
+        if (element)
+            element.muted = !next;
+
+        setAudioOn(next);
+    };
+
     return (
         <Root $open={open}>
             {open && (
@@ -239,65 +277,106 @@ export function PreviewPane({
 
             <Panel $open={open} ref={panelRef} style={{width: open ? width : 0}}>
                 <Media style={{height: mediaHeight}}>
-                    {video && media && !videoFailed
-                        ? (
-                            <VideoStage
-                                onPointerEnter={() => setVideoHover(true)}
-                                onPointerLeave={() => setVideoHover(false)}
-                            >
-                                <video
-                                    autoPlay={videoAutoplay}
-                                    controls={false}
-                                    muted={!videoAudio}
-                                    onClick={toggleVideo}
-                                    onDurationChange={(event) => setDuration(event.currentTarget.duration || 0)}
-                                    onError={() => setVideoFailed(true)}
-                                    onLoadedMetadata={(event) => {
-                                        setDuration(event.currentTarget.duration || 0);
-                                        setPosition(event.currentTarget.currentTime);
-                                    }}
-                                    onPause={() => setPlaying(false)}
-                                    onPlay={() => setPlaying(true)}
-                                    onTimeUpdate={(event) => setPosition(event.currentTarget.currentTime)}
-                                    playsInline
-                                    poster={poster ?? undefined}
-                                    preload="metadata"
-                                    ref={videoRef}
-                                    src={media}
-                                />
-
-                                <CenterPlay $visible={!playing} onClick={toggleVideo} title={t("play")} type="button">
-                                    <PlayIcon size={28}/>
-                                </CenterPlay>
-
-                                <VideoControls $visible={videoHover} onClick={(event) => event.stopPropagation()}>
-                                    <Times>
-                                        <span>{formatTime(position)}</span>
-                                        <span>{formatTime(duration)}</span>
-                                    </Times>
-                                    <Range
-                                        $fill={rangeFill(position, 0, duration || 0)}
-                                        aria-label={t("seek")}
-                                        max={duration || 0}
-                                        min={0}
-                                        onChange={(event) => {
-                                            const element = videoRef.current;
-                                            if (!element)
-                                                return;
-
-                                            const next = Number(event.target.value);
-                                            element.currentTime = next;
-                                            setPosition(next);
-                                        }}
-                                        step={0.1}
-                                        type="range"
-                                        value={Math.min(position, duration || 0)}
+                    {video
+                        ? media
+                            ? nativeMedia === media
+                                ? (
+                                    <NativeVideoStage
+                                        key={media}
+                                        path={previewPath!}
+                                        poster={poster}
+                                        videoAudio={videoAudio}
+                                        videoAutoplay={videoAutoplay}
                                     />
-                                </VideoControls>
-                            </VideoStage>
-                        )
-                        : audio && media
-                            ? <audio controls src={media}/>
+                                )
+                                : (
+                                    <VideoStage
+                                        onPointerEnter={() => setVideoHover(true)}
+                                        onPointerLeave={() => setVideoHover(false)}
+                                    >
+                                        <video
+                                            autoPlay={videoAutoplay}
+                                            controls={false}
+                                            key={media}
+                                            muted={!audioOn}
+                                            onClick={toggleVideo}
+                                            onDurationChange={(event) => setDuration(event.currentTarget.duration || 0)}
+                                            onError={(event) => {
+                                                // An aborted load belongs to the file that was just left.
+                                                if (event.currentTarget.error?.code === 1)
+                                                    return;
+                                                setNativeMedia(media);
+                                            }}
+                                            onLoadedMetadata={(event) => {
+                                                event.currentTarget.muted = !audioOn;
+                                                setDuration(event.currentTarget.duration || 0);
+                                                setPosition(event.currentTarget.currentTime);
+                                            }}
+                                            onPause={() => setPlaying(false)}
+                                            onPlay={() => setPlaying(true)}
+                                            onTimeUpdate={(event) => setPosition(event.currentTarget.currentTime)}
+                                            playsInline
+                                            poster={poster ?? undefined}
+                                            preload="metadata"
+                                            ref={videoRef}
+                                            src={media}
+                                        />
+
+                                        <CenterControl
+                                            $play
+                                            $visible={!playing}
+                                            onClick={toggleVideo}
+                                            title={t("play")}
+                                            type="button"
+                                        >
+                                            <PlayIcon size={28}/>
+                                        </CenterControl>
+
+                                        <MediaControls $visible={videoHover} onClick={(event) => event.stopPropagation()}>
+                                            <MediaTimes>
+                                                <span>{formatTime(position)}</span>
+                                                <span>{formatTime(duration)}</span>
+                                            </MediaTimes>
+                                            <MediaControlRow>
+                                                <Range
+                                                    $fill={rangeFill(position, 0, duration || 0)}
+                                                    aria-label={t("seek")}
+                                                    max={duration || 0}
+                                                    min={0}
+                                                    onChange={(event) => {
+                                                        const element = videoRef.current;
+                                                        if (!element)
+                                                            return;
+
+                                                        const next = Number(event.target.value);
+                                                        element.currentTime = next;
+                                                        setPosition(next);
+                                                    }}
+                                                    step={0.1}
+                                                    type="range"
+                                                    value={Math.min(position, duration || 0)}
+                                                />
+                                                <MediaIconButton
+                                                    aria-label={t(audioOn ? "mute" : "unmute")}
+                                                    onClick={toggleVideoAudio}
+                                                    title={t(audioOn ? "mute" : "unmute")}
+                                                    type="button"
+                                                >
+                                                    {audioOn
+                                                        ? <SpeakerIcon size={15}/>
+                                                        : <SpeakerMutedIcon size={15}/>}
+                                                </MediaIconButton>
+                                            </MediaControlRow>
+                                        </MediaControls>
+                                    </VideoStage>
+                                )
+                            : poster
+                                ? <img alt="" src={poster}/>
+                                : <FileIcon size={64}/>
+                        : audio
+                            ? media
+                                ? <AudioPlayer autoplay={audioAutoplay} src={media}/>
+                                : <FileIcon size={64}/>
                             : image && (imagePreview ?? serverPreview)
                                 ? (
                                     <PictureStage>
@@ -338,13 +417,11 @@ export function PreviewPane({
                                                             )}
                                                 </TextBox>
                                             )
-                                            : video && poster
-                                                ? <img alt="" src={poster}/>
-                                                : icon
-                                                    ? <img alt="" src={icon}/>
-                                                    : info.isDirectory
-                                                        ? <FolderIcon size={64}/>
-                                                        : <FileIcon size={64}/>}
+                                            : icon
+                                                ? <img alt="" src={icon}/>
+                                                : info.isDirectory
+                                                    ? <FolderIcon size={64}/>
+                                                    : <FileIcon size={64}/>}
                 </Media>
 
                 <MediaSplitter
@@ -382,21 +459,6 @@ export function PreviewPane({
 function extensionOf(name: string): string {
     const dot = name.lastIndexOf(".");
     return dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toLowerCase() : "";
-}
-
-/** Seconds as m:ss, or h:mm:ss once the video is longer than an hour. */
-function formatTime(seconds: number): string {
-    if (!Number.isFinite(seconds) || seconds < 0)
-        return "0:00";
-
-    const total = Math.floor(seconds);
-    const hours = Math.floor(total / 3600);
-    const minutes = Math.floor((total % 3600) / 60);
-    const rest = total % 60;
-
-    return hours > 0
-        ? `${hours}:${String(minutes).padStart(2, "0")}:${String(rest).padStart(2, "0")}`
-        : `${minutes}:${String(rest).padStart(2, "0")}`;
 }
 
 const Root = styled.div<{ $open: boolean }>`
@@ -547,79 +609,6 @@ const MediaSplitter = styled.div`
     &:hover {
         background: rgba(var(--accent-rgb), 0.25);
     }
-`;
-
-const VideoStage = styled.div`
-    position: absolute;
-    inset: 0;
-    display: grid;
-    place-items: center;
-    overflow: hidden;
-
-    video {
-        width: 100%;
-        height: 100%;
-        cursor: pointer;
-    }
-`;
-
-const CenterPlay = styled.button<{ $visible: boolean }>`
-    position: absolute;
-    display: grid;
-    place-items: center;
-    width: 52px;
-    height: 52px;
-    padding: 0;
-    border: 1px solid rgba(255, 255, 255, 0.35);
-    border-radius: 50%;
-    /* A media control stays dark in both palettes: the picture behind it is either way. */
-    background: rgba(8, 10, 18, 0.62);
-    color: #fff;
-    cursor: pointer;
-    backdrop-filter: blur(4px);
-    -webkit-backdrop-filter: blur(4px);
-    opacity: ${({$visible}) => $visible ? 1 : 0};
-    transform: ${({$visible}) => $visible ? "scale(1)" : "scale(0.82)"};
-    pointer-events: ${({$visible}) => $visible ? "auto" : "none"};
-    transition: opacity 180ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
-    background 140ms ease, border-color 140ms ease;
-
-    svg {
-        margin-left: 3px;
-        fill: currentColor;
-        stroke: currentColor;
-    }
-
-    &:hover {
-        border-color: var(--border-color-focus);
-        background: rgba(var(--bg-rgb), 0.86);
-        transform: scale(1.06);
-    }
-`;
-
-const VideoControls = styled.div<{ $visible: boolean }>`
-    position: absolute;
-    right: 0;
-    bottom: 0;
-    left: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    padding: 24px 10px 8px;
-    background: linear-gradient(to top, rgba(var(--bg-rgb), 0.92), rgba(var(--bg-rgb), 0));
-    opacity: ${({$visible}) => $visible ? 1 : 0};
-    transform: translateY(${({$visible}) => $visible ? "0" : "8px"});
-    pointer-events: ${({$visible}) => $visible ? "auto" : "none"};
-    transition: opacity 160ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
-`;
-
-const Times = styled.div`
-    display: flex;
-    justify-content: space-between;
-    color: #e2e8f0;
-    font-family: var(--font-mono);
-    font-size: 10px;
-    font-variant-numeric: tabular-nums;
 `;
 
 const TextBox = styled.div`

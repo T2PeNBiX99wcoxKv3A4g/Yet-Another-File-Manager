@@ -110,7 +110,7 @@ internal static unsafe class ArchiveNative
 
         return handle != 0
             ? new(handle)
-            : throw Fault(LastError());
+            : throw Fault(LastError(), OpenFallback);
     }
 
     /// <summary>The open archive's index as the engine's JSON, which the caller parses.</summary>
@@ -119,7 +119,7 @@ internal static unsafe class ArchiveNative
         var pointer = ListNative(archive.Pointer);
 
         if (pointer == 0)
-            throw Fault(LastError());
+            throw Fault(LastError(), OpenFallback);
 
         try
         {
@@ -318,6 +318,9 @@ internal static unsafe class ArchiveNative
     /// <summary>What a failed write says when the engine named no reason of its own.</summary>
     private static string WriteFallback => Localization.Get("could_not_create_the_archive");
 
+    /// <summary>What a failed open or listing says when the engine named no reason of its own.</summary>
+    private static string OpenFallback => Localization.Get("this_file_could_not_be_opened_as_an_archive");
+
     /// <summary>The callback address, or zero when the caller wants neither reports nor a stop.</summary>
     private static nint Callback() =>
         _report is null && _cancelled is null
@@ -386,16 +389,66 @@ internal static unsafe class ArchiveNative
             // translated message that says nothing about it would hide the prompt.
             Served.PasswordRequired => Localization.Get("this_archive_is_encrypted_enter_its_password"),
             Served.WrongPassword => Localization.Get("that_password_did_not_open_the_archive_try_again"),
-            Served.Unsupported => detail.Length > 0
-                ? detail
-                : Localization.Get("that_archive_format_is_not_supported"),
-            _ => detail.Length > 0
-                ? detail
-                : fallback ?? Localization.Get("could_not_extract_the_archive")
+            Served.Unsupported => UnsupportedMessage(detail),
+            Served.Damaged => DetailMessage(Localization.Get("this_archive_is_damaged"), "the archive is damaged",
+                detail),
+            Served.Io => DetailMessage(Localization.Get("the_archive_could_not_be_read"), "i/o error", detail),
+            _ => DetailMessage(fallback ?? Localization.Get("could_not_extract_the_archive"), null, detail)
         };
 
         return new(status.ToString(), message, status == Served.Io ? OsError(detail) : null);
     }
+
+    /// <summary>
+    ///     An unsupported container: a later part of a split set says which part to open, a split set
+    ///     missing its parts gets its own sentence, and anything else keeps the engine's own detail
+    ///     under the translated refusal.
+    /// </summary>
+    private static string UnsupportedMessage(string detail)
+    {
+        var reason = StripPrefix(detail, "unsupported format");
+
+        if (SplitArchiveStart(reason) is { Length: > 0 } first)
+            return $"{Localization.Get("this_is_a_later_part_of_a_split_archive_open_its_first_part_instead")}\n{first}";
+
+        if (reason.StartsWith("a ZIP split over several volumes whose other parts are missing", StringComparison.Ordinal))
+            return Localization.Get("this_is_a_split_archive_with_missing_parts");
+
+        return DetailMessage(Localization.Get("that_archive_format_is_not_supported"), null, reason);
+    }
+
+    /// <summary>
+    ///     The first part named by the engine's refusal of a later RAR volume, or the later part's own
+    ///     name when it names none; null when the detail is not that refusal.
+    /// </summary>
+    private static string? SplitArchiveStart(string reason)
+    {
+        const string marker = " is a later part of a multi-volume RAR; open its first part ";
+        var at = reason.IndexOf(marker, StringComparison.Ordinal);
+        if (at < 0)
+            return null;
+
+        var rest = reason[(at + marker.Length)..].Trim();
+
+        if (rest.EndsWith(" instead", StringComparison.Ordinal))
+            rest = rest[..^" instead".Length].Trim();
+
+        return rest.Length > 0 && !rest.Equals("instead", StringComparison.Ordinal)
+            ? rest
+            : reason[..at];
+    }
+
+    /// <summary>A translated sentence first, with the engine's own text on the line below it.</summary>
+    private static string DetailMessage(string sentence, string? prefix, string detail)
+    {
+        var text = prefix is null ? detail : StripPrefix(detail, prefix);
+        return text.Length > 0 ? $"{sentence}\n{text}" : sentence;
+    }
+
+    private static string StripPrefix(string detail, string prefix) =>
+        detail.StartsWith(prefix + ": ", StringComparison.Ordinal)
+            ? detail[(prefix.Length + 2)..]
+            : detail;
 
     /// <summary>
     ///     The operating system's error number when the engine's message names one. A denied write is

@@ -349,9 +349,9 @@ const SectionSettings: Partial<Record<string, (keyof AppSettings)[]>> = {
         "backgroundBrightness", "backgroundLooks"],
     safety: ["protectedPaths", "deleteDelaySeconds"],
     "files-view": ["defaultView", "showCheckboxes", "openOnSingleClick", "confirmDelete",
-        "previewVideoAudio", "previewVideoAutoplay", "trayAutoShow", "conflictNameStyle",
-        "conflictDefaultAction", "conflictRememberChoice", "extractNestedArchives",
-        "deleteNestedArchives", "extractInPlace"],
+        "previewVideoAudio", "previewVideoAutoplay", "previewAudioAutoplay", "trayAutoShow",
+        "conflictNameStyle", "conflictDefaultAction", "conflictRememberChoice",
+        "extractNestedArchives", "deleteNestedArchives", "extractInPlace"],
     "context-menu": ["contextMenuHidden"],
     shortcuts: ["shortcuts", "globalHotkey"],
     overview: ["recentLimit"],
@@ -3036,6 +3036,27 @@ export function SettingsView({
                                 disabled={!settings}
                                 onClick={() => void update({
                                     previewVideoAutoplay: !(settings?.previewVideoAutoplay ?? configDefaults().previewVideoAutoplay),
+                                })}
+                                type="button"
+                            >
+                                <Knob/>
+                            </Toggle>
+                        </Row>
+                        <Row>
+                            <RowText>
+                                <LabelRow>
+                                    <Label>{t("autoplay_audio_previews")}</Label>
+                                    <GlobalTag/>
+                                </LabelRow>
+                                <Note>
+                                    {t("audio_previews_stay_paused_by_default_turn_this_on_to_start_one_when_its_details_panel_opens_the_play_button_still_works_when_it_is_off")}
+                                </Note>
+                            </RowText>
+                            <Toggle
+                                $on={settings?.previewAudioAutoplay ?? configDefaults().previewAudioAutoplay}
+                                disabled={!settings}
+                                onClick={() => void update({
+                                    previewAudioAutoplay: !(settings?.previewAudioAutoplay ?? configDefaults().previewAudioAutoplay),
                                 })}
                                 type="button"
                             >

@@ -1845,21 +1845,102 @@ internal partial class FileSystemService : INativeMessageHandler
         CancellationToken cancellationToken = default) =>
         ListAsync(path, measure, false, 0, null, cancellationToken);
 
+    /// <summary>
+    ///     The failure a folder walk reports: a translated reason first and the path or system text beneath
+    ///     it, so the prompt shows both instead of an English exception as the whole sentence.
+    /// </summary>
+    private static Exception FolderFailure(Exception cause, string target)
+    {
+        var (key, detail) = cause switch
+        {
+            DirectoryNotFoundException => ("that_folder_does_not_exist", target),
+            UnauthorizedAccessException => ("you_do_not_have_permission_to_open_this_folder", target),
+            PathTooLongException => ("the_path_is_too_long", target),
+            ArgumentException or NotSupportedException => ("the_path_is_not_valid", target),
+            IOException => ("this_folder_could_not_be_read", cause.Message),
+            _ => ("this_folder_could_not_be_opened", cause.Message)
+        };
+
+        return new IOException(LocalizedFailure(key, detail), cause);
+    }
+
+    /// <summary>The failure an archive inside the window reports when the engine has not worded it already.</summary>
+    private static Exception ArchiveFailure(Exception cause, string archivePath)
+    {
+        var (key, detail) = cause switch
+        {
+            FileNotFoundException or DirectoryNotFoundException => ("that_file_does_not_exist", archivePath),
+            UnauthorizedAccessException => ("you_do_not_have_permission_to_open_this_archive", archivePath),
+            PathTooLongException => ("the_path_is_too_long", archivePath),
+            ArgumentException => ("the_path_is_not_valid", archivePath),
+            IOException => ("the_archive_could_not_be_read", cause.Message),
+            _ => ("the_archive_could_not_be_opened", cause.Message)
+        };
+
+        return new IOException(LocalizedFailure(key, detail), cause);
+    }
+
+    /// <summary>A translated sentence with the raw path or system detail on the line below it.</summary>
+    private static string LocalizedFailure(string key, string? detail) =>
+        string.IsNullOrWhiteSpace(detail)
+            ? Localization.Get(key)
+            : $"{Localization.Get(key)}\n{detail}";
+
     internal static async Task<FsListPayload> ListAsync(string? path, bool measure = true, bool includeLinks = false,
         int codePage = 0, string? password = null, CancellationToken cancellationToken = default)
     {
-        if (Archives.TryListWorkspace(path ?? "", out var workspaceListing))
-            return workspaceListing;
+        var requested = path ?? "";
+
+        try
+        {
+            if (Archives.TryListWorkspace(requested, out var workspaceListing))
+                return workspaceListing;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw FolderFailure(ex, requested);
+        }
 
         // An archive is opened as a virtual folder; its inner path is everything after the archive file.
-        if (Archives.TrySplit(path ?? "", out var archivePath, out var inner))
-            return await Task.Run(() => Archives.List(archivePath, inner, codePage, password), cancellationToken);
+        if (Archives.TrySplit(requested, out var archivePath, out var inner))
+        {
+            try
+            {
+                return await Task.Run(() => Archives.List(archivePath, inner, codePage, password), cancellationToken);
+            }
+            catch (Exception ex) when (ex is not ArchiveEngineException
+                                       and not OperationCanceledException
+                                       and not NotSupportedException)
+            {
+                throw ArchiveFailure(ex, archivePath);
+            }
+        }
 
-        var target = ResolvePath(path);
+        var target = Try.Run(() => ResolvePath(path)).GetOrElse(_ => path ?? "");
+
+        try
+        {
+            return await ListFolderAsync(target, measure, includeLinks, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw FolderFailure(ex, target);
+        }
+    }
+
+    /// <summary>Walks an ordinary folder; the caller words its failure for the prompt.</summary>
+    private static async Task<FsListPayload> ListFolderAsync(string target, bool measure, bool includeLinks,
+        CancellationToken cancellationToken)
+    {
+        // DirectoryInfo reports an illegal path as a missing folder, so reject the illegal shapes first.
+        if (target.IndexOfAny(Path.GetInvalidPathChars()) >= 0
+            || OperatingSystem.IsWindows() && target.IndexOfAny(['*', '?']) >= 0)
+            throw new ArgumentException();
+
         var directory = new DirectoryInfo(target);
 
         if (!directory.Exists)
-            throw new DirectoryNotFoundException($"'{target}' is not a directory.");
+            throw new DirectoryNotFoundException();
 
         // A folder that moved to the central database may still contain an old hidden index from
         // before the rule was added; remove it so tools that scan the folder do not trip over it.

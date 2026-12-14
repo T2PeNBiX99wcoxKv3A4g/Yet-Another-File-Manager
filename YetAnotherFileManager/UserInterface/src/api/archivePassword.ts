@@ -21,5 +21,7 @@ export function clearArchivePassword(path: string) {
 
 /** The engine phrases a refused archive differently per encryption method. */
 export function isArchivePasswordError(message: string | null | undefined): boolean {
-    return !!message && /password|encrypt|cannot determine compressed stream|unsupported|format/i.test(message);
+    // An unsupported or later-part refusal is not a password prompt: "unsupported format" and
+    // "this is a later part of a multi-volume RAR; open its first part" are plain errors.
+    return !!message && /password|encrypt|cryptographic|cannot determine compressed stream/i.test(message);
 }

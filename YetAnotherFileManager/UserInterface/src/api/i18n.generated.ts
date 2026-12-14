@@ -70,11 +70,13 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "ask_the_shell_for_the_icon_of_each_file_type_instead_of_the_built_in_glyphs": true;
         "attributes": true;
         "audio": true;
+        "audio_previews_stay_paused_by_default_turn_this_on_to_start_one_when_its_details_panel_opens_the_play_button_still_works_when_it_is_off": true;
         "aurora": true;
         "auto": true;
         "automatic": true;
         "automatic_rename_suffix": true;
         "automatic_trim": true;
+        "autoplay_audio_previews": true;
         "autoplay_video_previews": true;
         "auto_extract_and_delete_archive": true;
         "auto_extract_to_the_current_folder": true;
@@ -122,6 +124,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "cancelled": true;
         "cancelling": true;
         "cancel_selected_link": true;
+        "cannot_play_this_format_here": true;
         "can_view_and_modify": true;
         "case_sensitive_folder": true;
         "case_sensitive_folders_are_a_windows_feature": true;
@@ -215,6 +218,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "could_not_move_the_selection_to_the_recycle_bin": true;
         "could_not_open_the_link": true;
         "could_not_open_the_share_sheet": true;
+        "could_not_open_this_folder": true;
         "could_not_read_this_file": true;
         "could_not_rename_the_entry": true;
         "count_columns": true;
@@ -542,6 +546,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "moving": true;
         "moving_to_the_recycle_bin": true;
         "multi_version_smart_copy": true;
+        "mute": true;
         "name": true;
         "native_and_runtime": true;
         "nested_extraction_stopped_at_the_size_limit": true;
@@ -681,6 +686,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "paste_text": true;
         "path": true;
         "pattern": true;
+        "pause": true;
         "pdf": true;
         "permanently_delete_1_item": true;
         "permanently_delete_1_item_this_cannot_be_undone": true;
@@ -993,6 +999,9 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "the_accent_and_highlight_colours_the_whole_window_uses": true;
         "the_administrator_view_is_already_loaded": true;
         "the_app_s_settings_folder_which_usually_sits_on_the_system_drive": true;
+        "the_archive_contains_an_unsafe_path": true;
+        "the_archive_could_not_be_opened": true;
+        "the_archive_could_not_be_read": true;
         "the_archive_could_not_be_rebuilt": true;
         "the_archive_is_removed_and_only_zip_and_plain_tar_on_the_same_drive_can_give_its_space_up_while_extracting_anything_else_is_extracted_and_then_deleted": true;
         "the_build_its_yafm_links_and_what_reopens_at_launch": true;
@@ -1027,6 +1036,8 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "the_page_freezes_for_a_moment_while_the_browser_gives_back_its_cached_memory": true;
         "the_path_does_not_name_a_file_inside_an_archive": true;
         "the_path_is_not_inside_an_archive": true;
+        "the_path_is_not_valid": true;
+        "the_path_is_too_long": true;
         "the_path_no_longer_exists": true;
         "the_port_the_browser_file_server_listens_on_leave_it_empty_to_pick_a_free_port_between_6000_and_9000_automatically": true;
         "the_previous_folder_in_this_tab_the_mouse_back_button_and_the_browser_back_key_always_work": true;
@@ -1046,14 +1057,19 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "the_tray_appears_when_a_drag_starts_and_closes_again_if_it_is_still_empty_off_leaves_it_to_the_title_bar_button": true;
         "the_update_failed": true;
         "this_app_ships_count_open_source_projects_pick_one_to_read_its_whole_licence": true;
+        "this_archive_is_damaged": true;
         "this_archive_is_encrypted_and_asks_for_a_password_when_opened": true;
         "this_archive_is_encrypted_enter_its_password": true;
         "this_device": true;
         "this_file_could_not_be_opened_as_an_archive": true;
+        "this_folder_could_not_be_opened": true;
+        "this_folder_could_not_be_read": true;
         "this_folder_is_already_shared": true;
         "this_folder_is_empty": true;
         "this_folder_only": true;
         "this_folder_queue": true;
+        "this_is_a_later_part_of_a_split_archive_open_its_first_part_instead": true;
+        "this_is_a_split_archive_with_missing_parts": true;
         "this_is_the_same_path": true;
         "this_item": true;
         "this_item_is_being_deleted_and_cannot_be_used": true;
@@ -1084,6 +1100,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "undo": true;
         "undoes_the_last_file_operation_in_this_session": true;
         "ungroup": true;
+        "unmute": true;
         "unpacks_the_archives_that_came_out_of_this_one_each_into_a_folder_beside_itself_one_level_only": true;
         "unpin_from_the_sidebar": true;
         "unpin_tab": true;
@@ -1136,6 +1153,8 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "yesterday": true;
         "your_home_folder_which_often_shares_a_partition_with_the_system": true;
         "you_are_on_the_latest_version": true;
+        "you_do_not_have_permission_to_open_this_archive": true;
+        "you_do_not_have_permission_to_open_this_folder": true;
         "zipx_archive": true;
         "zip_archive": true;
         "zip_crypto": true;

@@ -68,6 +68,7 @@ import {
     TileMedia,
     TileMeta,
     TileName,
+    TilePreview,
     Tiles,
 } from "./EntryTiles";
 import {PlaceIcon} from "./PlaceIcon";
@@ -82,6 +83,7 @@ import {type LocalizationKey, type Translate, useTranslation} from "@t2penbix99w
 import {type EntryGroup, groupEntries, GridRules, PreviewKindRules} from "../ui/grouping";
 import {DefaultStripHeight, useImageStrip} from "../ui/imageStrip";
 import {ResetColumnWidthsEvent, ViewColumns} from "../ui/viewColumns";
+import {elevatedPanel} from "../ui/panel";
 
 /**
  * How many preview tiles the strip mounts at once. A huge folder would stall the window if every
@@ -2060,7 +2062,7 @@ export function FileList({
     );
 
     if (error && !listing)
-        return <Center><ErrorText>{error}</ErrorText></Center>;
+        return <ErrorStage><ErrorPrompt error={error} t={t}/></ErrorStage>;
 
     if (!listing && !loading)
         return <Center><Muted>{t("nothing_selected")}</Muted></Center>;
@@ -2142,13 +2144,21 @@ export function FileList({
                             )}
 
                         {!loading && listing && rows.length === 0 && (
-                            <EmptyCell>
-                                <Muted>
-                                    {error ?? (searching && find.mode === "hide"
-                                        ? t("no_entries_match_the_search")
-                                        : t("this_folder_is_empty"))}
-                                </Muted>
-                            </EmptyCell>
+                            error
+                                ? (
+                                    <ErrorStage>
+                                        <ErrorPrompt error={error} t={t}/>
+                                    </ErrorStage>
+                                )
+                                : (
+                                    <EmptyCell>
+                                        <Muted>
+                                            {searching && find.mode === "hide"
+                                                ? t("no_entries_match_the_search")
+                                                : t("this_folder_is_empty")}
+                                        </Muted>
+                                    </EmptyCell>
+                                )
                         )}
 
                         {gridFooter}
@@ -2338,13 +2348,21 @@ export function FileList({
                         )}
 
                     {!loading && listing && rows.length === 0 && (
-                        <Center>
-                            <Muted>
-                                {error ?? (searching && find.mode === "hide"
-                                    ? t("no_entries_match_the_search")
-                                    : t("this_folder_is_empty"))}
-                            </Muted>
-                        </Center>
+                        error
+                            ? (
+                                <ErrorStage>
+                                    <ErrorPrompt error={error} t={t}/>
+                                </ErrorStage>
+                            )
+                            : (
+                                <Center>
+                                    <Muted>
+                                        {searching && find.mode === "hide"
+                                            ? t("no_entries_match_the_search")
+                                            : t("this_folder_is_empty")}
+                                    </Muted>
+                                </Center>
+                            )
                     )}
                 </Body>
 
@@ -2589,6 +2607,24 @@ function busyTitle(t: Translate, kind: string): string {
     return `${t("this_item_is_being_deleted_and_cannot_be_used")} ${what}`;
 }
 
+/**
+ * The card shown when a folder or archive cannot be opened. The first line of the host's message
+ * is the translated sentence; anything after the first newline is the path or system detail shown
+ * beneath it. The text stays selectable so a path can be copied out of the prompt.
+ */
+function ErrorPrompt({error, t}: { error: string; t: Translate }) {
+    const [sentence, ...rest] = error.replace(/\r\n?/g, "\n").split("\n");
+    const detail = rest.join("\n").trim();
+
+    return (
+        <ErrorCard role="alert">
+            <ErrorTitle>{t("could_not_open_this_folder")}</ErrorTitle>
+            <ErrorMessage>{sentence.trim()}</ErrorMessage>
+            {detail.length > 0 && <ErrorDetail>{detail}</ErrorDetail>}
+        </ErrorCard>
+    );
+}
+
 function rowComparator(view: ResolvedView, listing: DirectoryListing, t: Translate) {
     return (left: RowModel, right: RowModel): number => {
         if (left.entry.isDirectory !== right.entry.isDirectory)
@@ -2790,28 +2826,28 @@ function Highlighted({name, ranges}: { name: string; ranges: [number, number][] 
  * mounted dozens of observers and dropped them again. A margin gets its own observer because icons
  * and pictures are preloaded by different distances.
  */
-const visibilityCallbacks = new WeakMap<Element, () => void>();
-const visibilityObservers = new Map<string, IntersectionObserver>();
+interface VisibilityWatch {
+    observer: IntersectionObserver;
+    callbacks: WeakMap<Element, (visible: boolean) => void>;
+}
 
-function observerFor(margin: string): IntersectionObserver {
-    let observer = visibilityObservers.get(margin);
+const visibilityObservers = new Map<string, VisibilityWatch>();
 
-    if (!observer) {
-        observer = new IntersectionObserver((entries) => {
-            for (const entry of entries) {
-                if (!entry.isIntersecting) continue;
+function observerFor(margin: string): VisibilityWatch {
+    let watch = visibilityObservers.get(margin);
 
-                const callback = visibilityCallbacks.get(entry.target);
-                visibilityCallbacks.delete(entry.target);
-                observer?.unobserve(entry.target);
-                callback?.();
-            }
+    if (!watch) {
+        const callbacks = new WeakMap<Element, (visible: boolean) => void>();
+        const observer = new IntersectionObserver((entries) => {
+            for (const entry of entries)
+                callbacks.get(entry.target)?.(entry.isIntersecting);
         }, {rootMargin: margin});
 
-        visibilityObservers.set(margin, observer);
+        watch = {observer, callbacks};
+        visibilityObservers.set(margin, watch);
     }
 
-    return observer;
+    return watch;
 }
 
 /**
@@ -2852,16 +2888,22 @@ function gridPositionAt(layout: {
     };
 }
 
-function whenVisible(node: Element, onVisible: () => void, margin: string): () => void {
-    const observer = observerFor(margin);
+function watchVisible(node: Element, onChange: (visible: boolean) => void, margin: string): () => void {
+    const watch = observerFor(margin);
 
-    visibilityCallbacks.set(node, onVisible);
-    observer.observe(node);
+    watch.callbacks.set(node, onChange);
+    watch.observer.observe(node);
 
     return () => {
-        visibilityCallbacks.delete(node);
-        observer.unobserve(node);
+        watch.callbacks.delete(node);
+        watch.observer.unobserve(node);
     };
+}
+
+function whenVisible(node: Element, onVisible: () => void, margin: string): () => void {
+    return watchVisible(node, (visible) => {
+        if (visible) onVisible();
+    }, margin);
 }
 
 /** The programs a delete is waiting on, named the way the dialog lists them. */
@@ -3032,29 +3074,51 @@ const GridTile = memo(function GridTile({
     const quick = useQuickAccess();
     const previewable = !row.entry.isDirectory && canPreview(row.entry.name);
     const tileRef = useRef<HTMLDivElement | null>(null);
-    const [onScreen, setOnScreen] = useState(false);
+    const [near, setNear] = useState(false);
+    const [visible, setVisible] = useState(false);
 
-    // Thousands of cache images must not each ask the shell for a thumbnail up front.
+    // The observer stays live in both directions: a tile scrolled out of the strip releases its
+    // thumbnail request instead of holding the decoder behind the tiles now in view.
     useEffect(() => {
-        if (!previewable || onScreen) return;
+        if (!previewable) return;
 
         const node = tileRef.current;
         if (!node) return;
 
         if (!("IntersectionObserver" in window)) {
-            setOnScreen(true);
+            setNear(true);
+            setVisible(true);
             return;
         }
 
-        // Pictures are preloaded most of a screen ahead. A bigger margin made a fast scroll ask the
-        // decoder for hundreds of pictures that were already gone, and the ones left on screen then
-        // waited behind that queue.
-        return whenVisible(node, () => setOnScreen(true), "400px");
-    }, [previewable, onScreen]);
+        // Pictures are preloaded a screen ahead; a bigger margin asked for hundreds that were
+        // already gone on a fast scroll.
+        const stopNear = watchVisible(node, setNear, "300px");
+        const stopVisible = watchVisible(node, setVisible, "0px");
+        return () => {
+            stopNear();
+            stopVisible();
+        };
+    }, [previewable]);
 
-    const preview = useThumbnail(previewable && onScreen ? row.entry.fullPath : null, 192, row.entry.modified);
-    const [failed, setFailed] = useState(false);
-    const image = previewable && preview !== null && !failed;
+    // Visible tiles go ahead of the preload margin around them, and the hook keeps a preview
+    // hidden until its pixels are ready, so the fallback icon fills the gap in the meantime.
+    const preview = useThumbnail(previewable && near ? row.entry.fullPath : null, 192, row.entry.modified,
+        visible ? 0 : 1);
+    const [failed, setFailed] = useState<string | null>(null);
+    const [loaded, setLoaded] = useState<string | null>(null);
+
+    // Once the tile leaves the preload margin its state is dropped, so coming back asks again
+    // instead of keeping a stale failure for the rest of the session.
+    useEffect(() => {
+        if (near) return;
+
+        setFailed(null);
+        setLoaded(null);
+    }, [near]);
+
+    const source = previewable ? preview : null;
+    const image = source !== null && failed !== source && loaded === source;
     const path = row.entry.fullPath;
 
     const open = (event: ReactMouseEvent) => {
@@ -3107,23 +3171,23 @@ const GridTile = memo(function GridTile({
                 </TileCheck>
             )}
             <TileMedia>
-                {image
-                    ? (
-                        <img
-                            alt=""
-                            decoding="async"
-                            loading="lazy"
-                            onError={() => setFailed(true)}
-                            src={preview}
-                        />
-                    )
-                    : (
-                        <TileIcon>
-                            {row.place && quick.useIcons
-                                ? <PlaceIcon place={row.place} size={iconSize}/>
-                                : <EntryIcon entry={row.entry} size={iconSize}/>}
-                        </TileIcon>
-                    )}
+                {source !== null && failed !== source && (
+                    <TilePreview
+                        $shown={image}
+                        alt=""
+                        decoding="async"
+                        onError={() => setFailed(source)}
+                        onLoad={() => setLoaded(source)}
+                        src={source}
+                    />
+                )}
+                {!image && (
+                    <TileIcon>
+                        {row.place && quick.useIcons
+                            ? <PlaceIcon place={row.place} size={iconSize}/>
+                            : <EntryIcon entry={row.entry} size={iconSize}/>}
+                    </TileIcon>
+                )}
                 {row.git && (
                     <GitStatusMark
                         code={row.git}
@@ -4038,12 +4102,60 @@ const Muted = styled.p`
     color: var(--text-muted);
 `;
 
-const ErrorText = styled.p`
-    max-width: 620px;
-    font-family: var(--font-mono);
-    font-size: 12px;
-    color: #fca5a5;
+/**
+ * Centres the error card in the pane. The min-height fills the scroll body's content box when the
+ * error is shown in place of the rows, and flex:1 fills the pane when no listing exists yet.
+ */
+const ErrorStage = styled.div`
+    display: grid;
+    place-items: center;
+    flex: 1;
+    min-width: 0;
+    min-height: 100%;
+    padding: 24px;
+`;
+
+const ErrorCard = styled.div`
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    ${elevatedPanel}
+    width: fit-content;
+    max-width: min(560px, 100%);
+    max-height: 100%;
+    overflow: auto;
+    padding: 18px 22px 20px;
+    border-color: rgba(248, 113, 113, 0.28);
     text-align: center;
+    cursor: text;
+    user-select: text;
+`;
+
+const ErrorTitle = styled.p`
+    margin: 0;
+    font-family: var(--font-sans);
+    font-size: 13px;
+    font-weight: 600;
+    color: #fca5a5;
+`;
+
+const ErrorMessage = styled.p`
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+    word-break: break-word;
+`;
+
+const ErrorDetail = styled.p`
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    line-height: 1.5;
+    color: var(--text-muted);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
     word-break: break-word;
 `;
 

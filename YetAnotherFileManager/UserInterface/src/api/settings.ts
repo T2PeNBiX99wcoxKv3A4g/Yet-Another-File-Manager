@@ -100,6 +100,8 @@ export interface AppSettings {
     previewVideoAudio: boolean;
     /** Start a video preview automatically; off means the user presses play. */
     previewVideoAutoplay: boolean;
+    /** Start an audio preview automatically; off means the user presses play. */
+    previewAudioAutoplay: boolean;
     /** Show the floating file tray when a drag starts; off leaves it to the title bar button. */
     trayAutoShow: boolean;
     /** Right-click menu entries the user hid, by the id the menu and the settings page share. */

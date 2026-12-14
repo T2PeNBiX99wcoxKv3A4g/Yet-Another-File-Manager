@@ -36,19 +36,63 @@ internal static class Thumbnails
     /// <summary>A temporary copy of an entry read out of an archive, keyed by its virtual path.</summary>
     private static readonly ConcurrentDictionary<string, string> Extracted = new(StringComparer.OrdinalIgnoreCase);
 
-    private static readonly SemaphoreSlim Gate = new(Math.Clamp(Environment.ProcessorCount, 8, 16));
+    /// <summary>Decodes running now, shared by every request for the same key.</summary>
+    private static readonly ConcurrentDictionary<string, Task<byte[]?>> Loads = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>How many requests may wait before the oldest, already scrolled away, gives its place up.</summary>
+    private const int WaitingLimit = 64;
+
+    /// <summary>A request waiting this long belongs to a row that has left the viewport.</summary>
+    private static readonly TimeSpan WaitingFor = TimeSpan.FromSeconds(4);
+
+    private static readonly Lock Admission = new();
+    private static readonly LinkedList<Waiter> Waiting = new();
+    private static readonly int ActiveLimit = Math.Clamp(Environment.ProcessorCount, 8, 16);
+    private static int _active;
 
     private static long _cachedBytes;
 
+    private sealed class Waiter
+    {
+        public readonly TaskCompletionSource<bool> Ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public LinkedListNode<Waiter>? Node;
+    }
+
     /// <summary>The thumbnail for a path, or null when neither the shell nor a decoder has one.</summary>
-    public static async Task<byte[]?> GetAsync(string path, int size, string version,
+    public static Task<byte[]?> GetAsync(string path, int size, string version,
         CancellationToken cancellationToken)
     {
         var key = $"{path}|{size}|{version}";
         if (Cache.TryGetValue(key, out var cached))
+            return Task.FromResult<byte[]?>(cached);
+
+        // Two tiles asking for the same picture (the grid and the preview strip, or a remount while
+        // the request is still running) share one decode instead of queueing a second behind it.
+        var task = Loads.GetOrAdd(key, _ => LoadSharedAsync(key, path, size));
+        return task.WaitAsync(cancellationToken);
+    }
+
+    private static async Task<byte[]?> LoadSharedAsync(string key, string path, int size)
+    {
+        try
+        {
+            return await LoadAsync(key, path, size);
+        }
+        finally
+        {
+            // The result is cached by now; a failed or skipped load is asked again by the next caller.
+            Loads.TryRemove(key, out _);
+        }
+    }
+
+    private static async Task<byte[]?> LoadAsync(string key, string path, int size)
+    {
+        if (Cache.TryGetValue(key, out var cached))
             return cached;
 
-        await Gate.WaitAsync(cancellationToken);
+        if (!await EnterAsync())
+            return null;
+
         try
         {
             if (Cache.TryGetValue(key, out cached))
@@ -70,7 +114,7 @@ internal static class Thumbnails
             // Asked first: the shell answers these with the file's icon, which is what a tile shows
             // when nothing better is available.
             if (NativeThumbnailExtensions.Contains(Path.GetExtension(source)) &&
-                await Task.Run(() => RustNative.Thumbnail(source, size), cancellationToken) is { } native)
+                await Task.Run(() => RustNative.Thumbnail(source, size)) is { } native)
             {
                 Remember(key, native);
                 return native;
@@ -90,7 +134,79 @@ internal static class Thumbnails
         }
         finally
         {
-            Gate.Release();
+            Leave();
+        }
+    }
+
+    /// <summary>
+    ///     Takes a decode slot, or queues for one. The newest request belongs to a row that just
+    ///     scrolled into view, so a full queue drops its oldest waiter instead of making the new
+    ///     one wait behind work for rows already gone.
+    /// </summary>
+    private static async Task<bool> EnterAsync()
+    {
+        Waiter waiter;
+
+        lock (Admission)
+        {
+            if (_active < ActiveLimit)
+            {
+                _active++;
+                return true;
+            }
+
+            while (Waiting.Count >= WaitingLimit && Waiting.First is { } stale)
+            {
+                Waiting.RemoveFirst();
+                stale.Value.Node = null;
+                stale.Value.Ready.TrySetResult(false);
+            }
+
+            waiter = new Waiter();
+            waiter.Node = Waiting.AddLast(waiter);
+        }
+
+        try
+        {
+            return await waiter.Ready.Task.WaitAsync(WaitingFor);
+        }
+        catch (TimeoutException)
+        {
+            var handedOver = false;
+
+            lock (Admission)
+            {
+                if (waiter.Node is { List: not null })
+                {
+                    Waiting.Remove(waiter.Node);
+                    waiter.Node = null;
+                    return false;
+                }
+
+                // A slot was handed over just as the wait expired; pass it on instead of leaking it.
+                handedOver = waiter.Ready.Task.IsCompletedSuccessfully && waiter.Ready.Task.Result;
+            }
+
+            if (handedOver)
+                Leave();
+
+            return false;
+        }
+    }
+
+    private static void Leave()
+    {
+        lock (Admission)
+        {
+            if (Waiting.First is { } next)
+            {
+                Waiting.RemoveFirst();
+                next.Value.Node = null;
+                next.Value.Ready.TrySetResult(true);
+                return;
+            }
+
+            _active--;
         }
     }
 
@@ -218,7 +334,7 @@ internal static class Thumbnails
                 await ImageGate.WaitAsync();
                 try
                 {
-                    return ImageThumbnail.Png(path, size) ?? ShellThumbnail.Bytes(path, size);
+                    return await ImageThumbnail.PngAsync(path, size) ?? ShellThumbnail.Bytes(path, size);
                 }
                 finally
                 {

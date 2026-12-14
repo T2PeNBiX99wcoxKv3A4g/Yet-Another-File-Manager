@@ -14,10 +14,10 @@
 //! up to the requested offset and throws the prefix away instead of pretending to seek.
 //!
 //! Multi-volume sets are followed by UnRAR itself, so the path has to be the first part of a set;
-//! a later `.partN` file, and any `.r00`-style part, is refused rather than shown truncated. A
-//! member split across the parts is listed once, with the size of the whole member, while its
-//! packed size is only what the part UnRAR's listing ends on holds — the bytes still come out
-//! whole.
+//! a later `.partN`, `.001.rar`-numbered or `.r00`-style part is refused rather than shown
+//! truncated. A member split across the parts is listed once, with the size of the whole member,
+//! while its packed size is only what the part UnRAR's listing ends on holds — the bytes still
+//! come out whole.
 
 use std::ffi::CString;
 use std::io::Write;
@@ -121,20 +121,20 @@ impl RarArchive {
         // still has to unpack every member before the one wanted.
         let (handle, flags) = Handle::open(&self.path, self.password.as_deref(), raw::RAR_OM_LIST)?;
 
+        // A set has one first volume; UnRAR cannot read backwards, so a later part is not an
+        // archive this reader can honestly show. This is checked before the password: a later
+        // volume can carry the encrypted-header flag too, and a password would still never turn
+        // it into a whole archive.
+        if flags & raw::ROADF_VOLUME != 0 && flags & raw::ROADF_FIRSTVOLUME == 0 {
+            return Err(later_volume(&self.path));
+        }
+
         let encrypted_headers = flags & raw::ROADF_ENCHEADERS != 0;
 
         // A protected header cannot even be read without the password, so asking here is what lets
         // the window prompt instead of reporting an empty archive.
         if encrypted_headers && self.password.is_none() {
             return Err(Error::PasswordRequired);
-        }
-
-        // A set has one first volume; UnRAR cannot read backwards, so a later part is not an
-        // archive this reader can honestly show.
-        if flags & raw::ROADF_VOLUME != 0 && flags & raw::ROADF_FIRSTVOLUME == 0 {
-            return Err(Error::Unsupported(
-                "this is a later volume of a multi-volume RAR; open its first part".to_string(),
-            ));
         }
 
         let mut reader = Reader {
@@ -591,45 +591,75 @@ fn translate(code: c_int, when: When) -> Error {
     }
 }
 
-/// Whether a name is the start of a multi-volume set.
+/// Refuses a name that is a later volume of a multi-volume set, before UnRAR is even opened.
+fn refuse_later_part(path: &Path) -> Result<()> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+
+    if first_part_of_later_volume(name).is_some() {
+        return Err(later_volume(path));
+    }
+
+    Ok(())
+}
+
+/// The first part to open when `name` is a later volume of a multi-volume set, by its name.
 ///
 /// UnRAR follows a set forwards from the part it was given, so only the first part is a whole
-/// archive. The `.partN` names are counted from one; the older numbering puts the first volume in
-/// `name.rar` and the rest in `name.r00`, `name.r01`, and so on.
-fn refuse_later_part(path: &Path) -> Result<()> {
+/// archive. New numbering counts from one: `name.part1.rar` (also zero-padded `part01`) and
+/// `name.001.rar` are first parts, while `name.part2.rar`, `name.002.rar` and later numbers are
+/// not. The older numbering puts the first volume in `name.rar` and the rest in `name.r00`,
+/// `name.r01`, and so on. Only a three-digit `.NNN.rar` suffix is taken as a volume number, so a
+/// plain archive named for a year, such as `backup.2024.rar`, still opens as itself.
+fn first_part_of_later_volume(name: &str) -> Option<String> {
+    let lower = name.to_ascii_lowercase();
+
+    if let Some(stem) = lower.strip_suffix(".rar") {
+        if let Some((prefix, number)) = stem.rsplit_once(".part") {
+            // `part1` and `part01` both name the first volume; anything else is a later one.
+            let numeric = !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit());
+            if numeric && number.trim_start_matches('0') != "1" {
+                let first = format!("{:0width$}", 1, width = number.len());
+                return Some(format!("{prefix}.part{first}.rar"));
+            }
+        }
+
+        if let Some((prefix, number)) = stem.rsplit_once('.') {
+            let numeric = number.len() == 3 && number.bytes().all(|byte| byte.is_ascii_digit());
+            if numeric && number.parse::<u32>().is_ok_and(|number| number > 1) {
+                return Some(format!("{prefix}.001.rar"));
+            }
+        }
+
+        return None;
+    }
+
+    let (stem, extension) = lower.rsplit_once('.')?;
+    let numbered = extension.len() == 3
+        && extension.starts_with('r')
+        && extension[1..].bytes().all(|byte| byte.is_ascii_digit());
+
+    numbered.then(|| format!("{stem}.rar"))
+}
+
+/// The error for a later volume, naming the first part when the name tells us what it is.
+fn later_volume(path: &Path) -> Error {
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
 
-    if let Some(stem) = name.strip_suffix(".rar") {
-        if let Some((_, number)) = stem.rsplit_once(".part") {
-            // `part1` and `part01` both name the first volume; anything else is a later one.
-            if number.trim_start_matches('0') != "1" {
-                return Err(Error::Unsupported(format!(
-                    "{name} is a later part of a multi-volume RAR; open its first part"
-                )));
-            }
-        }
+    match first_part_of_later_volume(&name) {
+        Some(first) => Error::Unsupported(format!(
+            "{name} is a later part of a multi-volume RAR; open its first part {first} instead"
+        )),
+        None => Error::Unsupported(format!(
+            "{name} is a later part of a multi-volume RAR; open its first part instead"
+        )),
     }
-
-    let numbered = name
-        .rsplit_once('.')
-        .map(|(_, extension)| {
-            extension.len() == 3
-                && extension.starts_with('r')
-                && extension[1..].bytes().all(|digit| digit.is_ascii_digit())
-        })
-        .unwrap_or(false);
-
-    if numbered {
-        return Err(Error::Unsupported(format!(
-            "{name} is a later part of an old-style RAR set; its first volume is the .rar file"
-        )));
-    }
-
-    Ok(())
 }
 
 fn to_entry(index: usize, header: &Header) -> Entry {

@@ -78,13 +78,82 @@ const GITIGNORE: &[u8] = b"target\nCargo.lock\n";
 
 fn fixture(name: &str, base64: &str) -> (tempfile::TempDir, PathBuf) {
     let bytes = STANDARD.decode(base64).expect("a fixture body");
+    fixture_bytes(name, &bytes)
+}
 
+fn fixture_bytes(name: &str, bytes: &[u8]) -> (tempfile::TempDir, PathBuf) {
     let directory = tempfile::tempdir().expect("a temporary folder");
     let path = directory.path().join(name);
     let mut file = std::fs::File::create(&path).expect("a fixture file");
-    file.write_all(&bytes).expect("the fixture bytes");
+    file.write_all(bytes).expect("the fixture bytes");
 
     (directory, path)
+}
+
+/// One RAR 4 block with its header CRC, which is the low 16 bits of the CRC over the bytes from
+/// the block type onwards.
+fn rar4_header(block_type: u8, flags: u16, body: &[u8]) -> Vec<u8> {
+    let size = (7 + body.len()) as u16;
+    let mut header = Vec::with_capacity(usize::from(size));
+    header.extend_from_slice(&0u16.to_le_bytes());
+    header.push(block_type);
+    header.extend_from_slice(&flags.to_le_bytes());
+    header.extend_from_slice(&size.to_le_bytes());
+    header.extend_from_slice(body);
+
+    let crc = (crc32fast::hash(&header[2..]) & 0xFFFF) as u16;
+    header[..2].copy_from_slice(&crc.to_le_bytes());
+    header
+}
+
+fn rar4_main(flags: u16) -> Vec<u8> {
+    rar4_header(0x73, flags, &[0; 6])
+}
+
+fn rar4_end(flags: u16) -> Vec<u8> {
+    rar4_header(0x7b, flags, &[])
+}
+
+/// One stored RAR 4 member with the timestamp the other fixtures carry.
+fn rar4_stored(name: &str, data: &[u8], extra_flags: u16) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    body.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    body.push(2); // Win32 host
+    body.extend_from_slice(&crc32fast::hash(data).to_le_bytes());
+    body.extend_from_slice(&0x58a6_3905u32.to_le_bytes());
+    body.push(0x14); // unpack version
+    body.push(b'0'); // stored method
+    body.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    body.extend_from_slice(&0x20u32.to_le_bytes());
+    body.extend_from_slice(name.as_bytes());
+
+    let mut member = rar4_header(0x74, 0x8000 | extra_flags, &body);
+    member.extend_from_slice(data);
+    member
+}
+
+/// One volume of a hand-built RAR 4 set, with the members that live in this part.
+fn rar4_volume(main_flags: u16, files: &[(&str, &[u8])], next_volume: bool) -> Vec<u8> {
+    let mut bytes = b"Rar!\x1A\x07\x00".to_vec();
+    bytes.extend_from_slice(&rar4_main(main_flags));
+
+    for (name, data) in files {
+        bytes.extend_from_slice(&rar4_stored(name, data, 0));
+    }
+
+    bytes.extend_from_slice(&rar4_end(if next_volume { 0x4001 } else { 0x4000 }));
+    bytes
+}
+
+/// A RAR 4 continuation volume whose first member starts in the previous part, which is what makes
+/// UnRAR report it as a volume that is not the first one.
+fn rar4_continuation(main_flags: u16) -> Vec<u8> {
+    let mut bytes = b"Rar!\x1A\x07\x00".to_vec();
+    bytes.extend_from_slice(&rar4_main(main_flags));
+    bytes.extend_from_slice(&rar4_stored("split.bin", b"tail", 0x0001));
+    bytes.extend_from_slice(&rar4_end(0x4000));
+    bytes
 }
 
 fn options(password: Option<&str>) -> OpenOptions {
@@ -303,7 +372,14 @@ fn encrypted_headers_need_the_password_before_anything_is_listed() {
 
 #[test]
 fn a_later_volume_of_a_set_is_refused_with_the_part_to_open() {
-    for name in ["archive.part2.rar", "archive.part12.rar", "archive.r00", "archive.r07"] {
+    for name in [
+        "archive.part2.rar",
+        "archive.part12.rar",
+        "archive.r00",
+        "archive.r07",
+        "archive.002.rar",
+        "archive.012.rar",
+    ] {
         let (_directory, path) = fixture(name, RAR4);
         let error = match open(&path, options(None)) {
             Ok(archive) => panic!("{name} opened as {} members", archive.entries().len()),
@@ -323,8 +399,116 @@ fn a_later_volume_of_a_set_is_refused_with_the_part_to_open() {
 
     // The first part of a set is a whole archive as far as this reader is concerned: UnRAR follows
     // the rest itself.
-    let (_directory, archive) = opened("archive.part1.rar", RAR4, None);
+    for name in ["archive.part1.rar", "archive.part01.rar", "archive.001.rar"] {
+        let (_directory, archive) = opened(name, RAR4, None);
+        assert_eq!(names(&*archive), ["first.txt", "docs/", "second.bin"]);
+    }
+
+    // A year in the name is not volume numbering.
+    let (_directory, archive) = opened("photo.2024.rar", RAR4, None);
     assert_eq!(names(&*archive), ["first.txt", "docs/", "second.bin"]);
+}
+
+#[test]
+fn a_later_part_names_the_first_part_in_its_error() {
+    for (name, first) in [
+        ("set.002.rar", "set.001.rar"),
+        ("set.012.rar", "set.001.rar"),
+        ("set.part2.rar", "set.part1.rar"),
+        ("set.part02.rar", "set.part01.rar"),
+        ("set.r00", "set.rar"),
+        ("set.r07", "set.rar"),
+    ] {
+        let (_directory, path) = fixture(name, RAR4);
+
+        match open(&path, options(None)) {
+            Err(Error::Unsupported(message)) => {
+                assert!(message.contains(first), "{name}: expected {first} in {message}");
+            }
+            Err(other) => panic!("{name}: expected Unsupported, got {other:?}"),
+            Ok(archive) => panic!("{name} opened as {} members", archive.entries().len()),
+        }
+    }
+}
+
+#[test]
+fn a_later_volume_is_never_reported_as_encrypted() {
+    // UnRAR reports a continuation volume as a volume without the first-volume flag; even when the
+    // headers also carry the encrypted flag, the answer is a later part, never a password.
+    for (name, main_flags) in [("renamed.rar", 0x0011), ("renamed-encrypted.rar", 0x0091)] {
+        let (_directory, path) = fixture_bytes(name, &rar4_continuation(main_flags));
+
+        for password in [None, Some("password")] {
+            match open(&path, options(password)) {
+                Err(Error::Unsupported(message)) => {
+                    assert!(message.contains("later part"), "{name}: {message}");
+                    assert!(message.contains("first part"), "{name}: {message}");
+                }
+                Err(other) => panic!("{name}: expected Unsupported, got {other:?}"),
+                Ok(archive) => panic!("{name} opened as {} members", archive.entries().len()),
+            }
+        }
+    }
+
+    // A named later part is refused before it is opened, and points at its first part.
+    let (_directory, path) = fixture_bytes("archive.002.rar", &rar4_continuation(0x0091));
+
+    match open(&path, options(None)) {
+        Err(Error::Unsupported(message)) => {
+            assert!(message.contains("archive.001.rar"), "{message}");
+            assert!(message.contains("later part"), "{message}");
+        }
+        Err(other) => panic!("expected Unsupported, got {other:?}"),
+        Ok(archive) => panic!("opened as {} members", archive.entries().len()),
+    }
+}
+
+#[test]
+fn an_encrypted_first_part_named_001_still_asks_for_its_password() {
+    let (directory, path) = fixture("secret.001.rar", RAR5_HEADERS_ENCRYPTED);
+
+    assert!(matches!(
+        open(&path, options(None)),
+        Err(Error::PasswordRequired)
+    ));
+    assert!(matches!(
+        open(&path, options(Some("not-the-password"))),
+        Err(Error::WrongPassword)
+    ));
+
+    let mut archive = open(&path, options(Some("password"))).expect("an archive");
+    assert_eq!(names(&*archive), [".gitignore"]);
+    drop(directory);
+}
+
+#[test]
+fn a_first_part_with_dot_001_rar_follows_its_set() {
+    let first = rar4_volume(
+        0x0111,
+        &[("one.txt", b"one\n"), ("two.txt", b"two\n")],
+        true,
+    );
+    let second = rar4_volume(0x0011, &[("three.txt", b"three\n")], false);
+    let directory = tempfile::tempdir().expect("a temporary folder");
+    let first_path = directory.path().join("set.001.rar");
+    let second_path = directory.path().join("set.002.rar");
+    std::fs::write(&first_path, &first).expect("the first volume");
+    std::fs::write(&second_path, &second).expect("the second volume");
+
+    let mut archive = open(&first_path, options(None)).expect("a multi-volume archive");
+    assert_eq!(names(&*archive), ["one.txt", "two.txt", "three.txt"]);
+    assert_eq!(extract(&mut archive, 0), b"one\n");
+    assert_eq!(extract(&mut archive, 1), b"two\n");
+    assert_eq!(extract(&mut archive, 2), b"three\n");
+
+    // Opening the later part itself says which first part to open instead.
+    match open(&second_path, options(None)) {
+        Err(Error::Unsupported(message)) => {
+            assert!(message.contains("set.001.rar"), "{message}");
+        }
+        Err(other) => panic!("expected Unsupported, got {other:?}"),
+        Ok(archive) => panic!("opened as {} members", archive.entries().len()),
+    }
 }
 
 #[test]

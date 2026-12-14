@@ -48,6 +48,7 @@ internal static class DataPlane
                 "thumb" => await ThumbnailAsync(values),
                 "pdf" => await PdfAsync(values),
                 "media" => Media(values, request),
+                "live" => await LiveAsync(),
                 _ => AppSchemeHandler.Error(404, "Not Found")
             };
         }
@@ -289,6 +290,13 @@ internal static class DataPlane
             : Bytes(bytes, "image/png", TimeSpan.FromDays(1));
     }
 
+    /// <summary>The loopback WebSocket base of the native video server, started on first use.</summary>
+    private static async Task<PhotinoResourceResponse> LiveAsync()
+    {
+        var url = await LiveMediaServer.EnsureStartedAsync();
+        return AppSchemeHandler.Text($"{{\"url\":\"{url}\"}}", "application/json; charset=utf-8");
+    }
+
     /// <summary>A video or audio file, answered in byte ranges so seeking works.</summary>
     private static PhotinoResourceResponse Media(QueryValues query, QueryValues request)
     {
@@ -299,7 +307,10 @@ internal static class DataPlane
 
         var type = MediaType(path, query["ext"]);
         var length = new FileInfo(path).Length;
-        var headers = $"Content-Type: {type}\r\nCache-Control: private, max-age=3600\r\nAccept-Ranges: bytes";
+        // Each slice is requested again by the player, so caching a partial answer under the URL
+        // without a range key lets the web view hand the first slice to a later seek and stall
+        // playback part way through the file.
+        var headers = $"Content-Type: {type}\r\nCache-Control: no-store\r\nAccept-Ranges: bytes";
 
         if (RangeOf(request["Range"], length) is not { } range)
             return new PhotinoResourceResponse
@@ -312,16 +323,28 @@ internal static class DataPlane
             return new PhotinoResourceResponse
             {
                 StatusCode = 416,
-                Headers = $"{headers}\r\nContent-Range: bytes */{length}"
+                Headers = $"{headers}\r\nContent-Range: bytes */{length}\r\nContent-Length: 0"
             };
 
-        var end = Math.Min(range.End, range.Start + MaxRangeBytes - 1);
-        var count = (int)(end - range.Start + 1);
+        var start = range.Start;
+        var end = range.End;
+
+        // A suffix range asks for the end of the file, so a clamped suffix slice has to stay at
+        // the end too; anchoring it at the start would cut off the tail the player was looking for.
+        if (end - start + 1 > MaxRangeBytes)
+        {
+            if (range.Tail)
+                start = end - MaxRangeBytes + 1;
+            else
+                end = start + MaxRangeBytes - 1;
+        }
+
+        var count = (int)(end - start + 1);
         var bytes = new byte[count];
 
         using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
-            stream.Seek(range.Start, SeekOrigin.Begin);
+            stream.Seek(start, SeekOrigin.Begin);
             stream.ReadExactly(bytes);
         }
 
@@ -329,7 +352,7 @@ internal static class DataPlane
         {
             StatusCode = 206,
             Headers =
-                $"{headers}\r\nContent-Range: bytes {range.Start}-{end}/{length}\r\nContent-Length: {count}",
+                $"{headers}\r\nContent-Range: bytes {start}-{end}/{length}\r\nContent-Length: {count}",
             Body = new MemoryStream(bytes)
         };
     }
@@ -387,7 +410,7 @@ internal static class DataPlane
     ///     One <c>bytes=…</c> range. No header, or one this build cannot read, means the whole file;
     ///     a start past the end is the unsatisfiable range that is answered with 416.
     /// </summary>
-    private static (long Start, long End)? RangeOf(string value, long length)
+    private static (long Start, long End, bool Tail)? RangeOf(string value, long length)
     {
         if (!value.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase))
             return null;
@@ -408,21 +431,21 @@ internal static class DataPlane
                 suffix <= 0)
                 return null;
 
-            return (Math.Max(0, length - suffix), length - 1);
+            return (Math.Max(0, length - suffix), length - 1, true);
         }
 
         if (!long.TryParse(startText, NumberStyles.None, CultureInfo.InvariantCulture, out var start))
             return null;
 
         if (start >= length)
-            return (start, start - 1);
+            return (start, start - 1, false);
 
         var end = endText.Length > 0 &&
                   long.TryParse(endText, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed)
             ? Math.Min(parsed, length - 1)
             : length - 1;
 
-        return end < start ? null : (start, end);
+        return end < start ? null : (start, end, false);
     }
 
     private static string MediaType(string path, string extension)

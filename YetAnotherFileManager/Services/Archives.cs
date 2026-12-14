@@ -144,11 +144,14 @@ internal static class Archives
             // index read instead of a decompression attempt.
             return ArchiveEngine.IsSupported(archivePath) && ArchiveEngine.List(archivePath).Encrypted;
         }
-        catch (Exception ex) when (ex is CryptographicException ||
-                                   ex.Message.Contains("password", StringComparison.OrdinalIgnoreCase) ||
-                                   ex.Message.Contains("encrypt", StringComparison.OrdinalIgnoreCase))
+        catch (ArchiveEngineException fault)
         {
-            // An archive that will not even open without a password is definitely encrypted.
+            // Only a password refusal is encryption. A later volume of a set, an unsupported
+            // format or a damaged file is a plain failure and must not get the lock badge.
+            return fault.Status is "PasswordRequired" or "WrongPassword";
+        }
+        catch (CryptographicException)
+        {
             return true;
         }
         catch
@@ -331,7 +334,8 @@ internal static class Archives
     private static void EnsureReadable(string archivePath)
     {
         if (!ArchiveEngine.IsSupported(archivePath))
-            throw new NotSupportedException($"The archive engine does not read {Path.GetFileName(archivePath)}.");
+            throw new NotSupportedException(
+                $"{Localization.Get("that_archive_format_is_not_supported")}\n{Path.GetFileName(archivePath)}");
     }
 
     /// <summary>
@@ -772,7 +776,7 @@ internal static class Archives
         var prefix = workspace.Root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         if (!destination.Equals(workspace.Root, StringComparison.OrdinalIgnoreCase)
             && !destination.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-            throw new IOException("The archive entry is outside the workspace.");
+            throw new IOException(Localization.Get("the_archive_contains_an_unsafe_path"));
 
         return destination;
     }
@@ -782,7 +786,7 @@ internal static class Archives
         var destination = Path.GetFullPath(Path.Combine(root, name));
         var prefix = root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         if (!destination.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-            throw new IOException("The archive entry is outside the temporary folder.");
+            throw new IOException(Localization.Get("the_archive_contains_an_unsafe_path"));
 
         return destination;
     }

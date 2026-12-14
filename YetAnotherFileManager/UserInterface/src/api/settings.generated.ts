@@ -60,6 +60,8 @@ export interface AppSettingsGenerated {
     previewVideoAudio: boolean | null;
     /** Start a video preview automatically. */
     previewVideoAutoplay: boolean | null;
+    /** Start an audio preview automatically. */
+    previewAudioAutoplay: boolean | null;
     /** Show the floating file tray when a drag starts. */
     trayAutoShow: boolean | null;
     /** Colour the whole interface is built around. */

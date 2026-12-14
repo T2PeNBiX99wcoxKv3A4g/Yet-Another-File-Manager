@@ -354,16 +354,194 @@ export function dataBase(): Promise<string> {
     return thumbnailBaseTask;
 }
 
+/** Bump when the thumbnail encoding changes, so the web view drops the bitmaps it cached. */
+const ThumbnailRevision = 2;
+
 /**
- * A loopback URL for the shell thumbnail. The web view fetches it with its own connection pool and
- * cache, which is far cheaper than pushing base64 strings through the native message bridge.
+ * How many thumbnail images the web view fetches at once. A wall of tiles mounts more than that,
+ * and letting all of them hit the thumbnail server turned scrolling into a queue whose head was
+ * already off screen.
+ */
+const ThumbnailLoads = 6;
+
+/** Loaded thumbnails, so a remount shows the picture at once instead of fetching it again. */
+const ThumbnailReadyLimit = 2048;
+const thumbnailReady = new Map<string, true>();
+
+interface ThumbnailJob {
+    url: string;
+    priority: number;
+    image: HTMLImageElement | null;
+    waiters: Set<() => void>;
+    started: boolean;
+    settled: boolean;
+    cancel: number;
+}
+
+const thumbnailJobs = new Map<string, ThumbnailJob>();
+const thumbnailQueue: ThumbnailJob[] = [];
+let thumbnailActive = 0;
+
+/** Stores a loaded URL and drops the least recently used one past the budget. */
+function rememberThumbnail(url: string) {
+    thumbnailReady.delete(url);
+    thumbnailReady.set(url, true);
+
+    while (thumbnailReady.size > ThumbnailReadyLimit) {
+        const oldest = thumbnailReady.keys().next().value;
+
+        if (oldest === undefined) break;
+
+        thumbnailReady.delete(oldest);
+    }
+}
+
+/** Starts queued thumbnails while a load slot is free, visible ones before the preload margin. */
+function pumpThumbnails() {
+    while (thumbnailActive < ThumbnailLoads && thumbnailQueue.length > 0) {
+        let best = 0;
+
+        for (let index = 1; index < thumbnailQueue.length; index++)
+            if (thumbnailQueue[index].priority < thumbnailQueue[best].priority)
+                best = index;
+
+        startThumbnail(thumbnailQueue.splice(best, 1)[0]);
+    }
+}
+
+function startThumbnail(job: ThumbnailJob) {
+    const image = new Image();
+    job.image = image;
+    job.started = true;
+    thumbnailActive += 1;
+
+    const settle = (ok: boolean) => {
+        if (job.settled) return;
+
+        job.settled = true;
+        job.image = null;
+        thumbnailJobs.delete(job.url);
+        thumbnailActive -= 1;
+        pumpThumbnails();
+
+        if (!ok) return;
+
+        rememberThumbnail(job.url);
+        for (const notify of job.waiters) notify();
+    };
+
+    image.decoding = "async";
+    image.onload = () => {
+        // Wait for the decode too, so the tile's <img> takes over a ready bitmap instead of an
+        // empty box for a frame.
+        if (typeof image.decode === "function")
+            void image.decode().then(() => settle(true), () => settle(image.naturalWidth > 0));
+        else
+            settle(true);
+    };
+    image.onerror = () => settle(false);
+    image.src = job.url;
+}
+
+/** Drops a job nobody is looking at, aborting a fetch in flight and freeing its slot. */
+function cancelThumbnail(job: ThumbnailJob) {
+    if (job.settled) return;
+
+    job.settled = true;
+    thumbnailJobs.delete(job.url);
+
+    if (!job.started) {
+        const at = thumbnailQueue.indexOf(job);
+        if (at >= 0) thumbnailQueue.splice(at, 1);
+        return;
+    }
+
+    const image = job.image;
+    job.image = null;
+
+    if (image) {
+        image.onload = null;
+        image.onerror = null;
+        image.src = "";
+    }
+
+    thumbnailActive -= 1;
+    pumpThumbnails();
+}
+
+/**
+ * Asks for one thumbnail URL and calls onReady once its pixels are decoded. Duplicate requests share
+ * one load; the visible tiles have the lowest priority number and win the slots first.
+ */
+function subscribeThumbnail(url: string, priority: number, onReady: () => void): () => void {
+    if (thumbnailReady.has(url)) {
+        rememberThumbnail(url);
+        return () => {};
+    }
+
+    let job = thumbnailJobs.get(url);
+
+    if (!job) {
+        job = {
+            url,
+            priority,
+            image: null,
+            waiters: new Set(),
+            started: false,
+            settled: false,
+            cancel: 0,
+        };
+        thumbnailJobs.set(url, job);
+        thumbnailQueue.push(job);
+    } else if (priority < job.priority)
+        job.priority = priority;
+
+    if (job.cancel !== 0) {
+        window.clearTimeout(job.cancel);
+        job.cancel = 0;
+    }
+
+    job.waiters.add(onReady);
+    pumpThumbnails();
+
+    return () => {
+        if (!job.waiters.delete(onReady) || job.waiters.size > 0 || job.settled) return;
+
+        // Defer by a turn so StrictMode's replay of the effect does not abort a load it is about
+        // to subscribe to again.
+        job.cancel = window.setTimeout(() => {
+            job.cancel = 0;
+            if (job.waiters.size === 0) cancelThumbnail(job);
+        }, 0);
+    };
+}
+
+/** The loopback URL for one thumbnail request. */
+function thumbnailUrl(base: string, path: string, size: number, version: number): string {
+    // Vector and AVIF files are drawn by the web view itself: the shell's thumbnail provider paints
+    // them onto an opaque canvas, so what should be transparent comes out black.
+    const lower = path.toLowerCase();
+
+    if (lower.endsWith(".svg") || lower.endsWith(".avif") || lower.endsWith(".apng")) {
+        const extension = lower.slice(lower.lastIndexOf("."));
+        return `${base}/media?path=${encodeURIComponent(path)}&v=${version}&ext=${encodeURIComponent(extension)}`;
+    }
+
+    return `${base}/thumb?path=${encodeURIComponent(path)}&size=${size}&v=${version}-${ThumbnailRevision}`;
+}
+
+/**
+ * A loopback URL for the shell thumbnail, or null until its pixels are decoded. The hook keeps
+ * only a few images in flight and drops a request when its tile scrolls away, so rows in view are
+ * not stuck behind thumbnails for rows already gone; callers keep drawing their fallback icon while
+ * this is null.
  *
  * Vector and AVIF pictures skip the shell: its thumbnail provider paints them onto an opaque
  * canvas, so a transparent drawing comes back on black. The web view draws those files itself,
  * transparency and all, and a vector stays sharp at any tile size. Everything else - including the
  * PSD, TGA, DDS, HDR and EXR formats the app decodes itself - comes from the thumbnail server.
  */
-export function useThumbnail(path: string | null, size = 128, version = 0): string | null {
+export function useThumbnail(path: string | null, size = 128, version = 0, priority = 0): string | null {
     const [base, setBase] = useState<string | null>(thumbnailBase);
 
     useEffect(() => {
@@ -379,21 +557,22 @@ export function useThumbnail(path: string | null, size = 128, version = 0): stri
         };
     }, [path, base]);
 
-    if (!path || !base) return null;
+    const url = !path || !base ? null : thumbnailUrl(base, path, size, version);
+    const [ready, setReady] = useState<string | null>(null);
 
-    // Vector and AVIF files are drawn by the web view itself: the shell's thumbnail provider paints
-    // them onto an opaque canvas, so what should be transparent comes out black.
-    const lower = path.toLowerCase();
-    if (lower.endsWith(".svg") || lower.endsWith(".avif") || lower.endsWith(".apng")) {
-        const extension = lower.slice(lower.lastIndexOf("."));
-        return `${base}/media?path=${encodeURIComponent(path)}&v=${version}&ext=${encodeURIComponent(extension)}`;
-    }
+    useEffect(() => {
+        if (!url) {
+            setReady(null);
+            return;
+        }
 
-    return `${base}/thumb?path=${encodeURIComponent(path)}&size=${size}&v=${version}-${ThumbnailRevision}`;
+        return subscribeThumbnail(url, priority, () => setReady(url));
+    }, [url, priority]);
+
+    if (!url) return null;
+
+    return thumbnailReady.has(url) || ready === url ? url : null;
 }
-
-/** Bump when the thumbnail encoding changes, so the web view drops the bitmaps it cached. */
-const ThumbnailRevision = 2;
 
 /**
  * A loopback URL for the original media file, for a video or audio element. The server supports

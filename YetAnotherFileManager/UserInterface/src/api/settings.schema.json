@@ -256,6 +256,13 @@
       ],
       "description": "Start a video preview automatically."
     },
+    "previewAudioAutoplay": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "Start an audio preview automatically."
+    },
     "trayAutoShow": {
       "type": [
         "boolean",

@@ -157,6 +157,24 @@ export interface DirectoryMeta {
 /** How many entries one page of a listing carries. */
 export const PageSize = 400;
 
+/** The loopback WebSocket base of the native video player, or null when it cannot be started. */
+export async function liveVideoBase(): Promise<string | null> {
+    try {
+        const base = await dataBase();
+        if (!base)
+            return null;
+
+        const response = await fetch(`${base}/live`, {cache: "no-store"});
+        if (!response.ok)
+            return null;
+
+        const data = await response.json() as { url?: string };
+        return typeof data.url === "string" && data.url.length > 0 ? data.url : null;
+    } catch {
+        return null;
+    }
+}
+
 /** What Windows answered when a volume label was written. */
 export interface DriveRenameResult {
     ok: boolean;
