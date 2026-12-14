@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.82.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.81.0..v0.82.0) - 2026-12-14
+
+### ⛰️  Features
+
+- *(archive)* Free the archive's space while extracting - ([61503e7](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/61503e74ef1eff8b4700660ace6443da98b4b014))
+- *(archive)* Read spanned ZIP sets, drain in place, unpack nested archives - ([838e5e8](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/838e5e8c2a47f18752fcc05ea7ef878700a53744))
+- *(archive)* Drop the old backends for good - ([55e6fa4](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/55e6fa49bc51d0dc43f8a693fa80c2286c2cad1a))
+- *(archive)* Write through the engine too, and read RAR with it - ([049ae26](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/049ae26e1b5e6798bcb3722a62fb88041dd7b8c8))
+- *(archive)* The engine now covers the long tail, and the window reads through it - ([55bb4d4](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/55bb4d46c7148044cd06d61809294d56bee9560b))
+- *(archive)* Start the container engine the app will use - ([8b38610](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/8b386103f6901ddac7a25b27954d1e6cad05568c))
+- *(extract)* Ask for the destination and the options in one dialog - ([c07d48a](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/c07d48acd5335673464fde2a860f8edd72315f5d))
+
+### 🐛 Bug Fixes
+
+- *(picker)* List the picked names the way the system picker does - ([7bbe0ea](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/7bbe0eaf3e4dba028c454158b81e37001d34a7cc))
+- *(windhawk)* Make the picker check see the app it started - ([3bfd6b2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/3bfd6b2854bfeaef12be8d699a7034ec407ea90e))
+
+### 📚 Documentation
+
+- *(ui)* Stop naming the removed archive library - ([fc4cc2d](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/fc4cc2d87f754b419c847a39da583f86af925249))
+
+### 🎨 Styling
+
+- *(picker)* Show the picked count only in the name box - ([4b6cfde](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/4b6cfdeb26b76ca0525e11c8e1a50207286e22b1))
+
+### ⚙️ Miscellaneous Tasks
+
+- Do not release for a change that only touches the scripts - ([5651832](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/56518321c57ba8b2c93b7ed9ece02bed3558e15d))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([0dde061](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/0dde061ac76d75694a327a33abb5a4470b61cf1e))
+
+
 ## [0.81.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.80.0..v0.81.0) - 2026-12-13
 
 ### ⛰️  Features
