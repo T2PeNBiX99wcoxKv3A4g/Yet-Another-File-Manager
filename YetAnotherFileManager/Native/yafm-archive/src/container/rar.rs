@@ -689,26 +689,12 @@ fn wide_string(wide: &[raw::WCHAR]) -> String {
         .collect()
 }
 
-#[cfg(windows)]
-fn archive_name(path: &Path) -> Result<Vec<raw::WCHAR>> {
-    use std::os::windows::ffi::OsStrExt;
-
-    let mut name: Vec<raw::WCHAR> = path.as_os_str().encode_wide().collect();
-
-    if name.contains(&0) {
-        return Err(Error::InvalidName(format!(
-            "{} holds a nul character",
-            path.display()
-        )));
-    }
-
-    name.push(0);
-
-    Ok(name)
-}
-
-#[cfg(not(windows))]
-fn archive_name(path: &Path) -> Result<Vec<raw::WCHAR>> {
+// The library takes the path as a C string on Linux and NetBSD and as a wide string on every other
+// platform it builds for, so the name is built in the form this build reads. The two branches
+// follow the library's own split; picking them by "Windows or not" would hand a wide name to a
+// build that wants bytes.
+#[cfg(any(target_os = "linux", target_os = "netbsd"))]
+fn archive_name(path: &Path) -> Result<Vec<std::os::raw::c_char>> {
     use std::os::unix::ffi::OsStrExt;
 
     let bytes = path.as_os_str().as_bytes();
@@ -720,7 +706,36 @@ fn archive_name(path: &Path) -> Result<Vec<raw::WCHAR>> {
         )));
     }
 
-    let mut name: Vec<raw::WCHAR> = bytes.iter().map(|byte| *byte as raw::WCHAR).collect();
+    // A `Path` already holds the platform's own bytes, which is exactly what the C string form
+    // wants, so they are passed through instead of being widened.
+    let mut name: Vec<std::os::raw::c_char> =
+        bytes.iter().map(|byte| *byte as std::os::raw::c_char).collect();
+    name.push(0);
+
+    Ok(name)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "netbsd")))]
+fn archive_name(path: &Path) -> Result<Vec<raw::WCHAR>> {
+    #[cfg(windows)]
+    use std::os::windows::ffi::OsStrExt;
+
+    // `WCHAR` is 16 bits on Windows and 32 on the other platforms the library builds for, so each
+    // unit is widened instead of being assumed to fit.
+    #[cfg(windows)]
+    let units = path.as_os_str().encode_wide();
+    #[cfg(not(windows))]
+    let units = path.to_string_lossy().encode_utf16();
+
+    let mut name: Vec<raw::WCHAR> = units.map(|unit| unit as raw::WCHAR).collect();
+
+    if name.contains(&0) {
+        return Err(Error::InvalidName(format!(
+            "{} holds a nul character",
+            path.display()
+        )));
+    }
+
     name.push(0);
 
     Ok(name)
