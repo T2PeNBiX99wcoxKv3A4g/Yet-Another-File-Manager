@@ -476,7 +476,7 @@ internal static class RecycleBin
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (!Delete(entry.Id, cancellationToken))
+            if (!Delete(entry.Id, cancellationToken, entry.IsDirectory ? -1 : 1))
             {
                 failed++;
                 failedIds?.Add(entry.Id);
@@ -496,14 +496,18 @@ internal static class RecycleBin
         Task.Run(() => Empty(includeOrphans, progress), cancellationToken);
 
     /// <summary>Deletes one entry's content and its metadata, permanently.</summary>
-    public static bool Delete(string id, CancellationToken cancellationToken = default)
+    /// <param name="files">
+    ///     How many files the entry holds when the caller knows: an entry is either one file or a
+    ///     whole tree, and only the first is worth unlinking directly.
+    /// </param>
+    public static bool Delete(string id, CancellationToken cancellationToken = default, long files = -1)
     {
         var deleted = Try.Run(() =>
         {
             if (OperatingSystem.IsWindows())
-                DeleteWindows(id, cancellationToken);
+                DeleteWindows(id, cancellationToken, files);
             else
-                DeleteUnix(id, cancellationToken);
+                DeleteUnix(id, cancellationToken, files);
 
             return true;
         }).OnFailure(ex =>
@@ -995,18 +999,18 @@ internal static class RecycleBin
     }
 
     [SupportedOSPlatform("windows")]
-    private static void DeleteWindows(string infoPath, CancellationToken cancellationToken)
+    private static void DeleteWindows(string infoPath, CancellationToken cancellationToken, long files)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
         // A content-only leftover has no record to remove; its id is the $R path itself.
         if (Path.GetFileName(infoPath).StartsWith("$R", StringComparison.Ordinal))
         {
-            RequireGone(infoPath, cancellationToken);
+            RequireGone(infoPath, cancellationToken, files);
             return;
         }
 
-        RequireGone(ContentPath(infoPath), cancellationToken);
+        RequireGone(ContentPath(infoPath), cancellationToken, files);
         cancellationToken.ThrowIfCancellationRequested();
         File.Delete(infoPath);
     }
@@ -1015,9 +1019,9 @@ internal static class RecycleBin
     ///     Deletes the content and refuses to go on when something of it is still there: the record
     ///     is what names the entry, so removing it would leave content nobody can restore.
     /// </summary>
-    private static void RequireGone(string path, CancellationToken cancellationToken)
+    private static void RequireGone(string path, CancellationToken cancellationToken, long files)
     {
-        if (!TreeRemoval.Run(path, cancellationToken))
+        if (!TreeRemoval.Run(path, cancellationToken, files))
             throw new IOException($"{Path.GetFileName(path)} could not be deleted completely");
     }
 
@@ -1193,18 +1197,18 @@ internal static class RecycleBin
         return true;
     }
 
-    private static void DeleteUnix(string infoPath, CancellationToken cancellationToken)
+    private static void DeleteUnix(string infoPath, CancellationToken cancellationToken, long files)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
         // Content-only leftovers carry the stored path as their id; records carry the .trashinfo path.
         if (IsUnixContent(infoPath))
         {
-            RequireGone(infoPath, cancellationToken);
+            RequireGone(infoPath, cancellationToken, files);
             return;
         }
 
-        RequireGone(StoredPath(new(infoPath), TrashFilesRoot(infoPath)), cancellationToken);
+        RequireGone(StoredPath(new(infoPath), TrashFilesRoot(infoPath)), cancellationToken, files);
         cancellationToken.ThrowIfCancellationRequested();
         File.Delete(infoPath);
     }

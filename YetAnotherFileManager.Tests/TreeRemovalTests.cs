@@ -52,7 +52,7 @@ public sealed class TreeRemovalTests : IDisposable
     }
 
     [Fact]
-    public void A_file_goes_without_the_parallel_walk()
+    public void A_single_file_is_deleted_too()
     {
         var file = Path.Combine(_root, "single.txt");
         File.WriteAllText(file, "content");
