@@ -22,6 +22,18 @@ internal static class DirectoryIndex
     /// <summary>Directories whose own index could not be created this session.</summary>
     private static readonly ConcurrentDictionary<string, bool> CentralOnly = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>
+    ///     Directories whose own index had nothing to add to what the central database answered. A
+    ///     folder that keeps its data centrally often still carries the index of an earlier session;
+    ///     reading it is worth one database per listing only while it holds tags, colours or counts,
+    ///     and one read that found none says so for the rest of the session.
+    /// </summary>
+    private static readonly ConcurrentDictionary<string, bool> LocalAddsNothing =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>A write to a folder's own index makes that decision stale.</summary>
+    internal static void ForgetLocalAdds(string directory) => LocalAddsNothing.TryRemove(directory, out _);
+
     /// <summary>How long a folder has to stay closed before its listing is written.</summary>
     private static readonly TimeSpan ListingDelay = TimeSpan.FromMilliseconds(750);
 
@@ -88,9 +100,16 @@ internal static class DirectoryIndex
         var central = await CentralIndex.Instance.ReadMetadataAsync(directory, agedBefore);
 
         // Tags, tag colors and child counts always stay with the folder's own index when it exists.
-        var local = File.Exists(FolderIndex.PathFor(directory))
-            ? await FolderIndex.ReadMetadataAsync(directory, agedBefore)
-            : null;
+        // A folder that keeps its data centrally may still have an index from before that choice,
+        // so it is opened once; after a read that found nothing in it worth carrying, the second
+        // database is left alone rather than paying for it on every listing of that folder.
+        var local = LocalAddsNothing.ContainsKey(directory) || !File.Exists(FolderIndex.PathFor(directory))
+            ? null
+            : await FolderIndex.ReadMetadataAsync(directory, agedBefore);
+
+        // A read that failed answers null, which says nothing about the file and must not be cached.
+        if (local is { Tags.Count: 0, TagColors.Count: 0, Counts.Count: 0 })
+            LocalAddsNothing[directory] = true;
 
         return new(
             central.Icons,

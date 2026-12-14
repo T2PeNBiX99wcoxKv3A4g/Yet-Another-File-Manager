@@ -184,26 +184,8 @@ internal static class FolderIndex
     public static Task<Dictionary<string, string>> IconsAsync(string directory) =>
         ReadAsync(directory, async (connection, token) =>
         {
-            var hasData = await HasIconDataAsync(connection, token);
-
-            return await ReadOnConnectionAsync(connection,
-                hasData ? "SELECT name, source, mime, data FROM icons" : "SELECT name, source FROM icons",
-                async reader =>
-                {
-                    var icons = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-
-                    while (await reader.ReadAsync(token))
-                    {
-                        var source = hasData
-                            ? IconSourceCodec.Read(reader, 1, 2, 3)
-                            : reader.IsDBNull(1) ? null : reader.GetString(1);
-
-                        if (source is not null)
-                            icons[reader.GetString(0)] = source;
-                    }
-
-                    return icons;
-                }, token: token);
+            var shape = await ShapeAsync(directory, connection, token);
+            return await ReadIconsAsync(connection, shape.HasIconData, token);
         }, new Dictionary<string, string>());
 
     /// <summary>
@@ -215,7 +197,7 @@ internal static class FolderIndex
         ReadAsync(directory, async (connection, token) =>
         {
             await using var transaction = connection.BeginTransaction(deferred: true);
-            var metadata = await ReadMetadataOnConnectionAsync(connection, agedBefore, token, transaction);
+            var metadata = await ReadMetadataOnConnectionAsync(directory, connection, agedBefore, token, transaction);
             await transaction.CommitAsync(token);
             return (DirectoryIndex.MetadataSnapshot?)metadata;
         }, null);
@@ -236,117 +218,121 @@ internal static class FolderIndex
 
             // Painting from the saved listing never asks whether a number aged: only a live listing
             // has anything to compare an old size with.
-            var metadata = await Try.Run(() => ReadMetadataOnConnectionAsync(connection, 0, token, transaction))
+            var metadata = await Try.Run(() =>
+                    ReadMetadataOnConnectionAsync(directory, connection, 0, token, transaction))
                 .GetOrElse(_ => Task.FromResult(DirectoryIndex.MetadataSnapshot.Empty));
 
             await Try.Run(() => transaction.CommitAsync(token));
             return (entries, metadata);
         }, (null, DirectoryIndex.MetadataSnapshot.Empty));
 
-    private static async Task<DirectoryIndex.MetadataSnapshot> ReadMetadataOnConnectionAsync(
+    private static async Task<DirectoryIndex.MetadataSnapshot> ReadMetadataOnConnectionAsync(string directory,
         SqliteConnection connection, long agedBefore, CancellationToken token = default,
         SqliteTransaction? transaction = null)
     {
-        var hasIconData = await HasIconDataAsync(connection, token, transaction);
+        var shape = await ShapeAsync(directory, connection, token, transaction);
 
-        // Numbers an older shape wrote came from a walk that never counted the files below the
-        // second level, so they are not answered until a write has migrated and deleted them.
-        var current = await IsCurrentAsync(connection, token, transaction);
+        var icons = await ReadIconsAsync(connection, shape.HasIconData, token, transaction);
 
-        var icons = await ReadOnConnectionAsync(connection,
-            hasIconData ? "SELECT name, source, mime, data FROM icons" : "SELECT name, source FROM icons",
-            async reader =>
-            {
-                var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-
-                while (await reader.ReadAsync(token))
-                {
-                    var source = hasIconData
-                        ? IconSourceCodec.Read(reader, 1, 2, 3)
-                        : reader.IsDBNull(1) ? null : reader.GetString(1);
-
-                    if (source is not null)
-                        values[reader.GetString(0)] = source;
-                }
-
-                return values;
-            }, token: token, transaction: transaction);
-
-        // One read for everything the sizes table answers: the number, when the folder itself last
-        // changed, and the ones measured so long ago that they are worth checking again.
         var sizes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         var stamps = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         var aged = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var counts = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        var tags = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, string>? tagColors = null;
+        DirectoryView? view = null;
 
+        // One statement answers the sizes, the counts, the tags and the two settings rows. A folder
+        // on a share charges for the statement rather than the row, and four tables used to be four
+        // waits before the first line of the listing could be drawn.
         await using (var command = connection.CreateCommand())
         {
             command.Transaction = transaction;
-            command.CommandText = "SELECT name, bytes, stamp, computed_at FROM sizes";
 
-            if (current)
+            // Numbers an older shape wrote came from a walk that never counted the files below the
+            // second level, so they are withheld until a write migrates the file; the column they
+            // are read with does not exist before that, so the statement leaves them out.
+            command.CommandText = shape.Current ? $"{SizesArm} UNION ALL {MetadataSql}" : MetadataSql;
+
+            await using var reader = await command.ExecuteReaderAsync(token);
+            while (await reader.ReadAsync(token))
             {
-                await using var reader = await command.ExecuteReaderAsync(token);
-                while (await reader.ReadAsync(token))
+                var name = reader.GetString(1);
+
+                switch (reader.GetString(0))
                 {
-                    var name = reader.GetString(0);
-                    sizes[name] = reader.GetInt64(1);
+                    case "size":
+                        sizes[name] = reader.GetInt64(2);
 
-                    // Zero is a row written before the column existed, which says nothing either way.
-                    if (reader.GetInt64(2) != 0)
-                        stamps[name] = reader.GetInt64(2);
+                        // Zero is a row written before the column existed, which says nothing either way.
+                        if (reader.GetInt64(3) != 0)
+                            stamps[name] = reader.GetInt64(3);
 
-                    if (DirectoryIndex.IsAged(reader.GetInt64(3), agedBefore))
-                        aged.Add(name);
+                        if (DirectoryIndex.IsAged(reader.GetInt64(4), agedBefore))
+                            aged.Add(name);
+
+                        break;
+
+                    case "count":
+                        counts[name] = reader.GetInt64(2);
+                        break;
+
+                    case "tag":
+                        if (TagsOf(reader.GetString(5)) is { Count: > 0 } list)
+                            tags[name] = list;
+
+                        break;
+
+                    case "setting" when name == "view":
+                        view = ViewOf(reader.GetString(5));
+                        break;
+
+                    case "setting":
+                        tagColors = ColorsOf(reader.GetString(5));
+                        break;
                 }
             }
         }
 
-        var view = await ReadOnConnectionAsync(connection, "SELECT value FROM settings WHERE key = 'view'",
-            async reader => await reader.ReadAsync(token)
-                ? Try.Run(() => JsonSerializer.Deserialize(reader.GetString(0),
-                    AppJsonContext.Default.DirectoryView)).GetOrNull()
-                : null, token: token, transaction: transaction);
-
-        var tags = await ReadOnConnectionAsync(connection, "SELECT name, tags FROM tags", async reader =>
-        {
-            var values = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-
-            while (await reader.ReadAsync(token))
-            {
-                var list = Try.Run(() => JsonSerializer.Deserialize(reader.GetString(1),
-                    AppJsonContext.Default.ListString)).GetOrNull();
-
-                if (list is { Count: > 0 })
-                    values[reader.GetString(0)] = list;
-            }
-
-            return values;
-        }, token: token, transaction: transaction);
-
-        var tagColors = await ReadOnConnectionAsync(connection,
-            "SELECT value FROM settings WHERE key = 'tag_colors'",
-            async reader => await reader.ReadAsync(token)
-                ? Try.Run(() => JsonSerializer.Deserialize(reader.GetString(0),
-                    AppJsonContext.Default.DictionaryStringString)).GetOrNull()
-                : null, token: token, transaction: transaction);
-
-        var counts = await ReadOnConnectionAsync(connection, "SELECT name, count FROM counts", async reader =>
-        {
-            var values = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-
-            while (await reader.ReadAsync(token))
-                values[reader.GetString(0)] = reader.GetInt64(1);
-
-            return values;
-        }, token: token, transaction: transaction);
-
         return new(icons, sizes, view, tags, tagColors ?? [], counts, stamps, aged);
     }
+
+    /// <summary>Icons of one directory, as the row shape of the file allows.</summary>
+    private static async Task<Dictionary<string, string>> ReadIconsAsync(SqliteConnection connection, bool hasData,
+        CancellationToken token, SqliteTransaction? transaction = null) =>
+        await ReadOnConnectionAsync(connection,
+            hasData ? "SELECT name, source, mime, data FROM icons" : "SELECT name, source FROM icons",
+            async reader =>
+            {
+                var icons = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+                while (await reader.ReadAsync(token))
+                {
+                    var source = hasData
+                        ? IconSourceCodec.Read(reader, 1, 2, 3)
+                        : reader.IsDBNull(1) ? null : reader.GetString(1);
+
+                    if (source is not null)
+                        icons[reader.GetString(0)] = source;
+                }
+
+                return icons;
+            }, token: token, transaction: transaction);
+
+    /// <summary>A JSON column read as "nothing there" when the row no longer parses.</summary>
+    private static DirectoryView? ViewOf(string json) =>
+        Try.Run(() => JsonSerializer.Deserialize(json, AppJsonContext.Default.DirectoryView)).GetOrNull();
+
+    private static Dictionary<string, string>? ColorsOf(string json) =>
+        Try.Run(() => JsonSerializer.Deserialize(json, AppJsonContext.Default.DictionaryStringString)).GetOrNull();
+
+    private static List<string>? TagsOf(string json) =>
+        Try.Run(() => JsonSerializer.Deserialize(json, AppJsonContext.Default.ListString)).GetOrNull();
 
     /// <summary>Cached sizes of the entries of a directory, by entry name.</summary>
     public static Task<Dictionary<string, long>> SizesAsync(string directory) =>
         ReadAsync(directory, async (connection, token) =>
-            await IsCurrentAsync(connection, token)
+            (await ShapeAsync(directory, connection, token)).Current
                 ? await ReadOnConnectionAsync(connection, "SELECT name, bytes FROM sizes", async reader =>
                 {
                     var sizes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
@@ -366,7 +352,7 @@ internal static class FolderIndex
     public static Task<Dictionary<string, (long Size, long Stamp, long ComputedAt)>> CachedSizesAsync(
         string directory) =>
         ReadAsync(directory, async (connection, token) =>
-            await IsCurrentAsync(connection, token)
+            (await ShapeAsync(directory, connection, token)).Current
                 ? await ReadOnConnectionAsync(connection,
                     "SELECT name, bytes, stamp, computed_at FROM sizes",
                     async reader =>
@@ -536,7 +522,7 @@ internal static class FolderIndex
     public static Task<Dictionary<string, long>> StampsAsync(string directory) =>
         ReadAsync(directory, async (connection, token) =>
         {
-            if (!await IsCurrentAsync(connection, token))
+            if (!(await ShapeAsync(directory, connection, token)).Current)
                 return new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
 
             return await ReadOnConnectionAsync(connection, "SELECT name, stamp FROM sizes", async reader =>
@@ -555,10 +541,8 @@ internal static class FolderIndex
     public static Task<DirectoryView?> ViewAsync(string directory) =>
         ReadAsync<DirectoryView?>(directory, async (connection, token) =>
             await ReadOnConnectionAsync(connection, "SELECT value FROM settings WHERE key = 'view'",
-                async reader => await reader.ReadAsync(token)
-                    ? Try.Run(() => JsonSerializer.Deserialize(reader.GetString(0),
-                        AppJsonContext.Default.DirectoryView)).GetOrNull()
-                    : null, token: token), null);
+                async reader => await reader.ReadAsync(token) ? ViewOf(reader.GetString(0)) : null,
+                token: token), null);
 
     /// <summary>Stores this directory's own view settings, so it opens the same way next time.</summary>
     public static Task<bool> SaveViewAsync(string directory, DirectoryView view) =>
@@ -581,13 +565,8 @@ internal static class FolderIndex
                 var tags = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
 
                 while (await reader.ReadAsync(token))
-                {
-                    var list = Try.Run(() => JsonSerializer.Deserialize(reader.GetString(1),
-                        AppJsonContext.Default.ListString)).GetOrNull();
-
-                    if (list is { Count: > 0 })
+                    if (TagsOf(reader.GetString(1)) is { Count: > 0 } list)
                         tags[reader.GetString(0)] = list;
-                }
 
                 return tags;
             }, token: token), []);
@@ -783,13 +762,9 @@ internal static class FolderIndex
 
         await using var reader = await read.ExecuteReaderAsync(token);
         while (await reader.ReadAsync(token))
-        {
-            var tags = Try.Run(() => JsonSerializer.Deserialize(reader.GetString(1),
-                AppJsonContext.Default.ListString)).GetOrNull();
-
-            if (tags is { Count: > 0 } && tags.Contains(tag, StringComparer.OrdinalIgnoreCase))
+            if (TagsOf(reader.GetString(1)) is { Count: > 0 } tags
+                && tags.Contains(tag, StringComparer.OrdinalIgnoreCase))
                 rows.Add((reader.GetString(0), tags));
-        }
 
         return rows;
     }
@@ -814,10 +789,8 @@ internal static class FolderIndex
     public static Task<Dictionary<string, string>> TagColorsAsync(string directory) =>
         ReadAsync(directory, async (connection, token) =>
             await ReadOnConnectionAsync(connection, "SELECT value FROM settings WHERE key = 'tag_colors'",
-                async reader => await reader.ReadAsync(token)
-                    ? Try.Run(() => JsonSerializer.Deserialize(reader.GetString(0),
-                        AppJsonContext.Default.DictionaryStringString)).GetOrNull()
-                    : null, token: token) ?? [], []);
+                async reader => await reader.ReadAsync(token) ? ColorsOf(reader.GetString(0)) : null,
+                token: token) ?? [], []);
 
     /// <summary>Stores the color of every tag in the folder, so chips keep their colors.</summary>
     public static Task<bool> SaveTagColorsAsync(string directory, IReadOnlyDictionary<string, string> colors) =>
@@ -959,6 +932,10 @@ internal static class FolderIndex
             });
 
             result.OnFailure(ex => Log.Debug(ex, "Could not remove the index of {Directory}", directory));
+
+            // The file is gone, so nothing that was remembered about its schema or about its data
+            // still describes anything.
+            ForgetShape(directory);
             KeepFolderStamp(directory, stamp);
         }
         finally
@@ -1122,11 +1099,15 @@ internal static class FolderIndex
         if (Unusable.ContainsKey(directory))
             return fallback;
 
-        // Opening a WAL database creates (or removes) its side files, which changes the folder's
-        // own timestamp even though nothing was read into or out of the folder's real contents.
-        var stamp = RepairStamp(directory, FolderStamp(directory));
+        // Opening the index is a read: it neither creates nor changes anything in the folder, so the
+        // folder's own timestamp is left alone here. Reading and writing it cost two round trips on
+        // a share, and doing that on every listing is what made a folder look busy while browsed.
         var result = await Database(directory, false).ReadAsync(read);
-        GuardFolderStamp(directory, stamp);
+
+        // A remembered schema is only wrong when something else replaced the file under it. Asking
+        // again and repeating the read once keeps that from costing the whole listing.
+        if (result.Exception is { } stale && IsStaleSchema(stale) && ForgetShape(directory))
+            result = await Database(directory, false).ReadAsync(read);
 
         if (result.Exception is { } exception)
         {
@@ -1142,6 +1123,15 @@ internal static class FolderIndex
 
         return result.GetOrElse(_ => fallback);
     }
+
+    /// <summary>
+    ///     A statement that no longer fits the file it was built for: the remembered shape of the
+    ///     index is out of date, which is the one thing a repeated read can fix.
+    /// </summary>
+    private static bool IsStaleSchema(Exception exception) =>
+        exception is SqliteException { SqliteErrorCode: 1 } sqlite
+        && (sqlite.Message.Contains("no such column", StringComparison.OrdinalIgnoreCase)
+            || sqlite.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase));
 
     private static bool IsCorrupt(Exception exception) =>
         exception is SqliteException sqlite && (sqlite.SqliteErrorCode & 0xFF) is 11 or 26;
@@ -1200,6 +1190,10 @@ internal static class FolderIndex
         });
 
         var recovered = result.GetOrElse(_ => false);
+
+        // Side files were rebuilt or the file was reset; whatever the schema answered before was
+        // about a file that no longer exists in that shape.
+        ForgetShape(directory);
         KeepFolderStamp(directory, stamp);
 
         // A read-only volume cannot delete the broken file; keep it out of the way for this session.
@@ -1223,13 +1217,8 @@ internal static class FolderIndex
 
             await using var reader = await command.ExecuteReaderAsync(token);
             while (await reader.ReadAsync(token))
-            {
-                var list = Try.Run(() => JsonSerializer.Deserialize(reader.GetString(1),
-                    AppJsonContext.Default.ListString)).GetOrNull();
-
-                if (list is { Count: > 0 })
+                if (TagsOf(reader.GetString(1)) is { Count: > 0 } list)
                     tags[reader.GetString(0)] = list;
-            }
 
             return tags;
         });
@@ -1355,7 +1344,8 @@ internal static class FolderIndex
     /// <summary>
     ///     SQLite creates and removes its WAL side files around a write, and those operations can
     ///     land just after the callback returns. A few delayed passes put the timestamp back once
-    ///     the dust settles; after that the folder is quiet.
+    ///     the dust settles; after that the folder is quiet. Only a write pays for this: opening the
+    ///     index for a read touches nothing in the folder, so a read no longer restores its time.
     /// </summary>
     private static void KeepFolderStamp(string directory, long ticks)
     {
@@ -1374,31 +1364,6 @@ internal static class FolderIndex
         });
     }
 
-    /// <summary>One delayed pass after a read, so a side file that appears late cannot linger.</summary>
-    private static readonly ConcurrentDictionary<string, long> Guarded =
-        new(StringComparer.OrdinalIgnoreCase);
-
-    private static void GuardFolderStamp(string directory, long ticks)
-    {
-        RestoreFolderStamp(directory, ticks);
-
-        if (ticks <= 0)
-            return;
-
-        var now = Environment.TickCount64;
-
-        if (Guarded.TryGetValue(directory, out var last) && now - last < 4000)
-            return;
-
-        Guarded[directory] = now;
-
-        _ = Task.Run(async () =>
-        {
-            await Task.Delay(1200);
-            RestoreFolderStamp(directory, ticks);
-        });
-    }
-
     /// <summary>
     ///     Index writes to one folder are serialized so two of them cannot snapshot the folder's
     ///     timestamp while the other one is in the middle of changing it.
@@ -1407,41 +1372,79 @@ internal static class FolderIndex
         new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    ///     Whether the icon table already has the byte columns. A read never migrates: it accepts
-    ///     both layouts, so an upgraded app cannot turn opening a folder into a write.
+    ///     What the schema answered the last time it was asked. Both answers only change when this
+    ///     process writes the file, so asking them on every listing buys a round trip for nothing —
+    ///     which a folder on a share charges for every single statement.
     /// </summary>
-    private static Task<bool> HasIconDataAsync(SqliteConnection connection, CancellationToken token,
-        SqliteTransaction? transaction = null) =>
-        HasColumnAsync(connection, "icons", "data", token, transaction);
+    private static readonly ConcurrentDictionary<string, SchemaShape> Shapes =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The two answers a listing needs from the schema itself.</summary>
+    private readonly record struct SchemaShape(bool Current, bool HasIconData);
 
     /// <summary>
-    ///     Whether the index was written by the current shape. An older one still answers its tags and
-    ///     counts, but not the sizes: those came from a walk that never counted the files below the
-    ///     second level, and only a new walk can fix them.
+    ///     Both answers in one row: the version stamp, and whether the icon table keeps its images as
+    ///     bytes. A read accepts either layout instead of migrating, so an upgraded app cannot turn
+    ///     opening a folder into a write.
     /// </summary>
-    private static async Task<bool> IsCurrentAsync(SqliteConnection connection, CancellationToken token,
-        SqliteTransaction? transaction = null)
+    private const string ShapeSql =
+        "SELECT COALESCE((SELECT user_version FROM pragma_user_version), 0), " +
+        "EXISTS(SELECT 1 FROM pragma_table_info('icons') WHERE lower(name) = 'data')";
+
+    /// <summary>
+    ///     The sizes, as one statement a file of the current shape can answer; a listing reads them
+    ///     with the counts, the tags and the settings in a single pass.
+    /// </summary>
+    private const string SizesArm = "SELECT 'size', name, bytes, stamp, computed_at, NULL FROM sizes";
+
+    /// <summary>
+    ///     Everything else a listing reads, as one statement: one row per key, with the first column
+    ///     naming the table it came from and the last carrying the value that is not a number. Four
+    ///     tables used to be four statements, which is four waits for a folder that lives on a share.
+    /// </summary>
+    private const string MetadataSql = """
+        SELECT 'count', name, count, 0, computed_at, NULL FROM counts
+        UNION ALL SELECT 'tag', name, 0, 0, 0, tags FROM tags
+        UNION ALL SELECT 'setting', key, 0, 0, 0, value FROM settings WHERE key IN ('view', 'tag_colors')
+        """;
+
+    /// <summary>The shape of this folder's index, asked once and remembered while it stays current.</summary>
+    private static async Task<SchemaShape> ShapeAsync(string directory, SqliteConnection connection,
+        CancellationToken token = default, SqliteTransaction? transaction = null)
     {
+        if (Shapes.TryGetValue(directory, out var known))
+            return known;
+
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "PRAGMA user_version";
-
-        return Convert.ToInt64(await command.ExecuteScalarAsync(token)) >= SchemaVersion;
-    }
-
-    private static async Task<bool> HasColumnAsync(SqliteConnection connection, string table, string column,
-        CancellationToken token, SqliteTransaction? transaction = null)
-    {
-        await using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText = $"PRAGMA table_info({table})";
+        command.CommandText = ShapeSql;
 
         await using var reader = await command.ExecuteReaderAsync(token);
-        while (await reader.ReadAsync(token))
-            if (string.Equals(reader.GetString(1), column, StringComparison.OrdinalIgnoreCase))
-                return true;
 
-        return false;
+        var shape = await reader.ReadAsync(token)
+            ? new SchemaShape(reader.GetInt64(0) >= SchemaVersion, reader.GetInt64(1) != 0)
+            : new SchemaShape(false, false);
+
+        // Only a current file is worth remembering: an old one is migrated by the next write, and a
+        // remembered "old" would keep withholding numbers a newer index already fixed.
+        if (shape.Current)
+            Shapes[directory] = shape;
+
+        return shape;
+    }
+
+    /// <summary>
+    ///     Forgets what the schema answered, because the file was written, replaced or reset. The
+    ///     next read asks once, which also covers a migration that found the icon columns in place.
+    /// </summary>
+    private static bool ForgetShape(string directory)
+    {
+        var forgotten = Shapes.TryRemove(directory, out _);
+
+        // A local write is also the only way a folder that keeps its data centrally can gain tags,
+        // so a decision not to open its own index again has to go with the shape it was made from.
+        DirectoryIndex.ForgetLocalAdds(directory);
+        return forgotten;
     }
 
     private static async Task<T> ReadOnConnectionAsync<T>(SqliteConnection connection, string sql,
@@ -1498,6 +1501,9 @@ internal static class FolderIndex
 
             if (result.IsSuccess)
             {
+                // The migration ran in the same transaction, so what the schema answered before is
+                // no longer what the file says.
+                ForgetShape(directory);
                 EnsureHidden(directory);
                 return true;
             }
