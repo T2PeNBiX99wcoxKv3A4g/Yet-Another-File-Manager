@@ -20,8 +20,10 @@ internal static class FontCatalog
         if (_cache is not null)
             return _cache;
 
+        // Enumerating every installed family through GDI+ is a native call that can take a while;
+        // keep it off the request thread like the Linux fontconfig call already is.
         var fonts = OperatingSystem.IsWindows()
-            ? WindowsFonts()
+            ? await Task.Run(WindowsFonts)
             : await LinuxFontsAsync();
 
         _cache = fonts

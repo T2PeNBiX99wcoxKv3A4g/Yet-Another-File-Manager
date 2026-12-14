@@ -23,12 +23,12 @@ internal static class CaseFolders
         Supported && Directory.Exists(path) && CaseSensitivity.Get(path);
 
     /// <summary>Marks a folder that was just created; the caller already checked it is empty.</summary>
-    public static void MarkNew(string path)
+    public static async Task MarkNewAsync(string path)
     {
         if (!Supported)
             return;
 
-        if (!Mark(path, true))
+        if (!await MarkAsync(path, true))
             Log.Warning("Could not make {Path} case-sensitive", path);
     }
 
@@ -36,7 +36,7 @@ internal static class CaseFolders
     ///     Turns the flag on or off, asking for administrator rights through the app's own one-off
     ///     helper when Windows refuses the direct call.
     /// </summary>
-    public static bool Mark(string path, bool enabled)
+    public static async Task<bool> MarkAsync(string path, bool enabled)
     {
         if (!Supported)
             return false;
@@ -48,11 +48,11 @@ internal static class CaseFolders
         }
         catch (IOException)
         {
-            return Elevate(path, enabled);
+            return await ElevateAsync(path, enabled);
         }
     }
 
-    private static bool Elevate(string path, bool enabled)
+    private static async Task<bool> ElevateAsync(string path, bool enabled)
     {
         if (Environment.ProcessPath is not { Length: > 0 } executable)
             return false;
@@ -78,7 +78,15 @@ internal static class CaseFolders
             if (helper is null)
                 return false;
 
-            if (!helper.WaitForExit((int)TimeSpan.FromMinutes(2).TotalMilliseconds))
+            // The consent prompt can stay open for as long as the user takes; waiting on the
+            // process must not hold a request thread while it does.
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+
+            try
+            {
+                await helper.WaitForExitAsync(timeout.Token);
+            }
+            catch (OperationCanceledException)
             {
                 Try.Run(helper.Kill);
                 return false;
@@ -95,7 +103,7 @@ internal static class CaseFolders
         }
     }
 
-    public static CaseSensitivePayload Set(string path, bool enabled)
+    public static async Task<CaseSensitivePayload> SetAsync(string path, bool enabled)
     {
         if (!Supported)
             return new(false, false, Localization.Get("case_sensitive_folders_are_a_windows_feature"));
@@ -110,8 +118,8 @@ internal static class CaseFolders
                 return new(false, enabled, Localization.Get("a_link_cannot_be_converted_this_way"));
 
             if (enabled && !CaseSensitivity.IsEmpty(path))
-                Convert(path);
-            else if (!Mark(path, enabled))
+                await ConvertAsync(path);
+            else if (!await MarkAsync(path, enabled))
                 return new(false, Query(path),
                     Localization.Get("administrator_rights_are_required_to_change_this_folder"));
 
@@ -129,7 +137,7 @@ internal static class CaseFolders
     ///     two names. Same-volume directory moves only rewrite the directory entry, so this stays
     ///     fast even for large folders.
     /// </summary>
-    private static void Convert(string path)
+    private static async Task ConvertAsync(string path)
     {
         var full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar);
         var parent = Path.GetDirectoryName(full) ?? throw new IOException("The folder has no parent.");
@@ -137,7 +145,7 @@ internal static class CaseFolders
 
         Directory.CreateDirectory(temp);
 
-        if (!Mark(temp, true))
+        if (!await MarkAsync(temp, true))
         {
             Directory.Delete(temp);
             throw new IOException(Localization.Get("administrator_rights_are_required_to_change_this_folder"));

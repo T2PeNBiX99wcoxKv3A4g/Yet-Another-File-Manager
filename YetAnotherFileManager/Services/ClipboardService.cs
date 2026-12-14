@@ -31,24 +31,25 @@ internal static partial class ClipboardService
     private static string? _linuxSignature;
 
     /// <summary>Puts the paths on the clipboard as files, with the effect Explorer uses for cut/copy.</summary>
-    public static bool Copy(IReadOnlyList<string>? paths, bool cut)
+    public static async Task<bool> CopyAsync(IReadOnlyList<string>? paths, bool cut)
     {
         var files = paths?.Where(path => path.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList() ?? [];
         if (files.Count == 0) return false;
 
         if (OperatingSystem.IsLinux())
-        {
-            if (!LinuxClipboard.WriteFiles(files))
-                return false;
+            return await Task.Run(() =>
+            {
+                if (!LinuxClipboard.WriteFiles(files))
+                    return false;
 
-            _linuxCut = cut;
-            _linuxSignature = LinuxClipboard.Signature(files);
-            return true;
-        }
+                _linuxCut = cut;
+                _linuxSignature = LinuxClipboard.Signature(files);
+                return true;
+            });
 
         if (!OperatingSystem.IsWindows()) return false;
 
-        if (!OpenClipboard())
+        if (!await OpenClipboardAsync())
             return false;
 
         try
@@ -63,13 +64,14 @@ internal static partial class ClipboardService
     }
 
     /// <summary>Whether the clipboard carries something this app can paste: files, an image or text.</summary>
-    public static bool HasContent()
+    public static async Task<bool> HasContentAsync()
     {
         if (OperatingSystem.IsLinux())
-        {
-            var (paths, _) = LinuxClipboard.ReadFiles();
-            return paths.Count > 0 || LinuxClipboard.HasText() || LinuxClipboard.HasImage();
-        }
+            return await Task.Run(() =>
+            {
+                var (paths, _) = LinuxClipboard.ReadFiles();
+                return paths.Count > 0 || LinuxClipboard.HasText() || LinuxClipboard.HasImage();
+            });
 
         if (!OperatingSystem.IsWindows()) return false;
 
@@ -82,12 +84,12 @@ internal static partial class ClipboardService
     }
 
     /// <summary>The files on the clipboard, with just enough detail for the tray to draw them.</summary>
-    public static ClipboardPathsPayload ReadPayload()
+    public static async Task<ClipboardPathsPayload> ReadPayloadAsync()
     {
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
             return new([], false, 0);
 
-        var (paths, move, read) = ReadFiles();
+        var (paths, move, read) = await ReadFilesAsync();
 
         // A clipboard another app is holding is not "empty": leave the sequence alone so the next
         // poll retries instead of remembering a sequence that never carried the files.
@@ -102,63 +104,67 @@ internal static partial class ClipboardService
     }
 
     /// <summary>Reads the clipboard's files, whether the operation is a cut, and whether it could be read.</summary>
-    public static (List<string> Paths, bool Move, bool Read) ReadFiles()
+    public static async Task<(List<string> Paths, bool Move, bool Read)> ReadFilesAsync()
     {
         if (OperatingSystem.IsLinux())
-        {
-            var (paths, read) = LinuxClipboard.ReadFiles();
-            var move = _linuxCut
-                       && _linuxSignature is not null
-                       && _linuxSignature == LinuxClipboard.Signature(paths);
+            return await Task.Run(() =>
+            {
+                var (paths, read) = LinuxClipboard.ReadFiles();
+                var move = _linuxCut
+                           && _linuxSignature is not null
+                           && _linuxSignature == LinuxClipboard.Signature(paths);
 
-            return (paths, move, read);
-        }
+                return (paths, move, read);
+            });
 
         if (!OperatingSystem.IsWindows())
             return ([], false, false);
 
-        return ReadFilesWindows();
+        return await ReadFilesWindowsAsync();
     }
 
     /// <summary>Reads the clipboard's text, or null when it has none.</summary>
-    public static string? ReadText()
+    public static async Task<string?> ReadTextAsync()
     {
         if (OperatingSystem.IsLinux())
-            return LinuxClipboard.ReadText();
+            return await Task.Run(LinuxClipboard.ReadText);
 
-        return OperatingSystem.IsWindows() ? ReadTextWindows() : null;
+        return OperatingSystem.IsWindows() ? await ReadTextWindowsAsync() : null;
     }
 
     /// <summary>Reads the clipboard's bitmap as PNG bytes, or null when it has no image.</summary>
-    public static byte[]? ReadImagePng()
+    public static async Task<byte[]?> ReadImagePngAsync()
     {
         if (OperatingSystem.IsLinux())
-            return LinuxClipboard.ReadImagePng();
+            return await Task.Run(LinuxClipboard.ReadImagePng);
 
-        return OperatingSystem.IsWindows() ? ReadImageWindows() : null;
+        return OperatingSystem.IsWindows() ? await ReadImageWindowsAsync() : null;
     }
 
     /// <summary>Drops the file list after a cut was pasted; a copy stays for another paste.</summary>
-    public static void Clear()
+    public static async Task ClearAsync()
     {
         if (OperatingSystem.IsLinux())
         {
-            LinuxClipboard.Clear();
-            _linuxCut = false;
-            _linuxSignature = null;
+            await Task.Run(() =>
+            {
+                LinuxClipboard.Clear();
+                _linuxCut = false;
+                _linuxSignature = null;
+            });
             return;
         }
 
         if (!OperatingSystem.IsWindows())
             return;
 
-        ClearWindows();
+        await ClearWindowsAsync();
     }
 
     [SupportedOSPlatform("windows")]
-    private static string? ReadTextWindows()
+    private static async Task<string?> ReadTextWindowsAsync()
     {
-        if (!OpenClipboard())
+        if (!await OpenClipboardAsync())
             return null;
 
         try
@@ -197,9 +203,9 @@ internal static partial class ClipboardService
     }
 
     [SupportedOSPlatform("windows")]
-    private static byte[]? ReadImageWindows()
+    private static async Task<byte[]?> ReadImageWindowsAsync()
     {
-        if (!OpenClipboard())
+        if (!await OpenClipboardAsync())
             return null;
 
         try
@@ -304,9 +310,9 @@ internal static partial class ClipboardService
     }
 
     [SupportedOSPlatform("windows")]
-    private static void ClearWindows()
+    private static async Task ClearWindowsAsync()
     {
-        if (!OpenClipboard())
+        if (!await OpenClipboardAsync())
             return;
 
         EmptyClipboard();
@@ -314,14 +320,16 @@ internal static partial class ClipboardService
     }
 
     [SupportedOSPlatform("windows")]
-    private static bool OpenClipboard()
+    private static async Task<bool> OpenClipboardAsync()
     {
         for (var attempt = 0; attempt < 5; attempt++)
         {
             if (NativeMethods.OpenClipboard(IntPtr.Zero))
                 return true;
 
-            Thread.Sleep(10);
+            // Another program may be holding the clipboard for a moment; wait without blocking a
+            // thread. Once opened, the caller closes it on this same thread before any await.
+            await Task.Delay(10);
         }
 
         return false;
@@ -403,9 +411,9 @@ internal static partial class ClipboardService
     }
 
     [SupportedOSPlatform("windows")]
-    private static (List<string> Paths, bool Move, bool Read) ReadFilesWindows()
+    private static async Task<(List<string> Paths, bool Move, bool Read)> ReadFilesWindowsAsync()
     {
-        if (!OpenClipboard())
+        if (!await OpenClipboardAsync())
             return ([], false, false);
 
         try

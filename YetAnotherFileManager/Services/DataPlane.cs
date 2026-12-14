@@ -47,7 +47,7 @@ internal static class DataPlane
                 "recycle" => await RecycleAsync(values, request),
                 "thumb" => await ThumbnailAsync(values),
                 "pdf" => await PdfAsync(values),
-                "media" => Media(values, request),
+                "media" => await MediaAsync(values, request),
                 "live" => await LiveAsync(),
                 _ => AppSchemeHandler.Error(404, "Not Found")
             };
@@ -298,7 +298,7 @@ internal static class DataPlane
     }
 
     /// <summary>A video or audio file, answered in byte ranges so seeking works.</summary>
-    private static PhotinoResourceResponse Media(QueryValues query, QueryValues request)
+    private static async Task<PhotinoResourceResponse> MediaAsync(QueryValues query, QueryValues request)
     {
         var path = query["path"];
 
@@ -342,10 +342,13 @@ internal static class DataPlane
         var count = (int)(end - start + 1);
         var bytes = new byte[count];
 
-        using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        // A slice can be several megabytes; reading it asynchronously keeps a request thread free
+        // while the disk or network fills the buffer.
+        await using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096,
+                         FileOptions.Asynchronous | FileOptions.SequentialScan))
         {
             stream.Seek(start, SeekOrigin.Begin);
-            stream.ReadExactly(bytes);
+            await stream.ReadExactlyAsync(bytes);
         }
 
         return new PhotinoResourceResponse

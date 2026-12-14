@@ -205,24 +205,29 @@ internal partial class FileSystemService : INativeMessageHandler
             case "fs.watch":
             {
                 var request = context.Payload<FsWatchRequest>();
-                return context.Reply("fs.watch.result",
-                    new OkPayload(Watch(request?.Paths ?? [], request?.Owner)));
+                var watched = await Task.Run(() => Watch(request?.Paths ?? [], request?.Owner));
+                return context.Reply("fs.watch.result", new OkPayload(watched));
             }
 
             case "fs.focus":
             {
                 var focus = context.Payload<FsListRequest>()?.Path;
-                DirectoryIndex.Focus(focus);
 
-                // The folder on screen is watched on its own account. The list the interface pushes
-                // for its tabs is a snapshot it cannot check, and one message that never arrives
-                // used to leave the folder being looked at without a watcher, a poll and an audit,
-                // so every change made outside the app stayed invisible for the rest of the session.
-                DirectoryWatcher.Instance.Watch(IndexFocus.Current is { } shown ? [shown] : [], "focus");
+                await Task.Run(() =>
+                {
+                    DirectoryIndex.Focus(focus);
 
-                // What the folder just left in the slow lane is not thrown away: switching back to it
-                // promotes that work into the fast lane at once.
-                FolderMeasureService.Instance.Promote(focus);
+                    // The folder on screen is watched on its own account. The list the interface
+                    // pushes for its tabs is a snapshot it cannot check, and one message that never
+                    // arrives used to leave the folder being looked at without a watcher, a poll and
+                    // an audit, so every change made outside the app stayed invisible for the rest
+                    // of the session.
+                    DirectoryWatcher.Instance.Watch(IndexFocus.Current is { } shown ? [shown] : [], "focus");
+
+                    // What the folder just left in the slow lane is not thrown away: switching back
+                    // to it promotes that work into the fast lane at once.
+                    FolderMeasureService.Instance.Promote(focus);
+                });
 
                 return context.Reply("fs.focus.result", new OkPayload());
             }
@@ -266,7 +271,7 @@ internal partial class FileSystemService : INativeMessageHandler
             }
 
             case "fs.recycle.watch":
-                RecycleBin.StartWatching();
+                await Task.Run(RecycleBin.StartWatching);
                 return context.Reply("fs.recycle.watch.result", new RecycleWatchPayload(RecycleBin.IsWatching));
 
             case "fs.recycle.empty":
@@ -506,10 +511,12 @@ internal partial class FileSystemService : INativeMessageHandler
             }
 
             case "app.archive.status":
-                return context.Reply("app.archive.status.result", ArchiveAssociations.Status());
+                return context.Reply("app.archive.status.result",
+                    await Task.Run(ArchiveAssociations.Status));
 
             case "app.defaultManager.status":
-                return context.Reply("app.defaultManager.status.result", DefaultFileManager.Status());
+                return context.Reply("app.defaultManager.status.result",
+                    await Task.Run(DefaultFileManager.Status));
 
             case "app.defaultManager.set":
             {
@@ -521,10 +528,14 @@ internal partial class FileSystemService : INativeMessageHandler
 
                 // Applied here instead of through the settings round-trip, so the toggle is one
                 // short step and always rewrites a registration that points at another copy.
-                DefaultFileManager.Apply(enabled);
-                WindowsIntegration.Refresh(SettingsService.Instance.Current);
+                await Task.Run(() =>
+                {
+                    DefaultFileManager.Apply(enabled);
+                    WindowsIntegration.Refresh(SettingsService.Instance.Current);
+                });
                 WindowManager.Instance.Notify("settings.changed", new OkPayload());
-                return context.Reply("app.defaultManager.set.result", DefaultFileManager.Status());
+                return context.Reply("app.defaultManager.set.result",
+                    await Task.Run(DefaultFileManager.Status));
             }
 
             case "app.archive.register":
@@ -532,20 +543,28 @@ internal partial class FileSystemService : INativeMessageHandler
                 {
                     ArchiveHandler = true
                 });
-                ArchiveAssociations.Apply(true);
-                WindowsIntegration.Refresh(SettingsService.Instance.Current);
+                await Task.Run(() =>
+                {
+                    ArchiveAssociations.Apply(true);
+                    WindowsIntegration.Refresh(SettingsService.Instance.Current);
+                });
                 WindowManager.Instance.Notify("settings.changed", new OkPayload());
-                return context.Reply("app.archive.register.result", ArchiveAssociations.Status());
+                return context.Reply("app.archive.register.result",
+                    await Task.Run(ArchiveAssociations.Status));
 
             case "app.archive.unregister":
                 await SettingsService.Instance.UpdateAsync(settings => settings with
                 {
                     ArchiveHandler = false
                 });
-                ArchiveAssociations.Apply(false);
-                WindowsIntegration.Refresh(SettingsService.Instance.Current);
+                await Task.Run(() =>
+                {
+                    ArchiveAssociations.Apply(false);
+                    WindowsIntegration.Refresh(SettingsService.Instance.Current);
+                });
                 WindowManager.Instance.Notify("settings.changed", new OkPayload());
-                return context.Reply("app.archive.unregister.result", ArchiveAssociations.Status());
+                return context.Reply("app.archive.unregister.result",
+                    await Task.Run(ArchiveAssociations.Status));
 
             case "fs.list":
                 return await ListWithCancellationAsync(context);
@@ -623,20 +642,23 @@ internal partial class FileSystemService : INativeMessageHandler
 
             case "fs.clipboard.hasFiles":
                 return context.Reply("fs.clipboard.hasFiles.result",
-                    new ClipboardFilesPayload(ClipboardService.HasContent()));
+                    new ClipboardFilesPayload(await ClipboardService.HasContentAsync()));
 
             case "fs.clipboard.files":
-                return context.Reply("fs.clipboard.files.result", ClipboardService.ReadPayload());
+                return context.Reply("fs.clipboard.files.result", await ClipboardService.ReadPayloadAsync());
 
             case "clipboard.read":
                 // The interface's paste menu reads the text here: the web view refuses a clipboard
                 // read without a permission the app never asks for.
                 return context.Reply("clipboard.read.result",
-                    new ClipboardTextPayload(ClipboardService.ReadText()));
+                    new ClipboardTextPayload(await ClipboardService.ReadTextAsync()));
 
             case "fs.paths.info":
+            {
+                var paths = context.Payload<PathsPayload>()?.Paths ?? [];
                 return context.Reply("fs.paths.info.result",
-                    FileOperations.InspectPaths(context.Payload<PathsPayload>()?.Paths ?? []));
+                    await Task.Run(() => FileOperations.InspectPaths(paths)));
+            }
 
             case "fs.clipboard.paste":
             {
@@ -644,7 +666,7 @@ internal partial class FileSystemService : INativeMessageHandler
                 var directory = await MapWorkspacePathAsync(request?.Directory ?? "", true);
 
                 // A paste writes into the folder; a cut also takes the entries out of theirs.
-                var clipboard = ClipboardService.ReadPayload();
+                var clipboard = await ClipboardService.ReadPayloadAsync();
                 var sources = clipboard is { Move: true }
                     ? clipboard.Entries.Select(entry => entry.Path).ToList()
                     : [];
@@ -824,16 +846,19 @@ internal partial class FileSystemService : INativeMessageHandler
             }
 
             case "fs.caseSensitive.get":
+            {
+                var path = context.Payload<PathPayload>()?.Path ?? "";
                 return context.Reply("fs.caseSensitive.get.result",
-                    new CaseSensitivePayload(CaseFolders.Supported,
-                        CaseFolders.Query(context.Payload<PathPayload>()?.Path ?? "")));
+                    await Task.Run(() => new CaseSensitivePayload(CaseFolders.Supported,
+                        CaseFolders.Query(path))));
+            }
 
             case "fs.caseSensitive.set":
             {
                 var request = context.Payload<CaseSensitiveRequest>();
 
                 return context.Reply("fs.caseSensitive.set.result",
-                    await Task.Run(() => CaseFolders.Set(request?.Path ?? "", request?.Enabled ?? false)));
+                    await CaseFolders.SetAsync(request?.Path ?? "", request?.Enabled ?? false));
             }
 
             case "fs.link.create":
@@ -865,7 +890,8 @@ internal partial class FileSystemService : INativeMessageHandler
                 var move = request.Move && CanMoveOut(request.Paths, request.Target);
 
                 return context.Reply("fs.operation.transfer.conflicts.result",
-                    new TransferConflictsPayload(FileTransfer.Conflicts(paths, target, move)));
+                    new TransferConflictsPayload(
+                        await Task.Run(() => FileTransfer.Conflicts(paths, target, move))));
             }
 
             case "fs.operation.transfer":
@@ -1058,7 +1084,8 @@ internal partial class FileSystemService : INativeMessageHandler
             }
 
             case "fs.history.state":
-                return context.Reply("fs.history.state.result", FileHistory.Instance.State());
+                return context.Reply("fs.history.state.result",
+                    await Task.Run(FileHistory.Instance.State));
 
             case "fs.history.undo":
                 return context.Reply("fs.history.undo.result", await FileHistory.Instance.UndoAsync());
@@ -1067,7 +1094,8 @@ internal partial class FileSystemService : INativeMessageHandler
                 return context.Reply("fs.history.redo.result", await FileHistory.Instance.RedoAsync());
 
             case "fs.history.list":
-                return context.Reply("fs.history.list.result", FileHistory.Instance.List());
+                return context.Reply("fs.history.list.result",
+                    await Task.Run(FileHistory.Instance.List));
 
             case "fs.history.undoTo":
                 return context.Reply("fs.history.undoTo.result",
@@ -1271,9 +1299,11 @@ internal partial class FileSystemService : INativeMessageHandler
         var desktopIni = Path.Combine(directory, "desktop.ini");
 
         // One stat answers both "does it exist" and "did it change". A missing file reports the
-        // file-time epoch rather than zero, which is what marks it as absent.
+        // file-time epoch rather than zero, which is what marks it as absent. A dead network share
+        // can stall the stat, so it runs off the request thread.
         var missing = DateTime.FromFileTimeUtc(0).Ticks;
-        var stamp = Try.Run(() => File.GetLastWriteTimeUtc(desktopIni).Ticks).GetOrElse(_ => 0L);
+        var stamp = await Task.Run(() =>
+            Try.Run(() => File.GetLastWriteTimeUtc(desktopIni).Ticks).GetOrElse(_ => 0L));
 
         if (CustomFolderIcons.TryGetValue(directory, out var known) && known.Stamp == stamp)
             return known.Custom;

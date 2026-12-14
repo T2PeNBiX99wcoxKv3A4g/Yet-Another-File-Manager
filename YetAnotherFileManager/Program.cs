@@ -158,7 +158,7 @@ internal static partial class Program
 
             var index = Array.IndexOf(args, Constants.PropertiesDumpArgument);
             var path = index + 1 < args.Length ? args[index + 1] : "";
-            var info = PathProperties.Read(path);
+            var info = PathProperties.ReadAsync(path).GetAwaiter().GetResult();
             var details = DirectoryIndex.DetailsAsync(path).GetAwaiter().GetResult();
 
             Console.WriteLine($"path={info.Path}");
@@ -279,6 +279,12 @@ internal static partial class Program
             return;
         }
 
+        // Settings are read once before any service asks for them; the message loop needs the real
+        // values as soon as the window is up. Main must stay synchronous on its STA thread, so this
+        // single startup read is started first and waited for after the browser prewarm, letting the
+        // file read overlap the web view warm-up instead of adding to it.
+        var settingsLoad = SettingsService.Instance.LoadAsync();
+
         // The browser environment takes longer to start than the rest of the setup, so it is
         // asked for now and the window attaches to it later. A second instance has already gone,
         // and a picker has a profile of its own.
@@ -287,22 +293,8 @@ internal static partial class Program
         else
             WindowManager.Instance.PrewarmPicker();
 
-        // Settings are read once before any service asks for them; the message loop needs the real
-        // values as soon as the window is up. Main must stay synchronous on its STA thread, so this
-        // single startup read waits here instead of racing the services.
-        SettingsService.Instance.LoadAsync().GetAwaiter().GetResult();
+        settingsLoad.GetAwaiter().GetResult();
         FileVisibility.SetHidden(SettingsService.Instance.Current.ShowHidden);
-
-        // Older builds took the installer formats over; put them back before the window opens. A
-        // picker never touches file associations, so its short life does not wait for the repair.
-        if (picker is null)
-        {
-            ArchiveAssociations.RepairInstallerFormats();
-
-            // The same for formats this build cannot read: an extension a user double-clicks must
-            // lead to a handler that can open it.
-            ArchiveAssociations.RepairRetiredFormats();
-        }
 
         // Registrations are written only when the user changes them in the settings; starting a copy
         // never touches the registry, so a development build cannot take the installed one's
@@ -417,6 +409,18 @@ internal static partial class Program
             WarmUpNative();
 
             manager.CreateMainWindow();
+
+            // Older builds took the installer formats over; put them back. Nothing on screen needs
+            // the repair before the first frame, so it runs beside the window instead of holding
+            // startup behind registry and file IO.
+            _ = Task.Run(() => Try.Run(() =>
+            {
+                ArchiveAssociations.RepairInstallerFormats();
+
+                // The same for formats this build cannot read: an extension a user double-clicks
+                // must lead to a handler that can open it.
+                ArchiveAssociations.RepairRetiredFormats();
+            }).OnFailure(ex => Log.Warning(ex, "Could not repair the archive associations")));
 
             // Local sharing reads the stored folders and peers, then binds discovery, the encrypted
             // listener and (when a web share exists) a browser file server. None of it is needed to

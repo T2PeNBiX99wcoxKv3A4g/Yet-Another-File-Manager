@@ -15,7 +15,7 @@ internal static class PathProperties
     private const int EntryLimit = 100_000;
 
     /// <summary>One entry's details; a failure keeps the name so the dialog can still show a row.</summary>
-    public static PathPropertiesInfo Read(string path, string? iconSource = null)
+    public static async Task<PathPropertiesInfo> ReadAsync(string path, string? iconSource = null)
     {
         try
         {
@@ -25,10 +25,12 @@ internal static class PathProperties
                 return Failed(path, Localization.Get("the_path_no_longer_exists"));
 
             FileSystemInfo info = directory ? new DirectoryInfo(path) : new FileInfo(path);
-            var size = directory ? FolderSize(path) : ((FileInfo)info).Length;
-            var (files, folders) = directory ? Counts(path) : (0, 0);
-            var (fileSystem, mountPoint, mountSource, free, total) = Volume(path);
-            var (owner, group) = OperatingSystem.IsLinux() ? Ownership(path) : (null, null);
+            var size = directory ? await FolderSizeAsync(path) : ((FileInfo)info).Length;
+            var (files, folders) = directory ? await Task.Run(() => Counts(path)) : (0, 0);
+            var (fileSystem, mountPoint, mountSource, free, total) = await Task.Run(() => Volume(path));
+            var (owner, group) = OperatingSystem.IsLinux()
+                ? await OwnershipAsync(path)
+                : (null, null);
 
             return new(
                 path,
@@ -80,14 +82,14 @@ internal static class PathProperties
     ///     folder is listed. A folder nobody measured reads as unknown rather than walking a huge
     ///     tree just to fill one row.
     /// </summary>
-    private static long FolderSize(string path)
+    private static async Task<long> FolderSizeAsync(string path)
     {
         var parent = Path.GetDirectoryName(path);
 
         if (parent is not { Length: > 0 })
             return 0;
 
-        var sizes = DirectoryIndex.SizesAsync(parent).GetAwaiter().GetResult();
+        var sizes = await DirectoryIndex.SizesAsync(parent);
 
         return sizes.GetValueOrDefault(Path.GetFileName(path));
     }
@@ -195,8 +197,9 @@ internal static class PathProperties
         out uint freeClusters, out uint totalClusters);
 
     /// <summary>The owner and group names from <c>stat</c>, which reports them in one line.</summary>
-    private static (string? Owner, string? Group) Ownership(string path) =>
-        Try.Run(() =>
+    private static async Task<(string? Owner, string? Group)> OwnershipAsync(string path)
+    {
+        try
         {
             var start = new ProcessStartInfo("stat")
             {
@@ -213,12 +216,27 @@ internal static class PathProperties
             if (process is null)
                 return (null, null);
 
-            var text = process.StandardOutput.ReadToEnd();
-            process.WaitForExit(1000);
+            var text = await process.StandardOutput.ReadToEndAsync();
+
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+
+            try
+            {
+                await process.WaitForExitAsync(timeout.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                // A helper that left its output but did not exit is answered with what it printed.
+            }
 
             var lines = text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
             return lines.Length >= 2 ? (lines[0], lines[1]) : (null, null);
-        }).GetOrElse(_ => ((string?)null, (string?)null));
+        }
+        catch
+        {
+            return (null, null);
+        }
+    }
 
     private static long ToMilliseconds(DateTime value) =>
         new DateTimeOffset(value).ToUnixTimeMilliseconds();

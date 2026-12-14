@@ -34,7 +34,7 @@ internal static class StartMenuShortcuts
             return new(false, null, false, "Administrator rights are required for the all-users Start menu.");
         }
 
-        return await Task.Run(() => CreateDirect(path, machine ? "machine" : "user", pin));
+        return await Task.Run(() => CreateDirectAsync(path, machine ? "machine" : "user", pin));
     }
 
     /// <summary>The elevated helper's entry point; the shortcut and its pin are its whole job.</summary>
@@ -48,10 +48,12 @@ internal static class StartMenuShortcuts
         var pin = args[index + 2] == "1";
         var path = args[index + 3];
 
-        return CreateDirect(path, scope, pin).Ok ? 0 : 1;
+        // The elevated helper is a short-lived process whose Main is synchronous, so waiting here
+        // only holds its own startup thread before it exits.
+        return CreateDirectAsync(path, scope, pin).GetAwaiter().GetResult().Ok ? 0 : 1;
     }
 
-    private static StartMenuPayload CreateDirect(string path, string scope, bool pin)
+    private static async Task<StartMenuPayload> CreateDirectAsync(string path, string scope, bool pin)
     {
         var machine = string.Equals(scope, "machine", StringComparison.OrdinalIgnoreCase);
         var directory = MenuDirectory(machine);
@@ -73,14 +75,14 @@ internal static class StartMenuShortcuts
 
         if (!File.Exists(shortcut))
         {
-            var created = Try.Run(() => StaThread.RunAsync(() => Write(shortcut, path)).GetAwaiter().GetResult())
+            var created = (await Try.Run(() => StaThread.RunAsync(() => Write(shortcut, path))))
                 .GetOrElse(_ => false);
 
             if (!created)
                 return new(false, null, false, "The shortcut could not be created.");
         }
 
-        var pinned = pin && Try.Run(() => StaThread.RunAsync(() => Pin(shortcut)).GetAwaiter().GetResult())
+        var pinned = pin && (await Try.Run(() => StaThread.RunAsync(() => Pin(shortcut))))
             .GetOrElse(_ => false);
 
         return new(true, shortcut, pinned,

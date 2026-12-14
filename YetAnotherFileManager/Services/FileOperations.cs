@@ -36,7 +36,7 @@ internal static partial class FileOperations
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return ([], false);
         if (!Directory.Exists(directory)) return ([], false);
 
-        var (paths, move, read) = ClipboardService.ReadFiles();
+        var (paths, move, read) = await ClipboardService.ReadFilesAsync();
         if (read && paths.Count > 0)
             return await PasteFilesAsync(directory, paths, move, decisions);
 
@@ -53,7 +53,7 @@ internal static partial class FileOperations
 
         // A move consumes the clipboard; a copy stays so the same files can be pasted again.
         if (move)
-            ClipboardService.Clear();
+            await ClipboardService.ClearAsync();
 
         if (created.Count == 0)
             return ([], false);
@@ -84,13 +84,13 @@ internal static partial class FileOperations
     /// <summary>Turns clipboard text or a bitmap into a real file when no files were copied.</summary>
     private static async Task<List<string>> PasteContentAsync(string directory)
     {
-        if (ClipboardService.ReadImagePng() is { Length: > 0 } image)
+        if (await ClipboardService.ReadImagePngAsync() is { Length: > 0 } image)
             return await CreatePastedFileAsync(directory, PastedName("Pasted image", "Pasted image"), ".png", image,
                 "Paste image") is { } pastedImage
                 ? [pastedImage]
                 : [];
 
-        if (ClipboardService.ReadText() is { Length: > 0 } text)
+        if (await ClipboardService.ReadTextAsync() is { Length: > 0 } text)
             return await CreatePastedFileAsync(directory, PastedName("Pasted text", "Pasted text"), ".txt",
                 Encoding.UTF8.GetBytes(text), "Paste text") is { } pastedText
                 ? [pastedText]
@@ -164,7 +164,7 @@ internal static partial class FileOperations
     {
         try
         {
-            File.WriteAllBytes(path, content);
+            await File.WriteAllBytesAsync(path, content);
             return new(true, ParentsOf([path]));
         }
         catch (Exception ex) when (OperatingSystem.IsWindows() && !ElevatedOperation.IsHelper
@@ -509,7 +509,7 @@ internal static partial class FileOperations
 
         // Windows only turns the flag on while the folder is still empty.
         if (caseSensitive)
-            CaseFolders.MarkNew(path);
+            await CaseFolders.MarkNewAsync(path);
 
         FileHistory.Instance.Record("New folder",
             paths: [path],
@@ -963,7 +963,7 @@ internal static partial class FileOperations
             // A 7-Zip volume is a plain cut of the finished file: the parts still read back as one
             // archive, and the engine writes that file whole before it is cut.
             if (split > 0)
-                SplitArchive(output, split);
+                await Task.Run(() => SplitArchive(output, split));
 
             cancellationToken.ThrowIfCancellationRequested();
             TaskCenter.Instance.Complete(taskId);
@@ -1179,14 +1179,13 @@ internal static partial class FileOperations
     }
 
     /// <summary>Opens the shell's properties sheet for the selected entries.</summary>
-    public static Task ShowPropertiesAsync(IReadOnlyList<string> paths) =>
-        Task.Run(() =>
-        {
-            if (!OperatingSystem.IsWindows() || paths.Count == 0)
-                return;
+    public static async Task ShowPropertiesAsync(IReadOnlyList<string> paths)
+    {
+        if (!OperatingSystem.IsWindows() || paths.Count == 0)
+            return;
 
-            ShowWindowsProperties(paths[0]);
-        });
+        await ShowWindowsPropertiesAsync(paths[0]);
+    }
 
     /// <summary>
     ///     The window's properties action. Windows can open its own sheet (either because the user
@@ -1209,23 +1208,31 @@ internal static partial class FileOperations
 
     /// <summary>Reads the details without any chance of opening the shell sheet.</summary>
     public static Task<List<PathPropertiesInfo>> PropertyInfosAsync(IReadOnlyList<string> paths) =>
-        Task.Run(() => paths.Take(64).Select(path => PathProperties.Read(path, IconSource(path))).ToList());
+        Task.Run(async () =>
+        {
+            var result = new List<PathPropertiesInfo>();
+
+            foreach (var path in paths.Take(64))
+                result.Add(await PathProperties.ReadAsync(path, await IconSourceAsync(path)));
+
+            return result;
+        });
 
     /// <summary>The icon override stored in the parent's index, if this entry has one.</summary>
-    private static string? IconSource(string path)
+    private static async Task<string?> IconSourceAsync(string path)
     {
         var parent = Path.GetDirectoryName(path);
 
         if (parent is not { Length: > 0 } || !Directory.Exists(parent))
             return null;
 
-        return DirectoryIndex.IconsAsync(parent).GetAwaiter().GetResult()
-            .GetValueOrDefault(Path.GetFileName(path));
+        var icons = await DirectoryIndex.IconsAsync(parent);
+        return icons.GetValueOrDefault(Path.GetFileName(path));
     }
 
     /// <summary>Applies the flags the properties page lets the user change.</summary>
     public static Task<PropertiesEditResult> ApplyPropertiesAsync(PropertiesEditRequest? request) =>
-        Task.Run(() =>
+        Task.Run(async () =>
         {
             if (request is not { Path.Length: > 0 })
                 return new PropertiesEditResult(false, "No path was given.", null);
@@ -1265,7 +1272,8 @@ internal static partial class FileOperations
                 return new PropertiesEditResult(false, exception.Message, null);
             }
 
-            return new PropertiesEditResult(true, null, PathProperties.Read(path, IconSource(path)));
+            return new PropertiesEditResult(true, null,
+                await PathProperties.ReadAsync(path, await IconSourceAsync(path)));
         });
 
     /// <summary>Applies one unix mode to every entry below a folder, skipping links.</summary>
@@ -1290,12 +1298,13 @@ internal static partial class FileOperations
     }
 
     [SupportedOSPlatform("windows")]
-    private static void ShowWindowsProperties(string path)    {
+    private static async Task ShowWindowsPropertiesAsync(string path)
+    {
         // SHObjectProperties is the shell's own entry point and does not depend on a registered
         // "properties" verb, which Process.Start needs and which several file types lack.
-        var shown = Try.Run(() => StaThread.RunAsync(() =>
-                SHObjectProperties(WindowManager.Instance.WindowHandle, ShopFilepath, path, null))
-            .GetAwaiter().GetResult()).GetOrElse(_ => false);
+        var shown = (await Try.Run(() => StaThread.RunAsync(() =>
+                SHObjectProperties(WindowManager.Instance.WindowHandle, ShopFilepath, path, null))))
+            .GetOrElse(_ => false);
 
         if (shown)
             return;

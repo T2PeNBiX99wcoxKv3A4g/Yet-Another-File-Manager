@@ -36,18 +36,22 @@ internal partial class StartupService
     private StartupService()
     {
         // This runs before the window exists and the work below spawns schtasks, which is slow when
-        // the machine is still busy logging on. Nothing on screen needs the answer, so it waits.
-        _ = Task.Run(() => Try.Run(Reconcile));
+        // the machine is still busy logging on. Nothing on screen needs the answer, so it runs
+        // beside startup instead of holding the window back.
+        _ = Task.Run(async () =>
+        {
+            await Try.Run(() => ReconcileAsync());
+        });
     }
 
     /// <summary>Removes the logon entry the other mode owns, once the stored mode is confirmed.</summary>
-    private void Reconcile()
+    private async Task ReconcileAsync()
     {
         var mode = SettingsService.Instance.Current.Startup;
 
         // The filesystem says which entry is live: a shortcut that still starts this copy counts,
         // even when the stored mode names a task that no longer exists.
-        if (!IsActive(mode) && _shortcut.IsCurrent)
+        if (!await IsActiveAsync(mode) && _shortcut.IsCurrent)
         {
             Adopt("shortcut");
             mode = "shortcut";
@@ -66,7 +70,7 @@ internal partial class StartupService
             return;
         }
 
-        if (mode == "task" && _shortcut.IsEnabled && TaskCurrent())
+        if (mode == "task" && _shortcut.IsEnabled && await TaskCurrentAsync())
             _shortcut.SetEnabled(false);
     }
 
@@ -81,10 +85,10 @@ internal partial class StartupService
         Path.Combine(HomeConfig(), "systemd", "user", "default.target.wants", UnitName);
 
     [NativeMessage("app.startup")]
-    private NativeResponse Status(NativeContext context)
+    private async Task<NativeResponse?> StatusAsync(NativeContext context)
     {
         var stored = SettingsService.Instance.Current.Startup;
-        var active = IsActive(stored);
+        var active = await IsActiveAsync(stored);
 
         // A shortcut that starts this copy is the login entry, even when the stored mode still names
         // a task that is gone: the user sees one in the Startup folder and expects it to count.
@@ -121,19 +125,20 @@ internal partial class StartupService
         var (ok, error) = await ApplyAsync(mode, true);
         if (!ok)
             return context.Reply("app.startup.set.result",
-                new StartupStatusPayload(true, StatusMode(), IsActive(mode), error));
+                new StartupStatusPayload(true, await StatusModeAsync(), await IsActiveAsync(mode), error));
 
         await SettingsService.Instance.UpdateAsync(settings => settings with
         {
             StartupMode = mode
         });
-        return context.Reply("app.startup.set.result", new StartupStatusPayload(true, mode, IsActive(mode), null));
+        return context.Reply("app.startup.set.result",
+            new StartupStatusPayload(true, mode, await IsActiveAsync(mode), null));
     }
 
-    private string StatusMode()
+    private async Task<string> StatusModeAsync()
     {
         var stored = SettingsService.Instance.Current.Startup;
-        if (IsActive(stored))
+        if (await IsActiveAsync(stored))
             return stored;
 
         return _shortcut.IsCurrent ? "shortcut" : "none";
@@ -145,7 +150,7 @@ internal partial class StartupService
         switch (mode)
         {
             case "shortcut":
-                RemoveTask();
+                await RemoveTaskAsync();
                 return _shortcut.SetEnabled(true)
                     ? (true, null)
                     : (false, "The executable path is unknown.");
@@ -161,17 +166,23 @@ internal partial class StartupService
 
             default:
                 _shortcut.SetEnabled(false);
-                RemoveTask();
+                await RemoveTaskAsync();
                 return (true, null);
         }
     }
 
-    private bool IsActive(string mode) => mode switch
+    private async Task<bool> IsActiveAsync(string mode)
     {
-        "shortcut" => _shortcut.IsCurrent,
-        "task" => TaskCurrent(),
-        _ => false
-    };
+        switch (mode)
+        {
+            case "shortcut":
+                return _shortcut.IsCurrent;
+            case "task":
+                return await TaskCurrentAsync();
+            default:
+                return false;
+        }
+    }
 
     private static async Task<(bool Ok, string? Error)> CreateTaskAsync()
     {
@@ -214,11 +225,11 @@ internal partial class StartupService
         return (false, "This platform has no task mechanism.");
     }
 
-    private static void RemoveTask()
+    private static async Task RemoveTaskAsync()
     {
         if (OperatingSystem.IsWindows())
         {
-            if (TaskExists())
+            if (await TaskExistsAsync())
                 _ = RunElevatedHelperAsync("delete");
             return;
         }
@@ -231,12 +242,11 @@ internal partial class StartupService
         _ = Task.Run(async () => await RunAsync("systemctl", ["--user", "daemon-reload"]));
     }
 
-    private static bool TaskExists()
+    private static async Task<bool> TaskExistsAsync()
     {
         if (OperatingSystem.IsWindows())
         {
-            // Query is synchronous and quick; the settings page asks only when it opens.
-            var result = RunAsync("schtasks", ["/Query", "/TN", TaskName]).GetAwaiter().GetResult();
+            var result = await RunAsync("schtasks", ["/Query", "/TN", TaskName]);
             return result.Code == 0;
         }
 
@@ -244,14 +254,14 @@ internal partial class StartupService
     }
 
     /// <summary>Whether the logon task or user unit starts the running executable.</summary>
-    private static bool TaskCurrent()
+    private static async Task<bool> TaskCurrentAsync()
     {
         if (Executable is not { Length: > 0 } executable)
             return false;
 
         if (OperatingSystem.IsLinux())
         {
-            var unit = Try.Run(() => File.ReadAllText(UnitPath)).GetOrNull();
+            var unit = (await Try.Run(() => File.ReadAllTextAsync(UnitPath))).GetOrNull();
             var exec = unit?.Split('\n')
                 .FirstOrDefault(line => line.TrimStart().StartsWith("ExecStart=", StringComparison.Ordinal));
 
@@ -262,7 +272,7 @@ internal partial class StartupService
         if (!OperatingSystem.IsWindows())
             return false;
 
-        var (code, output) = RunAsync("schtasks", ["/Query", "/TN", TaskName, "/XML"]).GetAwaiter().GetResult();
+        var (code, output) = await RunAsync("schtasks", ["/Query", "/TN", TaskName, "/XML"]);
         if (code != 0)
             return false;
 

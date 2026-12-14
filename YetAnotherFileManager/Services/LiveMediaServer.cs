@@ -6,6 +6,7 @@ using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -170,22 +171,35 @@ internal static class LiveMediaServer
     private static async Task RunSessionAsync(WebSocket socket, string path, int width, int height,
         CancellationToken token)
     {
-        var session = new NativeVideoSession(path, width, height,
-            (duration, frameWidth, frameHeight, hasAudio) => SendText(socket,
-                string.Create(CultureInfo.InvariantCulture,
-                    $"{{\"type\":\"ready\",\"duration\":{duration:0.###},\"width\":{frameWidth},\"height\":{frameHeight},\"hasAudio\":{(hasAudio ? "true" : "false")}}}"),
-                token),
-            (ptsMs, rgba, frameWidth, frameHeight) => SendFrame(socket, ptsMs, rgba, frameWidth, frameHeight, token),
-            (ptsMs, pcm) => SendAudio(socket, ptsMs, pcm, token),
-            () => SendText(socket, "{\"type\":\"end\"}", token),
-            message => SendText(socket,
-                "{\"type\":\"error\",\"message\":\"" + JsonEncodedText.Encode(message).ToString() + "\"}", token));
+        // The decoder delivers frames and audio from its own thread; a single ordered queue drained
+        // by one writer task keeps every packet in order without blocking that decoder on the
+        // socket's send. The writer owns a rented buffer until it has sent it.
+        var queue = Channel.CreateUnbounded<Outgoing>(new UnboundedChannelOptions
+        {
+            SingleReader = true,
+            AllowSynchronousContinuations = false
+        });
+
+        using var sendStop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var writer = DrainAsync(socket, queue.Reader, sendStop.Token);
+        NativeVideoSession? session = null;
 
         var buffer = new byte[4096];
         using var incoming = new MemoryStream();
 
         try
         {
+            session = new NativeVideoSession(path, width, height,
+                (duration, frameWidth, frameHeight, hasAudio) => SendText(queue.Writer,
+                    string.Create(CultureInfo.InvariantCulture,
+                        $"{{\"type\":\"ready\",\"duration\":{duration:0.###},\"width\":{frameWidth},\"height\":{frameHeight},\"hasAudio\":{(hasAudio ? "true" : "false")}}}")),
+                (ptsMs, rgba, frameWidth, frameHeight) =>
+                    SendFrame(queue.Writer, ptsMs, rgba, frameWidth, frameHeight),
+                (ptsMs, pcm) => SendAudio(queue.Writer, ptsMs, pcm),
+                () => SendText(queue.Writer, "{\"type\":\"end\"}"),
+                message => SendText(queue.Writer,
+                    "{\"type\":\"error\",\"message\":\"" + JsonEncodedText.Encode(message).ToString() + "\"}"));
+
             while (socket.State == WebSocketState.Open)
             {
                 var result = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), token);
@@ -202,7 +216,7 @@ internal static class LiveMediaServer
                 if (result.MessageType != WebSocketMessageType.Text)
                     continue;
 
-                if (!HandleCommand(session, text))
+                if (!HandleCommand(session!, text))
                     break;
             }
         }
@@ -216,7 +230,29 @@ internal static class LiveMediaServer
         }
         finally
         {
-            session.Dispose();
+            session?.Dispose();
+
+            // Let the writer send what the decoder already handed over, in order, before closing.
+            queue.Writer.TryComplete();
+
+            try
+            {
+                await writer.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+            }
+            catch
+            {
+                // A stalled peer: cancel the pending send so the writer can finish and release buffers.
+                sendStop.Cancel();
+
+                try
+                {
+                    await writer;
+                }
+                catch
+                {
+                    // The writer only ends on cancellation here; the socket is closed below.
+                }
+            }
 
             try
             {
@@ -226,6 +262,30 @@ internal static class LiveMediaServer
             catch
             {
                 // The peer may already be gone.
+            }
+        }
+    }
+
+    private readonly record struct Outgoing(byte[] Buffer, int Length, WebSocketMessageType Type, bool Pooled);
+
+    /// <summary>One writer sends every packet in the order it was queued.</summary>
+    private static async Task DrainAsync(WebSocket socket, ChannelReader<Outgoing> reader, CancellationToken token)
+    {
+        await foreach (var message in reader.ReadAllAsync())
+        {
+            try
+            {
+                await socket.SendAsync(new ArraySegment<byte>(message.Buffer, 0, message.Length), message.Type,
+                    true, token);
+            }
+            catch
+            {
+                // A closed socket is noticed by the receive loop, which disposes the decoder.
+            }
+            finally
+            {
+                if (message.Pooled)
+                    ArrayPool<byte>.Shared.Return(message.Buffer);
             }
         }
     }
@@ -262,22 +322,13 @@ internal static class LiveMediaServer
         }
     }
 
-    private static void SendText(WebSocket socket, string text, CancellationToken token)
+    private static void SendText(ChannelWriter<Outgoing> output, string text)
     {
-        try
-        {
-            var bytes = Encoding.UTF8.GetBytes(text);
-            socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, token)
-                .GetAwaiter().GetResult();
-        }
-        catch
-        {
-            // A closed socket is noticed by the receive loop, which disposes the decoder.
-        }
+        var bytes = Encoding.UTF8.GetBytes(text);
+        output.TryWrite(new Outgoing(bytes, bytes.Length, WebSocketMessageType.Text, false));
     }
 
-    private static void SendFrame(WebSocket socket, long ptsMs, byte[] rgba, int width, int height,
-        CancellationToken token)
+    private static void SendFrame(ChannelWriter<Outgoing> output, long ptsMs, byte[] rgba, int width, int height)
     {
         var length = 17 + rgba.Length;
         var packet = ArrayPool<byte>.Shared.Rent(length);
@@ -289,20 +340,20 @@ internal static class LiveMediaServer
             BinaryPrimitives.WriteInt32LittleEndian(packet.AsSpan(9), width);
             BinaryPrimitives.WriteInt32LittleEndian(packet.AsSpan(13), height);
             Buffer.BlockCopy(rgba, 0, packet, 17, rgba.Length);
-            socket.SendAsync(new ArraySegment<byte>(packet, 0, length), WebSocketMessageType.Binary, true, token)
-                .GetAwaiter().GetResult();
+
+            if (output.TryWrite(new Outgoing(packet, length, WebSocketMessageType.Binary, true)))
+                return;
         }
         catch
         {
-            // See SendText.
+            // A callback must never unwind into the decoder thread.
         }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(packet);
-        }
+
+        // The queue is closed or could not take the packet, so the rented buffer goes back now.
+        ArrayPool<byte>.Shared.Return(packet);
     }
 
-    private static void SendAudio(WebSocket socket, long ptsMs, byte[] pcm, CancellationToken token)
+    private static void SendAudio(ChannelWriter<Outgoing> output, long ptsMs, byte[] pcm)
     {
         var length = 13 + pcm.Length;
         var packet = ArrayPool<byte>.Shared.Rent(length);
@@ -313,17 +364,16 @@ internal static class LiveMediaServer
             BinaryPrimitives.WriteInt64LittleEndian(packet.AsSpan(1), ptsMs);
             BinaryPrimitives.WriteInt32LittleEndian(packet.AsSpan(9), pcm.Length);
             Buffer.BlockCopy(pcm, 0, packet, 13, pcm.Length);
-            socket.SendAsync(new ArraySegment<byte>(packet, 0, length), WebSocketMessageType.Binary, true, token)
-                .GetAwaiter().GetResult();
+
+            if (output.TryWrite(new Outgoing(packet, length, WebSocketMessageType.Binary, true)))
+                return;
         }
         catch
         {
-            // See SendText.
+            // See SendFrame.
         }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(packet);
-        }
+
+        ArrayPool<byte>.Shared.Return(packet);
     }
 }
 

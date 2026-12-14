@@ -68,7 +68,7 @@ internal partial class FileSystemService
             real.AddRange(copies);
         }
 
-        return ClipboardService.Copy(real, canMove);
+        return await ClipboardService.CopyAsync(real, canMove);
     }
 
     /// <summary>
