@@ -33,7 +33,9 @@ mod windows_impl {
     use windows::Win32::System::Com::{
         CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
     };
-    use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODA_DRAWENTIRE, ODT_MENU};
+    use windows::Win32::UI::Controls::{
+        DRAWITEMSTRUCT, ODA_DRAWENTIRE, ODT_MENU, ODS_CHECKED, ODS_DISABLED, ODS_FLAGS, ODS_GRAYED,
+    };
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
     use windows::Win32::UI::Shell::{
         IContextMenu, IContextMenu2, IContextMenu3, ILFindLastID, IShellFolder, SHBindToParent, SHParseDisplayName,
@@ -324,7 +326,7 @@ mod windows_impl {
             // A handler may paint its entry instead of handing over a bitmap; this process owns
             // the menu, so it can ask for that painting without the shell being involved.
             if icon.is_none() {
-                icon = draw_icon(session, menu, info.wID);
+                icon = draw_icon(session, menu, info.wID, draw_state(info.fState.0));
             }
 
             if !info.hSubMenu.is_invalid() {
@@ -363,11 +365,39 @@ mod windows_impl {
         }
     }
 
+    /// The `itemState` a menu owner-draw handler expects in `WM_DRAWITEM`, derived from the menu
+    /// item state so checked and disabled entries paint their matching glyph.
+    fn draw_state(state: u32) -> ODS_FLAGS {
+        let mut flags = 0u32;
+
+        if state & MFS_CHECKED.0 != 0 {
+            flags |= ODS_CHECKED.0;
+        }
+
+        if state & MFS_DISABLED.0 != 0 {
+            flags |= ODS_DISABLED.0 | ODS_GRAYED.0;
+        }
+
+        ODS_FLAGS(flags)
+    }
+
     unsafe fn draw_icon(
         session: &Session,
         menu: windows::Win32::UI::WindowsAndMessaging::HMENU,
         id: u32,
+        item_state: ODS_FLAGS,
     ) -> Option<String> {
+        let context3 = session.context.cast::<IContextMenu3>().ok();
+        let context2 = if context3.is_none() {
+            session.context.cast::<IContextMenu2>().ok()
+        } else {
+            None
+        };
+
+        if context3.is_none() && context2.is_none() {
+            return None;
+        }
+
         let size = 20i32;
 
         let mut info = BITMAPINFO::default();
@@ -395,8 +425,8 @@ mod windows_impl {
             return None;
         }
 
-        let pixels = std::slice::from_raw_parts_mut(bits as *mut u8, (size * size * 4) as usize);
-        pixels.fill(0);
+        let length = (size * size * 4) as usize;
+        std::ptr::write_bytes(bits as *mut u8, 0, length);
 
         let old = SelectObject(dc, HGDIOBJ(bitmap.0));
 
@@ -404,20 +434,26 @@ mod windows_impl {
         draw.CtlType = ODT_MENU;
         draw.itemID = id;
         draw.itemAction = ODA_DRAWENTIRE;
+        draw.itemState = item_state;
         draw.hwndItem = HWND(menu.0);
         draw.hDC = dc;
         draw.rcItem = RECT { left: 0, top: 0, right: size, bottom: size };
 
         let lparam = LPARAM(&mut draw as *mut _ as isize);
-        let handled = if let Ok(context3) = session.context.cast::<IContextMenu3>() {
+        let handled = if let Some(context3) = &context3 {
             context3.HandleMenuMsg2(WM_DRAWITEM, WPARAM(id as usize), lparam, None).is_ok()
-        } else if let Ok(context2) = session.context.cast::<IContextMenu2>() {
+        } else if let Some(context2) = &context2 {
             context2.HandleMenuMsg(WM_DRAWITEM, WPARAM(id as usize), lparam).is_ok()
         } else {
             false
         };
 
         SelectObject(dc, old);
+
+        // The DIB bits belong to the bitmap, so they are copied out before the bitmap is deleted.
+        let pixels = std::slice::from_raw_parts(bits as *const u8, length);
+        let mut rgba = pixels.to_vec();
+
         let _ = DeleteObject(HGDIOBJ(bitmap.0));
         let _ = DeleteDC(dc);
         ReleaseDC(None, screen);
@@ -426,28 +462,47 @@ mod windows_impl {
             return None;
         }
 
-        // GDI hands back BGRA. A handler that painted without alpha leaves it at zero, so an
-        // otherwise empty image would vanish; opaque black is treated as "nothing drawn".
+        let (has_alpha, has_content) = normalize_bgra(&mut rgba);
+        if !has_content {
+            return None;
+        }
+
+        // A handler that paints with plain GDI leaves alpha at zero; only the pixels it coloured
+        // become opaque, so untouched pixels stay transparent instead of becoming a black square.
+        if !has_alpha {
+            opaque_painted(&mut rgba);
+        }
+
+        png_data_url(size as u32, size as u32, &rgba)
+    }
+
+    /// Swaps GDI's BGRA into RGBA in place and reports `(has_alpha, has_content)`. An untouched
+    /// DIB pixel is all zero, so any non-zero byte is content; a black glyph with alpha set counts.
+    fn normalize_bgra(pixels: &mut [u8]) -> (bool, bool) {
         let mut has_alpha = false;
         let mut has_content = false;
 
         for pixel in pixels.chunks_exact_mut(4) {
             pixel.swap(0, 2);
             has_alpha |= pixel[3] != 0;
-            has_content |= pixel[0] != 0 || pixel[1] != 0 || pixel[2] != 0;
+            has_content |= pixel[0] != 0 || pixel[1] != 0 || pixel[2] != 0 || pixel[3] != 0;
         }
 
-        if !has_content {
-            return None;
-        }
+        (has_alpha, has_content)
+    }
 
-        if !has_alpha {
-            for pixel in pixels.chunks_exact_mut(4) {
+    fn opaque_painted(pixels: &mut [u8]) {
+        for pixel in pixels.chunks_exact_mut(4) {
+            if pixel[0] != 0 || pixel[1] != 0 || pixel[2] != 0 {
                 pixel[3] = 255;
             }
         }
+    }
 
-        png_data_url(size as u32, size as u32, pixels)
+    fn opaque_all(pixels: &mut [u8]) {
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel[3] = 255;
+        }
     }
 
     fn menu_icon(bitmap: HBITMAP) -> Option<String> {
@@ -487,8 +542,8 @@ mod windows_impl {
         let mut pixels = vec![0u8; (width * height * 4) as usize];
         let screen = GetDC(None);
         let dc = CreateCompatibleDC(Some(screen));
-        let old = SelectObject(dc, HGDIOBJ(bitmap.0));
 
+        // GetDIBits requires that the bitmap is not selected into the DC.
         let lines = GetDIBits(
             dc,
             bitmap,
@@ -499,7 +554,6 @@ mod windows_impl {
             DIB_RGB_COLORS,
         );
 
-        SelectObject(dc, old);
         let _ = DeleteDC(dc);
         ReleaseDC(None, screen);
 
@@ -507,17 +561,14 @@ mod windows_impl {
             return None;
         }
 
-        // GDI hands back BGRA; the alpha channel is zero on older icon bitmaps.
-        let mut has_alpha = false;
-        for pixel in pixels.chunks_exact_mut(4) {
-            pixel.swap(0, 2);
-            has_alpha |= pixel[3] != 0;
+        let (has_alpha, has_content) = normalize_bgra(&mut pixels);
+        if !has_content {
+            return None;
         }
 
+        // A bitmap with no alpha channel is an opaque image (older icon bitmaps).
         if !has_alpha {
-            for pixel in pixels.chunks_exact_mut(4) {
-                pixel[3] = 255;
-            }
+            opaque_all(&mut pixels);
         }
 
         png_data_url(width, height, &pixels)
@@ -667,5 +718,76 @@ mod windows_impl {
 
     fn wide_string(value: &str) -> Vec<u16> {
         value.encode_utf16().chain(Some(0)).collect()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn bgra_swap_and_alpha_detection() {
+            // Opaque black and translucent blue, stored as GDI BGRA.
+            let mut pixels = [0u8, 0, 0, 255, 255, 128, 64, 128];
+            let (has_alpha, has_content) = normalize_bgra(&mut pixels);
+
+            assert!(has_alpha);
+            assert!(has_content);
+            assert_eq!(pixels, [0, 0, 0, 255, 64, 128, 255, 128]);
+        }
+
+        #[test]
+        fn black_with_alpha_is_content() {
+            let mut pixels = [0u8, 0, 0, 255];
+            let (has_alpha, has_content) = normalize_bgra(&mut pixels);
+
+            assert!(has_alpha);
+            assert!(has_content);
+        }
+
+        #[test]
+        fn colour_without_alpha_is_content_but_not_alpha() {
+            let mut pixels = [10u8, 20, 30, 0];
+            let (has_alpha, has_content) = normalize_bgra(&mut pixels);
+
+            assert!(!has_alpha);
+            assert!(has_content);
+            assert_eq!(pixels, [30, 20, 10, 0]);
+        }
+
+        #[test]
+        fn empty_pixels_have_no_content() {
+            let mut pixels = [0u8; 16];
+            let (has_alpha, has_content) = normalize_bgra(&mut pixels);
+
+            assert!(!has_alpha);
+            assert!(!has_content);
+        }
+
+        #[test]
+        fn opaque_painted_keeps_untouched_pixels_transparent() {
+            let mut pixels = [0u8, 0, 0, 0, 30, 20, 10, 0];
+            opaque_painted(&mut pixels);
+
+            assert_eq!(pixels, [0, 0, 0, 0, 30, 20, 10, 255]);
+        }
+
+        #[test]
+        fn opaque_all_marks_every_pixel() {
+            let mut pixels = [0u8, 0, 0, 0, 30, 20, 10, 0];
+            opaque_all(&mut pixels);
+
+            assert_eq!(pixels, [0, 0, 0, 255, 30, 20, 10, 255]);
+        }
+
+        #[test]
+        fn draw_state_maps_checked_and_disabled() {
+            assert_eq!(draw_state(0).0, 0);
+            assert_eq!(draw_state(MFS_CHECKED.0).0, ODS_CHECKED.0);
+            assert_eq!(draw_state(MFS_DISABLED.0).0, ODS_DISABLED.0 | ODS_GRAYED.0);
+            assert_eq!(
+                draw_state(MFS_CHECKED.0 | MFS_DISABLED.0).0,
+                ODS_CHECKED.0 | ODS_DISABLED.0 | ODS_GRAYED.0
+            );
+        }
     }
 }
