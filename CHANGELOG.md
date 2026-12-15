@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.86.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.85.1..v0.86.0) - 2026-12-15
+
+### ⛰️  Features
+
+- *(platform)* Report tray availability and hide tray-only settings - ([b2068ca](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/b2068caa84cc61df0d1fcfc6848775b8b081a176))
+
+### 🐛 Bug Fixes
+
+- *(fs)* Reprioritize queued walker jobs immediately on focus switch - ([c1c2735](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/c1c2735e8f4c98c5bbff885119984f8098eb84b5))
+- *(linux)* Use real mount points and skip the Windows image lock scan - ([2697da7](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/2697da794de34e874430c45afc544e352838715a))
+- *(platform)* Guard OS-only backend features and add platform attributes - ([3186b1d](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/3186b1d6c214d9d0091ba2b4a4c47fbfe09ad725))
+- *(ui)* Hide platform-only features on unsupported systems - ([af5242e](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/af5242e97c97e796831511ed42673e36cf7ca026))
+
+### 🚜 Refactor
+
+- *(platform)* Use shared PhotinoNETUtils path and tray helpers - ([dec6234](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/dec623481ac18d248884b79fd1a8a0335a715992))
+
+### 🧪 Testing
+
+- *(fs)* Make the upper-case index artifact test platform aware - ([0366aff](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/0366aff19aa35b75605a363bdc62afad1a356df1))
+- *(fs)* Make walker focus-priority tests deterministic on Linux - ([e1a27bb](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/e1a27bb87f2543d8a1c1b154335aeececb3f8760))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([fba4892](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/fba489247b061372fc41257b1920c57fb218995a))
+
+
 ## [0.85.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.85.0..v0.85.1) - 2026-12-15
 
 ### 🐛 Bug Fixes
