@@ -13,7 +13,7 @@ namespace YetAnotherFileManager.Services;
 [Singleton]
 internal partial class DirectoryWatcher
 {
-    private static readonly StringComparer PathComparer = PlatformPath.Comparer;
+    private static readonly StringComparer PathComparer = PathComparison.Comparer;
     private readonly Lock _gate = new();
 
     /// <summary>The folder timestamp each watched folder was last reported with, by path.</summary>

@@ -1,5 +1,6 @@
 using PhotinoNetUtils.Extensions;
 using PhotinoNetUtils.Localization;
+using PhotinoNetUtils.Utils;
 using Serilog;
 using YetAnotherFileManager.Messaging;
 
@@ -237,7 +238,7 @@ internal static class NestedExtract
     }
 
     private static bool IsInside(string root, string file) =>
-        Try.Run(() => Path.GetFullPath(file).StartsWith(root, PlatformPath.Comparison))
+        Try.Run(() => Path.GetFullPath(file).StartsWith(root, PathComparison.Comparison))
             .GetOrElse(_ => false);
 
     /// <summary>Drops the folder a failed extraction started in; it held nothing before this pass.</summary>

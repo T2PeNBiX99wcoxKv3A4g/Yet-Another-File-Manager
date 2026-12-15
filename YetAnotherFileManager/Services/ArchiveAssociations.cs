@@ -77,7 +77,7 @@ internal static class ArchiveAssociations
                                                         && Try.Run(() => string.Equals(
                                                             Path.GetFullPath(registeredPath),
                                                             Path.GetFullPath(current),
-                                                            PlatformPath.Comparison)).GetOrElse(_ => false);
+                                                            PathComparison.Comparison)).GetOrElse(_ => false);
 
         return new(registeredPath is { Length: > 0 }, matches, registeredPath);
     }

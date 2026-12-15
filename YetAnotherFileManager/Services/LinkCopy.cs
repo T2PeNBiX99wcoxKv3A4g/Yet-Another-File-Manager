@@ -1,3 +1,4 @@
+using PhotinoNetUtils.Utils;
 using YetAnotherFileManager.Interop;
 
 namespace YetAnotherFileManager.Services;
@@ -30,7 +31,7 @@ internal static class LinkCopy
         var linkFull = Path.GetFullPath(link);
         var prefix = sourceFull.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
 
-        if (linkFull.StartsWith(prefix, PlatformPath.Comparison))
+        if (linkFull.StartsWith(prefix, PathComparison.Comparison))
             return (false, "The copy cannot be created inside its own source folder.");
 
         try

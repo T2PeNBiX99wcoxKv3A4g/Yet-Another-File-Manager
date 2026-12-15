@@ -50,21 +50,21 @@ internal partial class GitStatus
 
     /// <summary>The answer for a repository path.</summary>
     private readonly ConcurrentDictionary<string, CachedRepository> _repositories =
-        new(PlatformPath.Comparer);
+        new(PathComparison.Comparer);
 
     private readonly ConcurrentDictionary<string, CachedRoot> _roots =
-        new(PlatformPath.Comparer);
+        new(PathComparison.Comparer);
 
     /// <summary>One run per repository at a time, so a folder wall shares it instead of starting more.</summary>
     private readonly ConcurrentDictionary<string, Task<Repository?>> _running =
-        new(PlatformPath.Comparer);
+        new(PathComparison.Comparer);
 
     /// <summary>
     ///     Repositories whose status could not be read (a timeout, a broken repository). They are left
     ///     alone for a minute instead of making every folder in them wait for the timeout again.
     /// </summary>
     private readonly ConcurrentDictionary<string, long> _unavailable =
-        new(PlatformPath.Comparer);
+        new(PathComparison.Comparer);
 
     /// <summary>Set once git turned out not to be installed, so no listing keeps asking for it.</summary>
     private volatile bool _missing;
@@ -76,7 +76,7 @@ internal partial class GitStatus
     private const int MaxRepositoryChecks = 512;
 
     private static readonly ConcurrentDictionary<string, (bool Repository, long At)> ChildRepositories =
-        new(PlatformPath.Comparer);
+        new(PathComparison.Comparer);
 
     /// <summary>
     ///     The repository badges of each folder that was scanned, so a folder painted again shows them
@@ -84,7 +84,7 @@ internal partial class GitStatus
     ///     what keeps a folder from being probed twice in a row.
     /// </summary>
     private static readonly ConcurrentDictionary<string, RepositoryScan> RepositoryScans =
-        new(PlatformPath.Comparer);
+        new(PathComparison.Comparer);
 
     /// <summary>What one scan of a folder's children found, and when it answered.</summary>
     private sealed record RepositoryScan(List<string> Names, long At);
@@ -913,7 +913,7 @@ internal partial class GitStatus
         _unavailable.TryRemove(root, out _);
 
         foreach (var key in _roots.Keys)
-            if (key.StartsWith(root, PlatformPath.Comparison))
+            if (key.StartsWith(root, PathComparison.Comparison))
                 _roots.TryRemove(key, out _);
     }
 

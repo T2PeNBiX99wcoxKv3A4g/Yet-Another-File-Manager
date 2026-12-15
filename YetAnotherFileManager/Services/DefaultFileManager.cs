@@ -89,7 +89,7 @@ internal static class DefaultFileManager
         var matches = registeredPath is { Length: > 0 } && current is { Length: > 0 }
                                                         && Try.Run(() => string.Equals(Path.GetFullPath(registeredPath),
                                                             Path.GetFullPath(current),
-                                                            PlatformPath.Comparison)).GetOrElse(_ => false);
+                                                            PathComparison.Comparison)).GetOrElse(_ => false);
 
         return new(active && registeredPath is { Length: > 0 }, matches, registeredPath);
 
@@ -290,5 +290,5 @@ internal static class DefaultFileManager
     private static bool IsCurrent(string executable) =>
         Environment.ProcessPath is { Length: > 0 } current
         && Try.Run(() => string.Equals(Path.GetFullPath(executable), Path.GetFullPath(current),
-            PlatformPath.Comparison)).GetOrElse(_ => false);
+            PathComparison.Comparison)).GetOrElse(_ => false);
 }

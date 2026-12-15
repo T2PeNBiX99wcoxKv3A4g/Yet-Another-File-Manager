@@ -4,6 +4,7 @@ using System.Runtime.Versioning;
 using System.Text;
 using PhotinoNetUtils;
 using PhotinoNetUtils.Localization;
+using PhotinoNetUtils.Utils;
 using Serilog;
 using YetAnotherFileManager.Interop;
 using YetAnotherFileManager.Messaging;
@@ -399,9 +400,9 @@ internal static partial class FileOperations
     private static extern uint GetLongPathNameW(string shortPath, StringBuilder longPath, uint bufferLength);
 
     private static bool IsInside(string file, string path) =>
-        file.Equals(path, PlatformPath.Comparison)
+        file.Equals(path, PathComparison.Comparison)
         || file.StartsWith(path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-                           + Path.DirectorySeparatorChar, PlatformPath.Comparison);
+                           + Path.DirectorySeparatorChar, PathComparison.Comparison);
 
     /// <summary>The status center's note for entries a running program keeps locked.</summary>
     private static string InUseMessage(int count, IEnumerable<RunningProgram> holders)
@@ -441,7 +442,7 @@ internal static partial class FileOperations
     private static async Task<FileHistory.Step> RestoreFromRecycleAsync(IReadOnlyList<string> paths, long deletedAt)
     {
         var entries = await RecycleBin.ListAsync();
-        var wanted = paths.Select(Normalize).ToHashSet(PlatformPath.Comparer);
+        var wanted = paths.Select(Normalize).ToHashSet(PathComparison.Comparer);
 
         var matches = entries
             .Where(entry => entry.Deleted >= deletedAt - 5000 && wanted.Contains(Normalize(entry.OriginalPath)))
@@ -487,10 +488,10 @@ internal static partial class FileOperations
             .Where(path => path.Length > 0)
             .Select(path => path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
             .Where(path => path.Length > rootLength && (File.Exists(path) || Directory.Exists(path)))
-            .Distinct(PlatformPath.Comparer)
+            .Distinct(PathComparison.Comparer)
             .ToList();
 
-        var selected = new HashSet<string>(items, PlatformPath.Comparer);
+        var selected = new HashSet<string>(items, PathComparison.Comparer);
         var kept = new List<string>(items.Count);
 
         foreach (var path in items)

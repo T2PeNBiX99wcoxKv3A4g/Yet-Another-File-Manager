@@ -134,7 +134,7 @@
              the build the managed package was released with. -->
         <PackageReference Include="Photino.Native.Rs" Version="0.5.7" />
         <!-- The 4.4.8 packages carry native 0.5.6, which restores the window icon. -->
-        <PackageReference Include="Photino.NET.Utils" Version="0.54.8" GeneratePathProperty="true" />
+        <PackageReference Include="Photino.NET.Utils" Version="0.55.0" GeneratePathProperty="true" />
     </ItemGroup>
 
     <ItemGroup>

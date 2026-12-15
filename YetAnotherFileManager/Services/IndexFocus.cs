@@ -1,3 +1,6 @@
+
+using PhotinoNetUtils.Utils;
+
 namespace YetAnotherFileManager.Services;
 
 /// <summary>
@@ -18,7 +21,7 @@ internal static class IndexFocus
 
     /// <summary>Whether this directory is the one the user is looking at.</summary>
     public static bool Is(string directory) =>
-        Current is { } current && current.Equals(Normalize(directory), PlatformPath.Comparison);
+        Current is { } current && current.Equals(Normalize(directory), PathComparison.Comparison);
 
     private static string? Normalize(string? directory) =>
         string.IsNullOrWhiteSpace(directory) ? null : Path.TrimEndingDirectorySeparator(directory);

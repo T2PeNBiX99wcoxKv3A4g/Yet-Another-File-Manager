@@ -39,7 +39,7 @@ internal partial class FileSystemService : INativeMessageHandler
     ///     changes when that file does.
     /// </summary>
     private static readonly ConcurrentDictionary<string, (bool Custom, long Stamp)> CustomFolderIcons =
-        new(PlatformPath.Comparer);
+        new(PathComparison.Comparer);
 
     /// <summary>
     ///     Types whose icon lives in the file itself or in the handler it is registered with. Asking
@@ -1440,7 +1440,7 @@ internal partial class FileSystemService : INativeMessageHandler
             return await GetPlacesAsync();
 
         var names = new Dictionary<string, string>(
-            SettingsService.Instance.Current.PlaceNameOverrides, PlatformPath.Comparer);
+            SettingsService.Instance.Current.PlaceNameOverrides, PathComparison.Comparer);
 
         if (string.IsNullOrWhiteSpace(request.Name))
             names.Remove(request.Path);
@@ -2036,7 +2036,7 @@ internal partial class FileSystemService : INativeMessageHandler
         // On a slow volume thousands of handles can take longer than the whole listing; the column
         // stays empty there instead of blocking navigation.
         const int LinkLimit = 512;
-        var links = new ConcurrentDictionary<string, int>(PlatformPath.Comparer);
+        var links = new ConcurrentDictionary<string, int>(PathComparison.Comparer);
 
         if (OperatingSystem.IsWindows() && includeLinks && infos.Count <= LinkLimit)
             await CountLinksAsync(infos, links);
@@ -2475,7 +2475,7 @@ internal partial class FileSystemService : INativeMessageHandler
         [
             .. paths
                 .Where(path => path.Length > 0 && Directory.Exists(path))
-                .DistinctBy(path => path, PlatformPath.Comparer)
+                .DistinctBy(path => path, PathComparison.Comparer)
                 .Select(path => ToPlace(path, home))
         ];
     }
@@ -2683,7 +2683,7 @@ internal partial class FileSystemService : INativeMessageHandler
             .Where(entry => !entry.IsDirectory && entry.Name.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
             .ToDictionary(entry => entry.FullPath,
                 entry => PhotinoShortcut.ReadTarget(entry.FullPath),
-                PlatformPath.Comparer);
+                PathComparison.Comparer);
 
         return targets.Count == 0
             ? entries

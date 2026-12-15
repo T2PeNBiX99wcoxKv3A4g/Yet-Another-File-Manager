@@ -1,3 +1,6 @@
+
+using PhotinoNetUtils.Utils;
+
 namespace YetAnotherFileManager.Services;
 
 /// <summary>Maps virtual archive paths to staging paths and writes staged edits back.</summary>
@@ -12,7 +15,7 @@ internal partial class FileSystemService
         // The archive file itself remains a normal file unless the caller is treating it as the
         // virtual root directory (paste, drag-and-drop, or create-folder target).
         if (!directory && string.Equals(Path.GetFullPath(path), Path.GetFullPath(archivePath),
-                PlatformPath.Comparison))
+                PathComparison.Comparison))
             return path;
 
         return await Archives.WorkspacePathAsync(path) ?? path;
@@ -87,7 +90,7 @@ internal partial class FileSystemService
     /// </summary>
     private static async Task ApplyArchiveChangesAsync(IReadOnlyList<string> paths)
     {
-        var archives = new HashSet<string>(PlatformPath.Comparer);
+        var archives = new HashSet<string>(PathComparison.Comparer);
 
         foreach (var path in paths)
             if (Archives.TryGetArchivePath(path, out var archive))

@@ -32,7 +32,7 @@ internal static class FolderIndex
 
     private const int SchemaVersion = 9;
 
-    private static readonly ConcurrentDictionary<string, bool> Unusable = new(PlatformPath.Comparer);
+    private static readonly ConcurrentDictionary<string, bool> Unusable = new(PathComparison.Comparer);
 
     /// <summary>
     ///     WAL lets a reader keep its snapshot while a write commits. The folder is checkpointed when
@@ -73,7 +73,7 @@ internal static class FolderIndex
     };
 
     /// <summary>Directories whose index attributes were already checked in this process.</summary>
-    private static readonly ConcurrentDictionary<string, bool> Checked = new(PlatformPath.Comparer);
+    private static readonly ConcurrentDictionary<string, bool> Checked = new(PathComparison.Comparer);
 
     private static readonly string[] Schema =
     [
@@ -173,7 +173,7 @@ internal static class FolderIndex
     ///     and writing would chase each other forever.
     /// </summary>
     private static readonly ConcurrentDictionary<string, long> RecentlyWritten =
-        new(PlatformPath.Comparer);
+        new(PathComparison.Comparer);
 
     private const int WriteQuietMilliseconds = 3000;
 
@@ -185,8 +185,8 @@ internal static class FolderIndex
 
     /// <summary>Excludes the index and SQLite's side files from a listing.</summary>
     public static bool IsIndexFile(ReadOnlySpan<char> name) =>
-        name.StartsWith(FileName, PlatformPath.Comparison)
-        || name.StartsWith(ConflictPrefix, PlatformPath.Comparison);
+        name.StartsWith(FileName, PathComparison.Comparison)
+        || name.StartsWith(ConflictPrefix, PathComparison.Comparison);
 
     /// <summary>Icons recorded for the entries of a directory, by entry name.</summary>
     public static Task<Dictionary<string, string>> IconsAsync(string directory) =>
@@ -242,11 +242,11 @@ internal static class FolderIndex
 
         var icons = await ReadIconsAsync(connection, shape.HasIconData, token, transaction);
 
-        var sizes = new Dictionary<string, long>(PlatformPath.Comparer);
-        var stamps = new Dictionary<string, long>(PlatformPath.Comparer);
-        var aged = new HashSet<string>(PlatformPath.Comparer);
-        var counts = new Dictionary<string, long>(PlatformPath.Comparer);
-        var tags = new Dictionary<string, List<string>>(PlatformPath.Comparer);
+        var sizes = new Dictionary<string, long>(PathComparison.Comparer);
+        var stamps = new Dictionary<string, long>(PathComparison.Comparer);
+        var aged = new HashSet<string>(PathComparison.Comparer);
+        var counts = new Dictionary<string, long>(PathComparison.Comparer);
+        var tags = new Dictionary<string, List<string>>(PathComparison.Comparer);
         Dictionary<string, string>? tagColors = null;
         DirectoryView? view = null;
 
@@ -312,7 +312,7 @@ internal static class FolderIndex
             hasData ? "SELECT name, source, mime, data FROM icons" : "SELECT name, source FROM icons",
             async reader =>
             {
-                var icons = new Dictionary<string, string>(PlatformPath.Comparer);
+                var icons = new Dictionary<string, string>(PathComparison.Comparer);
 
                 while (await reader.ReadAsync(token))
                 {
@@ -343,7 +343,7 @@ internal static class FolderIndex
             (await ShapeAsync(directory, connection, token)).Current
                 ? await ReadOnConnectionAsync(connection, "SELECT name, bytes FROM sizes", async reader =>
                 {
-                    var sizes = new Dictionary<string, long>(PlatformPath.Comparer);
+                    var sizes = new Dictionary<string, long>(PathComparison.Comparer);
 
                     while (await reader.ReadAsync(token))
                         sizes[reader.GetString(0)] = reader.GetInt64(1);
@@ -365,7 +365,7 @@ internal static class FolderIndex
                     "SELECT name, bytes, stamp, computed_at FROM sizes",
                     async reader =>
                     {
-                        var sizes = new Dictionary<string, (long, long, long)>(PlatformPath.Comparer);
+                        var sizes = new Dictionary<string, (long, long, long)>(PathComparison.Comparer);
 
                         while (await reader.ReadAsync(token))
                             sizes[reader.GetString(0)] =
@@ -531,11 +531,11 @@ internal static class FolderIndex
         ReadAsync(directory, async (connection, token) =>
         {
             if (!(await ShapeAsync(directory, connection, token)).Current)
-                return new Dictionary<string, long>(PlatformPath.Comparer);
+                return new Dictionary<string, long>(PathComparison.Comparer);
 
             return await ReadOnConnectionAsync(connection, "SELECT name, stamp FROM sizes", async reader =>
             {
-                var values = new Dictionary<string, long>(PlatformPath.Comparer);
+                var values = new Dictionary<string, long>(PathComparison.Comparer);
 
                 while (await reader.ReadAsync(token))
                     if (reader.GetInt64(1) != 0)
@@ -543,7 +543,7 @@ internal static class FolderIndex
 
                 return values;
             }, token: token);
-        }, new Dictionary<string, long>(PlatformPath.Comparer));
+        }, new Dictionary<string, long>(PathComparison.Comparer));
 
     /// <summary>How this directory is stored to be shown, or null when it inherits the default.</summary>
     public static Task<DirectoryView?> ViewAsync(string directory) =>
@@ -570,7 +570,7 @@ internal static class FolderIndex
         ReadAsync(directory, async (connection, token) =>
             await ReadOnConnectionAsync(connection, "SELECT name, tags FROM tags", async reader =>
             {
-                var tags = new Dictionary<string, List<string>>(PlatformPath.Comparer);
+                var tags = new Dictionary<string, List<string>>(PathComparison.Comparer);
 
                 while (await reader.ReadAsync(token))
                     if (TagsOf(reader.GetString(1)) is { Count: > 0 } list)
@@ -819,7 +819,7 @@ internal static class FolderIndex
         ReadAsync(directory, async (connection, token) =>
             await ReadOnConnectionAsync(connection, "SELECT name, count FROM counts", async reader =>
             {
-                var counts = new Dictionary<string, long>(PlatformPath.Comparer);
+                var counts = new Dictionary<string, long>(PathComparison.Comparer);
 
                 while (await reader.ReadAsync(token))
                     counts[reader.GetString(0)] = reader.GetInt64(1);
@@ -1219,7 +1219,7 @@ internal static class FolderIndex
     {
         var result = await Database(directory, false).ReadAsync(async (connection, token) =>
         {
-            var tags = new Dictionary<string, List<string>>(PlatformPath.Comparer);
+            var tags = new Dictionary<string, List<string>>(PathComparison.Comparer);
 
             await using var command = connection.CreateCommand();
             command.CommandText = "SELECT name, tags FROM tags";
@@ -1336,7 +1336,7 @@ internal static class FolderIndex
 
     /// <summary>Folders whose old index-polluted timestamp was already repaired this session.</summary>
     private static readonly ConcurrentDictionary<string, bool> Repaired =
-        new(PlatformPath.Comparer);
+        new(PathComparison.Comparer);
 
     private static void RestoreFolderStamp(string directory, long ticks)
     {
@@ -1378,7 +1378,7 @@ internal static class FolderIndex
     ///     timestamp while the other one is in the middle of changing it.
     /// </summary>
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> WriteGates =
-        new(PlatformPath.Comparer);
+        new(PathComparison.Comparer);
 
     /// <summary>
     ///     What the schema answered the last time it was asked. Both answers only change when this
@@ -1386,7 +1386,7 @@ internal static class FolderIndex
     ///     which a folder on a share charges for every single statement.
     /// </summary>
     private static readonly ConcurrentDictionary<string, SchemaShape> Shapes =
-        new(PlatformPath.Comparer);
+        new(PathComparison.Comparer);
 
     /// <summary>The two answers a listing needs from the schema itself.</summary>
     private readonly record struct SchemaShape(bool Current, bool HasIconData);

@@ -832,7 +832,7 @@ internal static partial class Program
             }
 
             var full = Try.Run(() => Path.GetFullPath(arg)).GetOrNull();
-            if (full is null || paths.Contains(full, PlatformPath.Comparer))
+            if (full is null || paths.Contains(full, PathComparison.Comparer))
                 continue;
 
             if (Directory.Exists(full))

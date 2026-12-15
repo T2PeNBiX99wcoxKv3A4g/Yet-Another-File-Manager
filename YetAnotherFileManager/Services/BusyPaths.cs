@@ -29,7 +29,7 @@ internal static class BusyPaths
     private sealed record Entry(string Kind, int Count, long Since);
 
     private static readonly Lock Gate = new();
-    private static readonly Dictionary<string, Entry> Roots = new(PlatformPath.Comparer);
+    private static readonly Dictionary<string, Entry> Roots = new(PathComparison.Comparer);
 
     /// <summary>
     ///     Marks the paths as busy until the returned scope is disposed. The first mark decides the
@@ -105,9 +105,9 @@ internal static class BusyPaths
     }
 
     private static bool IsUnder(string path, string root) =>
-        path.Equals(root, PlatformPath.Comparison)
+        path.Equals(root, PathComparison.Comparison)
         || path.Length > root.Length
-        && path.StartsWith(root, PlatformPath.Comparison)
+        && path.StartsWith(root, PathComparison.Comparison)
         && path[root.Length] is '\\' or '/';
 
     /// <summary>The marks the interface shows, ordered by path.</summary>
@@ -117,7 +117,7 @@ internal static class BusyPaths
             return
             [
                 .. Roots
-                    .OrderBy(pair => pair.Key, PlatformPath.Comparer)
+                    .OrderBy(pair => pair.Key, PathComparison.Comparer)
                     .Select(pair => new BusyPathInfo(pair.Key, pair.Value.Kind, pair.Value.Since))
             ];
     }
@@ -133,7 +133,7 @@ internal static class BusyPaths
         foreach (var root in Roots.Keys)
         {
             if (normalized.Length > root.Length
-                && normalized.StartsWith(root, PlatformPath.Comparison)
+                && normalized.StartsWith(root, PathComparison.Comparison)
                 && normalized[root.Length] is '\\' or '/')
                 return true;
         }
@@ -143,7 +143,7 @@ internal static class BusyPaths
 
     private static IEnumerable<string> Normalize(IEnumerable<string> paths)
     {
-        var seen = new HashSet<string>(PlatformPath.Comparer);
+        var seen = new HashSet<string>(PathComparison.Comparer);
 
         foreach (var path in paths)
         {

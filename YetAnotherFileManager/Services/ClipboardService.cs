@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
 using PhotinoNetUtils.Interop;
+using PhotinoNetUtils.Utils;
 using Serilog;
 using YetAnotherFileManager.Messaging;
 
@@ -33,7 +34,7 @@ internal static partial class ClipboardService
     /// <summary>Puts the paths on the clipboard as files, with the effect Explorer uses for cut/copy.</summary>
     public static async Task<bool> CopyAsync(IReadOnlyList<string>? paths, bool cut)
     {
-        var files = paths?.Where(path => path.Length > 0).Distinct(PlatformPath.Comparer).ToList() ?? [];
+        var files = paths?.Where(path => path.Length > 0).Distinct(PathComparison.Comparer).ToList() ?? [];
         if (files.Count == 0) return false;
 
         if (OperatingSystem.IsLinux())

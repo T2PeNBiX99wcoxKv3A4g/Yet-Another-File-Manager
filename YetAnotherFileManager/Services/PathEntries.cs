@@ -1,3 +1,4 @@
+using PhotinoNetUtils.Utils;
 using YetAnotherFileManager.Messaging;
 
 namespace YetAnotherFileManager.Services;
@@ -8,7 +9,7 @@ internal static class PathEntries
     public static List<ClipboardEntry> Describe(IReadOnlyList<string> paths) =>
         paths
             .Where(path => path.Length > 0)
-            .Distinct(PlatformPath.Comparer)
+            .Distinct(PathComparison.Comparer)
             .Select(path =>
             {
                 var isDirectory = Directory.Exists(path);

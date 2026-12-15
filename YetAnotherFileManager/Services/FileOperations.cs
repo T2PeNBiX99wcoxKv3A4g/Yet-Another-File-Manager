@@ -293,7 +293,7 @@ internal static partial class FileOperations
     {
         var name = Path.GetFileName(createdPath);
         var exact = sources.FirstOrDefault(source =>
-            string.Equals(Path.GetFileName(source), name, PlatformPath.Comparison));
+            string.Equals(Path.GetFileName(source), name, PathComparison.Comparison));
 
         return exact ?? sources.FirstOrDefault(source => SameName(name, Path.GetFileName(source)));
     }
@@ -303,7 +303,7 @@ internal static partial class FileOperations
      */
     private static bool SameName(string candidate, string source)
     {
-        if (string.Equals(candidate, source, PlatformPath.Comparison))
+        if (string.Equals(candidate, source, PathComparison.Comparison))
             return true;
 
         var dot = candidate.LastIndexOf('.');
@@ -317,13 +317,13 @@ internal static partial class FileOperations
         var number = stem[(open + 2)..^1];
 
         return number.Length > 0 && number.All(char.IsDigit)
-                                 && string.Equals(stem[..open] + extension, source, PlatformPath.Comparison);
+                                 && string.Equals(stem[..open] + extension, source, PathComparison.Comparison);
     }
 
     private static List<string> ParentsOf(IEnumerable<string> paths) =>
         paths.Select(path => Path.GetDirectoryName(path))
             .Where(path => !string.IsNullOrEmpty(path))
-            .Distinct(PlatformPath.Comparer)
+            .Distinct(PathComparison.Comparer)
             .Cast<string>()
             .ToList();
 

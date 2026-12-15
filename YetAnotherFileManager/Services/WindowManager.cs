@@ -180,7 +180,7 @@ internal partial class WindowManager
     ///     and the tray's own answer afterwards. The settings page hides tray-only switches when
     ///     this is false.
     /// </summary>
-    public bool TrayAvailable { get; private set; } = TraySupport.IsCapableNow();
+    public bool TrayAvailable { get; private set; } = TrayIconFactory.IsSupported;
 
     /// <summary>Records the tray's real answer and tells the interface when it changed.</summary>
     public void SetTrayAvailable(bool available)
@@ -295,7 +295,7 @@ internal partial class WindowManager
         Log.Information("Startup path acknowledged: {Path}", done ?? "(all)");
 
         if (done is { Length: > 0 })
-            _startupPaths.RemoveAll(path => string.Equals(path, done, PlatformPath.Comparison));
+            _startupPaths.RemoveAll(path => string.Equals(path, done, PathComparison.Comparison));
         else
             _startupPaths.Clear();
 
@@ -674,7 +674,7 @@ internal partial class WindowManager
 
         Log.Information("Opening {Path}", path);
 
-        if (startup && !_startupPaths.Contains(path, PlatformPath.Comparer))
+        if (startup && !_startupPaths.Contains(path, PathComparison.Comparer))
             _startupPaths.Add(path);
 
         // Before the first render there is no UI thread to invoke on yet: the window is about to be

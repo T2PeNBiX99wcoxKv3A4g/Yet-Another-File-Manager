@@ -20,7 +20,7 @@ internal static class DirectoryIndex
     public const string FileName = FolderIndex.FileName;
 
     /// <summary>Directories whose own index could not be created this session.</summary>
-    private static readonly ConcurrentDictionary<string, bool> CentralOnly = new(PlatformPath.Comparer);
+    private static readonly ConcurrentDictionary<string, bool> CentralOnly = new(PathComparison.Comparer);
 
     /// <summary>
     ///     Directories whose own index had nothing to add to what the central database answered. A
@@ -29,7 +29,7 @@ internal static class DirectoryIndex
     ///     and one read that found none says so for the rest of the session.
     /// </summary>
     private static readonly ConcurrentDictionary<string, bool> LocalAddsNothing =
-        new(PlatformPath.Comparer);
+        new(PathComparison.Comparer);
 
     /// <summary>A write to a folder's own index makes that decision stale.</summary>
     internal static void ForgetLocalAdds(string directory) => LocalAddsNothing.TryRemove(directory, out _);
@@ -45,10 +45,10 @@ internal static class DirectoryIndex
 
     /// <summary>Listings waiting for their folder to stay quiet.</summary>
     private static readonly ConcurrentDictionary<string, PendingListing> PendingListings =
-        new(PlatformPath.Comparer);
+        new(PathComparison.Comparer);
 
     /// <summary>The fingerprint of the listing last written for each directory.</summary>
-    private static readonly ConcurrentDictionary<string, int> SavedListings = new(PlatformPath.Comparer);
+    private static readonly ConcurrentDictionary<string, int> SavedListings = new(PathComparison.Comparer);
 
     /// <summary>Per-folder files, unless the user moved the data into the central database.</summary>
     private static bool WritesFolderIndex => SettingsService.Instance.Current.ShouldWriteDirectoryIndex;
@@ -342,7 +342,7 @@ internal static class DirectoryIndex
     {
         var previous = IndexFocus.Set(directory);
 
-        if (previous is null || string.Equals(previous, IndexFocus.Current, PlatformPath.Comparison))
+        if (previous is null || string.Equals(previous, IndexFocus.Current, PathComparison.Comparison))
             return;
 
         // The user just left that folder, which is the moment its listing can be stored without

@@ -42,7 +42,8 @@ internal partial class AppInfoService
 
     /// <summary>Keeps the shared handler subscribed for as long as the process runs.</summary>
     private readonly SharedAppInfoService _info = new(new(
-        Build, LogDirectory(), IsDebug, () => WindowManager.Instance.DrawsWindowCorners));
+        Build, LogDirectory(), IsDebug, () => WindowManager.Instance.DrawsWindowCorners,
+        () => WindowManager.Instance.TrayAvailable));
 
     private AppInfoService()
     {
@@ -51,11 +52,6 @@ internal partial class AppInfoService
     [NativeMessage("app.fonts")]
     private static async Task<NativeResponse?> FontsAsync(NativeContext context) =>
         context.Reply("app.fonts.result", new FontsPayload(await FontCatalog.GetAsync()));
-
-    /// <summary>Whether this host really has a notification-area tray icon to hide to.</summary>
-    [NativeMessage("app.tray")]
-    private static NativeResponse Tray(NativeContext context) =>
-        context.Reply("app.tray.result", new TrayAvailablePayload(WindowManager.Instance.TrayAvailable));
 
     /// <summary>The folder Serilog writes to; created so the settings page can always open it.</summary>
     [PublicAPI]

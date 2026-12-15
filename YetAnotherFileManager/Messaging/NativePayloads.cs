@@ -14,9 +14,6 @@ internal sealed record UrlPayload(string Url);
 /// <summary>Body for <c>app.fonts</c>: every family the operating system offers.</summary>
 internal sealed record FontsPayload(IReadOnlyList<string> Fonts);
 
-/// <summary>Body for <c>app.tray</c> and its <c>app.tray.changed</c> event.</summary>
-internal sealed record TrayAvailablePayload(bool Available);
-
 /// <summary>Payload for <c>fs.list</c>. An empty path means the user's home directory.</summary>
 internal sealed record FsListRequest(
     string? Path,

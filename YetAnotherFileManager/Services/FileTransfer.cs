@@ -49,7 +49,7 @@ internal static class FileTransfer
             .Where(path => path.Length > 0)
             .Select(path => path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
             .Where(path => path.Length > 0 && (File.Exists(path) || Directory.Exists(path)))
-            .Distinct(PlatformPath.Comparer)
+            .Distinct(PathComparison.Comparer)
             .ToList();
 
         if (list.Count == 0)
@@ -61,7 +61,7 @@ internal static class FileTransfer
         TransferDecision? DecisionFor(string source) =>
             decisions?.FirstOrDefault(decision =>
                 string.Equals(Path.GetFullPath(decision.Source), Path.GetFullPath(source),
-                    PlatformPath.Comparison));
+                    PathComparison.Comparison));
 
         // Moving an entry onto the folder it already lives in would only create "name (2)".
         // A rename chosen in the dialog is the one exception: the user asked for the copy.
@@ -74,7 +74,7 @@ internal static class FileTransfer
                                  || !string.Equals(
                                      Path.GetFullPath(Path.GetDirectoryName(source) ?? source)
                                          .TrimEnd(Path.DirectorySeparatorChar),
-                                     normalizedTarget, PlatformPath.Comparison))
+                                     normalizedTarget, PathComparison.Comparison))
                 .ToList();
 
             if (list.Count == 0)
@@ -109,7 +109,7 @@ internal static class FileTransfer
         using var marks = move ? BusyPaths.Mark(list, BusyPaths.Move) : null;
 
         var created = new List<string>();
-        var reserved = new HashSet<string>(PlatformPath.Comparer);
+        var reserved = new HashSet<string>(PathComparison.Comparer);
         var jobs = new List<Job>();
         long totalFiles = 0;
         long totalBytes = 0;
@@ -129,7 +129,7 @@ internal static class FileTransfer
                     continue;
 
                 var samePath = string.Equals(Path.GetFullPath(source),
-                    Path.GetFullPath(Path.Combine(target, name)), PlatformPath.Comparison);
+                    Path.GetFullPath(Path.Combine(target, name)), PathComparison.Comparison);
 
                 string destination;
                 var overwrite = false;
@@ -286,7 +286,7 @@ internal static class FileTransfer
             return null;
 
         var destination = UniqueDestination(folder, name, isDirectory,
-            new HashSet<string>(PlatformPath.Comparer));
+            new HashSet<string>(PathComparison.Comparer));
 
         try
         {
@@ -310,12 +310,12 @@ internal static class FileTransfer
         if (!Directory.Exists(target))
             return conflicts;
 
-        var reserved = new HashSet<string>(PlatformPath.Comparer);
+        var reserved = new HashSet<string>(PathComparison.Comparer);
 
         foreach (var source in sources
                      .Where(path => path.Length > 0)
                      .Select(path => path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
-                     .Distinct(PlatformPath.Comparer))
+                     .Distinct(PathComparison.Comparer))
         {
             var isDirectory = Directory.Exists(source);
 
@@ -329,7 +329,7 @@ internal static class FileTransfer
             var destination = Path.Combine(target, name);
             var exists = Directory.Exists(destination) || File.Exists(destination);
             var samePath = string.Equals(Path.GetFullPath(source), Path.GetFullPath(destination),
-                PlatformPath.Comparison);
+                PathComparison.Comparison);
 
             if (!exists && !samePath)
                 continue;
@@ -621,7 +621,7 @@ internal static class FileTransfer
         var root = Path.GetFullPath(source).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         var candidate = Path.GetFullPath(target).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
 
-        return candidate.StartsWith(root, PlatformPath.Comparison);
+        return candidate.StartsWith(root, PathComparison.Comparison);
     }
 
     private sealed record Job(string Source, string Destination, bool IsDirectory, long Files, long Bytes,

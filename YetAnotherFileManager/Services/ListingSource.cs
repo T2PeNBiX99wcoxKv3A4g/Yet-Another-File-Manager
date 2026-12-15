@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using PhotinoNetUtils.Hosting;
+using PhotinoNetUtils.Utils;
 using Serilog;
 using YetAnotherFileManager.Messaging;
 using YetAnotherFileManager.Models;
@@ -45,18 +46,18 @@ internal sealed class ListingSource : IListingSource
 
     /// <summary>One walk per folder at a time, so the metadata and the first page share it.</summary>
     private readonly ConcurrentDictionary<string, Task<FsListPayload>> _inflight =
-        new(PlatformPath.Comparer);
+        new(PathComparison.Comparer);
 
     /// <summary>The walks a window can still page from, by folder.</summary>
     private readonly ConcurrentDictionary<string, CachedListing> _cache =
-        new(PlatformPath.Comparer);
+        new(PathComparison.Comparer);
 
     /// <summary>
     ///     Bumped when a folder changes. A walk that started before the change is old news and is
     ///     not allowed to put itself back in the cache when it finishes.
     /// </summary>
     private readonly ConcurrentDictionary<string, long> _versions =
-        new(PlatformPath.Comparer);
+        new(PathComparison.Comparer);
 
     /// <summary>
     ///     A walk, when it was taken, the version it answers for, the visibility it was filtered for,
@@ -74,7 +75,7 @@ internal sealed class ListingSource : IListingSource
 
     /// <summary>When each folder was last walked, and how long that walk took.</summary>
     private readonly ConcurrentDictionary<string, (long At, long Took)> _walks =
-        new(PlatformPath.Comparer);
+        new(PathComparison.Comparer);
 
     private long _cachedEntries;
     private long _version;
@@ -271,7 +272,7 @@ internal sealed class ListingSource : IListingSource
         // folder takes to read before deciding to read it again.
         RememberWalk(payload.Path, started);
 
-        if (!string.Equals(payload.Path, path, PlatformPath.Comparison))
+        if (!string.Equals(payload.Path, path, PathComparison.Comparison))
             RememberWalk(path, started);
 
         // The walk answers for the folder it started on. A change that landed while it was reading
@@ -290,7 +291,7 @@ internal sealed class ListingSource : IListingSource
             Store(payload.Path, payload, payload.Entries.Count, version, visibility);
 
             // An alias costs no entries: the budget counts the walk once, not once per name.
-            if (!string.Equals(payload.Path, path, PlatformPath.Comparison))
+            if (!string.Equals(payload.Path, path, PathComparison.Comparison))
                 Store(path, payload, 0, version, visibility);
         }
 

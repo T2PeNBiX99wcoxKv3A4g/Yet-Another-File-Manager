@@ -225,7 +225,7 @@ internal partial class CentralIndex
             command.Parameters.AddWithValue("$key", KeyFor(directory));
 
             await using var reader = await command.ExecuteReaderAsync();
-            var icons = new Dictionary<string, string>(PlatformPath.Comparer);
+            var icons = new Dictionary<string, string>(PathComparison.Comparer);
             while (await reader.ReadAsync())
                 if (IconSourceCodec.Read(reader, 1, 2, 3) is { } source)
                     icons[reader.GetString(0)] = source;
@@ -250,7 +250,7 @@ internal partial class CentralIndex
             command.Parameters.AddWithValue("$key", KeyFor(directory));
 
             await using var reader = await command.ExecuteReaderAsync();
-            var sizes = new Dictionary<string, long>(PlatformPath.Comparer);
+            var sizes = new Dictionary<string, long>(PathComparison.Comparer);
             while (await reader.ReadAsync())
                 sizes[reader.GetString(0)] = reader.GetInt64(1);
 
@@ -277,7 +277,7 @@ internal partial class CentralIndex
             command.Parameters.AddWithValue("$key", KeyFor(directory));
 
             await using var reader = await command.ExecuteReaderAsync();
-            var sizes = new Dictionary<string, (long, long, long)>(PlatformPath.Comparer);
+            var sizes = new Dictionary<string, (long, long, long)>(PathComparison.Comparer);
             while (await reader.ReadAsync())
                 sizes[reader.GetString(0)] = (reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3));
 
@@ -321,7 +321,7 @@ internal partial class CentralIndex
             await using var connection = await OpenAsync();
             var key = KeyFor(directory);
 
-            var icons = new Dictionary<string, string>(PlatformPath.Comparer);
+            var icons = new Dictionary<string, string>(PathComparison.Comparer);
             await using (var command = connection.CreateCommand())
             {
                 command.CommandText = "SELECT Name, Source, Mime, Data FROM Icons WHERE DirectoryKey = $key";
@@ -333,9 +333,9 @@ internal partial class CentralIndex
                         icons[reader.GetString(0)] = source;
             }
 
-            var sizes = new Dictionary<string, long>(PlatformPath.Comparer);
-            var stamps = new Dictionary<string, long>(PlatformPath.Comparer);
-            var aged = new HashSet<string>(PlatformPath.Comparer);
+            var sizes = new Dictionary<string, long>(PathComparison.Comparer);
+            var stamps = new Dictionary<string, long>(PathComparison.Comparer);
+            var aged = new HashSet<string>(PathComparison.Comparer);
 
             await using (var command = connection.CreateCommand())
             {
@@ -513,7 +513,7 @@ internal partial class CentralIndex
     }
 
     public Task<bool> SetSizeAsync(string directory, string name, long bytes) =>
-        SetSizesAsync(directory, new Dictionary<string, MeasuredValue>(PlatformPath.Comparer)
+        SetSizesAsync(directory, new Dictionary<string, MeasuredValue>(PathComparison.Comparer)
         {
             [name] = new(bytes, 0)
         });

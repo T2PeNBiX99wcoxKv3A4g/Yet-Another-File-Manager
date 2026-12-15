@@ -78,7 +78,7 @@ internal partial class TagCatalog
                     changed = true;
                 }
 
-                if (!record.Directories.Contains(directory, PlatformPath.Comparer))
+                if (!record.Directories.Contains(directory, PathComparison.Comparer))
                 {
                     record.Directories.Add(directory);
                     changed = true;

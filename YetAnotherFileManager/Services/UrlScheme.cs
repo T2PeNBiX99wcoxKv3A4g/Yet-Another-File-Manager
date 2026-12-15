@@ -68,7 +68,7 @@ internal static class UrlScheme
                                                                 && Try.Run(() => string.Equals(
                                                                     Path.GetFullPath(executable),
                                                                     Path.GetFullPath(current),
-                                                                    PlatformPath.Comparison))
+                                                                    PathComparison.Comparison))
                                                                     .GetOrElse(_ => false);
 
         return new(executable is { Length: > 0 }, matches, executable);
