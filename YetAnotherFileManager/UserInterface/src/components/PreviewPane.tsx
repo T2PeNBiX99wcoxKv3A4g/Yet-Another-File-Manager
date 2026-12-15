@@ -665,13 +665,15 @@ const Media = styled.div`
 /**
  * The picture's own layer. The media area is a fixed-height box that is too short for a tall picture,
  * so this layer only ever scrolls down: the picture is drawn at the width of the pane, its height
- * follows its own aspect ratio, and it starts at the top of the box. A short or wide picture leaves
- * the unused space below it, not above it, so the picture does not jump when the pane is resized.
- * The sideways axis is closed off entirely so a wide picture can never slide out of view.
+ * follows its own aspect ratio, and the sideways axis is closed off entirely so a wide picture can
+ * never slide out of view. The picture is centred by a block-axis auto margin, which resolves to zero
+ * once the picture is taller than the box: a centred flex or grid child would instead overflow past
+ * the scroll origin, where its top pixels can never be reached again.
  */
 const PictureStage = styled.div`
     position: absolute;
     inset: 0;
+    display: flex;
     overflow-x: hidden;
     overflow-y: auto;
 
@@ -679,6 +681,7 @@ const PictureStage = styled.div`
         display: block;
         width: 100%;
         height: auto;
+        margin-block: auto;
         -webkit-user-drag: none;
     }
 `;
