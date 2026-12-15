@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.85.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.84.0..v0.85.0) - 2026-12-15
+
+### ⛰️  Features
+
+- *(ui)* Remember preview volume and gate autoplay sound on interaction - ([a64b576](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/a64b576a681a04d204172e9c69c4fe16fc755056))
+
+### 🐛 Bug Fixes
+
+- *(settings)* Restore TOC scroll tracking and stop scroll freezes - ([ee89ad4](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/ee89ad4f91d3af7043582c353339ae44df064e57))
+- *(ui)* Persist preview volume reliably and enable autoplay by default - ([8c8d447](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/8c8d447fc98ecf1b738505cafe29b41b2074342a))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([5977687](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/597768796a04325de92e804e3d3ed509b74e48e7))
+
+
 ## [0.84.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.83.0..v0.84.0) - 2026-12-15
 
 ### ⛰️  Features
