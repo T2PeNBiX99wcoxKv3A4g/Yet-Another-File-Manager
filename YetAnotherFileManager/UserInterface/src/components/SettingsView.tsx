@@ -364,7 +364,7 @@ const SectionSettings: Partial<Record<string, (keyof AppSettings)[]>> = {
         "extractNestedArchives", "deleteNestedArchives", "extractInPlace"],
     "context-menu": ["contextMenuHidden"],
     shortcuts: ["shortcuts", "globalHotkey"],
-    overview: ["recentLimit"],
+    overview: ["recentLimit", "overviewBanner", "overviewBannerHeight", "overviewBannerOffset"],
     memory: ["memoryAutoTrim", "memoryTrimThresholdMb", "memoryTrimIntervalSeconds", "memoryTrimOnTray"],
     gallery: ["galleryRoots"],
     icons: ["systemIcons", "customFolderIcons"],

@@ -144,7 +144,7 @@ export interface AppSettings {
     pickerWindowHeight: number;
     /** "relative" or "absolute" for created symbolic links. */
     linkPathMode: string;
-    /** Image or video shown above the overview panels; null hides it. */
+    /** Image or video shown above the overview panels; empty explicitly hides it. */
     overviewBanner: string | null;
     /** Height of the overview banner in pixels. */
     overviewBannerHeight: number;

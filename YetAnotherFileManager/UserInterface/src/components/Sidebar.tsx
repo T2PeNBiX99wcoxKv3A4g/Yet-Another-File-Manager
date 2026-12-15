@@ -1,4 +1,4 @@
-import {type KeyboardEvent, type RefObject, useEffect, useState} from "react";
+import {type KeyboardEvent, type MouseEvent, type RefObject, useEffect, useMemo, useState} from "react";
 import {type LocalizationKey, Native, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import styled from "styled-components";
 import {
@@ -12,7 +12,7 @@ import {
     type Place,
     type RecentEntry
 } from "../api/files";
-import {type AppSettings, type FavoriteEntry, getSettings} from "../api/settings";
+import {type AppSettings, type FavoriteEntry, getSettings, saveSettings} from "../api/settings";
 import {onPing} from "../api/notifications";
 import {getSharePeers, shareLocation, type SharePeerInfo} from "../api/share";
 import type {TabKind} from "../tabs";
@@ -21,9 +21,11 @@ import {ClockIcon, DriveIcon, GearIcon, ImageIcon, OverviewIcon, ServerIcon, Tra
 import {PathIcon} from "./PathIcon";
 import {PlaceIcon} from "./PlaceIcon";
 import {quickPlace, useQuickAccess} from "../quick";
-import {driveName, formatBytes, plural, samePath, usageTone} from "../utils/format";
+import {driveName, formatBytes, normalizePath, plural, samePath, usageTone} from "../utils/format";
 import {UsageBar} from "../ui/atoms";
 import {wantsNewTab} from "../shortcuts";
+import {ContextMenu, type ContextMenuItem} from "./ContextMenu";
+import {locationMenuItems, viewMenuItems} from "./EntryMenu";
 
 interface SidebarProps {
     places: Place[];
@@ -43,9 +45,30 @@ interface SidebarProps {
     hiddenPanels?: PanelKind[];
     /** The rail, so a shortcut can hand it the keyboard and the arrow keys walk its entries. */
     asideRef?: RefObject<HTMLElement | null>;
+    /** The host platform; Windows names the Explorer entry differently. */
+    platform?: string;
+    /** Normalized favorite paths, so the menu offers Add or Remove. */
+    favoritePaths?: string[];
+    onAddFavorite?: (paths: string[]) => void;
+    onRemoveFavorite?: (paths: string[]) => void;
+    /** Called after a sidebar action saved settings, so the window reloads places and layout. */
+    onSettingsChanged?: () => void;
     onNavigate: (path: string, newTab?: boolean) => void;
     onOpenView: (kind: Exclude<TabKind, "files">, newTab?: boolean) => void;
 }
+
+interface PathMenuOptions {
+    onOpen: () => void;
+    onOpenInNewTab?: () => void;
+    /** False for entries where pinning to Favorites is not meaningful, such as a drive. */
+    favorite?: boolean;
+    /** False for virtual locations such as a shared folder. */
+    local?: boolean;
+    remove?: {label: LocalizationKey; onSelect: () => void};
+}
+
+type OpenPathMenu = (event: MouseEvent<HTMLElement>, path: string, isDirectory: boolean,
+                      options: PathMenuOptions) => void;
 
 /**
  * A rail that folds to icons and expands under the pointer. Below the fixed pages it shows the
@@ -64,13 +87,20 @@ export function Sidebar({
                             hiddenViews = [],
                             hiddenPanels = [],
                             asideRef,
+                            platform,
+                            favoritePaths = [],
+                            onAddFavorite,
+                            onRemoveFavorite,
+                            onSettingsChanged,
                             onNavigate,
                             onOpenView,
                         }: SidebarProps) {
     const [pinned, setPinned] = useState<Panel[]>([]);
+    const [menu, setMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
     const t = useTranslation();
     const [settings, setSettings] = useState<AppSettings | null>(null);
     const quick = useQuickAccess();
+    const favoriteSet = useMemo(() => new Set(favoritePaths.map(normalizePath)), [favoritePaths]);
 
     useEffect(() => {
         void getSettings().then((loaded) => {
@@ -99,6 +129,64 @@ export function Sidebar({
 
     const showFiles = activeKind === "files";
 
+    /** Opens a right-click menu at the pointer; called by every sidebar entry type. */
+    const openMenu = (event: MouseEvent<HTMLElement>, items: ContextMenuItem[]) => {
+        event.preventDefault();
+        event.stopPropagation();
+        setMenu({x: event.clientX, y: event.clientY, items});
+    };
+
+    const openViewMenu = (event: MouseEvent<HTMLElement>, kind: Exclude<TabKind, "files">) => {
+        openMenu(event, viewMenuItems(
+            t,
+            () => onOpenView(kind, false),
+            () => onOpenView(kind, true),
+        ));
+    };
+
+    const openPathMenu: OpenPathMenu = (event, path, isDirectory, options) => {
+        const active = favoriteSet.has(normalizePath(path));
+        const canToggleFavorite = options.favorite !== false
+            && (active ? Boolean(onRemoveFavorite) : Boolean(onAddFavorite));
+        const favorite = canToggleFavorite ? {
+            active,
+            onSelect: () => active ? onRemoveFavorite?.([path]) : onAddFavorite?.([path]),
+        } : undefined;
+
+        openMenu(event, locationMenuItems(t, {
+            path,
+            isDirectory,
+            local: options.local,
+            platform,
+            onOpen: options.onOpen,
+            onOpenInNewTab: options.onOpenInNewTab,
+            favorite,
+            remove: options.remove,
+        }));
+    };
+
+    /** Takes a folder out of the Quick access panel that shows it, and lets the window reload. */
+    const removeQuickPlace = async (panel: Panel, path: string) => {
+        if (!settings) return;
+
+        if (panel.id === "quick") {
+            await saveSettings({
+                ...settings,
+                quickAccess: places.filter((place) => !samePath(place.path, path)).map((place) => place.path),
+            });
+        } else {
+            await saveSettings({
+                ...settings,
+                panelPlaces: {
+                    ...settings.panelPlaces,
+                    [panel.id]: (panel.places ?? []).filter((item) => !samePath(item, path)),
+                },
+            });
+        }
+
+        onSettingsChanged?.();
+    };
+
     /** Arrow keys walk the rail; Enter or Space opens the focused entry. */
     const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
         if (event.key === "Enter" || event.key === " ") {
@@ -125,12 +213,14 @@ export function Sidebar({
     };
 
     return (
+        <>
         <Aside ref={asideRef} data-scrollbar="none" onKeyDown={onKeyDown}>
             <List>
                 {!hiddenViews.includes("home") && (
                     <Item $active={activeKind === "home"}
                           data-sidebar-active={activeKind === "home" ? "true" : undefined}
                           onClick={(event) => onOpenView("home", wantsNewTab(event))}
+                          onContextMenu={(event) => openViewMenu(event, "home")}
                           title={t("overview")} type="button">
                         <OverviewIcon/>
                         <Label>{t("overview")}</Label>
@@ -139,7 +229,9 @@ export function Sidebar({
                 {!hiddenViews.includes("recycle") && (
                     <Item $active={activeKind === "recycle"}
                           data-sidebar-active={activeKind === "recycle" ? "true" : undefined}
-                          onClick={(event) => onOpenView("recycle", wantsNewTab(event))} title={t("recycle_bin")}
+                          onClick={(event) => onOpenView("recycle", wantsNewTab(event))}
+                          onContextMenu={(event) => openViewMenu(event, "recycle")}
+                          title={t("recycle_bin")}
                           type="button">
                         <TrashIcon/>
                         <Label>{t("recycle_bin")}</Label>
@@ -148,7 +240,9 @@ export function Sidebar({
                 {!hiddenViews.includes("gallery") && (
                     <Item $active={activeKind === "gallery"}
                           data-sidebar-active={activeKind === "gallery" ? "true" : undefined}
-                          onClick={(event) => onOpenView("gallery", wantsNewTab(event))} title={t("gallery")}
+                          onClick={(event) => onOpenView("gallery", wantsNewTab(event))}
+                          onContextMenu={(event) => openViewMenu(event, "gallery")}
+                          title={t("gallery")}
                           type="button">
                         <ImageIcon/>
                         <Label>{t("gallery")}</Label>
@@ -157,7 +251,9 @@ export function Sidebar({
                 {!hiddenViews.includes("history") && (
                     <Item $active={activeKind === "history"}
                           data-sidebar-active={activeKind === "history" ? "true" : undefined}
-                          onClick={(event) => onOpenView("history", wantsNewTab(event))} title={t("history")}
+                          onClick={(event) => onOpenView("history", wantsNewTab(event))}
+                          onContextMenu={(event) => openViewMenu(event, "history")}
+                          title={t("history")}
                           type="button">
                         <ClockIcon/>
                         <Label>{t("history")}</Label>
@@ -179,6 +275,16 @@ export function Sidebar({
                                     $active={showFiles && samePath(currentPath, place.path)}
                                     data-sidebar-active={showFiles && samePath(currentPath, place.path) ? "true" : undefined}
                                     onClick={(event) => onNavigate(place.path, wantsNewTab(event))}
+                                    onContextMenu={(event) => openPathMenu(event, place.path, true, {
+                                        onOpen: () => onNavigate(place.path, false),
+                                        onOpenInNewTab: () => onNavigate(place.path, true),
+                                        remove: onSettingsChanged
+                                            ? {
+                                                label: "remove_from_quick_access",
+                                                onSelect: () => void removeQuickPlace(panel, place.path),
+                                            }
+                                            : undefined,
+                                    })}
                                     title={place.path}
                                     type="button"
                                 >
@@ -197,6 +303,14 @@ export function Sidebar({
                                         onClick={(event) => entry.isDirectory
                                             ? onNavigate(entry.path, wantsNewTab(event))
                                             : void openFile(entry.path)}
+                                        onContextMenu={(event) => openPathMenu(event, entry.path, entry.isDirectory, {
+                                            onOpen: () => entry.isDirectory
+                                                ? onNavigate(entry.path, false)
+                                                : void openFile(entry.path),
+                                            onOpenInNewTab: entry.isDirectory
+                                                ? () => onNavigate(entry.path, true)
+                                                : undefined,
+                                        })}
                                         title={entry.path}
                                         type="button"
                                     >
@@ -214,7 +328,8 @@ export function Sidebar({
                             })}
 
                             {panel.kind === "frequent" && (
-                                <FrequentItems historyVersion={historyVersion} onNavigate={onNavigate}/>
+                                <FrequentItems historyVersion={historyVersion} onNavigate={onNavigate}
+                                               onPathMenu={openPathMenu}/>
                             )}
 
                             {panel.kind === "drives" && drives.map((drive) => {
@@ -225,6 +340,11 @@ export function Sidebar({
                                         key={drive.name}
                                         $active={showFiles && samePath(currentPath, drive.name)}
                                         onClick={(event) => onNavigate(drive.name, wantsNewTab(event))}
+                                        onContextMenu={(event) => openPathMenu(event, drive.name, true, {
+                                            favorite: false,
+                                            onOpen: () => onNavigate(drive.name, false),
+                                            onOpenInNewTab: () => onNavigate(drive.name, true),
+                                        })}
                                         title={drive.name}
                                         type="button"
                                     >
@@ -242,14 +362,16 @@ export function Sidebar({
                                 <FavoriteItems
                                     favorites={settings?.favorites ?? []}
                                     onNavigate={onNavigate}
+                                    onPathMenu={openPathMenu}
                                 />
                             )}
 
-                            {panel.kind === "share" && <SharedItems onNavigate={onNavigate}/>}
+                            {panel.kind === "share" && <SharedItems onNavigate={onNavigate} onPathMenu={openPathMenu}/>}
 
                             {panel.kind === "folder" && (
                                 <FolderItems
                                     onNavigate={onNavigate}
+                                    onPathMenu={openPathMenu}
                                     path={panel.path || homePath}
                                 />
                             )}
@@ -262,7 +384,9 @@ export function Sidebar({
                 <Bottom>
                     <Item $active={activeKind === "settings"}
                           data-sidebar-active={activeKind === "settings" ? "true" : undefined}
-                          onClick={(event) => onOpenView("settings", wantsNewTab(event))} title={t("settings")}
+                          onClick={(event) => onOpenView("settings", wantsNewTab(event))}
+                          onContextMenu={(event) => openViewMenu(event, "settings")}
+                          title={t("settings")}
                           type="button">
                         <GearIcon/>
                         <Label>{t("settings")}</Label>
@@ -270,6 +394,8 @@ export function Sidebar({
                 </Bottom>
             )}
         </Aside>
+        {menu && <ContextMenu items={menu.items} onClose={() => setMenu(null)} x={menu.x} y={menu.y}/>}
+        </>
     );
 }
 
@@ -278,9 +404,10 @@ const FolderListLimit = 10;
 const FileListLimit = 40;
 
 /** The folders opened most often, capped to a flyout-sized list. */
-function FrequentItems({historyVersion = 0, onNavigate}: {
+function FrequentItems({historyVersion = 0, onNavigate, onPathMenu}: {
     historyVersion?: number;
     onNavigate: (path: string, newTab?: boolean) => void;
+    onPathMenu: OpenPathMenu;
 }) {
     const t = useTranslation();
     const [entries, setEntries] = useState<FrequentEntry[] | null>(null);
@@ -298,6 +425,10 @@ function FrequentItems({historyVersion = 0, onNavigate}: {
                 key={entry.path}
                 $active={false}
                 onClick={(event) => onNavigate(entry.path, wantsNewTab(event))}
+                onContextMenu={(event) => onPathMenu(event, entry.path, true, {
+                    onOpen: () => onNavigate(entry.path, false),
+                    onOpenInNewTab: () => onNavigate(entry.path, true),
+                })}
                 title={plural(t, entry.count, "k_1_visit_path", "count_visits_path", {path: entry.path})}
                 type="button"
             >
@@ -314,7 +445,10 @@ function FrequentItems({historyVersion = 0, onNavigate}: {
  * The folders other paired devices offer. The rail mirrors the overview's Shared panel; the
  * overview keeps the pairing controls, and a share opens here like any folder.
  */
-function SharedItems({onNavigate}: { onNavigate: (path: string, newTab?: boolean) => void }) {
+function SharedItems({onNavigate, onPathMenu}: {
+    onNavigate: (path: string, newTab?: boolean) => void;
+    onPathMenu: OpenPathMenu;
+}) {
     const t = useTranslation();
     const [peers, setPeers] = useState<SharePeerInfo[] | null>(null);
 
@@ -347,6 +481,12 @@ function SharedItems({onNavigate}: { onNavigate: (path: string, newTab?: boolean
                     $active={false}
                     key={`${peer.id}:${share.id}`}
                     onClick={(event) => onNavigate(shareLocation(peer.id, share.id), wantsNewTab(event))}
+                    onContextMenu={(event) => onPathMenu(event, shareLocation(peer.id, share.id), true, {
+                        local: false,
+                        favorite: false,
+                        onOpen: () => onNavigate(shareLocation(peer.id, share.id), false),
+                        onOpenInNewTab: () => onNavigate(shareLocation(peer.id, share.id), true),
+                    })}
                     title={`${peer.name} · ${share.name}`}
                     type="button"
                 >
@@ -359,9 +499,10 @@ function SharedItems({onNavigate}: { onNavigate: (path: string, newTab?: boolean
 }
 
 /** Any file or folder the user pinned to Favorites, using the same icons as the overview. */
-function FavoriteItems({favorites, onNavigate}: {
+function FavoriteItems({favorites, onNavigate, onPathMenu}: {
     favorites: FavoriteEntry[];
     onNavigate: (path: string, newTab?: boolean) => void;
+    onPathMenu: OpenPathMenu;
 }) {
     const t = useTranslation();
     const quick = useQuickAccess();
@@ -386,6 +527,14 @@ function FavoriteItems({favorites, onNavigate}: {
                         onClick={(event) => entry.isDirectory
                             ? onNavigate(entry.path, wantsNewTab(event))
                             : void openFile(entry.path)}
+                        onContextMenu={(event) => onPathMenu(event, entry.path, entry.isDirectory, {
+                            onOpen: () => entry.isDirectory
+                                ? onNavigate(entry.path, false)
+                                : void openFile(entry.path),
+                            onOpenInNewTab: entry.isDirectory
+                                ? () => onNavigate(entry.path, true)
+                                : undefined,
+                        })}
                         title={entry.path}
                         type="button"
                     >
@@ -409,7 +558,11 @@ function FavoriteItems({favorites, onNavigate}: {
  * The contents of a pinned folder panel, loaded when the section is on screen. Folders come first,
  * the way Explorer shows them, then the files inside the folder the panel points at.
  */
-function FolderItems({path, onNavigate}: { path: string; onNavigate: (path: string, newTab?: boolean) => void }) {
+function FolderItems({path, onNavigate, onPathMenu}: {
+    path: string;
+    onNavigate: (path: string, newTab?: boolean) => void;
+    onPathMenu: OpenPathMenu;
+}) {
     const [listing, setListing] = useState<DirectoryListing | null>(null);
 
     useEffect(() => {
@@ -441,18 +594,22 @@ function FolderItems({path, onNavigate}: { path: string; onNavigate: (path: stri
     return (
         <>
             {folders.map((entry) => (
-                <SidebarEntry entry={entry} key={entry.fullPath} onNavigate={onNavigate}/>
+                <SidebarEntry entry={entry} key={entry.fullPath} onNavigate={onNavigate} onPathMenu={onPathMenu}/>
             ))}
 
             {files.map((entry) => (
-                <SidebarEntry entry={entry} key={entry.fullPath} onNavigate={onNavigate}/>
+                <SidebarEntry entry={entry} key={entry.fullPath} onNavigate={onNavigate} onPathMenu={onPathMenu}/>
             ))}
         </>
     );
 }
 
 /** One entry of a sidebar folder panel: folders navigate, files open in their usual program. */
-function SidebarEntry({entry, onNavigate}: { entry: FileEntry; onNavigate: (path: string, newTab?: boolean) => void }) {
+function SidebarEntry({entry, onNavigate, onPathMenu}: {
+    entry: FileEntry;
+    onNavigate: (path: string, newTab?: boolean) => void;
+    onPathMenu: OpenPathMenu;
+}) {
     const quick = useQuickAccess();
     const place = quickPlace(quick, entry.fullPath);
 
@@ -462,6 +619,14 @@ function SidebarEntry({entry, onNavigate}: { entry: FileEntry; onNavigate: (path
             onClick={(event) => entry.isDirectory
                 ? onNavigate(entry.fullPath, wantsNewTab(event))
                 : void openFile(entry.fullPath)}
+            onContextMenu={(event) => onPathMenu(event, entry.fullPath, entry.isDirectory, {
+                onOpen: () => entry.isDirectory
+                    ? onNavigate(entry.fullPath, false)
+                    : void openFile(entry.fullPath),
+                onOpenInNewTab: entry.isDirectory
+                    ? () => onNavigate(entry.fullPath, true)
+                    : undefined,
+            })}
             title={entry.fullPath}
             type="button"
         >

@@ -184,6 +184,12 @@ public sealed record AppSettings(
     ///     The key bindings a fresh install starts with. The interface reads them from
     ///     <c>settings.defaults</c>, so this map is the only place they are written down.
     /// </summary>
+    /// <summary>
+    ///     The banner a fresh install starts with. It uses the ridgeline concept in the default blue
+    ///     palette; an empty stored value means the user explicitly chose "No banner".
+    /// </summary>
+    public const string DefaultOverviewBanner = "builtin:ridgeline:blue";
+
     public static IReadOnlyDictionary<string, string> ShortcutDefaults { get; } =
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
@@ -257,7 +263,8 @@ public sealed record AppSettings(
             ContextMenuHidden = [],
             ExtractNestedArchives = false,
             DeleteNestedArchives = false,
-            ExtractInPlace = false
+            ExtractInPlace = false,
+            OverviewBanner = DefaultOverviewBanner
         };
 
     // The accessors below are derived, so they are kept out of settings.toml entirely; only the

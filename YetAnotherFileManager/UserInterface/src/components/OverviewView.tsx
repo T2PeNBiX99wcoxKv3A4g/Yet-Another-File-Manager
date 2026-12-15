@@ -77,6 +77,8 @@ import {quickPlace, useQuickAccess} from "../quick";
 import {copyPaths} from "../api/operations";
 import {defaultShortcuts, wantsNewTab} from "../shortcuts";
 import {type ArchiveExtractOptions, FileMenu, type FileMenuTarget} from "./FileMenu";
+import {ContextMenu, type ContextMenuItem} from "./ContextMenu";
+import {locationMenuItems} from "./EntryMenu";
 import {baseName, driveLetter, driveName, formatBytes, isRemoteUrl, plural, samePath, usageTone} from "../utils/format";
 import {typeLabel} from "../utils/fileType";
 import {groupEntries, GridRules} from "../ui/grouping";
@@ -1485,7 +1487,10 @@ export function OverviewView({
     // they are kept in the window's own state rather than in the settings the host stores.
     const [panelSizes, setPanelSizes] = useState<Record<string, PanelSizes>>(readPanelSizes);
     const selectionMenu = useSelectionMenuGroup("overview");
-    const [menu, setMenu] = useState<{ x: number; y: number; target: FileMenuTarget } | null>(null);
+    const [menu, setMenu] = useState<{
+        x: number; y: number; target: FileMenuTarget; extraItems?: ContextMenuItem[];
+    } | null>(null);
+    const [shareMenu, setShareMenu] = useState<{ x: number; y: number; location: string } | null>(null);
     const [bannerDraft, setBannerDraft] = useState<number | null>(null);
     const pageRef = useRef<HTMLDivElement | null>(null);
     const bannerRef = useRef<HTMLDivElement | null>(null);
@@ -1525,12 +1530,13 @@ export function OverviewView({
         return true;
     };
 
-    const openCardMenu = (event: MouseEvent<HTMLElement>, path: string, isDirectory: boolean) => {
+    const openCardMenu = (event: MouseEvent<HTMLElement>, path: string, isDirectory: boolean,
+                          extraItems?: ContextMenuItem[]) => {
         event.preventDefault();
         event.stopPropagation();
         setSelectedPath(path);
         setSelectedTarget({path, isDirectory});
-        setMenu({x: event.clientX, y: event.clientY, target: {path, isDirectory}});
+        setMenu({x: event.clientX, y: event.clientY, target: {path, isDirectory}, extraItems});
     };
 
     useEffect(() => {
@@ -1791,13 +1797,14 @@ export function OverviewView({
         });
     };
 
-    const removeBanner = () => void save({overviewBanner: null});
+    // An empty value records an explicit "No banner"; null or missing falls back to the default banner.
+    const removeBanner = () => void save({overviewBanner: ""});
 
     /** Deletes one of the user's own banner files, clearing the banner when it was the active one. */
     const removeCustomBanner = (path: string) => void save({
         overviewBanners: (settings?.overviewBanners ?? []).filter((item) => item !== path),
         ...(settings?.overviewBanner === path || settings?.overviewBanner === `url:${path}`
-            ? {overviewBanner: null}
+            ? {overviewBanner: ""}
             : {}),
     });
 
@@ -2164,7 +2171,7 @@ export function OverviewView({
                                 $selected={selectedPath === entry.path}
                                 onClick={(event) => openFavorite(event, entry.path, entry.isDirectory)}
                                 onDoubleClick={() => !editing && onOpen(entry.path, false)}
-                                onContextMenu={(event) => !editing && openCardMenu(event, entry.path, entry.isDirectory)}
+                                onContextMenu={(event) => openCardMenu(event, entry.path, entry.isDirectory)}
                                 title={entry.path}
                             >
                                 {editing && (
@@ -2208,7 +2215,7 @@ export function OverviewView({
                             $selected={selectedPath === entry.path}
                             onClick={(event) => openFavorite(event, entry.path, entry.isDirectory)}
                             onDoubleClick={() => !editing && onOpen(entry.path, false)}
-                            onContextMenu={(event) => !editing && openCardMenu(event, entry.path, entry.isDirectory)}
+                            onContextMenu={(event) => openCardMenu(event, entry.path, entry.isDirectory)}
                             title={entry.path}
                             type="button"
                         >
@@ -2241,6 +2248,14 @@ export function OverviewView({
             </Rows>
         );
     };
+
+    /** A Quick access folder offers the usual file menu with removing it from this panel attached. */
+    const openPlaceMenu = (event: MouseEvent<HTMLElement>, panel: Panel, path: string) =>
+        openCardMenu(event, path, true, readOnly ? undefined : [{
+            label: t("remove_from_quick_access"),
+            icon: <CrossIcon size={14}/>,
+            onSelect: () => void removePlace(panel, path),
+        }]);
 
     /** Drives are one kind: the same volumes, shown as cards or rows, with one empty state. */
     const renderDrives = (panel: Panel) => {
@@ -2420,6 +2435,15 @@ export function OverviewView({
                             <Row
                                 key={share.id}
                                 onClick={(event) => onOpen(shareLocation(peer.id, share.id), wantsNewTab(event))}
+                                onContextMenu={(event) => {
+                                    event.preventDefault();
+                                    event.stopPropagation();
+                                    setShareMenu({
+                                        x: event.clientX,
+                                        y: event.clientY,
+                                        location: shareLocation(peer.id, share.id),
+                                    });
+                                }}
                                 title={`${peer.name} · ${share.name}`}
                                 type="button"
                             >
@@ -2465,7 +2489,7 @@ export function OverviewView({
                                             onOpen(place.path, wantsNewTab(event));
                                     }}
                                     onDoubleClick={() => !editing && onOpen(place.path, false)}
-                                    onContextMenu={(event) => !editing && openCardMenu(event, place.path, true)}
+                                    onContextMenu={(event) => openPlaceMenu(event, panel, place.path)}
                                     title={place.path}
                                 >
                                     {editing && (
@@ -2563,7 +2587,7 @@ export function OverviewView({
                                             onOpen(place.path, wantsNewTab(event));
                                     }}
                                     onDoubleClick={() => !editing && onOpen(place.path, false)}
-                                    onContextMenu={(event) => !editing && openCardMenu(event, place.path, true)}
+                                    onContextMenu={(event) => openPlaceMenu(event, panel, place.path)}
                                     title={place.path}
                                     type="button"
                                 >
@@ -3094,6 +3118,7 @@ export function OverviewView({
             {menu && (
                 <FileMenu
                     directory={homePath}
+                    extraItems={menu.extraItems}
                     menu={{x: menu.x, y: menu.y, paths: [menu.target.path]}}
                     onClose={() => setMenu(null)}
                     onCopy={(paths, cut) => void copyPaths(paths, cut)}
@@ -3109,6 +3134,22 @@ export function OverviewView({
                     platform={platform}
                     shortcuts={defaultShortcuts()}
                     target={menu.target}
+                />
+            )}
+
+            {shareMenu && (
+                <ContextMenu
+                    items={locationMenuItems(t, {
+                        path: shareMenu.location,
+                        isDirectory: true,
+                        local: false,
+                        platform,
+                        onOpen: () => onOpen(shareMenu.location, false),
+                        onOpenInNewTab: () => onOpen(shareMenu.location, true),
+                    })}
+                    onClose={() => setShareMenu(null)}
+                    x={shareMenu.x}
+                    y={shareMenu.y}
                 />
             )}
         </Page>

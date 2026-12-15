@@ -4810,9 +4810,17 @@ export default function App() {
                         asideRef={sidebarRef}
                         currentPath={kind === "files" ? location : ""}
                         drives={drives}
+                        favoritePaths={favoritePaths}
                         historyVersion={historyVersion}
+                        onAddFavorite={(paths) => void addFavoritePaths(paths)}
                         onNavigate={navigate}
                         onOpenView={openView}
+                        onRemoveFavorite={(paths) => void removeFavoritePaths(paths)}
+                        onSettingsChanged={() => {
+                            reloadPlaces();
+                            reloadSettings();
+                        }}
+                        platform={appInfo?.platform}
                         homePath={places.find((place) => place.kind === "home")?.path ?? ""}
                         places={places}
                         recent={recent}

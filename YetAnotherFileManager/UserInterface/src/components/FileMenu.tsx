@@ -145,6 +145,8 @@ interface FileMenuProps {
     onGitChanged?: () => void;
     /** Asks for a commit message; a menu cannot keep a dialog open once it has closed. */
     onGitCommit?: (paths: string[]) => void;
+    /** Surface-specific rows, such as removing an entry from Quick access, placed after the favorites row. */
+    extraItems?: ContextMenuItem[];
 }
 
 /**
@@ -186,6 +188,7 @@ export function FileMenu({
                              gitRepository,
                              onGitChanged,
                              onGitCommit,
+                             extraItems,
                          }: FileMenuProps) {
     const t = useTranslation();
     const linkSource = useLinkSource();
@@ -1088,6 +1091,9 @@ export function FileMenu({
                     : onAddFavorite?.(favoriteTargets),
             });
         }
+
+        if (extraItems?.length)
+            items.push(...extraItems);
 
         if (!archiveView)
             items.push({
