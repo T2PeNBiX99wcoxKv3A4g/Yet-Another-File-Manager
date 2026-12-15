@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.83.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.82.4..v0.83.0) - 2026-12-15
+
+### ⛰️  Features
+
+- *(preview)* Native video decoding, audio player, localized error card, RAR fix - ([5f929b4](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/5f929b4eced46d0e600a5df1151fed1ee179741f))
+- *(ui)* Move share PBKDF2, PCM conversion and large-list sort to Web Workers - ([48ffb50](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/48ffb504eb9fa8498aeea5495d8e943d9abdb487))
+
+### 🐛 Bug Fixes
+
+- *(preview)* Centre short images vertically in the details pane again - ([8690b9e](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/8690b9e4c82cd6e5c92ea9cd49c2e070fd78f80c))
+- *(preview)* Top-align detail images and decode previews at 1024px - ([b328223](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/b328223d081f341e8c2a5dd1b23b81ba7e808d90))
+- *(shellmenu)* Keep black and owner-drawn icons in the context menu - ([9767189](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/9767189dfd0070e139b134b52e00e5a7fecd5540))
+
+### 🚜 Refactor
+
+- *(shell)* Make the native shell menu helper a hard dependency - ([e0ce0e1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/e0ce0e110aa798b540864d3aa32defb45ba0d105))
+
+### ⚡ Performance
+
+- *(host)* Move blocking work off request and startup threads - ([5d8bae2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/5d8bae2c3c0370668e6e8410c3944561b4c4a1d7))
+- *(icons)* Bound the icon pool, drop the retry storm, never wait on a dead shortcut - ([c703166](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/c7031666aae823a51607cf94568c2932b691010c))
+- *(menu)* Serve the shell verbs from a cache instead of a helper spawn per click - ([934bb19](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/934bb19f8c4df2254a1ded1072e6b7eaa1d1e890))
+- *(ui)* Coalesce drag work and keep per-frame work small - ([a7eb83e](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/a7eb83eda85b6bc66a0baaec1bb06cc2d1bd9602))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([bf9bc96](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/bf9bc96f697c0de6ff96aa2819b4198628c20044))
+
+
 ## [0.82.4](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.82.3..v0.82.4) - 2026-12-14
 
 ### ⚡ Performance
