@@ -175,6 +175,23 @@ internal partial class WindowManager
     /// </summary>
     public bool CloseToTray { get; set; }
 
+    /// <summary>
+    ///     Whether a tray icon is available: the platform's capability before the tray is started,
+    ///     and the tray's own answer afterwards. The settings page hides tray-only switches when
+    ///     this is false.
+    /// </summary>
+    public bool TrayAvailable { get; private set; } = TraySupport.IsCapableNow();
+
+    /// <summary>Records the tray's real answer and tells the interface when it changed.</summary>
+    public void SetTrayAvailable(bool available)
+    {
+        if (TrayAvailable == available)
+            return;
+
+        TrayAvailable = available;
+        Notify("app.tray.changed", new TrayAvailablePayload(available));
+    }
+
     /// <summary>The main window's native handle, or zero before the window exists.</summary>
     public IntPtr WindowHandle => _mainWindow?.WindowHandle ?? IntPtr.Zero;
 
@@ -926,6 +943,10 @@ internal partial class WindowManager
 
     private void Show(PhotinoWindow window)
     {
+        // Showing the window cancels a pending hide-to-tray start, so a tray that failed after the
+        // window was told to start hidden cannot hide it again once the interface reports in.
+        _hideWhenRendered = false;
+
         if (OperatingSystem.IsWindows())
         {
             var handle = window.WindowHandle;

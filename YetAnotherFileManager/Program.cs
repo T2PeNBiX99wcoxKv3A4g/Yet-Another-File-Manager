@@ -364,8 +364,7 @@ internal static partial class Program
             manager.IconPath = AppIcon.EnsureExtracted(typeof(Program).Assembly, Constants.Name);
 
             // Without a tray the window is the only way back in, so it always shows there.
-            var hasTray = OperatingSystem.IsWindows() ||
-                          OperatingSystem.IsLinux() && LinuxDiagnostics.AppIndicatorLibrary is not null;
+            var hasTray = manager.TrayAvailable;
             // Opening a folder or a yafm:// link is a direct user action, and so is any launch that
             // is not the logon entry (Win+E, the Start menu, an IDE). Only the logon entry obeys the
             // "start hidden" setting; everything else shows the window.
@@ -864,6 +863,7 @@ internal static partial class Program
         var manager = WindowManager.Instance;
         var started = tray.Start();
         manager.CloseToTray = started;
+        manager.SetTrayAvailable(started);
 
         if (started)
             Log.Information("Tray icon shown");

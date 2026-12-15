@@ -42,9 +42,11 @@ import {
     getMemory,
     getScheme,
     getStartup,
+    getTrayStatus,
     getUpdateStatus,
     installUpdate,
     type MemoryUsage,
+    onTrayChanged,
     onUpdateChangelog,
     onUpdateProgress,
     openCrashDumpsFolder,
@@ -58,6 +60,7 @@ import {
     startUpdateDownload,
     type StartupStatus,
     trimMemory,
+    type TrayStatus,
     type UpdateCheck
 } from "../api/system";
 import {requestFile, requestFolder} from "../folder-picker";
@@ -436,6 +439,8 @@ export function SettingsView({
     const [startup, setStartup] = useState<StartupStatus | null>(null);
     const [startupError, setStartupError] = useState<string | null>(null);
     const [startupBusy, setStartupBusy] = useState(false);
+    // Starts false so the tray-only rows stay hidden until the host's real answer arrives.
+    const [trayAvailable, setTrayAvailable] = useState(false);
     const [backgroundUrl, setBackgroundUrl] = useState("");
     const page = useRef<HTMLDivElement | null>(null);
     const sectionRefs = useRef<Record<string, HTMLElement | null>>({});
@@ -756,6 +761,14 @@ export function SettingsView({
     // The startup entry lives outside the settings, so its real state is read from the host.
     useEffect(() => {
         void getStartup().then(setStartup, () => setStartup(null));
+    }, []);
+
+    // The tray is a real capability: a Linux desktop without AppIndicator has none, and a tray
+    // that fails to start reports that too. A late change updates the rows in place.
+    useEffect(() => {
+        const apply = (status: TrayStatus) => setTrayAvailable(status.available);
+        void getTrayStatus().then(apply, () => setTrayAvailable(false));
+        return onTrayChanged(apply);
     }, []);
 
     // The footer already asked on start, so this normally answers from the backend's cache.
@@ -2083,7 +2096,7 @@ export function SettingsView({
 
                 <Section ref={anchor("startup")}>
                     <Head
-                        note="how_the_app_joins_your_login_session_and_whether_it_opens_quietly_in_the_tray"
+                        note={trayAvailable ? "how_the_app_joins_your_login_session_and_whether_it_opens_quietly_in_the_tray" : undefined}
                         title="startup"
                         onReset={() => setResetAsk({id: "startup", label: "startup"})}
                     />
@@ -2110,22 +2123,24 @@ export function SettingsView({
                                 />
                             </RowEnd>
                         </Row>
-                        <Row>
-                            <RowText>
-                                <Label>{t("start_hidden_in_the_tray")}</Label>
-                                <Note>{t("launch_straight_to_the_tray_icon_instead_of_showing_the_window_the_tray_menu_opens_it_again")}</Note>
-                            </RowText>
-                            <RowEnd>
-                                <Toggle
-                                    $on={settings?.startHidden ?? configDefaults().startHidden}
-                                    disabled={!settings}
-                                    onClick={() => void update({startHidden: !settings?.startHidden})}
-                                    type="button"
-                                >
-                                    <Knob/>
-                                </Toggle>
-                            </RowEnd>
-                        </Row>
+                        {trayAvailable && (
+                            <Row>
+                                <RowText>
+                                    <Label>{t("start_hidden_in_the_tray")}</Label>
+                                    <Note>{t("launch_straight_to_the_tray_icon_instead_of_showing_the_window_the_tray_menu_opens_it_again")}</Note>
+                                </RowText>
+                                <RowEnd>
+                                    <Toggle
+                                        $on={settings?.startHidden ?? configDefaults().startHidden}
+                                        disabled={!settings}
+                                        onClick={() => void update({startHidden: !settings?.startHidden})}
+                                        type="button"
+                                    >
+                                        <Knob/>
+                                    </Toggle>
+                                </RowEnd>
+                            </Row>
+                        )}
                     </Rows>
                 </Section>
 
@@ -3629,24 +3644,26 @@ export function SettingsView({
                             </RowEnd>
                         </Row>
 
-                        <Row>
-                            <RowText>
-                                <Label>{t("trim_when_hidden_to_the_tray")}</Label>
-                                <Note>{t("collects_the_heap_once_the_window_is_hidden_to_the_tray")}</Note>
-                            </RowText>
-                            <RowEnd>
-                                <Toggle
-                                    $on={settings?.memoryTrimOnTray ?? configDefaults().memoryTrimOnTray}
-                                    disabled={!settings}
-                                    onClick={() => void update({
-                                        memoryTrimOnTray: !(settings?.memoryTrimOnTray ?? configDefaults().memoryTrimOnTray)
-                                    })}
-                                    type="button"
-                                >
-                                    <Knob/>
-                                </Toggle>
-                            </RowEnd>
-                        </Row>
+                        {trayAvailable && (
+                            <Row>
+                                <RowText>
+                                    <Label>{t("trim_when_hidden_to_the_tray")}</Label>
+                                    <Note>{t("collects_the_heap_once_the_window_is_hidden_to_the_tray")}</Note>
+                                </RowText>
+                                <RowEnd>
+                                    <Toggle
+                                        $on={settings?.memoryTrimOnTray ?? configDefaults().memoryTrimOnTray}
+                                        disabled={!settings}
+                                        onClick={() => void update({
+                                            memoryTrimOnTray: !(settings?.memoryTrimOnTray ?? configDefaults().memoryTrimOnTray)
+                                        })}
+                                        type="button"
+                                    >
+                                        <Knob/>
+                                    </Toggle>
+                                </RowEnd>
+                            </Row>
+                        )}
                     </Rows>
                 </Section>
 
@@ -4436,7 +4453,7 @@ function labelOf(t: Translate, code: string): string {
 /** The title block above a card; every section explains itself in one line. */
 function Head({title, note, global = false, onReset}: {
     title: LocalizationKey;
-    note: LocalizationKey;
+    note?: LocalizationKey;
     global?: boolean;
     onReset?: () => void;
 }) {
@@ -4448,7 +4465,7 @@ function Head({title, note, global = false, onReset}: {
                 <Glyph>{SectionGlyphs[title]}</Glyph>
                 {t(title)}{global && <GlobalTag/>}
             </h2>
-            <p>{t(note)}</p>
+            {note && <p>{t(note)}</p>}
             {onReset && (
                 <SectionReset aria-label={t("restore_defaults")} onClick={onReset}
                               title={t("restore_defaults")} type="button">

@@ -34,6 +34,7 @@ namespace YetAnotherFileManager.Messaging;
 [JsonSerializable(typeof(SchemeStatusPayload))]
 [JsonSerializable(typeof(AppInfoPayload))]
 [JsonSerializable(typeof(FontsPayload))]
+[JsonSerializable(typeof(TrayAvailablePayload))]
 [JsonSerializable(typeof(UpdateCheckPayload))]
 [JsonSerializable(typeof(UpdateAckPayload))]
 [JsonSerializable(typeof(UpdateProgressPayload))]

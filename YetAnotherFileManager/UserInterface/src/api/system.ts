@@ -1,4 +1,5 @@
 import {type AppInfo, Native} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
+import {onPing} from "./notifications";
 
 // The build and update clients come from the shared bridge; the messages this app adds itself
 // (memory, the yafm:// registration and the startup modes) stay here.
@@ -141,4 +142,23 @@ export async function setStartup(mode: "none" | "shortcut" | "task"): Promise<St
     if (!Native.available) return EmptyStartup;
 
     return await Native.request<StartupStatus>("app.startup.set", {mode});
+}
+
+/** Whether the host really has a notification-area tray icon to hide the window to. */
+export interface TrayStatus {
+    available: boolean;
+}
+
+const EmptyTray: TrayStatus = {available: false};
+
+/** Reads the tray's real state; Linux without AppIndicator and a tray that failed both report false. */
+export async function getTrayStatus(): Promise<TrayStatus> {
+    if (!Native.available) return EmptyTray;
+
+    return await Native.request<TrayStatus>("app.tray");
+}
+
+/** Follows the tray's state when it becomes known after a late tray start or fails to start. */
+export function onTrayChanged(listener: (status: TrayStatus) => void): () => void {
+    return onPing<TrayStatus>("app.tray.changed", listener);
 }
