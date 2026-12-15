@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use aes::cipher::{Block, BlockEncrypt, KeyInit};
+use aes::cipher::{BlockCipherEncrypt, KeyInit};
 use encoding_rs::Encoding;
 use hmac::{Hmac, Mac};
 use sha1::Sha1;
@@ -783,7 +783,7 @@ impl ZipArchive {
         file.read_exact(&mut verifier)?;
 
         let keys = derive(self.password()?, &salt, strength)?;
-        let mut mac = <Hmac<Sha1> as Mac>::new_from_slice(&keys.mac)
+        let mut mac = Hmac::<Sha1>::new_from_slice(&keys.mac)
             .map_err(|_| Error::Other("the HMAC key was refused".to_string()))?;
 
         let mut remaining = record.compressed - overhead as u64;
@@ -1651,9 +1651,9 @@ fn decode_name(
         return name.to_string();
     }
 
-    let mut detector = chardetng::EncodingDetector::new();
+    let mut detector = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Allow);
     detector.feed(raw, true);
-    let guess = detector.guess(None, true);
+    let guess = detector.guess(None, chardetng::Utf8Detection::Allow);
 
     // A short name with a few high bytes is guessed as windows-1252 by almost every detector, and
     // that is exactly the case where the format's own default is the better answer.
@@ -1839,16 +1839,11 @@ impl Ctr {
         while !bytes.is_empty() {
             if self.used == 16 {
                 let mut block = self.counter.to_le_bytes();
+                let block_ref: &mut aes::Block = (&mut block).into();
                 match &self.cipher {
-                    Cipher::Aes128(cipher) => {
-                        cipher.encrypt_block(Block::<aes::Aes128>::from_mut_slice(&mut block));
-                    }
-                    Cipher::Aes192(cipher) => {
-                        cipher.encrypt_block(Block::<aes::Aes192>::from_mut_slice(&mut block));
-                    }
-                    Cipher::Aes256(cipher) => {
-                        cipher.encrypt_block(Block::<aes::Aes256>::from_mut_slice(&mut block));
-                    }
+                    Cipher::Aes128(cipher) => cipher.encrypt_block(block_ref),
+                    Cipher::Aes192(cipher) => cipher.encrypt_block(block_ref),
+                    Cipher::Aes256(cipher) => cipher.encrypt_block(block_ref),
                 }
                 self.keystream = block;
                 self.counter += 1;
@@ -2182,7 +2177,7 @@ impl ZipWriter {
 
                 ctr = Some(Ctr::new(strength, &derived.key)?);
                 mac = Some(
-                    <Hmac<Sha1> as Mac>::new_from_slice(&derived.mac)
+                    Hmac::<Sha1>::new_from_slice(&derived.mac)
                         .map_err(|_| Error::Other("the HMAC key was refused".to_string()))?,
                 );
             }

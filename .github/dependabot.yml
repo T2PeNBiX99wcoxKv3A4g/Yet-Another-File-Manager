@@ -10,7 +10,18 @@ updates:
     groups:
       nuget:
         patterns: ["*"]
-        update-types: ["minor", "patch"]
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+
+  # The C# tests — YetAnotherFileManager.Tests/YetAnotherFileManager.Tests.csproj
+  - package-ecosystem: nuget
+    directory: /YetAnotherFileManager.Tests
+    schedule:
+      interval: daily
+    groups:
+      nuget-tests:
+        patterns: ["*"]
     commit-message:
       prefix: "chore"
       include: "scope"
@@ -26,7 +37,18 @@ updates:
     groups:
       cargo:
         patterns: ["*"]
-        update-types: ["minor", "patch"]
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+
+  # The Rust archive engine — YetAnotherFileManager/Native/yafm-archive/Cargo.toml
+  - package-ecosystem: cargo
+    directory: /YetAnotherFileManager/Native/yafm-archive
+    schedule:
+      interval: daily
+    groups:
+      cargo-archive:
+        patterns: ["*"]
     commit-message:
       prefix: "chore"
       include: "scope"
@@ -40,7 +62,6 @@ updates:
     groups:
       npm:
         patterns: ["*"]
-        update-types: ["minor", "patch"]
     commit-message:
       prefix: "chore"
       include: "scope"
@@ -53,7 +74,6 @@ updates:
     groups:
       site-npm:
         patterns: ["*"]
-        update-types: ["minor", "patch"]
     commit-message:
       prefix: "chore"
       include: "scope"
@@ -63,6 +83,9 @@ updates:
     directory: /
     schedule:
       interval: daily
+    groups:
+      github-actions:
+        patterns: ["*"]
     commit-message:
       prefix: "chore"
       include: "scope"

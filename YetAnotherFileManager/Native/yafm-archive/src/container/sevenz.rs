@@ -22,7 +22,7 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
-use aes::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit};
+use aes::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit};
 use sha2::{Digest, Sha256};
 
 use super::{Archive, ArchiveWriter, CreateOptions, Encryption, Entry, Method, OpenOptions};
@@ -1433,7 +1433,7 @@ fn decrypt_aes(props: &[u8], input: Vec<u8>, password: Option<&[u8]>) -> Result<
     let mut output = input;
     let (blocks, _) = output.as_chunks_mut::<AES_BLOCK>();
     for block in blocks {
-        cipher.decrypt_block_mut(aes::Block::from_mut_slice(block));
+        cipher.decrypt_block(block.into());
     }
 
     Ok(output)
@@ -2143,7 +2143,7 @@ impl<R: Read> Read for CrcReader<R> {
 fn encrypt_blocks(cipher: &mut Aes256CbcEncrypt, data: &mut [u8]) {
     let (blocks, _) = data.as_chunks_mut::<AES_BLOCK>();
     for block in blocks {
-        cipher.encrypt_block_mut(aes::Block::from_mut_slice(block));
+        cipher.encrypt_block(block.into());
     }
 }
 
