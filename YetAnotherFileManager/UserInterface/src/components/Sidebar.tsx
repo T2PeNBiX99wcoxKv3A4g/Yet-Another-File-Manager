@@ -696,19 +696,21 @@ function SidebarEntry({entry, onNavigate, onPathMenu}: {
 const Aside = styled.aside`
     position: absolute;
     z-index: 20;
-    top: 0;
-    bottom: 0;
-    left: 0;
+    top: 8px;
+    bottom: 8px;
+    left: 8px;
     display: flex;
     flex-direction: column;
     gap: 6px;
     width: 52px;
-    padding: 10px 9px;
+    padding: 10px 8px;
     overflow: hidden;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-lg);
     background: rgba(var(--bg-rgb), 0.78);
-    border-right: 1px solid var(--border-color);
     backdrop-filter: blur(16px) saturate(115%);
     -webkit-backdrop-filter: blur(16px) saturate(115%);
+    box-shadow: var(--shadow-float);
     transition: width 150ms ease, padding 150ms ease, box-shadow 150ms ease, background 150ms ease;
 
     html.has-wallpaper & {
@@ -721,10 +723,10 @@ const Aside = styled.aside`
 
     &:hover,
     &:focus-within {
-        width: 224px;
+        width: 228px;
         padding: 10px 10px;
         background: rgba(var(--bg-rgb), 0.90);
-        box-shadow: 14px 0 36px var(--shadow-menu), 0 0 28px rgba(var(--accent-secondary-rgb), 0.06);
+        box-shadow: var(--shadow-menu), 0 0 28px rgba(var(--accent-secondary-rgb), 0.06);
         overflow-y: auto;
         scrollbar-width: none;
     }

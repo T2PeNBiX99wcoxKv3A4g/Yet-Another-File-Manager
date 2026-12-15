@@ -5188,34 +5188,40 @@ export default function App() {
                             )}
                         </FileArea>
 
-                        <StatusBar>
-                            <span>{statusText}</span>
-                            <StatusRight>
-                                {!browserPreview && <BackgroundTasksButton/>}
-                                {activeGit && <GitStatusButton git={activeGit}/>}
-                                {desktopInfo ? (
-                                    <>
-                                        <span>v{desktopInfo.version} · {desktopInfo.platform}</span>
-                                        {desktopInfo.debug && <DebugTag>debug</DebugTag>}
-                                        {update?.available && (
-                                            <UpdatePill
-                                                onClick={(event) => {
-                                                    setSettingsFocus("updates");
-                                                    openView("settings", wantsNewTab(event));
-                                                }}
-                                                title={t("version_version_is_available", {version: update.latest})}
-                                                type="button"
-                                            >
-                                                <UpdateDot/>
-                                                {t("update_available")}
-                                            </UpdatePill>
-                                        )}
-                                    </>
-                                ) : browserPreview ? (
-                                    <span>{t("browser_preview")}</span>
-                                ) : null}
-                            </StatusRight>
-                        </StatusBar>
+                        <StatusDock>
+                            {statusText && (
+                                <StatusCard title={statusText}>
+                                    <StatusLine>{statusText}</StatusLine>
+                                </StatusCard>
+                            )}
+                            {(desktopInfo || browserPreview || activeGit) && (
+                                <StatusCard $right>
+                                    {!browserPreview && <BackgroundTasksButton/>}
+                                    {activeGit && <GitStatusButton git={activeGit}/>}
+                                    {desktopInfo ? (
+                                        <>
+                                            <span>v{desktopInfo.version} · {desktopInfo.platform}</span>
+                                            {desktopInfo.debug && <DebugTag>debug</DebugTag>}
+                                            {update?.available && (
+                                                <UpdatePill
+                                                    onClick={(event) => {
+                                                        setSettingsFocus("updates");
+                                                        openView("settings", wantsNewTab(event));
+                                                    }}
+                                                    title={t("version_version_is_available", {version: update.latest})}
+                                                    type="button"
+                                                >
+                                                    <UpdateDot/>
+                                                    {t("update_available")}
+                                                </UpdatePill>
+                                            )}
+                                        </>
+                                    ) : browserPreview ? (
+                                        <span>{t("browser_preview")}</span>
+                                    ) : null}
+                                </StatusCard>
+                            )}
+                        </StatusDock>
                     </Main>
                 </Body>
 
@@ -5562,12 +5568,13 @@ const GroupRing = styled.span<{ $color: string }>`
 `;
 
 const Main = styled.main`
+    position: relative;
     display: flex;
     flex-direction: column;
     flex: 1;
     min-width: 0;
-    /* Flush with the rail: the slit between them used to show the wallpaper as a bright line. */
-    margin-left: 52px;
+    /* The floating rail sits 8px from the edge and is 52px wide; leave the same gap on its right. */
+    margin-left: 68px;
 `;
 
 /** The page a tab shows; re-keyed by kind, so a different page slides in instead of snapping. */
@@ -5735,10 +5742,59 @@ const FileColumn = styled.div`
     min-height: 0;
 `;
 
-const StatusRight = styled.span`
+/**
+ * The status information floats in two cards over the bottom corners of the page instead of
+ * taking a full-width bar away from the content.
+ */
+const StatusDock = styled.div`
+    position: absolute;
+    right: 12px;
+    bottom: 10px;
+    left: 12px;
+    z-index: 7;
+    display: flex;
+    align-items: flex-end;
+    gap: 12px;
+    pointer-events: none;
+`;
+
+const StatusCard = styled.div<{ $right?: boolean }>`
     display: inline-flex;
     align-items: center;
     gap: 10px;
+    min-width: 0;
+    max-width: min(52%, 520px);
+    padding: 6px 12px;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-lg);
+    background: rgba(var(--bg-rgb), 0.74);
+    backdrop-filter: blur(14px) saturate(115%);
+    -webkit-backdrop-filter: blur(14px) saturate(115%);
+    box-shadow: var(--shadow-float);
+    font-family: var(--font-sans);
+    font-size: 11px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    pointer-events: auto;
+    transition: background 140ms ease, border-color 140ms ease;
+
+    html.has-wallpaper & {
+        background: rgba(var(--bg-rgb), 0.56);
+    }
+
+    ${({$right}) => $right && css`
+        flex-shrink: 0;
+        max-width: none;
+        margin-left: auto;
+    `}
+`;
+
+/** A page's status line can be long; the card keeps one line and shows the rest on hover. */
+const StatusLine = styled.span`
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 `;
 
 /** A newer build exists; the pill is the way into the update section. */
@@ -5789,7 +5845,7 @@ const UpdateDot = styled.span`
     box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.22);
 `;
 
-/** Marks a development build in the status bar; release builds never render it. */
+/** Marks a development build in the floating status card; release builds never render it. */
 const DebugTag = styled.span`
     padding: 1px 6px;
     border: 1px solid rgba(251, 191, 36, 0.5);
@@ -5803,15 +5859,4 @@ const DebugTag = styled.span`
     text-transform: uppercase;
 `;
 
-const StatusBar = styled.footer`
-    display: flex;
-    justify-content: space-between;
-    gap: 16px;
-    padding: 7px 20px;
-    border-top: 1px solid var(--border-color);
-    background: rgba(var(--bg-rgb), 0.58);
-    font-family: var(--font-sans);
-    font-size: 11px;
-    color: var(--text-muted);
-    font-variant-numeric: tabular-nums;
-`;
+
