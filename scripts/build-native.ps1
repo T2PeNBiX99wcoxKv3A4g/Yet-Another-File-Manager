@@ -71,12 +71,15 @@ $msvcVersion = $msvc.Name
 
 # ---- Windows SDK ------------------------------------------------------------------------------
 
-$kits = @(
+$kitRoots = @(
     (Get-ItemProperty 'HKLM:/SOFTWARE/Microsoft/Windows Kits/Installed Roots' -ErrorAction SilentlyContinue).KitsRoot10,
     (Get-ItemProperty 'HKLM:/SOFTWARE/WOW6432Node/Microsoft/Windows Kits/Installed Roots' -ErrorAction SilentlyContinue).KitsRoot10,
-    'C:/Program Files (x86)/Windows Kits/10',
-    'G:/Windows Kits/10'
-) | Where-Object { $_ -and (Test-Path $_) } | ForEach-Object { (Resolve-Path $_).Path } | Select-Object -Unique
+    'C:/Program Files (x86)/Windows Kits/10'
+)
+$kitRoots += Get-PSDrive -PSProvider FileSystem |
+    ForEach-Object { Join-Path $_.Root 'Windows Kits/10' }
+
+$kits = $kitRoots | Where-Object { $_ -and (Test-Path $_) } | ForEach-Object { (Resolve-Path $_).Path } | Select-Object -Unique
 
 $sdk = $kits |
     ForEach-Object { Join-Path $_ 'Lib' } |

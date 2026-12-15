@@ -49,7 +49,7 @@ export type ShareNames = Record<string, ShareName>;
 
 /**
  * The name to draw for a location: the share's own name, then the folder below it — "Downloads" for
- * the share itself and "Downloads/Kipfel" for a folder inside it. Null when the location is local,
+ * the share itself and "Downloads/Photos" for a folder inside it. Null when the location is local,
  * so the caller keeps its own way of naming a folder.
  */
 export function shareTitle(location: string, known: ShareNames): string | null {

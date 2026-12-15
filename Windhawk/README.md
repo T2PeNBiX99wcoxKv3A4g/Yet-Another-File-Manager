@@ -131,7 +131,7 @@ Add the program to Windhawk's **Process inclusion list** (Settings → Advanced)
 which overrides the game exclusion for those paths only:
 
 ```
-D:\Steam Games\steamapps\common\wallpaper_engine\*.exe
+X:\SteamLibrary\steamapps\common\wallpaper_engine\*.exe
 ```
 
 Restart Windhawk so the engine picks the setting up, then restart the program.

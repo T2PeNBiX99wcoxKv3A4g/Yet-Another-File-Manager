@@ -1,7 +1,7 @@
 import {describe, expect, it} from "vitest";
 import {shareTitle} from "./shareLocation";
 
-const catalogue = {"device-1/share-1": {device: "RUQWE96XXZ9GSGO", share: "Downloads"}};
+const catalogue = {"device-1/share-1": {device: "device-1", share: "Downloads"}};
 
 describe("shareTitle", () => {
     it("names a share instead of showing its id", () => {
@@ -9,8 +9,8 @@ describe("shareTitle", () => {
     });
 
     it("keeps the folder that was opened below the share name", () => {
-        expect(shareTitle("yafm://share/device-1/share-1/Kipfel/Texture", catalogue))
-            .toBe("Downloads/Kipfel/Texture");
+        expect(shareTitle("yafm://share/device-1/share-1/Photos/Texture", catalogue))
+            .toBe("Downloads/Photos/Texture");
     });
 
     it("falls back to the id while the catalogue does not know the share yet", () => {

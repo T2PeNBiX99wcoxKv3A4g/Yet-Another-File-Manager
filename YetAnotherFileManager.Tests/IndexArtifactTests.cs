@@ -42,7 +42,7 @@ public sealed class IndexArtifactTests : IDisposable
     [InlineData("yafm-index.db")]
     [InlineData(".yafm-index-notes.txt")]
     [InlineData("index.db")]
-    [InlineData("Kipfel.zip")]
+    [InlineData("archive.zip")]
     public void A_users_file_that_merely_looks_similar_is_not(string name)
     {
         Assert.False(FolderIndex.IsIndexFile(name));
@@ -53,7 +53,7 @@ public sealed class IndexArtifactTests : IDisposable
     {
         var database = Path.Combine(_directory, FolderIndex.FileName + "-wal");
         var copy = Path.Combine(_directory, ".yafm-index.sync-conflict-20261207-080545-HCVOVWP.db");
-        var kept = Path.Combine(_directory, "Kipfel.zip");
+        var kept = Path.Combine(_directory, "archive.zip");
 
         await File.WriteAllTextAsync(database, "side file");
         await File.WriteAllTextAsync(copy, "a copy from another device");
