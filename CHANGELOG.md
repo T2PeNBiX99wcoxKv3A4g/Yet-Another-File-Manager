@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.86.2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.86.1..v0.86.2) - 2026-12-15
+
+### 🐛 Bug Fixes
+
+- *(audio)* Make preview seeking and end replay deterministic - ([64640d9](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/64640d9113403406c2a7c8ad2d8e439e3961cf45))
+- *(video)* Make preview seeking and end replay deterministic - ([6f296a5](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/6f296a5bee55ad0a4e9e275c50a2e85d135b5a59))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([ed00cf9](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/ed00cf95950b66afdafb0bc3503250609429a055))
+
+
 ## [0.86.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.86.0..v0.86.1) - 2026-12-15
 
 ### 🐛 Bug Fixes
