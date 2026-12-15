@@ -5189,13 +5189,9 @@ export default function App() {
                         </FileArea>
 
                         <StatusDock>
-                            {statusText && (
-                                <StatusCard title={statusText}>
-                                    <StatusLine>{statusText}</StatusLine>
-                                </StatusCard>
-                            )}
-                            {(desktopInfo || browserPreview || activeGit) && (
+                            {(statusText || desktopInfo || browserPreview || activeGit) && (
                                 <StatusCard $right>
+                                    {statusText && <StatusLine title={statusText}>{statusText}</StatusLine>}
                                     {!browserPreview && <BackgroundTasksButton/>}
                                     {activeGit && <GitStatusButton git={activeGit}/>}
                                     {desktopInfo ? (
@@ -5743,8 +5739,8 @@ const FileColumn = styled.div`
 `;
 
 /**
- * The status information floats in two cards over the bottom corners of the page instead of
- * taking a full-width bar away from the content.
+ * The status information floats in one card over the bottom-right corner of the page instead of
+ * taking a full-width bar away from the content. The page status sits at the card's left edge.
  */
 const StatusDock = styled.div`
     position: absolute;
@@ -5754,6 +5750,7 @@ const StatusDock = styled.div`
     z-index: 7;
     display: flex;
     align-items: flex-end;
+    justify-content: flex-end;
     gap: 12px;
     pointer-events: none;
 `;
@@ -5784,7 +5781,7 @@ const StatusCard = styled.div<{ $right?: boolean }>`
 
     ${({$right}) => $right && css`
         flex-shrink: 0;
-        max-width: none;
+        max-width: 100%;
         margin-left: auto;
     `}
 `;
