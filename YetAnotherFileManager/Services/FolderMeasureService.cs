@@ -50,6 +50,13 @@ internal partial class FolderMeasureService
     private static readonly int Workers = Math.Clamp(Environment.ProcessorCount / 2, 2, 4);
 
     /// <summary>
+    ///     Directory jobs one focused walk keeps in flight across every level. Small folders finish
+    ///     while the large ones keep making progress, and the count stays bounded like the disk queues
+    ///     behind it.
+    /// </summary>
+    private static readonly int WalkWorkers = Math.Clamp(Environment.ProcessorCount, 4, 8);
+
+    /// <summary>
     ///     The lazy lane's workers. Two keep one huge folder from freezing every folder behind it while
     ///     staying low enough not to compete with the folder on screen or hammer the disk.
     /// </summary>
@@ -77,6 +84,17 @@ internal partial class FolderMeasureService
     ///     looking at must never wait behind those.
     /// </summary>
     private readonly FocusedLane<Measurement> _queue = new();
+
+    /// <summary>
+    ///     Directory jobs of the focused walks. Roots are taken before descendants so every child of
+    ///     the folder on screen starts before any subtree grows, and descendants of the folder on
+    ///     screen are taken before work a different folder left behind.
+    /// </summary>
+    private readonly Lock _jobsGate = new();
+    private readonly Queue<WalkNode> _rootJobs = new();
+    private readonly Queue<WalkNode> _focusedJobs = new();
+    private readonly Queue<WalkNode> _otherJobs = new();
+    private readonly SemaphoreSlim _jobSignal = new(0);
 
     /// <summary>Children already queued or being walked; listing the folder again queues nothing new.</summary>
     private readonly ConcurrentDictionary<string, byte> _queued = new(StringComparer.OrdinalIgnoreCase);
@@ -123,6 +141,9 @@ internal partial class FolderMeasureService
 
         for (var index = 0; index < SlowWorkers; index++)
             _ = Task.Run(() => WorkAsync(slow: true));
+
+        for (var index = 0; index < WalkWorkers; index++)
+            _ = Task.Run(WalkWorkerAsync);
     }
 
     /// <summary>
@@ -300,11 +321,42 @@ internal partial class FolderMeasureService
         public string Path { get; } = System.IO.Path.Combine(Parent, Child);
     }
 
+    /// <summary>One focused child walk: its result is reported to the listing once its tree resolves.</summary>
+    private sealed class WalkRoot(Measurement item, NestedWrites nested, long started, long agedBefore)
+    {
+        public Measurement Item { get; } = item;
+        public NestedWrites Nested { get; } = nested;
+        public long Started { get; } = started;
+        public long AgedBefore { get; } = agedBefore;
+    }
+
+    /// <summary>
+    ///     One directory of a focused walk. Its own enumeration fills <see cref="Size" /> and
+    ///     <see cref="Count" /> with direct files and entries, then children add their totals and
+    ///     rows under <see cref="Gate" /> as they finish; the last child completes the folder's
+    ///     index row and hands the total to its parent.
+    /// </summary>
+    private sealed class WalkNode(WalkRoot root, WalkNode? parent, string? name, string path, long stamp)
+    {
+        public WalkRoot Root { get; } = root;
+        public WalkNode? Parent { get; } = parent;
+        public string? Name { get; } = name;
+        public string Path { get; } = path;
+        public long Stamp { get; set; } = stamp;
+        public Lock Gate { get; } = new();
+        public long Size { get; set; }
+        public long Count { get; set; }
+        public int Pending { get; set; }
+        public Dictionary<string, MeasuredValue>? Rows { get; set; }
+        public Dictionary<string, (long Size, long Stamp, long ComputedAt)>? Cached { get; set; }
+    }
+
     /// <summary>
     ///     One lane's worker. Fast workers only take what the folder on screen asked for, and slow
     ///     workers only the backlog, so a walk for a folder nobody is looking at can never hold a
     ///     worker the folder on screen needs. A worker catches every failure of one measurement and
-    ///     keeps going, so the queue can never lose its workers for good.
+    ///     keeps going, so the queue can never lose its workers for good. A focused measurement is
+    ///     handed to the shared parallel walk instead of occupying its dispatcher for the whole tree.
     /// </summary>
     private async Task WorkAsync(bool slow)
     {
@@ -325,7 +377,343 @@ internal partial class FolderMeasureService
                 continue;
             }
 
-            await ProcessAsync(item);
+            if (slow)
+                await ProcessAsync(item);
+            else
+                Dispatch(item);
+        }
+    }
+
+    /// <summary>
+    ///     Starts one focused child walk in the shared parallel walker. All the children of the folder
+    ///     on screen get their root job queued right away, so a few huge folders can no longer hide
+    ///     the small siblings behind them.
+    /// </summary>
+    private void Dispatch(Measurement item)
+    {
+        _running[item.Path] = Environment.TickCount64;
+
+        // A folder renamed or deleted while it waited has nothing left to walk, and the listing
+        // that follows drops its row.
+        if (!Directory.Exists(item.Path))
+        {
+            _running.TryRemove(item.Path, out _);
+            _queued.TryRemove(item.Path, out _);
+            return;
+        }
+
+        // A folder on screen serves its descendants first; work another folder left behind stays in
+        // the backlog lane instead of holding a walker the new folder needs.
+        var root = new WalkRoot(item, new NestedWrites(), Environment.TickCount64,
+            DirectoryIndex.AgedBefore(SettingsService.Instance.Current.CachedSizeDays));
+
+        SubmitJob(new WalkNode(root, null, null, item.Path, 0));
+    }
+
+    /// <summary>Adds one directory job; roots and descendants of the folder on screen go first.</summary>
+    private void SubmitJob(WalkNode node)
+    {
+        lock (_jobsGate)
+        {
+            if (node.Parent is null)
+                _rootJobs.Enqueue(node);
+            else if (IndexFocus.Is(node.Root.Item.Parent))
+                _focusedJobs.Enqueue(node);
+            else
+                _otherJobs.Enqueue(node);
+        }
+
+        _jobSignal.Release();
+    }
+
+    /// <summary>
+    ///     Takes the next directory job. Roots come first so every direct child is enumerated before
+    ///     any large subtree expands, then descendants of the folder on screen, then the work left
+    ///     behind by other folders. A descendant whose folder lost focus is moved to the backlog.
+    /// </summary>
+    private async ValueTask<WalkNode> NextJobAsync()
+    {
+        while (true)
+        {
+            await _jobSignal.WaitAsync();
+
+            lock (_jobsGate)
+            {
+                if (_rootJobs.TryDequeue(out var root))
+                    return root;
+
+                while (_focusedJobs.TryDequeue(out var focused))
+                {
+                    if (IndexFocus.Is(focused.Root.Item.Parent))
+                        return focused;
+
+                    _otherJobs.Enqueue(focused);
+                }
+
+                if (_otherJobs.TryDequeue(out var other))
+                    return other;
+            }
+        }
+    }
+
+    /// <summary>The focused walker loop: one directory job at a time, bounded by the walker count.</summary>
+    private async Task WalkWorkerAsync()
+    {
+        while (true)
+        {
+            WalkNode node;
+
+            try
+            {
+                node = await NextJobAsync();
+            }
+            catch (Exception ex)
+            {
+                Serilog.Log.Warning(ex, "A folder walker could not wait for work");
+                await Task.Delay(100);
+                continue;
+            }
+
+            try
+            {
+                await ProcessNodeAsync(node);
+            }
+            catch (Exception ex)
+            {
+                Serilog.Log.Warning(ex, "Could not measure the folder {Path}", node.Path);
+
+                try
+                {
+                    await PropagateAsync(node, failed: true);
+                }
+                catch (Exception inner)
+                {
+                    Serilog.Log.Warning(inner, "Could not finish the folder walk of {Path}", node.Path);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    ///     Enumerates one directory of a focused walk, combines what its children already resolved
+    ///     from the cache, and queues the remaining child directories as their own jobs. Each folder
+    ///     still computes its own direct bytes and item count; the parents add the child totals back
+    ///     up as the last child of each folder finishes. Nothing waits on a recursive call, so a huge
+    ///     subtree cannot occupy a walker while its smaller siblings wait.
+    /// </summary>
+    private async Task ProcessNodeAsync(WalkNode node)
+    {
+        try
+        {
+            if (node.Parent is null && !Directory.Exists(node.Path))
+            {
+                await PropagateAsync(node, failed: true);
+                return;
+            }
+
+            // Read before the walk, and in the same unit the listing uses for its own timestamps:
+            // this number describes the folder as it is now.
+            var stamp = node.Parent is null
+                ? new DateTimeOffset(Directory.GetLastWriteTimeUtc(node.Path)).ToUnixTimeMilliseconds()
+                : node.Stamp;
+
+            if (node.Parent is null)
+                node.Stamp = stamp;
+
+            long total = 0;
+            long count = 0;
+            var children = new List<(string Name, long Stamp)>();
+            var holdsIndex = false;
+
+            foreach (var entry in Read(node.Path))
+            {
+                // The folder's own index is its cache for the folders below it, so seeing the file here
+                // is what will allow the read below. The entry never counts as an item or as bytes.
+                if (entry.IsIndex)
+                {
+                    holdsIndex = true;
+                    continue;
+                }
+
+                count++;
+
+                if (entry.IsDirectory)
+                {
+                    children.Add((entry.Name!, entry.Stamp));
+                    continue;
+                }
+
+                // A single locked file cannot abort the walk: the length comes from the enumeration's
+                // own data, so a file that is gone by now still reports what the folder said.
+                total += entry.Length;
+            }
+
+            if (children.Count == 0)
+            {
+                node.Size = total;
+                node.Count = count;
+                Settle(node.Path, node.Root.Started);
+                await PropagateAsync(node, failed: false);
+                return;
+            }
+
+            // A folder whose numbers live in the central database still answers from them, and so does
+            // one the blacklist sent there. A folder that keeps its own index and has none yet says
+            // nothing, which is what most of a Unity tree looks like: the read is skipped instead of
+            // costing a stat per folder, because the enumeration above already showed there is no file.
+            var cached = holdsIndex || !DirectoryIndex.HoldsOwnIndex(node.Path)
+                ? await DirectoryIndex.CachedSizesAsync(node.Path)
+                : null;
+
+            var walk = new List<(string Name, long Stamp)>();
+            var rows = cached is null ? null : new Dictionary<string, MeasuredValue>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var (name, modified) in children)
+            {
+                var child = Path.Combine(node.Path, name);
+
+                // A child the index answers for is trusted only while the folder still carries the
+                // timestamp the number was measured with and the number has not aged out. A zero stamp
+                // is a row from before the column existed, and an old number may predate a deep change
+                // that never moved the folder's own timestamp, so both are walked again.
+                if (cached is not null
+                    && !WasChanged(child)
+                    && cached.TryGetValue(name, out var known)
+                    && known.Stamp > 0 && known.Stamp == modified
+                    && !DirectoryIndex.IsAged(known.ComputedAt, node.Root.AgedBefore))
+                {
+                    total += known.Size;
+                    continue;
+                }
+
+                walk.Add((name, modified));
+            }
+
+            node.Size = total;
+            node.Count = count;
+            node.Rows = rows;
+            node.Cached = cached;
+
+            if (walk.Count == 0)
+            {
+                Settle(node.Path, node.Root.Started);
+                await PropagateAsync(node, failed: false);
+                return;
+            }
+
+            // Build every child before publishing the count, so a child finishing immediately can
+            // never resolve the folder before the remaining siblings were queued.
+            var next = new WalkNode[walk.Count];
+
+            for (var index = 0; index < walk.Count; index++)
+            {
+                var (name, modified) = walk[index];
+                next[index] = new(node.Root, node, name, Path.Combine(node.Path, name), modified);
+            }
+
+            node.Pending = walk.Count;
+
+            foreach (var child in next)
+                SubmitJob(child);
+        }
+        catch (Exception ex)
+        {
+            Serilog.Log.Warning(ex, "Could not measure the folder {Path}", node.Path);
+            await PropagateAsync(node, failed: true);
+        }
+    }
+
+    /// <summary>
+    ///     Adds one resolved directory to its parent, writing the folder's own index rows when its
+    ///     last child arrives, and walks the completed totals up to the top-level measurement. The
+    ///     loop is iterative so a deep tree cannot grow the stack while resolving bottom-up.
+    /// </summary>
+    private async Task PropagateAsync(WalkNode node, bool failed)
+    {
+        while (true)
+        {
+            var size = failed ? 0 : node.Size;
+            var parent = node.Parent;
+
+            if (parent is null)
+            {
+                await FinishRootAsync(node, failed);
+                return;
+            }
+
+            bool ready;
+
+            lock (parent.Gate)
+            {
+                // Written even when zero: a folder that was emptied must not keep its old size, and a
+                // child that cannot be read contributes nothing. Its timestamp is kept too, so an
+                // unreadable folder is not re-walked on every listing; the age check retries it later.
+                if (!failed)
+                    parent.Size += size;
+
+                if (parent.Rows is not null && node.Name is not null)
+                    parent.Rows[node.Name] = new MeasuredValue(size, node.Stamp);
+
+                parent.Pending--;
+                ready = parent.Pending == 0;
+            }
+
+            if (!ready)
+                return;
+
+            if (parent.Cached is not null && parent.Rows is { Count: > 0 })
+            {
+                try
+                {
+                    await parent.Root.Nested.AddAsync(parent.Path, parent.Rows, parent.Cached,
+                        parent.Root.AgedBefore);
+                }
+                catch (Exception ex)
+                {
+                    Serilog.Log.Warning(ex, "Could not write the nested folder sizes of {Path}", parent.Path);
+                }
+            }
+
+            Settle(parent.Path, parent.Root.Started);
+            node = parent;
+            failed = false;
+        }
+    }
+
+    /// <summary>Publishes a finished focused child measurement, then releases its queue slot.</summary>
+    private async Task FinishRootAsync(WalkNode node, bool failed)
+    {
+        var root = node.Root;
+        var item = root.Item;
+
+        try
+        {
+            if (failed)
+                return;
+
+            await root.Nested.FlushAsync();
+
+            var value = (node.Size, node.Count, node.Stamp);
+
+            Queue(_pendingSizes, item.Parent, item.Child, new MeasuredValue(value.Size, value.Stamp));
+
+            if (item.Counts)
+                Queue(_pendingCounts, item.Parent, item.Child, value.Count);
+
+            // A number that moved leaves the folder above it wrong as well, and only its own
+            // listing can walk that folder again. This carries a deep change up one level per
+            // visit instead of trusting a total that no longer adds up.
+            if (item.Expected >= 0 && value.Size != item.Expected)
+                MarkChanged(item.Parent);
+        }
+        catch (Exception ex)
+        {
+            Serilog.Log.Warning(ex, "Could not finish measuring the folder {Path}", item.Path);
+        }
+        finally
+        {
+            _running.TryRemove(item.Path, out _);
+            _queued.TryRemove(item.Path, out _);
         }
     }
 
@@ -619,6 +1007,10 @@ internal partial class FolderMeasureService
         private readonly List<(string Directory, Dictionary<string, MeasuredValue> Rows)> _pending =
             new(NestedBatch);
 
+        /// <summary>Parallel walkers of one tree start and complete folders from different jobs.</summary>
+        private readonly Lock _gate = new();
+        private readonly SemaphoreSlim _flushGate = new(1, 1);
+
         /// <summary>
         ///     Takes one folder's measured children. A folder whose index already holds exactly these
         ///     numbers is dropped instead of rewritten: a walk that ran because the folder above it was
@@ -631,10 +1023,21 @@ internal partial class FolderMeasureService
             if (rows.Count == 0 || Unchanged(rows, cached, agedBefore))
                 return;
 
-            _pending.Add((directory, rows));
+            List<(string Directory, Dictionary<string, MeasuredValue> Rows)>? batch = null;
 
-            if (_pending.Count >= NestedBatch)
-                await FlushAsync();
+            lock (_gate)
+            {
+                _pending.Add((directory, rows));
+
+                if (_pending.Count >= NestedBatch)
+                {
+                    batch = [.. _pending];
+                    _pending.Clear();
+                }
+            }
+
+            if (batch is not null)
+                await FlushBatchAsync(batch);
         }
 
         /// <summary>
@@ -643,14 +1046,50 @@ internal partial class FolderMeasureService
         /// </summary>
         public async Task FlushAsync()
         {
-            if (_pending.Count == 0)
-                return;
+            while (true)
+            {
+                List<(string Directory, Dictionary<string, MeasuredValue> Rows)> batch;
 
-            var batch = _pending.ToArray();
-            _pending.Clear();
+                lock (_gate)
+                {
+                    if (_pending.Count == 0)
+                        return;
 
-            foreach (var (directory, rows) in batch)
-                await DirectoryIndex.SetNestedSizesAsync(directory, rows);
+                    batch = [.. _pending];
+                    _pending.Clear();
+                }
+
+                await FlushBatchAsync(batch);
+            }
+        }
+
+        /// <summary>
+        ///     One batch commits while the walkers keep enumerating; the gate keeps two batches from
+        ///     writing the same folder at once and keeps the final flush behind an earlier batch.
+        /// </summary>
+        private async Task FlushBatchAsync(
+            List<(string Directory, Dictionary<string, MeasuredValue> Rows)> batch)
+        {
+            await _flushGate.WaitAsync();
+
+            try
+            {
+                foreach (var (directory, rows) in batch)
+                {
+                    try
+                    {
+                        await DirectoryIndex.SetNestedSizesAsync(directory, rows);
+                    }
+                    catch (Exception ex)
+                    {
+                        Serilog.Log.Warning(ex, "Could not write the nested folder sizes of {Path}", directory);
+                    }
+                }
+            }
+            finally
+            {
+                _flushGate.Release();
+            }
         }
 
         /// <summary>
