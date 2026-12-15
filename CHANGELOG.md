@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.86.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.86.0..v0.86.1) - 2026-12-15
+
+### 🐛 Bug Fixes
+
+- *(recycle)* Elevate orphan empty only when all-profile orphans exist - ([377ef18](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/377ef181ef66548bec0b9c72954d1880cb62785a))
+- *(recycle)* Empty orphans with the bin and report deletion progress - ([4175a3b](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/4175a3bd723c87156492e82304959f25e36ea48e))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([0799bdf](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/0799bdf7ef6e2b20a101d2e9fb08cab25957063e))
+
+
 ## [0.86.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.85.1..v0.86.0) - 2026-12-15
 
 ### ⛰️  Features
