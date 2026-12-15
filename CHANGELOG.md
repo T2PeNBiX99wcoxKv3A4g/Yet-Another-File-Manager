@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.84.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.83.0..v0.84.0) - 2026-12-15
+
+### ⛰️  Features
+
+- *(ui)* Add preview volume sliders and show only play on audio - ([a16e0a0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/a16e0a0fa9f0c95ce91d7824c957e2ed3ecb4b9a))
+
+### 🐛 Bug Fixes
+
+- *(fs)* Measure every folder to full depth with a lazy backlog - ([d2b67e9](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/d2b67e9b4416a0f02ae542841efba3d840fe0486))
+- *(ui)* Keep the desktop footer after a transient app.info failure - ([1a1f676](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/1a1f676a7b583579a826a2a0c9bde5ccc360c178))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([67e718c](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/67e718c63860d6068767907a61339d6ac62a396c))
+
+
 ## [0.83.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.82.4..v0.83.0) - 2026-12-15
 
 ### ⛰️  Features
