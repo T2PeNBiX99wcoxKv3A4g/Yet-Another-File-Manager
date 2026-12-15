@@ -195,10 +195,12 @@ internal static class LiveMediaServer
                 (duration, frameWidth, frameHeight, hasAudio) => SendText(queue.Writer,
                     string.Create(CultureInfo.InvariantCulture,
                         $"{{\"type\":\"ready\",\"duration\":{duration:0.###},\"width\":{frameWidth},\"height\":{frameHeight},\"hasAudio\":{(hasAudio ? "true" : "false")}}}")),
-                (ptsMs, rgba, frameWidth, frameHeight) =>
-                    SendFrame(queue.Writer, ptsMs, rgba, frameWidth, frameHeight),
-                (ptsMs, pcm) => SendAudio(queue.Writer, ptsMs, pcm),
-                () => SendText(queue.Writer, "{\"type\":\"end\"}"),
+                (epoch, ptsMs, rgba, frameWidth, frameHeight) =>
+                    SendFrame(queue.Writer, epoch, ptsMs, rgba, frameWidth, frameHeight),
+                (epoch, ptsMs, pcm) => SendAudio(queue.Writer, epoch, ptsMs, pcm),
+                epoch => SendText(queue.Writer,
+                    string.Create(CultureInfo.InvariantCulture,
+                        $"{{\"type\":\"end\",\"epoch\":{epoch}}}")),
                 message => SendText(queue.Writer,
                     "{\"type\":\"error\",\"message\":\"" + JsonEncodedText.Encode(message).ToString() + "\"}"));
 
@@ -315,7 +317,15 @@ internal static class LiveMediaServer
                 if (root.TryGetProperty("t", out var tElement) &&
                     tElement.ValueKind == JsonValueKind.Number &&
                     tElement.TryGetDouble(out var seconds))
-                    session.Seek(seconds);
+                {
+                    var epoch = root.TryGetProperty("epoch", out var epochElement) &&
+                                epochElement.ValueKind == JsonValueKind.Number &&
+                                epochElement.TryGetInt64(out var parsedEpoch)
+                        ? parsedEpoch
+                        : 0;
+                    session.Seek(seconds, epoch);
+                }
+
                 return true;
             case "close":
                 return false;
@@ -330,18 +340,38 @@ internal static class LiveMediaServer
         output.TryWrite(new Outgoing(bytes, bytes.Length, WebSocketMessageType.Text, false));
     }
 
-    private static void SendFrame(ChannelWriter<Outgoing> output, long ptsMs, byte[] rgba, int width, int height)
+    internal const int FrameHeaderBytes = 25;
+    internal const int AudioHeaderBytes = 21;
+
+    /// <summary>Writes kind=1, epoch, pts, width and height into a frame packet header.</summary>
+    internal static void WriteFrameHeader(Span<byte> packet, long epoch, long ptsMs, int width, int height)
     {
-        var length = 17 + rgba.Length;
+        packet[0] = 1;
+        BinaryPrimitives.WriteInt64LittleEndian(packet[1..], epoch);
+        BinaryPrimitives.WriteInt64LittleEndian(packet[9..], ptsMs);
+        BinaryPrimitives.WriteInt32LittleEndian(packet[17..], width);
+        BinaryPrimitives.WriteInt32LittleEndian(packet[21..], height);
+    }
+
+    /// <summary>Writes kind=2, epoch, pts and PCM byte count into an audio packet header.</summary>
+    internal static void WriteAudioHeader(Span<byte> packet, long epoch, long ptsMs, int length)
+    {
+        packet[0] = 2;
+        BinaryPrimitives.WriteInt64LittleEndian(packet[1..], epoch);
+        BinaryPrimitives.WriteInt64LittleEndian(packet[9..], ptsMs);
+        BinaryPrimitives.WriteInt32LittleEndian(packet[17..], length);
+    }
+
+    private static void SendFrame(ChannelWriter<Outgoing> output, long epoch, long ptsMs, byte[] rgba,
+        int width, int height)
+    {
+        var length = FrameHeaderBytes + rgba.Length;
         var packet = ArrayPool<byte>.Shared.Rent(length);
 
         try
         {
-            packet[0] = 1;
-            BinaryPrimitives.WriteInt64LittleEndian(packet.AsSpan(1), ptsMs);
-            BinaryPrimitives.WriteInt32LittleEndian(packet.AsSpan(9), width);
-            BinaryPrimitives.WriteInt32LittleEndian(packet.AsSpan(13), height);
-            Buffer.BlockCopy(rgba, 0, packet, 17, rgba.Length);
+            WriteFrameHeader(packet, epoch, ptsMs, width, height);
+            Buffer.BlockCopy(rgba, 0, packet, FrameHeaderBytes, rgba.Length);
 
             if (output.TryWrite(new Outgoing(packet, length, WebSocketMessageType.Binary, true)))
                 return;
@@ -355,17 +385,15 @@ internal static class LiveMediaServer
         ArrayPool<byte>.Shared.Return(packet);
     }
 
-    private static void SendAudio(ChannelWriter<Outgoing> output, long ptsMs, byte[] pcm)
+    private static void SendAudio(ChannelWriter<Outgoing> output, long epoch, long ptsMs, byte[] pcm)
     {
-        var length = 13 + pcm.Length;
+        var length = AudioHeaderBytes + pcm.Length;
         var packet = ArrayPool<byte>.Shared.Rent(length);
 
         try
         {
-            packet[0] = 2;
-            BinaryPrimitives.WriteInt64LittleEndian(packet.AsSpan(1), ptsMs);
-            BinaryPrimitives.WriteInt32LittleEndian(packet.AsSpan(9), pcm.Length);
-            Buffer.BlockCopy(pcm, 0, packet, 13, pcm.Length);
+            WriteAudioHeader(packet, epoch, ptsMs, pcm.Length);
+            Buffer.BlockCopy(pcm, 0, packet, AudioHeaderBytes, pcm.Length);
 
             if (output.TryWrite(new Outgoing(packet, length, WebSocketMessageType.Binary, true)))
                 return;

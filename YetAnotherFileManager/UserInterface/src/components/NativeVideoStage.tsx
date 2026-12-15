@@ -15,6 +15,12 @@ import {
     VideoStage,
 } from "../ui/mediaControls";
 import {FileIcon, PlayIcon} from "./Icons";
+import {
+    clampSeekTarget,
+    mediaDuration,
+    parseNativeMediaPacket,
+    type NativeMediaPacket
+} from "../utils/mediaPlayback";
 
 interface NativeVideoStageProps {
     /** Physical path of the file; archive entries are already extracted by the preview pane. */
@@ -33,6 +39,7 @@ interface ReadyMessage {
     height?: number;
     hasAudio?: boolean;
     message?: string;
+    epoch?: number;
 }
 
 interface PcmRequest {
@@ -79,6 +86,7 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
     const frameShownRef = useRef(false);
     const failedRef = useRef(false);
     const endedRef = useRef(false);
+    const epochRef = useRef(0);
     const durationRef = useRef(0);
     const autoplayRef = useRef(videoAutoplay);
     const volumeRef = useRef(volume);
@@ -345,6 +353,7 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
         frameShownRef.current = false;
         failedRef.current = false;
         endedRef.current = false;
+        epochRef.current = 0;
         durationRef.current = 0;
         imageDataRef.current = null;
         stopAudio();
@@ -376,7 +385,7 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
         };
 
         let frameHandle = 0;
-        let pendingFrame: { buffer: ArrayBuffer; ptsMs: number } | null = null;
+        let pendingFrame: (NativeMediaPacket & {kind: "frame"; buffer: ArrayBuffer}) | null = null;
         let context: CanvasRenderingContext2D | null = null;
 
         const drawFrame = () => {
@@ -384,21 +393,14 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
 
             const pending = pendingFrame;
             pendingFrame = null;
-            if (!alive || !pending)
-                return;
-
-            const frameView = new DataView(pending.buffer);
-            const width = frameView.getInt32(9, true);
-            const height = frameView.getInt32(13, true);
-            const bytes = width * height * 4;
-
-            if (width <= 0 || height <= 0 || pending.buffer.byteLength < 17 + bytes)
+            if (!alive || !pending || pending.epoch !== epochRef.current)
                 return;
 
             const canvas = canvasRef.current;
             if (!canvas)
                 return;
 
+            const {width, height} = pending;
             if (canvas.width !== width || canvas.height !== height) {
                 canvas.width = width;
                 canvas.height = height;
@@ -406,7 +408,7 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
             }
 
             const image = imageDataRef.current ?? (imageDataRef.current = new ImageData(width, height));
-            image.data.set(new Uint8Array(pending.buffer, 17, bytes));
+            image.data.set(new Uint8Array(pending.buffer, pending.offset, pending.byteLength));
             context ??= canvas.getContext("2d");
             context?.putImageData(image, 0, 0);
 
@@ -415,38 +417,27 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
                 setFrameShown(true);
             }
 
-            setPosition(pending.ptsMs / 1000);
+            if (!endedRef.current)
+                setPosition(pending.ptsMs / 1000);
         };
 
         const handleBinary = (buffer: ArrayBuffer) => {
-            if (buffer.byteLength < 3)
+            const packet = parseNativeMediaPacket(buffer);
+            // Packets from a seek generation the page already left are stale: drop them so an
+            // older frame or audio chunk cannot overwrite the new position.
+            if (!packet || packet.epoch !== epochRef.current)
                 return;
 
-            const view = new DataView(buffer);
-            const kind = view.getUint8(0);
-
-            if (kind === 1) {
-                if (buffer.byteLength < 17)
-                    return;
-
+            if (packet.kind === "frame") {
                 // Keep only the latest frame and paint it on the next animation frame, so a burst
                 // from the decoder does not copy and upload several full frames between paints.
-                pendingFrame = {buffer, ptsMs: Number(view.getBigInt64(1, true))};
+                pendingFrame = {...packet, buffer};
                 if (frameHandle === 0) frameHandle = requestAnimationFrame(drawFrame);
                 return;
             }
 
-            if (kind === 2) {
-                if (buffer.byteLength < 13)
-                    return;
-
-                const byteCount = view.getInt32(9, true);
-                if (byteCount <= 0 || buffer.byteLength < 13 + byteCount)
-                    return;
-
-                // Copy the PCM range out of the socket frame so it can be transferred to the worker.
-                enqueueAudio(buffer.slice(13, 13 + byteCount), Number(view.getBigInt64(1, true)));
-            }
+            // Copy the PCM range out of the socket frame so it can be transferred to the worker.
+            enqueueAudio(buffer.slice(packet.offset, packet.offset + packet.byteLength), packet.ptsMs);
         };
 
         const handleText = (text: string) => {
@@ -470,9 +461,7 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
                         imageDataRef.current = new ImageData(width, height);
                     }
 
-                    const total = typeof message.duration === "number" && Number.isFinite(message.duration)
-                        ? message.duration
-                        : 0;
+                    const total = mediaDuration(message.duration ?? 0);
                     durationRef.current = total;
                     setDuration(total);
                     setStatus("ready");
@@ -488,7 +477,16 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
                     break;
                 }
                 case "end":
+                    // An end notice queued before a newer seek belongs to the old generation.
+                    if (typeof message.epoch === "number" && message.epoch !== epochRef.current)
+                        break;
+
                     endedRef.current = true;
+                    if (frameHandle !== 0) {
+                        cancelAnimationFrame(frameHandle);
+                        frameHandle = 0;
+                    }
+                    pendingFrame = null;
                     setPlaying(false);
                     setPosition(durationRef.current);
                     stopAudio();
@@ -575,7 +573,7 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
         if (status !== "ready")
             return;
 
-        if (playing) {
+        if (playing && !endedRef.current) {
             setPlaying(false);
             sendCommand({type: "pause"});
             stopAudio();
@@ -584,8 +582,10 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
 
         if (endedRef.current) {
             endedRef.current = false;
+            const epoch = ++epochRef.current;
             setPosition(0);
-            sendCommand({type: "seek", t: 0});
+            stopAudio();
+            sendCommand({type: "seek", t: 0, epoch});
         }
 
         if (volumeRef.current > 0)
@@ -598,11 +598,12 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
         if (status !== "ready")
             return;
 
-        const target = Math.max(0, Math.min(seconds, duration || seconds));
+        const target = clampSeekTarget(seconds, durationRef.current);
+        const epoch = ++epochRef.current;
         endedRef.current = false;
         setPosition(target);
         stopAudio();
-        sendCommand({type: "seek", t: target});
+        sendCommand({type: "seek", t: target, epoch});
     };
 
     if (status === "error")

@@ -22,6 +22,7 @@ import {NativeVideoStage} from "./NativeVideoStage";
 import {FileIcon, FolderIcon, PlayIcon} from "./Icons";
 import {Timestamp} from "./Timestamp";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
+import {clampSeekTarget, mediaDuration, videoToggleAction} from "../utils/mediaPlayback";
 
 export interface PreviewInfo {
     name: string;
@@ -347,10 +348,21 @@ export function PreviewPane({
         if (!element)
             return;
 
-        if (element.paused)
-            void element.play().catch(() => undefined);
-        else
+        const action = videoToggleAction(element.ended, element.paused, element.currentTime, element.duration);
+        if (action === "pause") {
             element.pause();
+            return;
+        }
+
+        if (action === "replay") {
+            element.currentTime = 0;
+            setPosition(0);
+        }
+
+        void element.play().catch(() => {
+            if (videoRef.current === element)
+                setPlaying(false);
+        });
     };
 
     return (
@@ -394,17 +406,23 @@ export function PreviewPane({
                                             key={media}
                                             muted={volume <= 0}
                                             onClick={toggleVideo}
-                                            onDurationChange={(event) => setDuration(event.currentTarget.duration || 0)}
+                                            onDurationChange={(event) => setDuration(mediaDuration(event.currentTarget.duration))}
+                                            onEnded={(event) => {
+                                                const element = event.currentTarget;
+                                                setPlaying(false);
+                                                setPosition(mediaDuration(element.duration) || element.currentTime);
+                                            }}
                                             onError={(event) => {
                                                 // An aborted load belongs to the file that was just left.
                                                 if (event.currentTarget.error?.code === 1)
                                                     return;
+                                                setPlaying(false);
                                                 if (nativeVideo) setNativeMedia(media);
                                                 else setVideoFailed(true);
                                             }}
                                             onLoadedMetadata={(event) => {
                                                 applyMediaVolume(event.currentTarget, volume);
-                                                setDuration(event.currentTarget.duration || 0);
+                                                setDuration(mediaDuration(event.currentTarget.duration));
                                                 setPosition(event.currentTarget.currentTime);
                                             }}
                                             onPause={() => setPlaying(false)}
@@ -412,7 +430,17 @@ export function PreviewPane({
                                                 applyMediaVolume(event.currentTarget, volume);
                                                 setPlaying(true);
                                             }}
-                                            onTimeUpdate={(event) => setPosition(event.currentTarget.currentTime)}
+                                            onSeeked={(event) => {
+                                                setPosition(event.currentTarget.currentTime);
+                                                setPlaying(!event.currentTarget.paused);
+                                            }}
+                                            onTimeUpdate={(event) => {
+                                                // While a seek is in flight the element reports the seek
+                                                // target; ignore older update ticks until it settles.
+                                                if (event.currentTarget.seeking)
+                                                    return;
+                                                setPosition(event.currentTarget.currentTime);
+                                            }}
                                             playsInline
                                             poster={poster ?? undefined}
                                             preload="metadata"
@@ -446,7 +474,10 @@ export function PreviewPane({
                                                         if (!element)
                                                             return;
 
-                                                        const next = Number(event.target.value);
+                                                        const next = clampSeekTarget(
+                                                            Number(event.target.value),
+                                                            mediaDuration(element.duration)
+                                                        );
                                                         element.currentTime = next;
                                                         setPosition(next);
                                                     }}

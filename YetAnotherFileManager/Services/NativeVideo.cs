@@ -63,9 +63,9 @@ internal sealed partial class NativeVideoSession : IDisposable
     private readonly int _requestedWidth;
     private readonly int _requestedHeight;
     private readonly Action<double, int, int, bool> _onReady;
-    private readonly Action<long, byte[], int, int> _onFrame;
-    private readonly Action<long, byte[]> _onAudio;
-    private readonly Action _onEnd;
+    private readonly Action<long, long, byte[], int, int> _onFrame;
+    private readonly Action<long, long, byte[]> _onAudio;
+    private readonly Action<long> _onEnd;
     private readonly Action<string> _onError;
     private readonly object _gate = new();
     private readonly Thread _thread;
@@ -89,6 +89,8 @@ internal sealed partial class NativeVideoSession : IDisposable
     private bool _ended;
     private bool _needsPreviewFrame = true;
     private long _seekTargetUs = -1;
+    private long _seekTargetEpoch;
+    private long _lastEpoch;
     private long _skipBeforeUs;
     private long _positionBaseUs;
     private long _clockStartTicks;
@@ -100,9 +102,9 @@ internal sealed partial class NativeVideoSession : IDisposable
 
     public NativeVideoSession(string path, int requestedWidth, int requestedHeight,
         Action<double, int, int, bool> onReady,
-        Action<long, byte[], int, int> onFrame,
-        Action<long, byte[]> onAudio,
-        Action onEnd,
+        Action<long, long, byte[], int, int> onFrame,
+        Action<long, long, byte[]> onAudio,
+        Action<long> onEnd,
         Action<string> onError)
     {
         _path = path;
@@ -128,13 +130,19 @@ internal sealed partial class NativeVideoSession : IDisposable
                 return;
             }
 
+            var replay = _ended || (_durationUs > 0 && _positionBaseUs >= _durationUs - 1_000);
             _playing = true;
             _ended = false;
 
             // Each start flushes and re-seeks to the paused position: audio chunks already sent
             // before a pause were stopped by the page, so only a fresh seek gives a clean start.
+            // Playing again after the end restarts from the beginning instead of seeking back to
+            // the end and immediately ending once more.
             if (_seekTargetUs < 0)
-                _seekTargetUs = Math.Max(0, _positionBaseUs);
+            {
+                _seekTargetUs = replay ? 0 : Math.Max(0, _positionBaseUs);
+                _seekTargetEpoch = _lastEpoch;
+            }
 
             Monitor.PulseAll(_gate);
         }
@@ -158,15 +166,18 @@ internal sealed partial class NativeVideoSession : IDisposable
         }
     }
 
-    /// <summary>Flushes the reader and restarts decoding at <paramref name="seconds" />.</summary>
-    public void Seek(double seconds)
+    /// <summary>
+    ///     Flushes the reader and restarts decoding at <paramref name="seconds" />. The epoch is the
+    ///     page's seek generation; packets from older generations are dropped there as stale.
+    /// </summary>
+    public void Seek(double seconds, long epoch)
     {
         if (!double.IsFinite(seconds))
             return;
 
         lock (_gate)
         {
-            if (_disposed)
+            if (_disposed || epoch < _lastEpoch)
                 return;
 
             var target = (long)Math.Round(Math.Max(0, seconds) * 1_000_000.0);
@@ -174,6 +185,8 @@ internal sealed partial class NativeVideoSession : IDisposable
                 target = _durationUs;
 
             _seekTargetUs = target;
+            _seekTargetEpoch = epoch;
+            _lastEpoch = epoch;
             _ended = false;
             _needsPreviewFrame = true;
             Monitor.PulseAll(_gate);
@@ -243,10 +256,13 @@ internal sealed partial class NativeVideoSession : IDisposable
             var decodedUntilUs = 0L;
             var skipBeforeUs = 0L;
             var eos = false;
+            long epoch = 0;
+            FrameItem? skippedFrame = null;
 
             while (true)
             {
                 long seekUs;
+                long seekEpoch;
 
                 lock (_gate)
                 {
@@ -256,16 +272,19 @@ internal sealed partial class NativeVideoSession : IDisposable
                     if (_seekTargetUs >= 0)
                     {
                         seekUs = _seekTargetUs;
+                        seekEpoch = _seekTargetEpoch;
                         _seekTargetUs = -1;
                     }
                     else
                     {
                         seekUs = -1;
+                        seekEpoch = epoch;
                     }
                 }
 
                 if (seekUs >= 0)
                 {
+                    epoch = seekEpoch;
                     ApplySeek(seekUs);
                     frames.Clear();
                     audio.Clear();
@@ -273,6 +292,13 @@ internal sealed partial class NativeVideoSession : IDisposable
                         skipBeforeUs = _skipBeforeUs;
                     decodedUntilUs = seekUs;
                     eos = false;
+                    skippedFrame = null;
+
+                    // Seeking to the exact end ends the session deterministically instead of
+                    // depending on whether the decoder returns the last frame or EOS first.
+                    if (_durationUs > 0 && seekUs >= _durationUs - 1_000)
+                        HandleEnd(epoch);
+
                     continue;
                 }
 
@@ -304,7 +330,7 @@ internal sealed partial class NativeVideoSession : IDisposable
                         if (Interrupted())
                             continue;
 
-                        _onFrame(first.TsUs / 1000, first.Rgba, first.Width, first.Height);
+                        _onFrame(epoch, first.TsUs / 1000, first.Rgba, first.Width, first.Height);
                         lock (_gate)
                         {
                             _needsPreviewFrame = false;
@@ -320,7 +346,30 @@ internal sealed partial class NativeVideoSession : IDisposable
 
                     if (previewOutcome == ReadOutcome.EndOfStream)
                     {
-                        HandleEnd();
+                        if (skippedFrame is FrameItem lastFrame)
+                        {
+                            if (Interrupted())
+                                continue;
+
+                            skippedFrame = null;
+                            skipBeforeUs = 0;
+                            lock (_gate)
+                            {
+                                _skipBeforeUs = 0;
+                                _needsPreviewFrame = false;
+                                if (!_playing)
+                                    _positionBaseUs = lastFrame.TsUs;
+                            }
+
+                            _onFrame(epoch, lastFrame.TsUs / 1000, lastFrame.Rgba,
+                                lastFrame.Width, lastFrame.Height);
+                            continue;
+                        }
+
+                        if (Interrupted())
+                            continue;
+
+                        HandleEnd(epoch);
                         continue;
                     }
 
@@ -334,10 +383,17 @@ internal sealed partial class NativeVideoSession : IDisposable
                             continue;
 
                         if (skipBeforeUs > 0 && previewTimeUs < skipBeforeUs)
+                        {
+                            // Keep the latest skipped frame as a fallback: seeking near the end
+                            // can land beyond the final frame, and the preview should still show it.
+                            if (TryDecodeFrame(previewSample, previewTimeUs, out var skipped))
+                                skippedFrame = skipped;
                             continue;
+                        }
 
                         if (skipBeforeUs > 0)
                         {
+                            skippedFrame = null;
                             lock (_gate)
                                 _skipBeforeUs = 0;
                             skipBeforeUs = 0;
@@ -345,7 +401,7 @@ internal sealed partial class NativeVideoSession : IDisposable
 
                         if (TryDecodeFrame(previewSample, previewTimeUs, out var previewFrame))
                         {
-                            _onFrame(previewFrame.TsUs / 1000, previewFrame.Rgba,
+                            _onFrame(epoch, previewFrame.TsUs / 1000, previewFrame.Rgba,
                                 previewFrame.Width, previewFrame.Height);
                             lock (_gate)
                             {
@@ -379,7 +435,7 @@ internal sealed partial class NativeVideoSession : IDisposable
                     if (Interrupted())
                         continue;
 
-                    _onAudio(item.TsUs / 1000, item.Pcm);
+                    _onAudio(epoch, item.TsUs / 1000, item.Pcm);
                     continue;
                 }
 
@@ -389,7 +445,7 @@ internal sealed partial class NativeVideoSession : IDisposable
                     if (Interrupted())
                         continue;
 
-                    _onFrame(item.TsUs / 1000, item.Rgba, item.Width, item.Height);
+                    _onFrame(epoch, item.TsUs / 1000, item.Rgba, item.Width, item.Height);
                     lock (_gate)
                         _needsPreviewFrame = false;
                     continue;
@@ -399,7 +455,10 @@ internal sealed partial class NativeVideoSession : IDisposable
                 {
                     if (frames.Count == 0 && audio.Count == 0)
                     {
-                        HandleEnd();
+                        if (Interrupted())
+                            continue;
+
+                        HandleEnd(epoch);
                         continue;
                     }
                 }
@@ -412,6 +471,17 @@ internal sealed partial class NativeVideoSession : IDisposable
 
                     if (outcome == ReadOutcome.EndOfStream)
                     {
+                        if (skipBeforeUs > 0 && skippedFrame is FrameItem lastFrame)
+                        {
+                            // No frame reached the target: queue the closest earlier frame so a
+                            // seek near the end still paints it instead of showing nothing.
+                            frames.Enqueue(lastFrame);
+                            skippedFrame = null;
+                            skipBeforeUs = 0;
+                            lock (_gate)
+                                _skipBeforeUs = 0;
+                        }
+
                         eos = true;
                         continue;
                     }
@@ -426,10 +496,15 @@ internal sealed partial class NativeVideoSession : IDisposable
                             continue;
 
                         if (skipBeforeUs > 0 && timestampUs < skipBeforeUs)
+                        {
+                            if (isVideo == true && TryDecodeFrame(sample, timestampUs, out var skipped))
+                                skippedFrame = skipped;
                             continue;
+                        }
 
                         if (skipBeforeUs > 0)
                         {
+                            skippedFrame = null;
                             lock (_gate)
                                 _skipBeforeUs = 0;
                             skipBeforeUs = 0;
@@ -544,7 +619,7 @@ internal sealed partial class NativeVideoSession : IDisposable
         return ReadOutcome.Sample;
     }
 
-    private void HandleEnd()
+    private void HandleEnd(long epoch)
     {
         var notify = false;
 
@@ -564,7 +639,7 @@ internal sealed partial class NativeVideoSession : IDisposable
         }
 
         if (notify)
-            _onEnd();
+            _onEnd(epoch);
     }
 
     private static long PreRollTicks => Stopwatch.Frequency * PreRollUs / 1_000_000;
@@ -574,6 +649,12 @@ internal sealed partial class NativeVideoSession : IDisposable
         var hr = ReaderSetCurrentPosition(_reader, targetUs * 10);
         if (hr >= 0)
             ReaderFlush(_reader, AllStreams);
+
+        // The audio resampler is worker-only; start it fresh so chunks across the seek join cleanly.
+        _audioCarryLeft = 0;
+        _audioCarryRight = 0;
+        _audioCursor = 0;
+        _audioFirst = true;
 
         lock (_gate)
         {
@@ -1251,9 +1332,9 @@ internal sealed class NativeVideoSession : IDisposable
 
     public NativeVideoSession(string path, int requestedWidth, int requestedHeight,
         Action<double, int, int, bool> onReady,
-        Action<long, byte[], int, int> onFrame,
-        Action<long, byte[]> onAudio,
-        Action onEnd,
+        Action<long, long, byte[], int, int> onFrame,
+        Action<long, long, byte[]> onAudio,
+        Action<long> onEnd,
         Action<string> onError)
     {
         _onError = onError;
@@ -1275,7 +1356,7 @@ internal sealed class NativeVideoSession : IDisposable
     {
     }
 
-    public void Seek(double seconds) => _ = seconds;
+    public void Seek(double seconds, long epoch) => _ = (seconds, epoch);
 
     public void Dispose()
     {
