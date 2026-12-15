@@ -14,6 +14,18 @@ import {
 import {copyText} from "../utils/clipboard";
 import {openTerminal, showInExplorer, showProperties} from "../api/operations";
 
+export interface CardMenuState {
+    /** The overview is in layout edit mode, so cards expose their edit controls instead. */
+    editing?: boolean;
+    /** An inline name editor owns the card and its keyboard and pointer events. */
+    renaming?: boolean;
+}
+
+/** Overview cards only open a context menu when neither layout editing nor inline renaming owns them. */
+export function canOpenCardMenu({editing = false, renaming = false}: CardMenuState = {}): boolean {
+    return !editing && !renaming;
+}
+
 /** The pair of actions every built-in page offers: open it here, or open another tab of it. */
 export function viewMenuItems(t: Translate, open: () => void, openInNewTab: () => void): ContextMenuItem[] {
     return [

@@ -1,4 +1,4 @@
-import {type KeyboardEvent, type MouseEvent, type RefObject, useEffect, useMemo, useState} from "react";
+import {type KeyboardEvent, type MouseEvent, type RefObject, useEffect, useMemo, useRef, useState} from "react";
 import {type LocalizationKey, Native, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import styled from "styled-components";
 import {
@@ -26,6 +26,7 @@ import {UsageBar} from "../ui/atoms";
 import {wantsNewTab} from "../shortcuts";
 import {ContextMenu, type ContextMenuItem} from "./ContextMenu";
 import {locationMenuItems, viewMenuItems} from "./EntryMenu";
+import {withoutQuickPlace} from "./sidebarSettings";
 
 interface SidebarProps {
     places: Place[];
@@ -67,8 +68,35 @@ interface PathMenuOptions {
     remove?: {label: LocalizationKey; onSelect: () => void};
 }
 
-type OpenPathMenu = (event: MouseEvent<HTMLElement>, path: string, isDirectory: boolean,
+type PathMenuEvent = MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>;
+
+type OpenPathMenu = (event: PathMenuEvent, path: string, isDirectory: boolean,
                       options: PathMenuOptions) => void;
+
+const isContextMenuKey = (event: KeyboardEvent) =>
+    event.key === "ContextMenu" || (event.shiftKey && event.key === "F10");
+
+/** Mouse right-click and the ContextMenu key / Shift+F10 share the same menu builder. */
+function menuTrigger(open: (event: PathMenuEvent) => void) {
+    return {
+        onContextMenu: (event: MouseEvent<HTMLElement>) => open(event),
+        onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
+            if (isContextMenuKey(event)) open(event);
+        },
+    };
+}
+
+/** A pointer menu opens at the cursor; a keyboard one opens at the focused entry. */
+function menuPoint(event: PathMenuEvent) {
+    event.preventDefault();
+    event.stopPropagation();
+
+    if ("clientX" in event)
+        return {x: event.clientX, y: event.clientY};
+
+    const rect = event.currentTarget.getBoundingClientRect();
+    return {x: rect.left + 8, y: rect.bottom};
+}
 
 /**
  * A rail that folds to icons and expands under the pointer. Below the fixed pages it shows the
@@ -99,17 +127,31 @@ export function Sidebar({
     const [menu, setMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
     const t = useTranslation();
     const [settings, setSettings] = useState<AppSettings | null>(null);
+    const settingsRef = useRef<AppSettings | null>(null);
+    const settingsRevision = useRef(0);
+    const saveQueue = useRef<Promise<void>>(Promise.resolve());
     const quick = useQuickAccess();
     const favoriteSet = useMemo(() => new Set(favoritePaths.map(normalizePath)), [favoritePaths]);
 
     useEffect(() => {
+        let active = true;
+        const revision = settingsRevision.current;
+
         void getSettings().then((loaded) => {
+            if (!active || settingsRevision.current !== revision) return;
+            settingsRef.current = loaded;
             setSettings(loaded);
             setPinned(buildPanels(loaded, homePath).filter((panel) => panel.pinned));
         }, () => {
+            if (!active) return;
+            settingsRef.current = null;
             setSettings(null);
             setPinned([]);
         });
+
+        return () => {
+            active = false;
+        };
     }, [version, homePath]);
 
     // Pinned folder panels are always on screen, whether the active tab is a folder, the overview,
@@ -129,14 +171,12 @@ export function Sidebar({
 
     const showFiles = activeKind === "files";
 
-    /** Opens a right-click menu at the pointer; called by every sidebar entry type. */
-    const openMenu = (event: MouseEvent<HTMLElement>, items: ContextMenuItem[]) => {
-        event.preventDefault();
-        event.stopPropagation();
-        setMenu({x: event.clientX, y: event.clientY, items});
+    /** Opens a context menu at the pointer or at the focused entry for keyboard users. */
+    const openMenu = (event: PathMenuEvent, items: ContextMenuItem[]) => {
+        setMenu({...menuPoint(event), items});
     };
 
-    const openViewMenu = (event: MouseEvent<HTMLElement>, kind: Exclude<TabKind, "files">) => {
+    const openViewMenu = (event: PathMenuEvent, kind: Exclude<TabKind, "files">) => {
         openMenu(event, viewMenuItems(
             t,
             () => onOpenView(kind, false),
@@ -165,26 +205,41 @@ export function Sidebar({
         }));
     };
 
-    /** Takes a folder out of the Quick access panel that shows it, and lets the window reload. */
-    const removeQuickPlace = async (panel: Panel, path: string) => {
-        if (!settings) return;
+    /** Stores saved settings right away so the rail redraws before the window reloads. */
+    const commitSettings = (next: AppSettings) => {
+        settingsRevision.current += 1;
+        settingsRef.current = next;
+        setSettings(next);
+        setPinned(buildPanels(next, homePath).filter((panel) => panel.pinned));
+    };
 
-        if (panel.id === "quick") {
-            await saveSettings({
-                ...settings,
-                quickAccess: places.filter((place) => !samePath(place.path, path)).map((place) => place.path),
-            });
-        } else {
-            await saveSettings({
-                ...settings,
-                panelPlaces: {
-                    ...settings.panelPlaces,
-                    [panel.id]: (panel.places ?? []).filter((item) => !samePath(item, path)),
-                },
-            });
+    /** Reads the host's settings again after a failed save instead of keeping a stale row. */
+    const reloadSidebarSettings = async () => {
+        try {
+            commitSettings(await getSettings());
+        } catch {
+            // Keep the last known settings when the host cannot be reached.
         }
+    };
 
-        onSettingsChanged?.();
+    /** Takes a folder out of the panel that shows it; saves queue so rapid removals stack. */
+    const removeQuickPlace = (panel: Panel, path: string) => {
+        saveQueue.current = saveQueue.current.then(async () => {
+            const current = settingsRef.current;
+            if (!current) return;
+
+            const next = withoutQuickPlace(current, panel, path, places.map((place) => place.path));
+            if (next === current) return;
+
+            try {
+                commitSettings(await saveSettings(next));
+            } catch {
+                await reloadSidebarSettings();
+                return;
+            }
+
+            onSettingsChanged?.();
+        }).catch(() => undefined);
     };
 
     /** Arrow keys walk the rail; Enter or Space opens the focused entry. */
@@ -220,7 +275,7 @@ export function Sidebar({
                     <Item $active={activeKind === "home"}
                           data-sidebar-active={activeKind === "home" ? "true" : undefined}
                           onClick={(event) => onOpenView("home", wantsNewTab(event))}
-                          onContextMenu={(event) => openViewMenu(event, "home")}
+                          {...menuTrigger((event) => openViewMenu(event, "home"))}
                           title={t("overview")} type="button">
                         <OverviewIcon/>
                         <Label>{t("overview")}</Label>
@@ -230,7 +285,7 @@ export function Sidebar({
                     <Item $active={activeKind === "recycle"}
                           data-sidebar-active={activeKind === "recycle" ? "true" : undefined}
                           onClick={(event) => onOpenView("recycle", wantsNewTab(event))}
-                          onContextMenu={(event) => openViewMenu(event, "recycle")}
+                          {...menuTrigger((event) => openViewMenu(event, "recycle"))}
                           title={t("recycle_bin")}
                           type="button">
                         <TrashIcon/>
@@ -241,7 +296,7 @@ export function Sidebar({
                     <Item $active={activeKind === "gallery"}
                           data-sidebar-active={activeKind === "gallery" ? "true" : undefined}
                           onClick={(event) => onOpenView("gallery", wantsNewTab(event))}
-                          onContextMenu={(event) => openViewMenu(event, "gallery")}
+                          {...menuTrigger((event) => openViewMenu(event, "gallery"))}
                           title={t("gallery")}
                           type="button">
                         <ImageIcon/>
@@ -252,7 +307,7 @@ export function Sidebar({
                     <Item $active={activeKind === "history"}
                           data-sidebar-active={activeKind === "history" ? "true" : undefined}
                           onClick={(event) => onOpenView("history", wantsNewTab(event))}
-                          onContextMenu={(event) => openViewMenu(event, "history")}
+                          {...menuTrigger((event) => openViewMenu(event, "history"))}
                           title={t("history")}
                           type="button">
                         <ClockIcon/>
@@ -275,16 +330,16 @@ export function Sidebar({
                                     $active={showFiles && samePath(currentPath, place.path)}
                                     data-sidebar-active={showFiles && samePath(currentPath, place.path) ? "true" : undefined}
                                     onClick={(event) => onNavigate(place.path, wantsNewTab(event))}
-                                    onContextMenu={(event) => openPathMenu(event, place.path, true, {
+                                    {...menuTrigger((event) => openPathMenu(event, place.path, true, {
                                         onOpen: () => onNavigate(place.path, false),
                                         onOpenInNewTab: () => onNavigate(place.path, true),
                                         remove: onSettingsChanged
                                             ? {
                                                 label: "remove_from_quick_access",
-                                                onSelect: () => void removeQuickPlace(panel, place.path),
+                                                onSelect: () => removeQuickPlace(panel, place.path),
                                             }
                                             : undefined,
-                                    })}
+                                    }))}
                                     title={place.path}
                                     type="button"
                                 >
@@ -303,14 +358,14 @@ export function Sidebar({
                                         onClick={(event) => entry.isDirectory
                                             ? onNavigate(entry.path, wantsNewTab(event))
                                             : void openFile(entry.path)}
-                                        onContextMenu={(event) => openPathMenu(event, entry.path, entry.isDirectory, {
+                                        {...menuTrigger((event) => openPathMenu(event, entry.path, entry.isDirectory, {
                                             onOpen: () => entry.isDirectory
                                                 ? onNavigate(entry.path, false)
                                                 : void openFile(entry.path),
                                             onOpenInNewTab: entry.isDirectory
                                                 ? () => onNavigate(entry.path, true)
                                                 : undefined,
-                                        })}
+                                        }))}
                                         title={entry.path}
                                         type="button"
                                     >
@@ -340,11 +395,11 @@ export function Sidebar({
                                         key={drive.name}
                                         $active={showFiles && samePath(currentPath, drive.name)}
                                         onClick={(event) => onNavigate(drive.name, wantsNewTab(event))}
-                                        onContextMenu={(event) => openPathMenu(event, drive.name, true, {
+                                        {...menuTrigger((event) => openPathMenu(event, drive.name, true, {
                                             favorite: false,
                                             onOpen: () => onNavigate(drive.name, false),
                                             onOpenInNewTab: () => onNavigate(drive.name, true),
-                                        })}
+                                        }))}
                                         title={drive.name}
                                         type="button"
                                     >
@@ -385,7 +440,7 @@ export function Sidebar({
                     <Item $active={activeKind === "settings"}
                           data-sidebar-active={activeKind === "settings" ? "true" : undefined}
                           onClick={(event) => onOpenView("settings", wantsNewTab(event))}
-                          onContextMenu={(event) => openViewMenu(event, "settings")}
+                          {...menuTrigger((event) => openViewMenu(event, "settings"))}
                           title={t("settings")}
                           type="button">
                         <GearIcon/>
@@ -425,10 +480,10 @@ function FrequentItems({historyVersion = 0, onNavigate, onPathMenu}: {
                 key={entry.path}
                 $active={false}
                 onClick={(event) => onNavigate(entry.path, wantsNewTab(event))}
-                onContextMenu={(event) => onPathMenu(event, entry.path, true, {
+                {...menuTrigger((event) => onPathMenu(event, entry.path, true, {
                     onOpen: () => onNavigate(entry.path, false),
                     onOpenInNewTab: () => onNavigate(entry.path, true),
-                })}
+                }))}
                 title={plural(t, entry.count, "k_1_visit_path", "count_visits_path", {path: entry.path})}
                 type="button"
             >
@@ -481,12 +536,12 @@ function SharedItems({onNavigate, onPathMenu}: {
                     $active={false}
                     key={`${peer.id}:${share.id}`}
                     onClick={(event) => onNavigate(shareLocation(peer.id, share.id), wantsNewTab(event))}
-                    onContextMenu={(event) => onPathMenu(event, shareLocation(peer.id, share.id), true, {
+                    {...menuTrigger((event) => onPathMenu(event, shareLocation(peer.id, share.id), true, {
                         local: false,
                         favorite: false,
                         onOpen: () => onNavigate(shareLocation(peer.id, share.id), false),
                         onOpenInNewTab: () => onNavigate(shareLocation(peer.id, share.id), true),
-                    })}
+                    }))}
                     title={`${peer.name} · ${share.name}`}
                     type="button"
                 >
@@ -527,14 +582,14 @@ function FavoriteItems({favorites, onNavigate, onPathMenu}: {
                         onClick={(event) => entry.isDirectory
                             ? onNavigate(entry.path, wantsNewTab(event))
                             : void openFile(entry.path)}
-                        onContextMenu={(event) => onPathMenu(event, entry.path, entry.isDirectory, {
+                        {...menuTrigger((event) => onPathMenu(event, entry.path, entry.isDirectory, {
                             onOpen: () => entry.isDirectory
                                 ? onNavigate(entry.path, false)
                                 : void openFile(entry.path),
                             onOpenInNewTab: entry.isDirectory
                                 ? () => onNavigate(entry.path, true)
                                 : undefined,
-                        })}
+                        }))}
                         title={entry.path}
                         type="button"
                     >
@@ -619,14 +674,14 @@ function SidebarEntry({entry, onNavigate, onPathMenu}: {
             onClick={(event) => entry.isDirectory
                 ? onNavigate(entry.fullPath, wantsNewTab(event))
                 : void openFile(entry.fullPath)}
-            onContextMenu={(event) => onPathMenu(event, entry.fullPath, entry.isDirectory, {
+            {...menuTrigger((event) => onPathMenu(event, entry.fullPath, entry.isDirectory, {
                 onOpen: () => entry.isDirectory
                     ? onNavigate(entry.fullPath, false)
                     : void openFile(entry.fullPath),
                 onOpenInNewTab: entry.isDirectory
                     ? () => onNavigate(entry.fullPath, true)
                     : undefined,
-            })}
+            }))}
             title={entry.fullPath}
             type="button"
         >

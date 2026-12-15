@@ -78,7 +78,7 @@ import {copyPaths} from "../api/operations";
 import {defaultShortcuts, wantsNewTab} from "../shortcuts";
 import {type ArchiveExtractOptions, FileMenu, type FileMenuTarget} from "./FileMenu";
 import {ContextMenu, type ContextMenuItem} from "./ContextMenu";
-import {locationMenuItems} from "./EntryMenu";
+import {canOpenCardMenu, locationMenuItems} from "./EntryMenu";
 import {baseName, driveLetter, driveName, formatBytes, isRemoteUrl, plural, samePath, usageTone} from "../utils/format";
 import {typeLabel} from "../utils/fileType";
 import {groupEntries, GridRules} from "../ui/grouping";
@@ -2171,7 +2171,8 @@ export function OverviewView({
                                 $selected={selectedPath === entry.path}
                                 onClick={(event) => openFavorite(event, entry.path, entry.isDirectory)}
                                 onDoubleClick={() => !editing && onOpen(entry.path, false)}
-                                onContextMenu={(event) => openCardMenu(event, entry.path, entry.isDirectory)}
+                                onContextMenu={(event) => canOpenCardMenu({editing})
+                                    && openCardMenu(event, entry.path, entry.isDirectory)}
                                 title={entry.path}
                             >
                                 {editing && (
@@ -2215,7 +2216,8 @@ export function OverviewView({
                             $selected={selectedPath === entry.path}
                             onClick={(event) => openFavorite(event, entry.path, entry.isDirectory)}
                             onDoubleClick={() => !editing && onOpen(entry.path, false)}
-                            onContextMenu={(event) => openCardMenu(event, entry.path, entry.isDirectory)}
+                            onContextMenu={(event) => canOpenCardMenu({editing})
+                                && openCardMenu(event, entry.path, entry.isDirectory)}
                             title={entry.path}
                             type="button"
                         >
@@ -2489,7 +2491,8 @@ export function OverviewView({
                                             onOpen(place.path, wantsNewTab(event));
                                     }}
                                     onDoubleClick={() => !editing && onOpen(place.path, false)}
-                                    onContextMenu={(event) => openPlaceMenu(event, panel, place.path)}
+                                    onContextMenu={(event) => canOpenCardMenu({editing})
+                                        && openPlaceMenu(event, panel, place.path)}
                                     title={place.path}
                                 >
                                     {editing && (
@@ -2587,7 +2590,8 @@ export function OverviewView({
                                             onOpen(place.path, wantsNewTab(event));
                                     }}
                                     onDoubleClick={() => !editing && onOpen(place.path, false)}
-                                    onContextMenu={(event) => openPlaceMenu(event, panel, place.path)}
+                                    onContextMenu={(event) => canOpenCardMenu({editing})
+                                        && openPlaceMenu(event, panel, place.path)}
                                     title={place.path}
                                     type="button"
                                 >

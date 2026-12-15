@@ -1,6 +1,6 @@
 import {describe, expect, it, vi} from "vitest";
 import type {Translate} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
-import {locationMenuItems, viewMenuItems} from "./EntryMenu";
+import {canOpenCardMenu, locationMenuItems, viewMenuItems} from "./EntryMenu";
 
 // The menu labels are what these tests check; the host calls stay out of the node test run.
 vi.mock("../api/operations", () => ({
@@ -13,6 +13,13 @@ const t = ((key: string) => key) as unknown as Translate;
 const labels = (items: { label: string }[]) => items.map((item) => item.label);
 
 describe("entry context menus", () => {
+    it("keeps overview card menus closed while editing or renaming", () => {
+        expect(canOpenCardMenu()).toBe(true);
+        expect(canOpenCardMenu({editing: false, renaming: false})).toBe(true);
+        expect(canOpenCardMenu({editing: true})).toBe(false);
+        expect(canOpenCardMenu({renaming: true})).toBe(false);
+    });
+
     it("offers a page only Open and Open in new tab", () => {
         const open = vi.fn();
         const openInNewTab = vi.fn();
@@ -56,6 +63,25 @@ describe("entry context menus", () => {
             "open_in_terminal",
             "add_to_favorites",
             "remove_from_quick_access",
+            "show_in_explorer",
+            "properties",
+        ]);
+    });
+
+    it("leaves favorites out of a drive menu", () => {
+        const items = locationMenuItems(t, {
+            path: "C:\\",
+            isDirectory: true,
+            platform: "windows",
+            onOpen: () => undefined,
+            onOpenInNewTab: () => undefined,
+        });
+
+        expect(labels(items)).toEqual([
+            "open",
+            "open_in_new_tab",
+            "copy_as_path",
+            "open_in_terminal",
             "show_in_explorer",
             "properties",
         ]);

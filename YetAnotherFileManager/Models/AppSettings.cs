@@ -181,15 +181,15 @@ public sealed record AppSettings(
     bool? ExtractInPlace = null)
 {
     /// <summary>
-    ///     The key bindings a fresh install starts with. The interface reads them from
-    ///     <c>settings.defaults</c>, so this map is the only place they are written down.
-    /// </summary>
-    /// <summary>
     ///     The banner a fresh install starts with. It uses the ridgeline concept in the default blue
     ///     palette; an empty stored value means the user explicitly chose "No banner".
     /// </summary>
     public const string DefaultOverviewBanner = "builtin:ridgeline:blue";
 
+    /// <summary>
+    ///     The key bindings a fresh install starts with. The interface reads them from
+    ///     <c>settings.defaults</c>, so this map is the only place they are written down.
+    /// </summary>
     public static IReadOnlyDictionary<string, string> ShortcutDefaults { get; } =
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
