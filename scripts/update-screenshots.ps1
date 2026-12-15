@@ -228,6 +228,8 @@ if (Test-Path -LiteralPath $rootFull) {
     Remove-Item -LiteralPath $rootFull -Recurse -Force
 }
 
+$process = $null
+try {
 New-Item -ItemType Directory -Path $rootFull, $roaming, $local, $staging -Force | Out-Null
 Write-ScreenshotMarker -Workspace $rootFull -MarkerPath $marker
 
@@ -294,9 +296,7 @@ function Get-FreeTcpPort {
 }
 
 $port = Get-FreeTcpPort
-$process = $null
 
-try {
     Write-Host "Starting $Exe with isolated profile $profileRoot"
     $startInfo = [System.Diagnostics.ProcessStartInfo]::new($Exe)
     $startInfo.WorkingDirectory = Split-Path -Parent $Exe

@@ -143,7 +143,7 @@ export function Sidebar({
             setSettings(loaded);
             setPinned(buildPanels(loaded, homePath).filter((panel) => panel.pinned));
         }, () => {
-            if (!active) return;
+            if (!active || settingsRevision.current !== revision) return;
             settingsRef.current = null;
             setSettings(null);
             setPinned([]);

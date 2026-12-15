@@ -29,8 +29,10 @@ internal sealed class ProfileUpdateStub : IDisposable
             "update.download" => context.Reply("update.download.result", new UpdateAckPayload(false, Disabled)),
             "update.cancel" => context.Reply("update.cancel.result", new UpdateAckPayload(true, null)),
             "update.install" => context.Reply("update.install.result", new UpdateAckPayload(false, Disabled)),
-            "update.openLogs" => context.Reply("update.openLogs.result", new UpdateAckPayload(false, Disabled)),
-            "update.openRelease" => context.Reply("update.openRelease.result", new UpdateAckPayload(false, Disabled)),
+            // Opening the log folder or release page is a harmless no-op here; acknowledge so the
+            // settings page does not surface an unhandled rejection.
+            "update.openLogs" => context.Reply("update.openLogs.result", new UpdateAckPayload(true, null)),
+            "update.openRelease" => context.Reply("update.openRelease.result", new UpdateAckPayload(true, null)),
             _ => null
         });
 }
