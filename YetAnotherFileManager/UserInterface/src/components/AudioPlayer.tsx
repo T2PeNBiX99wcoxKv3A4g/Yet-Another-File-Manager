@@ -1,8 +1,9 @@
-import {useEffect, useLayoutEffect, useRef, useState} from "react";
+import {useEffect, useRef, useState} from "react";
 import styled from "styled-components";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {Range, rangeFill} from "../ui/inputs";
-import {applyMediaVolume, usePreviewVolume} from "../ui/previewVolume";
+import {usePreviewVolume} from "../ui/previewVolume";
+import {useMediaElementFade} from "../ui/fadedMedia";
 import {
     CenterControl,
     FallbackNote,
@@ -37,6 +38,7 @@ export function AudioPlayer({src, autoplay}: AudioPlayerProps) {
     const [position, setPosition] = useState(0);
     const [failed, setFailed] = useState(false);
     const {volume, changeVolume, toggleMute} = usePreviewVolume();
+    const fade = useMediaElementFade(audioRef, volume, src, !failed);
 
     useEffect(() => {
         autoStarted.current = false;
@@ -47,19 +49,16 @@ export function AudioPlayer({src, autoplay}: AudioPlayerProps) {
         setFailed(false);
     }, [src]);
 
-    useLayoutEffect(() => {
-        const element = audioRef.current;
-        if (element)
-            applyMediaVolume(element, volume);
-    }, [volume, src]);
-
     const toggle = () => {
         const element = audioRef.current;
         if (!element) return;
 
-        const action = mediaToggleAction(element.ended, element.paused, element.currentTime, element.duration);
+        const action = fade.isPausing()
+            ? "play"
+            : mediaToggleAction(element.ended, element.paused, element.currentTime, element.duration);
         if (action === "pause") {
-            element.pause();
+            setPlaying(false);
+            fade.pause(element);
             return;
         }
 
@@ -68,7 +67,8 @@ export function AudioPlayer({src, autoplay}: AudioPlayerProps) {
             setPosition(0);
         }
 
-        void element.play().catch(() => {
+        setPlaying(true);
+        fade.play(element, () => {
             if (audioRef.current === element)
                 setPlaying(false);
         });
@@ -91,14 +91,13 @@ export function AudioPlayer({src, autoplay}: AudioPlayerProps) {
             <audio
                 autoPlay={autoplay}
                 key={src}
-                muted={volume <= 0}
                 onCanPlay={(event) => {
                     if (!autoplay || autoStarted.current) return;
 
                     autoStarted.current = true;
-                    applyMediaVolume(event.currentTarget, volume);
                     const element = event.currentTarget;
-                    void element.play().catch(() => {
+                    setPlaying(true);
+                    fade.play(element, () => {
                         if (audioRef.current === element)
                             setPlaying(false);
                     });
@@ -106,6 +105,7 @@ export function AudioPlayer({src, autoplay}: AudioPlayerProps) {
                 onDurationChange={(event) => setDuration(mediaDuration(event.currentTarget.duration))}
                 onEnded={(event) => {
                     const element = event.currentTarget;
+                    fade.handleEnded(element);
                     setPlaying(false);
                     setPosition(mediaDuration(element.duration) || element.currentTime);
                 }}
@@ -117,15 +117,20 @@ export function AudioPlayer({src, autoplay}: AudioPlayerProps) {
                     setFailed(true);
                 }}
                 onLoadedMetadata={(event) => {
-                    applyMediaVolume(event.currentTarget, volume);
                     setDuration(mediaDuration(event.currentTarget.duration));
                     setPosition(event.currentTarget.currentTime);
                 }}
-                onPause={() => setPlaying(false)}
-                onPlay={() => setPlaying(true)}
+                onPause={(event) => {
+                    fade.handlePause(event.currentTarget);
+                    setPlaying(false);
+                }}
+                onPlay={(event) => {
+                    fade.handlePlay(event.currentTarget);
+                    setPlaying(true);
+                }}
                 onSeeked={(event) => {
                     setPosition(event.currentTarget.currentTime);
-                    setPlaying(!event.currentTarget.paused);
+                    setPlaying(!event.currentTarget.paused && !fade.isPausing());
                 }}
                 onTimeUpdate={(event) => {
                     // While a seek is in flight the element reports the seek target; ignore older

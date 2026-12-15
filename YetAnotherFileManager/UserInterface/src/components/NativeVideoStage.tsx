@@ -21,6 +21,7 @@ import {
     parseNativeMediaPacket,
     type NativeMediaPacket
 } from "../utils/mediaPlayback";
+import {MediaFade} from "../utils/mediaFade";
 
 interface NativeVideoStageProps {
     /** Physical path of the file; archive entries are already extracted by the preview pane. */
@@ -99,6 +100,14 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
     const audioQueueRef = useRef<AudioChunk[]>([]);
     const audioInFlightRef = useRef<{ id: number; ptsMs: number } | null>(null);
     const audioRequestIdRef = useRef(0);
+    const acceptAudioRef = useRef(false);
+    const pausingRef = useRef(false);
+    const fadeRef = useRef<MediaFade | null>(null);
+    const fade = fadeRef.current ?? (fadeRef.current = new MediaFade((level) => {
+        const gain = gainNodeRef.current;
+        if (gain)
+            gain.gain.value = level;
+    }, 0));
 
     autoplayRef.current = videoAutoplay;
     volumeRef.current = volume;
@@ -142,7 +151,7 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
             }
 
             const gain = context.createGain();
-            gain.gain.value = volumeRef.current;
+            gain.gain.value = fade.currentLevel;
             gain.connect(context.destination);
             audioContextRef.current = context;
             gainNodeRef.current = gain;
@@ -154,16 +163,9 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
         return context;
     };
 
-    /** Writes the current effective volume into the WebAudio gain node. */
-    const applyGain = () => {
-        const gain = gainNodeRef.current;
-        if (gain)
-            gain.gain.value = volumeRef.current;
-    };
-
     /** Schedules converted stereo frames on WebAudio in the same way the old main-thread path did. */
     const schedulePcm = (left: Float32Array, right: Float32Array) => {
-        if (volumeRef.current <= 0 || left.length === 0)
+        if (!acceptAudioRef.current || volumeRef.current <= 0 || left.length === 0)
             return;
 
         const context = ensureAudio();
@@ -190,7 +192,7 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
 
     /** Synchronous conversion kept as the fallback when the worker cannot start or crashes. */
     const decodeAndSchedule = (pcm: ArrayBuffer) => {
-        if (volumeRef.current <= 0)
+        if (!acceptAudioRef.current || volumeRef.current <= 0)
             return;
 
         const frames = Math.floor(pcm.byteLength / 4);
@@ -285,7 +287,7 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
     };
 
     const enqueueAudio = (buffer: ArrayBuffer, ptsMs: number) => {
-        if (volumeRef.current <= 0)
+        if (!acceptAudioRef.current || volumeRef.current <= 0)
             return;
 
         if (!ensureWorker()) {
@@ -315,20 +317,53 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
         }
     };
 
+    /** Completes a requested pause once the gain ramp has reached silence. */
+    const finishPause = () => {
+        if (!pausingRef.current)
+            return;
+
+        pausingRef.current = false;
+        acceptAudioRef.current = false;
+        sendCommand({type: "pause"});
+        stopAudio();
+        fade.snap(volumeRef.current);
+    };
+
     useLayoutEffect(() => {
-        applyGain();
-        if (volume <= 0) {
-            stopAudio();
+        if (pausingRef.current)
+            return;
+
+        if (!playing) {
+            fade.snap(volume);
+            if (volume <= 0)
+                stopAudio();
             return;
         }
+
+        if (volume <= 0) {
+            if (fade.currentLevel <= 0) {
+                stopAudio();
+                return;
+            }
+            fade.fadeTo(0, {
+                onComplete: () => {
+                    if (!pausingRef.current && volumeRef.current <= 0)
+                        stopAudio();
+                }
+            });
+            return;
+        }
+
         // Unmuting an autoplaying preview happens on a user gesture, so this also resumes a
         // suspended AudioContext that the browser refused to start on its own.
-        if (playing)
-            ensureAudio();
-    }, [volume, playing]);
+        ensureAudio();
+        fade.fadeTo(volume);
+    }, [volume]);
 
     useEffect(() => () => {
         // One worker per mounted player: tear it down with the component, not on path changes.
+        pausingRef.current = false;
+        fade.cancel();
         const worker = workerRef.current;
         workerRef.current = null;
         audioQueueRef.current = [];
@@ -356,6 +391,10 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
         epochRef.current = 0;
         durationRef.current = 0;
         imageDataRef.current = null;
+        pausingRef.current = false;
+        acceptAudioRef.current = false;
+        fade.cancel();
+        fade.snap(0);
         stopAudio();
 
         const socketForCleanup = () => socketRef.current;
@@ -369,9 +408,13 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
                 return;
 
             failedRef.current = true;
+            pausingRef.current = false;
+            acceptAudioRef.current = false;
+            fade.cancel();
             setPlaying(false);
             setStatus("error");
             stopAudio();
+            fade.snap(0);
 
             const socket = socketRef.current;
             socketRef.current = null;
@@ -468,10 +511,15 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
 
                     if (autoplayRef.current) {
                         endedRef.current = false;
+                        pausingRef.current = false;
+                        fade.snap(0);
+                        acceptAudioRef.current = true;
                         if (volumeRef.current > 0)
                             ensureAudio();
                         sendCommand({type: "play"});
                         setPlaying(true);
+                        if (volumeRef.current > 0)
+                            fade.fadeTo(volumeRef.current);
                     }
 
                     break;
@@ -482,6 +530,9 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
                         break;
 
                     endedRef.current = true;
+                    pausingRef.current = false;
+                    acceptAudioRef.current = false;
+                    fade.cancel();
                     if (frameHandle !== 0) {
                         cancelAnimationFrame(frameHandle);
                         frameHandle = 0;
@@ -490,6 +541,7 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
                     setPlaying(false);
                     setPosition(durationRef.current);
                     stopAudio();
+                    fade.snap(volumeRef.current);
                     break;
                 case "error":
                     fail();
@@ -536,6 +588,9 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
 
         return () => {
             alive = false;
+            pausingRef.current = false;
+            acceptAudioRef.current = false;
+            fade.cancel();
             if (frameHandle !== 0) {
                 cancelAnimationFrame(frameHandle);
                 frameHandle = 0;
@@ -561,6 +616,7 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
             }
 
             stopAudio();
+            fade.snap(0);
             const context = audioContextRef.current;
             audioContextRef.current = null;
             gainNodeRef.current = null;
@@ -573,10 +629,23 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
         if (status !== "ready")
             return;
 
+        if (pausingRef.current) {
+            pausingRef.current = false;
+            acceptAudioRef.current = true;
+            setPlaying(true);
+            if (volumeRef.current > 0)
+                ensureAudio();
+            fade.fadeTo(volumeRef.current);
+            return;
+        }
+
         if (playing && !endedRef.current) {
             setPlaying(false);
-            sendCommand({type: "pause"});
-            stopAudio();
+            pausingRef.current = true;
+            if (fade.currentLevel > 0)
+                fade.fadeTo(0, {onComplete: finishPause});
+            else
+                finishPause();
             return;
         }
 
@@ -588,10 +657,15 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
             sendCommand({type: "seek", t: 0, epoch});
         }
 
+        pausingRef.current = false;
+        fade.snap(0);
+        acceptAudioRef.current = true;
         if (volumeRef.current > 0)
             ensureAudio();
         sendCommand({type: "play"});
         setPlaying(true);
+        if (volumeRef.current > 0)
+            fade.fadeTo(volumeRef.current);
     };
 
     const seekTo = (seconds: number) => {
@@ -603,6 +677,7 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
         endedRef.current = false;
         setPosition(target);
         stopAudio();
+        acceptAudioRef.current = playing && !pausingRef.current;
         sendCommand({type: "seek", t: target, epoch});
     };
 

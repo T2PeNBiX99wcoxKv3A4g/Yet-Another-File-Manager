@@ -1,4 +1,4 @@
-import {type PointerEvent as ReactPointerEvent, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore} from "react";
+import {type PointerEvent as ReactPointerEvent, useEffect, useRef, useState, useSyncExternalStore} from "react";
 import styled from "styled-components";
 import {previewText, type TextPreview} from "../api/files";
 import {useArchiveEntryPath, useIcon, useMediaUrl, usePdfPreview, useThumbnail} from "../api/icons";
@@ -7,7 +7,8 @@ import {readStoredNumber, writeStoredNumber} from "../storage";
 import {isArchiveLocation} from "../utils/format";
 import {paneSurface} from "../ui/panel";
 import {Range, rangeFill} from "../ui/inputs";
-import {applyMediaVolume, useVideoPreviewVolume} from "../ui/previewVolume";
+import {useVideoPreviewVolume} from "../ui/previewVolume";
+import {useMediaElementFade} from "../ui/fadedMedia";
 import {
     CenterControl,
     formatTime,
@@ -153,6 +154,8 @@ export function PreviewPane({
     const icon = useIcon(!video && !audio && !image && !text && !pdf ? previewPath : null, info?.isDirectory ?? false);
     const {volume, changeVolume: changeVideoVolume, toggleMute: toggleVideoAudio} =
         useVideoPreviewVolume(videoAudio, videoAutoplay, media);
+    const browserVideo = Boolean(video && media && !videoFailed && nativeMedia !== media);
+    const videoFade = useMediaElementFade(videoRef, volume, media, browserVideo);
 
     useEffect(() => {
         setNativeMedia(null);
@@ -168,12 +171,6 @@ export function PreviewPane({
         setVideoFailed(false);
         setPdfFailed(false);
     }, [path, videoAudio, platform]);
-
-    useLayoutEffect(() => {
-        const element = videoRef.current;
-        if (element)
-            applyMediaVolume(element, volume);
-    }, [volume, media]);
 
     useEffect(() => {
         if (!previewPath || !text) {
@@ -348,9 +345,12 @@ export function PreviewPane({
         if (!element)
             return;
 
-        const action = videoToggleAction(element.ended, element.paused, element.currentTime, element.duration);
+        const action = videoFade.isPausing()
+            ? "play"
+            : videoToggleAction(element.ended, element.paused, element.currentTime, element.duration);
         if (action === "pause") {
-            element.pause();
+            setPlaying(false);
+            videoFade.pause(element);
             return;
         }
 
@@ -359,7 +359,8 @@ export function PreviewPane({
             setPosition(0);
         }
 
-        void element.play().catch(() => {
+        setPlaying(true);
+        videoFade.play(element, () => {
             if (videoRef.current === element)
                 setPlaying(false);
         });
@@ -404,11 +405,11 @@ export function PreviewPane({
                                             autoPlay={videoAutoplay}
                                             controls={false}
                                             key={media}
-                                            muted={volume <= 0}
                                             onClick={toggleVideo}
                                             onDurationChange={(event) => setDuration(mediaDuration(event.currentTarget.duration))}
                                             onEnded={(event) => {
                                                 const element = event.currentTarget;
+                                                videoFade.handleEnded(element);
                                                 setPlaying(false);
                                                 setPosition(mediaDuration(element.duration) || element.currentTime);
                                             }}
@@ -416,23 +417,26 @@ export function PreviewPane({
                                                 // An aborted load belongs to the file that was just left.
                                                 if (event.currentTarget.error?.code === 1)
                                                     return;
+                                                videoFade.handleEnded(event.currentTarget);
                                                 setPlaying(false);
                                                 if (nativeVideo) setNativeMedia(media);
                                                 else setVideoFailed(true);
                                             }}
                                             onLoadedMetadata={(event) => {
-                                                applyMediaVolume(event.currentTarget, volume);
                                                 setDuration(mediaDuration(event.currentTarget.duration));
                                                 setPosition(event.currentTarget.currentTime);
                                             }}
-                                            onPause={() => setPlaying(false)}
+                                            onPause={(event) => {
+                                                videoFade.handlePause(event.currentTarget);
+                                                setPlaying(false);
+                                            }}
                                             onPlay={(event) => {
-                                                applyMediaVolume(event.currentTarget, volume);
+                                                videoFade.handlePlay(event.currentTarget);
                                                 setPlaying(true);
                                             }}
                                             onSeeked={(event) => {
                                                 setPosition(event.currentTarget.currentTime);
-                                                setPlaying(!event.currentTarget.paused);
+                                                setPlaying(!event.currentTarget.paused && !videoFade.isPausing());
                                             }}
                                             onTimeUpdate={(event) => {
                                                 // While a seek is in flight the element reports the seek

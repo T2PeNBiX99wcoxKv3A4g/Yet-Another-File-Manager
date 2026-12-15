@@ -1,20 +1,13 @@
 import {useEffect, useState, useSyncExternalStore} from "react";
 import {readStoredNumber, writeStoredNumber} from "../storage";
+import {clampVolume} from "../utils/mediaPlayback";
+
+export {applyMediaVolume, clampVolume} from "../utils/mediaPlayback";
 
 /** One preview level shared by video and audio; 0 means muted. */
 const VOLUME_KEY = "yafm.preview.volume";
 /** Last audible level, so unmuting after silence restores the saved level instead of jumping to 1. */
 const AUDIBLE_KEY = "yafm.preview.volume.audible";
-
-export function clampVolume(value: number): number {
-    return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 1;
-}
-
-/** Applies one effective level to a media element so output and the controls can never disagree. */
-export function applyMediaVolume(element: HTMLMediaElement, volume: number) {
-    element.volume = volume;
-    element.muted = volume <= 0;
-}
 
 let remembered: number | null = null;
 let audible: number | null = null;

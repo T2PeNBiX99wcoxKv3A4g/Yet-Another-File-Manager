@@ -7,6 +7,17 @@ export function mediaDuration(value: number): number {
     return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
+/** Clamps one preview volume into 0..1; unusable values fall back to full volume. */
+export function clampVolume(value: number): number {
+    return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 1;
+}
+
+/** Applies one effective level to a media element so output and the controls can never disagree. */
+export function applyMediaVolume(element: HTMLMediaElement, volume: number): void {
+    element.volume = volume;
+    element.muted = volume <= 0;
+}
+
 /** Clamps a seek target into the playable range; an unknown duration only clamps at zero. */
 export function clampSeekTarget(seconds: number, duration: number): number {
     if (!Number.isFinite(seconds))
