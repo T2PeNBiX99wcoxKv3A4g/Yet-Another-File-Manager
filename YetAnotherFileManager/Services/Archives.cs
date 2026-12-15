@@ -21,6 +21,12 @@ internal static class Archives
 {
     private static readonly string[] Extensions = ArchiveFormats.Extensions;
 
+    /// <summary>The archive extensions, looked up without allocating a substring for every file.</summary>
+    private static readonly HashSet<string> ExtensionSet = new(ArchiveFormats.Extensions, StringComparer.OrdinalIgnoreCase);
+
+    private static readonly HashSet<string>.AlternateLookup<ReadOnlySpan<char>> ExtensionLookup =
+        ExtensionSet.GetAlternateLookup<ReadOnlySpan<char>>();
+
     /// <summary>Files the user asked to try as archives even though their extension says otherwise.</summary>
     private static readonly ConcurrentDictionary<string, byte> ForcedArchives =
         new(PathComparison.Comparer);
@@ -40,8 +46,14 @@ internal static class Archives
         return true;
     }
 
-    private static bool IsForced(string path) =>
-        Try.Run(() => ForcedArchives.ContainsKey(Path.GetFullPath(path))).GetOrElse(_ => false);
+    private static bool IsForced(string path)
+    {
+        // The ordinary answer: no file was opened as an archive this session, so nothing to resolve.
+        if (ForcedArchives.IsEmpty)
+            return false;
+
+        return Try.Run(() => ForcedArchives.ContainsKey(Path.GetFullPath(path))).GetOrElse(_ => false);
+    }
 
     private static bool IsForcedLocation(string path) =>
         Try.Run(() =>
@@ -56,7 +68,7 @@ internal static class Archives
 
     /// <summary>Whether the path itself names an archive file.</summary>
     public static bool IsArchive(string path) =>
-        IsForced(path) || Extensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
+        IsForced(path) || ExtensionLookup.Contains(Path.GetExtension(path.AsSpan()));
 
     /// <summary>
     ///     Legacy code pages tried when the archive does not say how its names are encoded. The order

@@ -2,6 +2,7 @@ using System.Buffers.Text;
 using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO.Enumeration;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text.Json;
@@ -1978,26 +1979,132 @@ internal partial class FileSystemService : INativeMessageHandler
         }
     }
 
-    /// <summary>Everything the folder holds, stopping as soon as a newer listing supersedes this one.</summary>
-    private static List<FileSystemInfo> Enumerate(DirectoryInfo directory, CancellationToken cancellationToken)
+    /// <summary>
+    ///     Everything the folder holds, stopping as soon as a newer listing supersedes this one.
+    ///     Entries are built straight from the enumeration's own data: no object per entry is kept
+    ///     between the read and the sort, and the sort runs once on the finished rows.
+    /// </summary>
+    private static ScanResult ReadFolder(string directory, Dictionary<string, string> icons, CancellationToken cancellationToken)
     {
-        var infos = new List<FileSystemInfo>();
+        const int CheckEvery = 512;
+        var folders = new List<FileEntry>();
+        var files = new List<FileEntry>();
+        var foldersSorted = true;
+        var filesSorted = true;
+        var uncheckedArchives = new List<(string Name, string Path, long Size)>();
+        var hasIcons = icons.Count > 0;
+        var hasShortcuts = false;
+        var hasHiddenOrSystem = false;
+        var count = 0;
 
-        foreach (var info in directory.EnumerateFileSystemInfos())
+        foreach (var raw in new FileSystemEnumerable<ListedEntry>(directory,
+                     static (ref FileSystemEntry entry) => new ListedEntry(
+                         entry.FileName.ToString(),
+                         entry.ToFullPath(),
+                         entry.IsDirectory,
+                         entry.IsDirectory ? 0 : entry.Length,
+                         entry.LastWriteTimeUtc.ToUnixTimeMilliseconds(),
+                         entry.CreationTimeUtc.ToUnixTimeMilliseconds(),
+                         entry.Attributes,
+                         entry.LastWriteTimeUtc.UtcDateTime.Ticks),
+                     ListingOptions)
+                 {
+                     ShouldIncludePredicate = static (ref FileSystemEntry entry) =>
+                         !DirectoryIndex.IsIndexFile(entry.FileName)
+                 })
         {
-            if (DirectoryIndex.IsIndexFile(info.Name))
-                continue;
-
-            infos.Add(info);
-
             // Checking after every entry would cost more than the walk itself; a page is enough.
-            if (infos.Count % 512 == 0)
+            if (++count % CheckEvery == 0)
                 cancellationToken.ThrowIfCancellationRequested();
+
+            var (target, valid) = LinkOf(raw.FullPath, raw.IsDirectory, raw.Attributes);
+            var entry = new FileEntry(
+                raw.Name,
+                raw.FullPath,
+                raw.IsDirectory,
+                raw.Size,
+                raw.Modified,
+                (raw.Attributes & FileAttributes.Hidden) != 0,
+                (raw.Attributes & FileAttributes.System) != 0,
+                hasIcons ? icons.GetValueOrDefault(raw.Name) : null,
+                raw.Created,
+                target,
+                valid,
+                0);
+
+            // Only archive files carry the "asks for a password" mark. A cached answer is free;
+            // the rest are checked after the folder is on screen, because opening a large
+            // container just to draw a lock is what made a drive full of archives crawl.
+            if (!entry.IsDirectory && Archives.IsArchive(entry.Name))
+            {
+                if (Archives.KnownEncryption(entry.FullPath, entry.Size, raw.ModifiedTicks) is { } known)
+                    entry = entry with { IsEncrypted = known };
+                else if (entry.Size <= Archives.MaxEncryptionCheckSize)
+                    uncheckedArchives.Add((entry.Name, entry.FullPath, entry.Size));
+            }
+
+            if (!entry.IsDirectory && entry.Name.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+                hasShortcuts = true;
+
+            if (entry.IsHidden || entry.IsSystem)
+                hasHiddenOrSystem = true;
+
+            // Windows hands entries out in its own name order, so each half usually arrives sorted
+            // and the sort can be skipped; any other order still pays for the sort the same way.
+            if (entry.IsDirectory)
+            {
+                if (folders.Count > 0 && StringComparer.OrdinalIgnoreCase.Compare(folders[^1].Name, entry.Name) > 0)
+                    foldersSorted = false;
+
+                folders.Add(entry);
+            }
+            else
+            {
+                if (files.Count > 0 && StringComparer.OrdinalIgnoreCase.Compare(files[^1].Name, entry.Name) > 0)
+                    filesSorted = false;
+
+                files.Add(entry);
+            }
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        return infos;
+
+        if (!foldersSorted)
+            folders.Sort(SortEntries);
+
+        if (!filesSorted)
+            files.Sort(SortEntries);
+
+        if (files.Count > 0)
+            folders.AddRange(files);
+
+        return new ScanResult(folders, uncheckedArchives, hasShortcuts, hasHiddenOrSystem);
     }
+
+    /// <summary>The enumeration options the listing uses: everything the folder holds, links included.</summary>
+    private static readonly EnumerationOptions ListingOptions = new()
+    {
+        RecurseSubdirectories = false,
+        IgnoreInaccessible = false,
+        AttributesToSkip = 0
+    };
+
+    /// <summary>One entry as the enumeration read it, before its row is built.</summary>
+    private readonly record struct ListedEntry(
+        string Name,
+        string FullPath,
+        bool IsDirectory,
+        long Size,
+        long Modified,
+        long Created,
+        FileAttributes Attributes,
+        long ModifiedTicks);
+
+    private sealed record ScanResult(
+        List<FileEntry> Entries,
+        List<(string Name, string Path, long Size)> UncheckedArchives,
+        bool HasShortcuts,
+        bool HasHiddenOrSystem);
 
     /// <summary>
     ///     The names a folder holds, files and folders alike, for the address bar's completion. Nothing
@@ -2175,13 +2282,7 @@ internal partial class FileSystemService : INativeMessageHandler
         // while the disk is enumerated, so a busy index cannot delay opening a folder.
         await DirectoryIndex.EnsureHiddenAsync(directory.FullName);
 
-        var metadata = DirectoryIndex.ReadMetadataAsync(directory.FullName);
-
-        // Everything is enumerated, hidden and system entries included, so the cache is complete;
-        // the response only carries what the user's settings ask to see.
-        var infos = await Task.Run(() => Enumerate(directory, cancellationToken), cancellationToken);
-
-        var stored = await metadata;
+        var stored = await DirectoryIndex.ReadMetadataAsync(directory.FullName);
         var icons = stored.Icons;
         var sizes = stored.Sizes;
         var view = stored.View;
@@ -2201,58 +2302,25 @@ internal partial class FileSystemService : INativeMessageHandler
         // Tags are stored by id; the catalogue resolves them to names and owns the colours.
         var (resolvedTags, tagColors, allTags) = ResolveTags(directory.FullName, tags, stored.TagColors);
 
+        // Everything is enumerated, hidden and system entries included, so the cache is complete;
+        // the response only carries what the user's settings ask to see. One pass reads the entry
+        // data straight from the enumeration, without a FileSystemInfo and a closure per entry.
+        var scanned = await Task.Run(() => ReadFolder(directory.FullName, icons, cancellationToken), cancellationToken);
+        var all = scanned.Entries;
+
         // A hard-link count opens a handle per file, so only the visible Links column pays for it.
         // On a slow volume thousands of handles can take longer than the whole listing; the column
         // stays empty there instead of blocking navigation.
         const int LinkLimit = 512;
-        var links = new ConcurrentDictionary<string, int>(PathComparison.Comparer);
 
-        if (OperatingSystem.IsWindows() && includeLinks && infos.Count <= LinkLimit)
-            await CountLinksAsync(infos, links);
-
-        var uncheckedArchives = new ConcurrentBag<(string Name, string Path, long Size)>();
-
-        var all = await Task.Run(() =>
-        {
-            // Attribute reads are independent; doing them in parallel keeps a directory with tens
-            // of thousands of entries from spending its time in one managed loop.
-            var built = new FileEntry?[infos.Count];
-            var options = new ParallelOptions { CancellationToken = cancellationToken };
-
-            Parallel.For(0, infos.Count, options, index =>
-            {
-                var info = infos[index];
-                var entry = ToEntry(info, icons.GetValueOrDefault(info.Name), links.GetValueOrDefault(info.FullName));
-
-                // Only archive files carry the "asks for a password" mark. A cached answer is free;
-                // the rest are checked after the folder is on screen, because opening a large
-                // container just to draw a lock is what made a drive full of archives crawl.
-                if (entry is not null && !entry.IsDirectory && Archives.IsArchive(info.Name))
-                {
-                    if (Archives.KnownEncryption(info.FullName, entry.Size, info.LastWriteTimeUtc.Ticks) is { } known)
-                        entry = entry with { IsEncrypted = known };
-                    else if (entry.Size <= Archives.MaxEncryptionCheckSize)
-                        uncheckedArchives.Add((info.Name, info.FullName, entry.Size));
-                }
-
-                built[index] = entry;
-            });
-
-            // One pass into the final list and one in-place sort: the LINQ chain used to copy the
-            // array, filter it through an iterator and sort twice.
-            var list = new List<FileEntry>(built.Length);
-
-            foreach (var entry in built)
-                if (entry is not null)
-                    list.Add(entry);
-
-            list.Sort(SortEntries);
-            return list;
-        }, cancellationToken);
+        if (OperatingSystem.IsWindows() && includeLinks && all.Count <= LinkLimit)
+            all = ApplyLinkCounts(all);
 
         // Shortcuts carry their target inside the file; the shared reader parses it.
-        if (OperatingSystem.IsWindows())
+        if (OperatingSystem.IsWindows() && scanned.HasShortcuts)
             all = ResolveShortcuts(all);
+
+        var uncheckedArchives = scanned.UncheckedArchives;
 
         // A folder the user already left is not worth storing or measuring.
         cancellationToken.ThrowIfCancellationRequested();
@@ -2261,13 +2329,13 @@ internal partial class FileSystemService : INativeMessageHandler
         // coalesced and skipped while the folder still holds what the index already has.
         DirectoryIndex.QueueListing(directory.FullName, all);
 
-        var entries = showHidden && showSystem
+        var entries = showHidden && showSystem || !scanned.HasHiddenOrSystem
             ? all
             : all.Where(entry => (showSystem || !entry.IsSystem) && (showHidden || !entry.IsHidden)).ToList();
 
         // The lock badges arrive after the folder is painted; opening an archive is far too slow to
         // decide whether its row deserves an icon. The request only wakes a dedicated worker.
-        if (!uncheckedArchives.IsEmpty)
+        if (uncheckedArchives.Count > 0)
             ArchiveEncryptionService.Request(directory.FullName, [.. uncheckedArchives]);
 
         // A child whose number the index cannot be trusted for changed while nothing was watching,
@@ -2341,7 +2409,10 @@ internal partial class FileSystemService : INativeMessageHandler
         var (showHidden, showSystem) = await Task.Run(() => (FileVisibility.ShowHidden, FileVisibility.ShowSystem));
 
         // The saved rows and the icon table may be newer than each other; one connection reads both.
-        var (entries, metadata) = await DirectoryIndex.ReadCachedAsync(directory.FullName);
+        // Only the first page is sent: a huge folder's prefill must not turn into megabytes of JSON
+        // while the live listing is already on its way.
+        var (entries, metadata) = await DirectoryIndex.ReadCachedAsync(directory.FullName,
+            DirectoryIndex.CachedPreviewLimit);
         if (entries is null)
             return new(false, null);
 
@@ -2362,8 +2433,8 @@ internal partial class FileSystemService : INativeMessageHandler
             .ToList();
 
         return new(true, new(directory.FullName, directory.Parent?.FullName, visible,
-            UnderCurrentNames(visible, sizes), view, UnderCurrentNames(visible, resolvedTags), tagColors,
-            allTags, UnderCurrentNames(visible, counts)));
+            ValuesFor(visible, sizes), view, ValuesFor(visible, resolvedTags), tagColors,
+            allTags, ValuesFor(visible, counts)));
     }
 
     /// <summary>
@@ -2374,6 +2445,10 @@ internal partial class FileSystemService : INativeMessageHandler
     private static Dictionary<string, T> UnderCurrentNames<T>(IReadOnlyList<FileEntry> entries,
         Dictionary<string, T> values)
     {
+        // Most folders carry none of these tables; a hundred thousand entries need not each ask.
+        if (values.Count == 0)
+            return values;
+
         Dictionary<string, T>? ignoringCase = null;
         Dictionary<string, T>? renamed = null;
 
@@ -2392,6 +2467,38 @@ internal partial class FileSystemService : INativeMessageHandler
         }
 
         return renamed ?? values;
+    }
+
+    /// <summary>
+    ///     The values of only the entries in this view, keyed under each entry's own spelling. Used
+    ///     for the cached prefill, where a folder's whole index must not ride along with its first rows.
+    /// </summary>
+    private static Dictionary<string, T> ValuesFor<T>(IReadOnlyList<FileEntry> entries, Dictionary<string, T> values)
+    {
+        if (values.Count == 0)
+            return values;
+
+        if (entries.Count == 0)
+            return new Dictionary<string, T>(0, values.Comparer);
+
+        var result = new Dictionary<string, T>(Math.Min(entries.Count, values.Count), values.Comparer);
+        Dictionary<string, T>? ignoringCase = null;
+
+        foreach (var entry in entries)
+        {
+            if (values.TryGetValue(entry.Name, out var value))
+            {
+                result[entry.Name] = value;
+                continue;
+            }
+
+            ignoringCase ??= IgnoringCase(values);
+
+            if (ignoringCase.TryGetValue(entry.Name, out value))
+                result[entry.Name] = value;
+        }
+
+        return result;
     }
 
     /// <summary>The same pairs under a comparer that ignores case, tolerating a stale duplicate.</summary>
@@ -2826,19 +2933,30 @@ internal partial class FileSystemService : INativeMessageHandler
             : value;
     }
 
+    /// <summary>Fills in the hard-link count of every file when the Links column asks for it.</summary>
     [SupportedOSPlatform("windows")]
-    private static Task CountLinksAsync(IReadOnlyList<FileSystemInfo> infos,
-        ConcurrentDictionary<string, int> links) =>
-        Task.Run(() => CountLinks(infos, links));
+    private static List<FileEntry> ApplyLinkCounts(List<FileEntry> entries)
+    {
+        List<FileEntry>? updated = null;
 
-    [SupportedOSPlatform("windows")]
-    private static void CountLinks(IReadOnlyList<FileSystemInfo> infos, ConcurrentDictionary<string, int> links) =>
-        Parallel.ForEach(infos.OfType<FileInfo>(), file =>
+        for (var index = 0; index < entries.Count; index++)
         {
-            var count = FileLinks.Count(file.FullName);
-            if (count > 1)
-                links[file.FullName] = count;
-        });
+            var entry = entries[index];
+
+            if (entry.IsDirectory)
+                continue;
+
+            var count = FileLinks.Count(entry.FullPath);
+
+            if (count <= 1)
+                continue;
+
+            updated ??= new List<FileEntry>(entries);
+            updated[index] = entry with { LinkCount = count };
+        }
+
+        return updated ?? entries;
+    }
 
     /// <summary>
     ///     Fills in the target of every <c>.lnk</c>, so a dead shortcut can be shown struck through.
@@ -2848,21 +2966,29 @@ internal partial class FileSystemService : INativeMessageHandler
     [SupportedOSPlatform("windows")]
     private static List<FileEntry> ResolveShortcuts(List<FileEntry> entries)
     {
-        var targets = entries
-            .Where(entry => !entry.IsDirectory && entry.Name.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
-            .ToDictionary(entry => entry.FullPath,
-                entry => PhotinoShortcut.ReadTarget(entry.FullPath),
-                PathComparison.Comparer);
+        List<FileEntry>? updated = null;
 
-        return targets.Count == 0
-            ? entries
-            : entries.Select(entry => targets.GetValueOrDefault(entry.FullPath) is { Length: > 0 } target
-                ? entry with
-                {
-                    LinkTarget = target,
-                    LinkValid = TargetExists(target)
-                }
-                : entry).ToList();
+        for (var index = 0; index < entries.Count; index++)
+        {
+            var entry = entries[index];
+
+            if (entry.IsDirectory || !entry.Name.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var target = PhotinoShortcut.ReadTarget(entry.FullPath);
+
+            if (string.IsNullOrEmpty(target))
+                continue;
+
+            updated ??= new List<FileEntry>(entries);
+            updated[index] = entry with
+            {
+                LinkTarget = target,
+                LinkValid = TargetExists(target)
+            };
+        }
+
+        return updated ?? entries;
     }
 
     /// <summary>
@@ -2895,41 +3021,24 @@ internal partial class FileSystemService : INativeMessageHandler
     }
 
     /// <summary>
-    ///     One entry, with the creation time and whatever Windows knows about a link. The hard-link
-    ///     count needs a handle per file, which is why it only runs for files.
-    /// </summary>
-    private static FileEntry? ToEntry(FileSystemInfo info, string? iconSource, int linkCount) =>
-        Try.Run(() =>
-        {
-            var attributes = info.Attributes;
-            var (target, valid) = LinkOf(info, attributes);
-
-            return new FileEntry(
-                info.Name,
-                info.FullName,
-                info is DirectoryInfo,
-                info is FileInfo file ? file.Length : 0,
-                new DateTimeOffset(info.LastWriteTimeUtc).ToUnixTimeMilliseconds(),
-                attributes.HasFlag(FileAttributes.Hidden),
-                attributes.HasFlag(FileAttributes.System),
-                iconSource,
-                new DateTimeOffset(info.CreationTimeUtc).ToUnixTimeMilliseconds(),
-                target,
-                valid,
-                linkCount);
-        }).GetOrNull();
-
-    /// <summary>
     ///     The destination of a symlink or junction and whether it still exists. Everything else
     ///     answers (null, null); checking the attributes first keeps ordinary files cheap.
     /// </summary>
-    private static (string? Target, bool? Valid) LinkOf(FileSystemInfo info, FileAttributes attributes)
+    private static (string? Target, bool? Valid) LinkOf(string fullPath, bool isDirectory, FileAttributes attributes)
     {
-        if (!attributes.HasFlag(FileAttributes.ReparsePoint))
+        if ((attributes & FileAttributes.ReparsePoint) == 0)
             return (null, null);
 
-        var resolved = Try.Run(() => info.ResolveLinkTarget(true)).GetOrNull();
-        var target = resolved?.FullName ?? Try.Run(() => info.LinkTarget).GetOrNull();
+        var resolved = Try.Run(() => isDirectory
+            ? Directory.ResolveLinkTarget(fullPath, true)
+            : File.ResolveLinkTarget(fullPath, true)).GetOrNull();
+        var target = resolved?.FullName;
+
+        if (target is null)
+            target = Try.Run(() => isDirectory
+                ? new DirectoryInfo(fullPath).LinkTarget
+                : new FileInfo(fullPath).LinkTarget).GetOrNull();
+
         var valid = target is null ? false : TargetExists(target);
 
         return (target, valid);

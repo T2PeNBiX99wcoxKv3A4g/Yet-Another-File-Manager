@@ -215,13 +215,13 @@ internal static class FolderIndex
     ///     so the reader takes one snapshot and can wait on a writer only once.
     /// </summary>
     public static Task<(List<FileEntry>? Entries, DirectoryIndex.MetadataSnapshot Metadata)>
-        ReadCachedAsync(string directory) =>
+        ReadCachedAsync(string directory, int limit = -1) =>
         ReadAsync(directory, async (connection, token) =>
         {
             await using var transaction = connection.BeginTransaction(deferred: true);
 
             // A damaged table must not take the saved listing down with it.
-            var entries = await Try.Run(() => ReadListingOnConnectionAsync(connection, token, transaction))
+            var entries = await Try.Run(() => ReadListingOnConnectionAsync(connection, token, transaction, limit))
                 .GetOrNull();
 
             // Painting from the saved listing never asks whether a number aged: only a live listing
@@ -388,7 +388,7 @@ internal static class FolderIndex
 
     /// <summary>The saved rows, or null when this directory has never been listed through the index.</summary>
     private static async Task<List<FileEntry>?> ReadListingOnConnectionAsync(SqliteConnection connection,
-        CancellationToken token = default, SqliteTransaction? transaction = null)
+        CancellationToken token = default, SqliteTransaction? transaction = null, int limit = -1)
     {
         var saved = await ReadOnConnectionAsync(connection, "SELECT value FROM meta WHERE key = 'listing'",
             async reader => await reader.ReadAsync(token) ? reader.GetString(0) : null, token: token,
@@ -398,11 +398,13 @@ internal static class FolderIndex
             return null;
 
         // Rows are read synchronously: Microsoft.Data.Sqlite runs its async API on the calling thread,
-        // so awaiting every row only allocates one task per row.
-        return ReadOnConnection(connection,
-            "SELECT name, path, is_directory, size, modified, is_hidden, is_system, icon_source, " +
-            "created, link_target, link_valid, link_count FROM listing " +
-            "ORDER BY is_directory DESC, name COLLATE NOCASE",
+        // so awaiting every row only allocates one task per row. The rows were inserted in listing
+        // order, so rowid keeps that order without sorting every row on each read.
+        var sql = "SELECT name, path, is_directory, size, modified, is_hidden, is_system, icon_source, " +
+                  "created, link_target, link_valid, link_count FROM listing ORDER BY rowid" +
+                  (limit >= 0 ? " LIMIT $limit" : "");
+
+        return ReadOnConnection(connection, sql,
             reader =>
             {
                 var entries = new List<FileEntry>();
@@ -423,7 +425,7 @@ internal static class FolderIndex
                         (int)reader.GetInt64(11)));
 
                 return entries;
-            }, transaction: transaction);
+            }, limit >= 0 ? command => command.Parameters.AddWithValue("$limit", limit) : null, transaction);
     }
 
     /// <summary>Stores the complete listing, hidden and system entries included.</summary>

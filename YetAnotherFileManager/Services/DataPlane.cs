@@ -86,8 +86,11 @@ internal static class DataPlane
                 return new PhotinoResourceResponse { StatusCode = 304, Headers = headers };
 
             var block = ListingFormat.Encode(page.Entries, page.Path);
+            var text = string.Equals(query["format"], "text", StringComparison.OrdinalIgnoreCase)
+                ? ListingFormat.Dump(block, page.Total)
+                : "";
 
-            return Text(query, ListingFormat.Dump(block, page.Total), ListingFormat.ContentType, block, headers);
+            return Text(query, text, ListingFormat.ContentType, block, headers);
         }
         catch (Exception ex)
         {
@@ -191,8 +194,11 @@ internal static class DataPlane
 
         var block = ListingFormat.Encode(page, "", absoluteNames: true);
         var headers = $"Cache-Control: no-cache\r\n{ListingFormat.TotalHeader}: {total}";
+        var text = string.Equals(query["format"], "text", StringComparison.OrdinalIgnoreCase)
+            ? ListingFormat.Dump(block, total)
+            : "";
 
-        return Text(query, ListingFormat.Dump(block, total), ListingFormat.ContentType, block, headers);
+        return Text(query, text, ListingFormat.ContentType, block, headers);
     }
 
     /// <summary>The undo history, as a block so a once-a-second refresh parses no objects.</summary>

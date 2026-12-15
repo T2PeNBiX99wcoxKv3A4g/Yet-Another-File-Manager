@@ -388,7 +388,7 @@ internal partial class CentralIndex
     }
 
     /// <summary>The last listing saved for this directory, or null when it was never cached.</summary>
-    public async Task<List<FileEntry>?> ListingAsync(string directory)
+    public async Task<List<FileEntry>?> ListingAsync(string directory, int limit = -1)
     {
         await _ready.Value;
 
@@ -403,8 +403,12 @@ internal partial class CentralIndex
             command.CommandText =
                 "SELECT Name, Path, IsDirectory, Size, Modified, IsHidden, IsSystem, IconSource, " +
                 "Created, LinkTarget, LinkValid, LinkCount " +
-                "FROM Listing WHERE DirectoryKey = $key ORDER BY Position";
+                "FROM Listing WHERE DirectoryKey = $key ORDER BY Position" +
+                (limit >= 0 ? " LIMIT $limit" : "");
             command.Parameters.AddWithValue("$key", KeyFor(directory));
+
+            if (limit >= 0)
+                command.Parameters.AddWithValue("$limit", limit);
 
             await using var reader = await command.ExecuteReaderAsync();
             var entries = new List<FileEntry>();

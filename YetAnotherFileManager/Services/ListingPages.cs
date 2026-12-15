@@ -113,33 +113,110 @@ internal sealed class ListingPages
             return folder.Entries;
 
         var list = new List<ListingEntry>(folder.Entries);
-        list.Sort((left, right) => Compare(left, right, sort, descending));
+
+        // The column is chosen once instead of inside every comparison: sorting a hundred thousand
+        // entries runs the comparison a million times or more.
+        Comparison<ListingEntry> comparison = sort switch
+        {
+            "size" => (left, right) => CompareBySize(left, right, descending),
+            "modified" => (left, right) => CompareByModified(left, right, descending),
+            "created" => (left, right) => CompareByCreated(left, right, descending),
+            "type" => (left, right) => CompareByType(left, right, descending),
+            _ => (left, right) => CompareByName(left, right, descending)
+        };
+
+        list.Sort(comparison);
         return list;
     }
 
-    private static int Compare(ListingEntry left, ListingEntry right, string sort, bool descending)
+    /// <summary>Folders first in both directions, the way Explorer orders a listing.</summary>
+    private static int FoldersFirst(ListingEntry left, ListingEntry right) =>
+        left.IsDirectory == right.IsDirectory ? 0 : left.IsDirectory ? -1 : 1;
+
+    private static int Checked(bool descending, int result) => descending ? -result : result;
+
+    private static int CompareByName(ListingEntry left, ListingEntry right, bool descending)
     {
-        // Folders first in both directions, the way Explorer orders a listing.
-        if (left.IsDirectory != right.IsDirectory)
-            return left.IsDirectory ? -1 : 1;
-
-        var result = sort switch
-        {
-            "size" => left.Size.CompareTo(right.Size),
-            "modified" => left.Modified.CompareTo(right.Modified),
-            "created" => left.Created.CompareTo(right.Created),
-            "type" => string.Compare(ExtensionOf(left), ExtensionOf(right), StringComparison.OrdinalIgnoreCase),
-            _ => string.Compare(left.Name, right.Name, StringComparison.OrdinalIgnoreCase)
-        };
-
-        // Equal keys stay in name order, so a page is stable from one request to the next.
-        if (result == 0 && sort != "name")
-            result = string.Compare(left.Name, right.Name, StringComparison.OrdinalIgnoreCase);
-
-        return descending ? -result : result;
+        var folder = FoldersFirst(left, right);
+        return folder != 0
+            ? folder
+            : Checked(descending, StringComparer.OrdinalIgnoreCase.Compare(left.Name, right.Name));
     }
 
-    private static string ExtensionOf(ListingEntry entry) => entry.IsDirectory ? "" : Path.GetExtension(entry.Name);
+    private static int CompareBySize(ListingEntry left, ListingEntry right, bool descending)
+    {
+        var folder = FoldersFirst(left, right);
+        if (folder != 0)
+            return folder;
+
+        var result = left.Size.CompareTo(right.Size);
+        if (result == 0)
+            result = StringComparer.OrdinalIgnoreCase.Compare(left.Name, right.Name);
+
+        return Checked(descending, result);
+    }
+
+    private static int CompareByModified(ListingEntry left, ListingEntry right, bool descending)
+    {
+        var folder = FoldersFirst(left, right);
+        if (folder != 0)
+            return folder;
+
+        var result = left.Modified.CompareTo(right.Modified);
+        if (result == 0)
+            result = StringComparer.OrdinalIgnoreCase.Compare(left.Name, right.Name);
+
+        return Checked(descending, result);
+    }
+
+    private static int CompareByCreated(ListingEntry left, ListingEntry right, bool descending)
+    {
+        var folder = FoldersFirst(left, right);
+        if (folder != 0)
+            return folder;
+
+        var result = left.Created.CompareTo(right.Created);
+        if (result == 0)
+            result = StringComparer.OrdinalIgnoreCase.Compare(left.Name, right.Name);
+
+        return Checked(descending, result);
+    }
+
+    private static int CompareByType(ListingEntry left, ListingEntry right, bool descending)
+    {
+        var folder = FoldersFirst(left, right);
+        if (folder != 0)
+            return folder;
+
+        var result = ExtensionOf(left.Name.AsSpan()).CompareTo(ExtensionOf(right.Name.AsSpan()),
+            StringComparison.OrdinalIgnoreCase);
+        if (result == 0)
+            result = StringComparer.OrdinalIgnoreCase.Compare(left.Name, right.Name);
+
+        return Checked(descending, result);
+    }
+
+    /// <summary>
+    ///     The extension as <see cref="Path.GetExtension(string)" /> defines it, without allocating a
+    ///     string per comparison: sorting a hundred thousand names by type makes millions of them.
+    /// </summary>
+    private static ReadOnlySpan<char> ExtensionOf(ReadOnlySpan<char> name)
+    {
+        for (var index = name.Length - 1; index >= 0; index--)
+        {
+            var value = name[index];
+
+            if (value == '\\' || value == '/')
+                return default;
+
+            if (value != '.')
+                continue;
+
+            return index == name.Length - 1 ? default : name[index..];
+        }
+
+        return default;
+    }
 
     private static ListingEntry ToEntry(FileEntry entry) => new(
         entry.Name,

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using PhotinoNetUtils.Utils;
 using YetAnotherFileManager.Messaging;
 using YetAnotherFileManager.Models;
@@ -150,12 +151,16 @@ internal static class DirectoryIndex
     ///     The saved listing and the rest of the index together. A folder that keeps its own database
     ///     is opened once for both, so painting it from the cache costs one open instead of two.
     /// </summary>
-    public static async Task<(List<FileEntry>? Entries, MetadataSnapshot Metadata)> ReadCachedAsync(string directory)
+    /// <summary>The most rows a cached prefill sends: the rest arrive with the live listing.</summary>
+    internal const int CachedPreviewLimit = 1000;
+
+    public static async Task<(List<FileEntry>? Entries, MetadataSnapshot Metadata)> ReadCachedAsync(string directory,
+        int limit = -1)
     {
         if (ReadsOwnIndex(directory))
-            return await FolderIndex.ReadCachedAsync(directory);
+            return await FolderIndex.ReadCachedAsync(directory, limit);
 
-        var entries = await CentralIndex.Instance.ListingAsync(directory);
+        var entries = await CentralIndex.Instance.ListingAsync(directory, limit);
         return (entries, await ReadMetadataAsync(directory));
     }
 
@@ -411,7 +416,15 @@ internal static class DirectoryIndex
     ///     A cheap fingerprint of a listing: enough to recognise the rows the index already holds,
     ///     without keeping any of them in memory.
     /// </summary>
+    private static readonly ConditionalWeakTable<IReadOnlyList<FileEntry>, StrongBox<int>> Signatures = new();
+
     internal static int SignatureOf(IReadOnlyList<FileEntry> entries)
+    {
+        // A walk's signature is asked for by the metadata reply and again by its first page.
+        return Signatures.GetValue(entries, static list => new StrongBox<int>(ComputeSignature(list))).Value;
+    }
+
+    private static int ComputeSignature(IReadOnlyList<FileEntry> entries)
     {
         var hash = new HashCode();
 
