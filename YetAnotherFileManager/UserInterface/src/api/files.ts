@@ -692,10 +692,17 @@ async function confirmRecycle<T extends GuardedChange>(
     return result;
 }
 
-/** Permanently removes every listed entry, including leftover metadata when it is shown. */
-export async function emptyRecycleBin(includeOrphans = false): Promise<GuardedChange> {
-    const result = await Native.request<GuardedChange>("fs.recycle.empty", {includeOrphans});
-    return await confirmRecycle("fs.recycle.empty", {includeOrphans}, result);
+/**
+ * Permanently removes every removable listed entry, including this user's leftovers when orphans
+ * are shown. `includeAdminOrphans` also runs the elevated all-profile orphan cleanup after the
+ * normal pass; it never elevates for the current user's own orphans alone.
+ */
+export async function emptyRecycleBin(includeOrphans = false, includeAdminOrphans = false):
+    Promise<GuardedChange & { remaining?: RecycleEntry[] | null }> {
+    const payload = {includeOrphans, includeAdminOrphans};
+    const result = await Native.request<GuardedChange & { remaining?: RecycleEntry[] | null }>(
+        "fs.recycle.empty", payload);
+    return await confirmRecycle("fs.recycle.empty", payload, result);
 }
 
 /** Permanently removes one entry. */

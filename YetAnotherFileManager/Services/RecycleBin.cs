@@ -495,6 +495,22 @@ internal static class RecycleBin
     internal static IReadOnlyList<RecycleEntry> EmptyTargets(bool includeOrphans) =>
         List(includeOrphans).Where(entry => entry.Removable).ToList();
 
+    /// <summary>
+    ///     The elevated all-profile leftovers an Empty may also include: only orphans owned by other
+    ///     profiles. This account's own orphans are already removable without elevation, and normal
+    ///     other-profile records are never part of an empty.
+    /// </summary>
+    internal static IReadOnlyList<RecycleEntry> AdminOrphanTargets(IEnumerable<RecycleEntry> adminEntries,
+        bool includeAdminOrphans) =>
+        includeAdminOrphans
+            ? adminEntries.Where(entry => entry.IsOrphan && !entry.Removable).ToList()
+            : [];
+
+    /// <summary>The combined rows an Empty removes, with duplicate ids counted once.</summary>
+    internal static IReadOnlyList<RecycleEntry> CombinedEmptyTargets(IReadOnlyList<RecycleEntry> removable,
+        IReadOnlyList<RecycleEntry> adminOrphans) =>
+        removable.Concat(adminOrphans).DistinctBy(entry => entry.Id, StringComparer.Ordinal).ToList();
+
     /// <summary>Empties the rows the caller already listed, so a large bin is not scanned twice.</summary>
     public static Task<int> EmptyAsync(IReadOnlyList<RecycleEntry> entries, Action<int, int>? progress,
         CancellationToken cancellationToken = default, List<string>? failedIds = null,

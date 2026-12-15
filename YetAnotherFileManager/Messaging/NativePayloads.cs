@@ -184,7 +184,8 @@ internal sealed record RecycleRequest(string Id, string? Confirm = null);
 internal sealed record RecycleWatchPayload(bool Watching);
 
 /// <summary>Payload for <c>fs.recycle</c>: whether leftover metadata records are listed too.</summary>
-internal sealed record RecycleListRequest(bool IncludeOrphans, string? Confirm = null);
+internal sealed record RecycleListRequest(bool IncludeOrphans, string? Confirm = null,
+    bool IncludeAdminOrphans = false);
 
 /// <summary>Payload for <c>fs.icon.set</c>: the icon recorded for one entry of a folder.</summary>
 internal sealed record IconOverrideRequest(string Directory, string Name, string? Source);
@@ -463,7 +464,8 @@ internal sealed record DeletePayload(
     int Failed = 0,
     bool NeedsRunningConfirm = false,
     IReadOnlyList<RunningProgram>? Running = null,
-    bool Cancelled = false);
+    bool Cancelled = false,
+    IReadOnlyList<RecycleEntry>? Remaining = null);
 
 /// <summary>One path a protected-folder pattern intercepted, and the pattern responsible.</summary>
 internal sealed record ProtectedHit(string Path, string Pattern);

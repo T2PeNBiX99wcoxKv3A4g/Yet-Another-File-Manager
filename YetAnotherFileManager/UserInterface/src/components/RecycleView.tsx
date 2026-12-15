@@ -36,12 +36,11 @@ import {
     TileCaption,
     TileIcon,
     TileMedia,
-    TileMeta,
     TileName,
     Tiles,
 } from "./EntryTiles";
 import {setSelectionMenu, useSelectionMenu} from "../ui/selectionMenu";
-import {MetaTag, Spinner} from "../ui/atoms";
+import {MetaTag, Pill, Spinner} from "../ui/atoms";
 import {onPing} from "../api/notifications";
 import {matchesName} from "../find";
 import {type PageFind, useTextSearch} from "../ui/textSearch";
@@ -379,13 +378,15 @@ export function RecycleView({
         () => rows.filter((entry) => selected.has(entry.id)),
         [rows, selected]
     );
-    const emptyTargets = useMemo(() => rows.filter((entry) => entry.removable), [rows]);
+    const includeAdminOrphans = showOrphans && isWindows && adminLoaded
+        && adminEntries.some((entry) => entry.isOrphan && !entry.removable);
+    const emptyTargets = useMemo(
+        () => rows.filter((entry) => entry.removable || (includeAdminOrphans && entry.isOrphan)),
+        [includeAdminOrphans, rows]);
     const removable = selectedEntries.filter((entry) => entry.removable && !entry.isOrphan);
-    const deletable = selectedEntries.filter((entry) => entry.removable && !deletingIds.has(entry.id));
+    const deletable = selectedEntries.filter((entry) => entry.removable);
 
     const select = (entry: RecycleEntry, event: ReactMouseEvent) => {
-        if (deletingIds.has(entry.id)) return;
-
         const additive = event.ctrlKey || event.metaKey;
 
         setSelected((current) => {
@@ -399,8 +400,7 @@ export function RecycleView({
                     const end = Math.max(from, to);
 
                     for (let index = start; index <= end; index++)
-                        if (!deletingIds.has(rows[index].id))
-                            next.add(rows[index].id);
+                        next.add(rows[index].id);
 
                     return next;
                 }
@@ -418,9 +418,7 @@ export function RecycleView({
         setAnchor(entry.id);
     };
 
-    const selectAll = useCallback(
-        () => setSelected(new Set(visibleRows.filter((entry) => !deletingIds.has(entry.id)).map((entry) => entry.id))),
-        [deletingIds, visibleRows]);
+    const selectAll = useCallback(() => setSelected(new Set(visibleRows.map((entry) => entry.id))), [visibleRows]);
     const allSelected = visibleRows.length > 0 && visibleRows.every((entry) => selected.has(entry.id));
 
     const restoreSelected = useCallback(async () => {
@@ -475,6 +473,7 @@ export function RecycleView({
     const empty = async () => {
         setConfirm(null);
 
+        const adminIncluded = includeAdminOrphans;
         const targets = emptyTargets.map((entry) => entry.id);
         activeOperation.current = "empty";
         setOperation("empty");
@@ -483,12 +482,28 @@ export function RecycleView({
         setBusy(true);
 
         try {
-            const result = await emptyRecycleBin(showOrphans);
+            const result = await emptyRecycleBin(showOrphans, adminIncluded);
+            const remaining = result.remaining ?? [];
 
             // What stayed behind is what the user came here to get rid of, so it is said out loud.
             if (!result.ok && result.failed)
                 await showMessage(plural(t, result.failed, "k_1_item_could_not_be_deleted",
                     "count_items_could_not_be_deleted", {count: result.failed}));
+
+            if (remaining.length > 0) {
+                if (adminIncluded) {
+                    const adminRemaining = remaining.filter((entry) => !entry.removable);
+                    setAdminEntries(adminRemaining);
+                    setAdminLoaded(adminRemaining.length > 0);
+                }
+
+                setAdminNotice(`${t("some_items_could_not_be_deleted")}\n${
+                    remaining.map((entry) => entry.originalPath || entry.id).join("\n")}`);
+            } else if (adminIncluded && result.ok) {
+                setAdminEntries([]);
+                setAdminLoaded(false);
+                setAdminNotice(null);
+            }
 
             setSelected(new Set());
             await reload();
@@ -583,7 +598,6 @@ export function RecycleView({
 
     const openMenu = (event: ReactMouseEvent, entry?: RecycleEntry) => {
         event.preventDefault();
-        if (entry && deletingIds.has(entry.id)) return;
 
         if (entry && !selected.has(entry.id))
             setSelected(new Set([entry.id]));
@@ -599,8 +613,6 @@ export function RecycleView({
     // Keyboard handling only applies while this view is mounted. Text fields keep their keys.
     useEffect(() => {
         const onKey = (event: KeyboardEvent) => {
-            if (busy) return;
-
             const target = event.target as HTMLElement | null;
             if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable))
                 return;
@@ -622,20 +634,20 @@ export function RecycleView({
 
         window.addEventListener("keydown", onKey);
         return () => window.removeEventListener("keydown", onKey);
-    }, [busy, deletable.length, removable.length, restoreSelected, selectAll]);
+    }, [deletable.length, removable.length, restoreSelected, selectAll]);
 
     const menuItems: ContextMenuItem[] = [
         {
             label: t("restore"),
             icon: <RestoreSvg width={14} height={14}/>,
-            disabled: busy || removable.length === 0,
+            disabled: removable.length === 0,
             onSelect: () => void restoreSelected(),
         },
         {
             label: t("delete_permanently"),
             icon: <TrashIcon size={14}/>,
             danger: true,
-            disabled: busy || deletable.length === 0,
+            disabled: deletable.length === 0,
             onSelect: () => setConfirm("delete"),
         },
         {
@@ -643,7 +655,7 @@ export function RecycleView({
             icon: <GearIcon size={14}/>,
             // The shell sheet only exists on Windows. Elsewhere the app's own page opens the
             // stored content, so the entry stays useful instead of doing nothing.
-            disabled: busy || selectedEntries.length !== 1
+            disabled: selectedEntries.length !== 1
                 || (!isWindows && !selectedEntries[0]?.hasContent),
             separatorBefore: true,
             onSelect: () => {
@@ -657,7 +669,7 @@ export function RecycleView({
         {
             label: t("open_original_location"),
             icon: <FolderIcon size={14}/>,
-            disabled: busy || selectedEntries.length !== 1,
+            disabled: selectedEntries.length !== 1,
             onSelect: () => {
                 const [entry] = selectedEntries;
                 if (entry) openOriginal(entry);
@@ -666,7 +678,7 @@ export function RecycleView({
         {
             label: t("copy_original_path"),
             icon: <CopyIcon size={14}/>,
-            disabled: busy || selectedEntries.length !== 1,
+            disabled: selectedEntries.length !== 1,
             onSelect: () => {
                 const [entry] = selectedEntries;
                 if (entry) copyPath(entry);
@@ -675,7 +687,6 @@ export function RecycleView({
         {
             label: t("select_all"),
             separatorBefore: true,
-            disabled: busy,
             onSelect: selectAll,
         },
     ];
@@ -745,14 +756,18 @@ export function RecycleView({
         ? rows.slice(start, Math.min(rows.length, start + visibleCount + 8))
         : rows;
 
+    const activeId = progress?.id ?? null;
+
     const renderRow = (entry: RecycleEntry) => {
         const deleting = deletingIds.has(entry.id);
+        const active = deleting && activeId === entry.id;
 
         return (
             <Row
+                $active={active}
+                $busy={deleting}
                 $checked={selected.has(entry.id)}
                 $columns={template}
-                $deleting={deleting}
                 $height={rowHeight}
                 $orphan={entry.isOrphan}
                 data-search-block="true"
@@ -760,8 +775,6 @@ export function RecycleView({
                 onClick={(event) => select(entry, event)}
                 onContextMenu={(event) => openMenu(event, entry)}
                 onDoubleClick={() => {
-                    if (deleting) return;
-
                     // A double click only reveals the details pane; restoring
                     // stays on the Restore button now.
                     setSelected(new Set([entry.id]));
@@ -772,10 +785,9 @@ export function RecycleView({
             >
                 <SelectionBox
                     $checked={selected.has(entry.id)}
-                    disabled={deleting}
                     onClick={(event) => {
                         event.stopPropagation();
-                        if (!deleting) toggleIds([entry.id]);
+                        toggleIds([entry.id]);
                     }}
                     onDoubleClick={(event) => event.stopPropagation()}
                     title={selected.has(entry.id) ? t("deselect") : t("select")}
@@ -786,13 +798,7 @@ export function RecycleView({
                 <NameCell>
                     <EntryIcon entry={entry} size={iconSize}/>
                     <span>{entry.name}</span>
-                    {deleting && (
-                        <>
-                            <Spinner duration={700} head="var(--accent-primary)" size={11}
-                                     track="rgba(var(--accent-rgb), 0.25)" width={1.5}/>
-                            <MetaTag tone="amber">{t("deleting")}</MetaTag>
-                        </>
-                    )}
+                    {deleting && <DeletingPill active={active}/>}
                     {entry.isOrphan && (
                         <MetaTag tone="amber">
                             {t((entry.hasContent ? "record_missing" : "metadata_only") as LocalizationKey)}
@@ -807,10 +813,9 @@ export function RecycleView({
                 <RowActions>
                     {entry.removable && !entry.isOrphan && (
                         <RowButton
-                            disabled={deleting}
                             onClick={(event) => {
                                 event.stopPropagation();
-                                if (!deleting) void restoreRecycleEntries([entry.id]).then(reload);
+                                void restoreRecycleEntries([entry.id]).then(reload);
                             }}
                             title={t("restore_to_its_original_folder")}
                             type="button"
@@ -821,10 +826,8 @@ export function RecycleView({
                     {entry.removable && (
                         <RowButton
                             $danger
-                            disabled={deleting}
                             onClick={(event) => {
                                 event.stopPropagation();
-                                if (deleting) return;
                                 setSelected(new Set([entry.id]));
                                 setConfirm("delete");
                             }}
@@ -847,6 +850,7 @@ export function RecycleView({
 
         return (
             <RecycleTile
+                active={deleting && activeId === entry.id}
                 deleting={deleting}
                 entry={entry}
                 gridSize={gridSize}
@@ -854,7 +858,6 @@ export function RecycleView({
                 onMenu={(event) => openMenu(event, entry)}
                 onSelect={(event) => select(entry, event)}
                 onShow={() => {
-                    if (deleting) return;
                     setSelected(new Set([entry.id]));
                     setAnchor(entry.id);
                     onShowDetails?.();
@@ -877,7 +880,6 @@ export function RecycleView({
                     <ToolbarSeparator/>
                     <ToggleButton
                         $on={showOrphans}
-                        disabled={busy}
                         onClick={() => setShowOrphans((current) => !current)}
                         title={t("show_metadata_records_whose_content_is_already_gone")}
                         type="button"
@@ -1298,24 +1300,38 @@ function useNearScreen(node: RefObject<Element | null>) {
     return near;
 }
 
+/** The same danger pill the file list puts on a row that is being deleted. */
+function DeletingPill({active}: {active: boolean}) {
+    const t = useTranslation();
+
+    return (
+        <Pill gap={4} tone={active ? "accent" : "danger"} title={t("deleting_from_the_recycle_bin")}>
+            <Spinner duration={700} head={active ? "var(--accent-primary)" : "#f87171"} size={7}
+                     track={active ? "rgba(var(--accent-rgb), 0.3)" : "rgba(248, 113, 113, 0.3)"}
+                     width={1.5}/>
+            {t("deleting")}
+        </Pill>
+    );
+}
+
 /**
  * One entry in the bin's grid or in its strip, drawn with the folder list's own tile. The shell
  * reads the stored `$R` copy, so a deleted picture still shows what it looked like.
  */
-function RecycleTile({entry, gridSize, selected, deleting, onSelect, onShow, onMenu}: {
+function RecycleTile({entry, gridSize, selected, deleting, active, onSelect, onShow, onMenu}: {
     entry: RecycleEntry;
     gridSize: number;
     selected: boolean;
     deleting: boolean;
+    active: boolean;
     onSelect: (event: ReactMouseEvent) => void;
     onShow: () => void;
     onMenu: (event: ReactMouseEvent) => void;
 }) {
-    const t = useTranslation();
     const tile = useRef<HTMLDivElement | null>(null);
     const near = useNearScreen(tile);
     const [failed, setFailed] = useState(false);
-    const source = !entry.isDirectory && entry.hasContent && !deleting && near
+    const source = !entry.isDirectory && entry.hasContent && near
         ? entry.contentPath || entry.originalPath
         : null;
     const preview = useThumbnail(source, 192, entry.deleted);
@@ -1323,15 +1339,13 @@ function RecycleTile({entry, gridSize, selected, deleting, onSelect, onShow, onM
 
     return (
         <Tile
-            $busy={deleting}
-            $current={false}
+            $busy={deleting && !active}
+            $current={active}
             $dim={false}
             $image={image}
             $selected={selected}
             data-search-block="true"
-            onClick={(event) => {
-                if (!deleting) onSelect(event);
-            }}
+            onClick={onSelect}
             onContextMenu={onMenu}
             onDoubleClick={onShow}
             ref={tile}
@@ -1356,12 +1370,7 @@ function RecycleTile({entry, gridSize, selected, deleting, onSelect, onShow, onM
             </TileMedia>
             <Caption>
                 <TileName>{entry.name}</TileName>
-                {deleting && (
-                    <TileMeta>
-                        <Spinner duration={700} head="var(--accent-primary)" size={8}
-                                 track="rgba(var(--accent-rgb), 0.25)" width={1}/> {t("deleting")}
-                    </TileMeta>
-                )}
+                {deleting && <DeletingPill active={active}/>}
             </Caption>
         </Tile>
     );
@@ -1451,28 +1460,38 @@ const VirtualSlice = styled.div`
     flex-direction: column;
 `;
 
-const Row = styled.div<{ $orphan: boolean; $checked: boolean; $deleting: boolean; $columns: string; $height: number }>`
+const Row = styled.div<{
+    $orphan: boolean;
+    $checked: boolean;
+    $busy: boolean;
+    $active: boolean;
+    $columns: string;
+    $height: number;
+}>`
     display: grid;
     grid-template-columns: ${({$columns}) => $columns};
     gap: 14px;
     align-items: center;
     height: ${({$height}) => $height}px;
     padding: 8px 12px;
-    border: 1px solid ${({$checked}) => $checked ? "rgba(var(--accent-rgb), 0.38)" : "transparent"};
+    border: 1px solid ${({$active, $checked}) => $active ? "rgba(var(--accent-rgb), 0.55)"
+            : $checked ? "rgba(var(--accent-rgb), 0.38)" : "transparent"};
     border-radius: var(--radius-sm);
-    background: ${({$checked}) => $checked ? "rgba(var(--accent-rgb), 0.1)" : "transparent"};
+    background: ${({$active, $checked}) => $active ? "rgba(var(--accent-rgb), 0.14)"
+            : $checked ? "rgba(var(--accent-rgb), 0.1)" : "transparent"};
+    box-shadow: ${({$active}) => $active ? "inset 3px 0 0 var(--accent-primary)" : "none"};
     font-size: 13px;
     color: var(--text-secondary);
-    opacity: ${({$orphan, $deleting}) => $deleting ? 0.55 : $orphan ? 0.72 : 1};
+    opacity: ${({$orphan, $busy, $active}) => $active ? 1 : $busy ? 0.55 : $orphan ? 0.72 : 1};
     cursor: default;
-    pointer-events: ${({$deleting}) => $deleting ? "none" : "auto"};
     user-select: none;
     box-sizing: border-box;
+    transition: background 110ms ease, border-color 110ms ease, opacity 110ms ease, color 110ms ease, box-shadow 110ms ease;
 
     &:hover {
-        border-color: ${({$deleting}) => $deleting ? "transparent" : "var(--border-color)"};
-        background: ${({$checked, $deleting}) => $deleting ? ($checked ? "rgba(var(--accent-rgb), 0.1)" : "transparent")
-            : "var(--bg-card-hover)"};
+        border-color: ${({$active}) => $active ? "rgba(var(--accent-rgb), 0.55)" : "var(--border-color)"};
+        background: ${({$active, $checked}) => $active ? "rgba(var(--accent-rgb), 0.14)"
+                : $checked ? "rgba(var(--accent-rgb), 0.1)" : "var(--bg-card-hover)"};
         color: var(--text-primary);
         opacity: 1;
     }
@@ -1572,14 +1591,9 @@ const RowButton = styled.button<{ $danger?: boolean }>`
         stroke-width: 1.7;
     }
 
-    &:hover:not(:disabled) {
+    &:hover {
         background: ${({$danger}) => $danger ? "rgba(248, 113, 113, 0.2)" : "rgba(148, 163, 184, 0.2)"};
         color: ${({$danger}) => $danger ? "#fca5a5" : "var(--text-primary)"};
-    }
-
-    &:disabled {
-        opacity: 0.3;
-        cursor: default;
     }
 `;
 

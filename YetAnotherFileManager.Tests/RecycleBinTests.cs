@@ -343,6 +343,30 @@ public sealed class RecycleBinTests : IDisposable
     }
 
     [Fact]
+    public void Combined_empty_only_adds_other_profiles_orphans_when_requested()
+    {
+        var own = new RecycleEntry("own", "own.txt", "C:\\own.txt", 1, 0, false, true, null, true, "own-r", false);
+        var otherOrphan = new RecycleEntry("other-orphan", "left.txt", "C:\\left.txt", 1, 0, false, true,
+            "S-1-5-21-other", false, "other-r", false);
+        var otherNormal = new RecycleEntry("other-normal", "keep.txt", "C:\\keep.txt", 1, 0, false, false,
+            "S-1-5-21-other", false, "other-normal-r", true);
+        var admin = new[] { own, otherOrphan, otherNormal };
+
+        Assert.Empty(RecycleBin.AdminOrphanTargets(admin, false));
+        Assert.Empty(RecycleBin.AdminOrphanTargets([own], true));
+
+        var included = RecycleBin.AdminOrphanTargets(admin, true);
+        Assert.Single(included);
+        Assert.Equal(otherOrphan.Id, included[0].Id);
+
+        var combined = RecycleBin.CombinedEmptyTargets([own], included);
+        Assert.Equal(2, combined.Count);
+        Assert.Contains(combined, entry => entry.Id == own.Id);
+        Assert.Contains(combined, entry => entry.Id == otherOrphan.Id);
+        Assert.DoesNotContain(combined, entry => entry.Id == otherNormal.Id);
+    }
+
+    [Fact]
     public async Task Empty_reports_entry_and_file_progress()
     {
         var path = Path.Combine(_root, "progress-tree");

@@ -24,6 +24,9 @@ namespace YetAnotherFileManager.Services;
 [Singleton]
 internal partial class FileSystemService : INativeMessageHandler
 {
+    /// <summary>The entries of the last successful elevated all-profiles scan, used to guard Empty.</summary>
+    private static IReadOnlyList<RecycleEntry>? _lastAdminEntries;
+
     /// <summary>ERROR_ACCESS_DENIED: the volume label needs administrator rights.</summary>
     private const int ErrorAccessDenied = 5;
 
@@ -278,6 +281,7 @@ internal partial class FileSystemService : INativeMessageHandler
             {
                 var request = context.Payload<RecycleListRequest>();
                 var includeOrphans = request?.IncludeOrphans ?? false;
+                var includeAdminOrphans = request?.IncludeAdminOrphans ?? false;
                 var taskId = TaskCenter.Instance.Start("delete", Localization.Get("emptying_the_recycle_bin"),
                     cancellable: true);
                 var token = TaskCenter.Instance.TokenFor(taskId);
@@ -286,42 +290,88 @@ internal partial class FileSystemService : INativeMessageHandler
                 {
                     var entries = await RecycleBin.ListAsync(includeOrphans);
                     var removable = entries.Where(entry => entry.Removable).ToList();
-                    var originalPaths = removable.Select(entry => entry.OriginalPath).ToList();
 
-                    TaskCenter.Instance.UpdateTotal(taskId, removable.Count, 0);
+                    // Elevated all-profile orphans are only in scope after the user loaded that view
+                    // and asked Empty for it. Current-user orphans never trigger elevation by themselves.
+                    var adminOrphans = includeAdminOrphans
+                                       && OperatingSystem.IsWindows()
+                                       && !ElevatedOperation.IsHelper
+                                       && _lastAdminEntries is { } cached
+                        ? RecycleBin.AdminOrphanTargets(cached, true)
+                        : [];
+                    var purgeAdmin = adminOrphans.Count > 0;
+                    var targets = RecycleBin.CombinedEmptyTargets(removable, adminOrphans);
+                    var originalPaths = targets.Select(entry => entry.OriginalPath)
+                        .Where(path => path.Length > 0)
+                        .ToList();
+                    var guardKey = DeleteGuard.KeyForEmpty(includeOrphans) + (includeAdminOrphans ? "|admin" : "");
 
-                    if (GuardDelete(request?.Confirm, DeleteGuard.KeyForEmpty(includeOrphans), originalPaths) is
-                        { } blocked)
+                    TaskCenter.Instance.UpdateTotal(taskId, targets.Count, 0);
+
+                    if (GuardDelete(request?.Confirm, guardKey, originalPaths) is { } blocked)
                     {
                         TaskCenter.Instance.Complete(taskId);
                         return context.Reply("fs.recycle.empty.result", blocked);
                     }
 
+                    var reporter = RecycleProgressReporter();
+                    Action<RecycleProgress> report = progress => reporter(progress with { Total = targets.Count });
                     var failedIds = new List<string>();
                     var failed = await RecycleBin.EmptyAsync(removable,
-                        (done, _) => TaskCenter.Instance.Progress(taskId, done, 0), token, failedIds,
-                        RecycleProgressReporter());
+                        (done, _) => TaskCenter.Instance.Progress(taskId, done, 0), token, failedIds, report);
 
                     // A record this account may see but not write is finished by the elevated copy;
-                    // Explorer's own "empty" asks for the same rights when one refuses.
-                    if (failed > 0 && OperatingSystem.IsWindows() && !ElevatedOperation.IsHelper)
+                    // Explorer's own "empty" asks for the same rights when one refuses. Orphans are
+                    // left to the all-profile purge below when it is running, so one elevation is
+                    // enough for them.
+                    var elevatedIds = purgeAdmin
+                        ? failedIds.Where(id => removable.Any(entry => entry.Id == id && !entry.IsOrphan)).ToList()
+                        : failedIds;
+
+                    if (elevatedIds.Count > 0 && OperatingSystem.IsWindows() && !ElevatedOperation.IsHelper)
                     {
-                        var elevated = await ElevatedOperation.DeleteRecycleAsync([.. failedIds], progress =>
+                        await ElevatedOperation.DeleteRecycleAsync([.. elevatedIds], progress =>
                         {
                             TaskCenter.Instance.UpdateTotal(taskId, progress.Total, progress.BytesTotal);
                             TaskCenter.Instance.Progress(taskId, progress.Done, progress.BytesDone);
                         }, token);
+                    }
 
-                        if (elevated.Ok)
-                            failed = 0;
+                    HashSet<string>? remainingAdminIds = null;
+
+                    if (purgeAdmin && OperatingSystem.IsWindows())
+                    {
+                        report(new RecycleProgress(removable.Count, targets.Count, null, null));
+
+                        var (started, remaining) = await RunElevatedPurgeAsync();
+
+                        if (started && remaining is not null)
+                        {
+                            _lastAdminEntries = remaining;
+                            remainingAdminIds = remaining.Select(entry => entry.Id)
+                                .ToHashSet(StringComparer.Ordinal);
+                        }
                         else
                         {
-                            var remaining = await RecycleBin.ListAsync(includeOrphans, CancellationToken.None);
-                            var present = remaining.Select(entry => entry.Id)
+                            // The helper did not run or its report could not be read: every cached
+                            // elevated orphan must still be reported as remaining.
+                            remainingAdminIds = adminOrphans.Select(entry => entry.Id)
                                 .ToHashSet(StringComparer.Ordinal);
-                            failed = failedIds.Count(present.Contains);
                         }
                     }
+
+                    RecycleBin.Invalidate();
+                    var stillThere = await RecycleBin.ListAsync(true, CancellationToken.None);
+                    var present = stillThere.Select(entry => entry.Id).ToHashSet(StringComparer.Ordinal);
+                    var remainingEntries = targets
+                        .Where(entry => present.Contains(entry.Id)
+                                        || remainingAdminIds is not null && remainingAdminIds.Contains(entry.Id))
+                        .ToList();
+                    failed = remainingEntries.Count;
+
+                    var completed = targets.Count - failed;
+                    report(new RecycleProgress(completed, targets.Count, null, null));
+                    TaskCenter.Instance.Progress(taskId, completed, 0);
 
                     if (failed == 0)
                         TaskCenter.Instance.Complete(taskId);
@@ -330,7 +380,8 @@ internal partial class FileSystemService : INativeMessageHandler
 
                     return context.Reply("fs.recycle.empty.result", new DeletePayload(failed == 0,
                         Error: failed == 0 ? null : Localization.Get("some_items_could_not_be_deleted"),
-                        Failed: failed));
+                        Failed: failed,
+                        Remaining: failed == 0 ? null : remainingEntries));
                 }
                 catch (OperationCanceledException)
                 {
@@ -1649,6 +1700,7 @@ internal partial class FileSystemService : INativeMessageHandler
 
         if (!started)
         {
+            _lastAdminEntries = null;
             TaskCenter.Instance.Complete(taskId);
             return context.Reply("fs.recycle.admin.list.result", new AdminOrphansPayload([], true, false));
         }
@@ -1664,12 +1716,45 @@ internal partial class FileSystemService : INativeMessageHandler
 
         if (entries is null)
         {
+            _lastAdminEntries = null;
             TaskCenter.Instance.Fail(taskId, Localization.Get("the_recycle_bin_could_not_be_read"));
             return context.Reply("fs.recycle.admin.list.result", new AdminOrphansPayload([], false, true));
         }
 
+        _lastAdminEntries = entries;
         TaskCenter.Instance.Complete(taskId);
         return context.Reply("fs.recycle.admin.list.result", new AdminOrphansPayload(entries, false, false));
+    }
+
+    /// <summary>
+    ///     Runs the elevated helper with deletion enabled and reads the leftovers it reports. The
+    ///     helper re-lists after deleting, so a non-empty answer is the exact remaining set.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    private static async Task<(bool Started, IReadOnlyList<RecycleEntry>? Remaining)> RunElevatedPurgeAsync()
+    {
+        var report = TempReportPath();
+        var started = await RunElevatedAsync(Constants.OrphansReportArgument, report,
+            Constants.OrphansDeleteArgument);
+
+        if (!started)
+        {
+            await RemoveFileAsync(report);
+            return (false, null);
+        }
+
+        var json = (await Try.Run(() => File.ReadAllTextAsync(report))).GetOrNull();
+        var entries = json is null
+            ? null
+            : Try.Run(() => JsonSerializer.Deserialize(json, AppJsonContext.Default.ListRecycleEntry))
+                .OnFailure(ex => Instance.Log.Warning(ex, "Could not read the elevated recycle report"))
+                .GetOrNull();
+
+        await RemoveFileAsync(report);
+
+        return entries is null
+            ? (true, null)
+            : (true, entries.Where(entry => entry.IsOrphan).ToList());
     }
 
     /// <summary>Runs the same elevated helper with deletion enabled.</summary>
@@ -1719,35 +1804,23 @@ internal partial class FileSystemService : INativeMessageHandler
     {
         var taskId = TaskCenter.Instance.Start("delete",
             Localization.Get("purging_orphaned_recycle_bin_records"));
-        var report = TempReportPath();
-        var started = await RunElevatedAsync(Constants.OrphansReportArgument, report,
-            Constants.OrphansDeleteArgument);
+        var (started, remaining) = await RunElevatedPurgeAsync();
 
         if (!started)
         {
-            await RemoveFileAsync(report);
             TaskCenter.Instance.Dismiss(taskId);
             return context.Reply("fs.recycle.admin.purge.result",
                 new AdminPurgePayload(false, Cancelled: true, Failed: false, []));
         }
 
-        var json = (await Try.Run(() => File.ReadAllTextAsync(report))).GetOrNull();
-        var entries = json is null
-            ? null
-            : Try.Run(() => JsonSerializer.Deserialize(json, AppJsonContext.Default.ListRecycleEntry))
-                .OnFailure(ex => Instance.Log.Warning(ex, "Could not read the elevated recycle report"))
-                .GetOrNull();
-
-        await RemoveFileAsync(report);
-
-        if (entries is null)
+        if (remaining is null)
         {
             TaskCenter.Instance.Fail(taskId, Localization.Get("the_recycle_bin_could_not_be_read"));
             return context.Reply("fs.recycle.admin.purge.result",
                 new AdminPurgePayload(false, Cancelled: false, Failed: true, []));
         }
 
-        var remaining = entries.Where(entry => entry.IsOrphan).ToList();
+        _lastAdminEntries = remaining;
 
         if (remaining.Count == 0)
             TaskCenter.Instance.Complete(taskId);
