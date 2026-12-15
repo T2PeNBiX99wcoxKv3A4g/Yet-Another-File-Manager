@@ -1126,7 +1126,7 @@ internal partial class FileSystemService : INativeMessageHandler
                 var paths = context.Payload<PathsPayload>()?.Paths ?? [];
 
                 if (BusyPaths.FirstConflict(paths) is not null)
-                    return context.Reply("shell.verbs.result", new ShellVerbsPayload([], true));
+                    return context.Reply("shell.verbs.result", new ShellVerbsPayload([]));
 
                 return context.Reply("shell.verbs.result", await ShellMenuClient.ReadAsync(paths));
             }
@@ -1136,7 +1136,7 @@ internal partial class FileSystemService : INativeMessageHandler
                 var request = context.Payload<ShellInvokeRequest>();
 
                 if (request is not null && BusyPaths.FirstConflict(request.Paths) is null)
-                    ShellMenuClient.Invoke(request.Paths, request.Safe, request.Verb, request.Offset);
+                    ShellMenuClient.Invoke(request.Paths, request.Verb, request.Offset);
 
                 return context.Reply("shell.invoke.result", new OkPayload());
             }

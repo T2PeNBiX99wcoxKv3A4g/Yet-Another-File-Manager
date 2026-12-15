@@ -470,10 +470,9 @@ export interface ShellVerb {
     groupPath: string[] | null;
 }
 
-/** What could be read from the shell menu, and whether third-party handlers were included. */
+/** What could be read from the shell menu. */
 export interface ShellVerbs {
     verbs: ShellVerb[];
-    safe: boolean;
     /** How many of the selected paths the menu was read from. */
     covered: number;
     /** How many paths were selected; both are equal unless a huge selection was represented. */
@@ -507,11 +506,11 @@ export function cachedShellVerbs(paths: string[]): ShellVerbs | null {
 }
 
 /**
- * Reads the shell's context menu without showing it. The host runs the read in a helper process,
- * so a misbehaving extension cannot take the window down; a failure falls back to standard verbs.
+ * Reads the shell's context menu without showing it. The host runs the read in the native helper,
+ * so a misbehaving extension cannot take the window down; a failure answers with no verbs.
  */
 export async function listShellVerbs(paths: string[]): Promise<ShellVerbs> {
-    if (!Native.available || paths.length === 0) return {verbs: [], safe: true, covered: 0, total: 0};
+    if (!Native.available || paths.length === 0) return {verbs: [], covered: 0, total: 0};
 
     const value = await Native.request<ShellVerbs>("shell.verbs", {paths});
 
@@ -524,7 +523,6 @@ export async function listShellVerbs(paths: string[]): Promise<ShellVerbs> {
 /** Runs one command that `listShellVerbs` returned. The helper process isolates it again. */
 export async function invokeShellVerb(
     paths: string[],
-    safe: boolean,
     verb: string | null,
     offset: number,
 ): Promise<void> {
@@ -534,7 +532,7 @@ export async function invokeShellVerb(
     // it is reused; the host drops its own reads for the same reason.
     shellCache.clear();
 
-    await Native.request("shell.invoke", {paths, safe, verb, offset});
+    await Native.request("shell.invoke", {paths, verb, offset});
 }
 
 export interface CompressOptions {

@@ -80,20 +80,6 @@ internal static partial class Program
             return;
         }
 
-        // The shell menu is read and invoked in this short-lived helper, so a third-party handler
-        // that crashes can never take the window down with it.
-        if (OperatingSystem.IsWindows() && args.Contains(Constants.ShellVerbsArgument))
-        {
-            RunShellVerbs(args);
-            return;
-        }
-
-        if (OperatingSystem.IsWindows() && args.Contains(Constants.ShellInvokeArgument))
-        {
-            RunShellInvoke(args);
-            return;
-        }
-
         // Turning NTFS case sensitivity on needs an administrator token; the window asks the shell
         // to run this one-off helper and waits for its exit code.
         if (OperatingSystem.IsWindows() && args.Contains(Constants.CaseSensitiveArgument))
@@ -530,10 +516,6 @@ internal static partial class Program
         Console.SetError(TextWriter.Null);
     }
 
-    /// <summary>Keeps a crashing helper from showing a Windows Error Reporting dialog.</summary>
-    [LibraryImport("kernel32.dll")]
-    private static partial uint SetErrorMode(uint mode);
-
     /// <summary>
     ///     Whether the logon entry started this process. Task Scheduler owns the task launch and the
     ///     Startup folder is handled by the <c>--autostart</c> argument, so any other parent means
@@ -563,8 +545,6 @@ internal static partial class Program
             manager.ShowPath(path);
     }
 
-    /// <summary>Reads the shell menu for the paths and writes the result as JSON, then exits.</summary>
-    [SupportedOSPlatform("windows")]
     /// <summary>One-off elevated run that toggles the flag, then exits with 0 on success.</summary>
     [SupportedOSPlatform("windows")]
     private static int RunCaseSensitivity(string[] args)
@@ -717,64 +697,6 @@ internal static partial class Program
         using var writer = new StreamWriter(path, false, new UnicodeEncoding(false, true));
         document.Save(writer);
         return path;
-    }
-
-    private static void RunShellVerbs(string[] args)
-    {
-        if (!OperatingSystem.IsWindows())
-            return;
-
-        // A crashing third-party handler must not leave a Windows Error Reporting dialog behind.
-        SetErrorMode(0x0002);
-
-        var index = Array.IndexOf(args, Constants.ShellVerbsArgument);
-        if (index < 0 || index + 1 >= args.Length)
-            return;
-
-        try
-        {
-            var paths = args[(index + 2)..];
-            using var block = ShellExtensionBlock.Enter();
-            var verbs = ShellMenu.Read(paths, false);
-
-            File.WriteAllText(args[index + 1],
-                JsonSerializer.Serialize(verbs, AppJsonContext.Default.ListShellVerb));
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine(ex);
-            Environment.ExitCode = 1;
-        }
-    }
-
-    /// <summary>Runs one extracted shell command in this process, then exits.</summary>
-    [SupportedOSPlatform("windows")]
-    private static void RunShellInvoke(string[] args)
-    {
-        if (!OperatingSystem.IsWindows())
-            return;
-
-        SetErrorMode(0x0002);
-
-        var index = Array.IndexOf(args, Constants.ShellInvokeArgument);
-        if (index < 0 || index + 4 >= args.Length)
-            return;
-
-        try
-        {
-            var safe = args[index + 1] == "1";
-            _ = int.TryParse(args[index + 2], out var offset);
-            var verb = args[index + 3];
-            var paths = args[(index + 4)..];
-
-            using var block = safe ? null : ShellExtensionBlock.Enter();
-            ShellMenu.Invoke(paths, safe, verb.Length == 0 ? null : verb, offset);
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine(ex);
-            Environment.ExitCode = 1;
-        }
     }
 
     /// <summary>

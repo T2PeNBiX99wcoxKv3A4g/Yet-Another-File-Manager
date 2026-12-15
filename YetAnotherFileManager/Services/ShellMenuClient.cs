@@ -5,17 +5,16 @@ using System.Text.Json;
 using PhotinoNetUtils.Extensions;
 using PhotinoNetUtils.Utils;
 using Serilog;
-using YetAnotherFileManager.Interop;
 using YetAnotherFileManager.Messaging;
 
 namespace YetAnotherFileManager.Services;
 
 /// <summary>
-///     Reads shell commands in a separate process, so one misbehaving third-party handler can only
-///     kill that helper. When the full read fails, the standard verbs are gathered in-process on an
-///     STA thread; those never load third-party code. A read is kept for a while and an identical
-///     read that is still running is shared, so the second right-click on a selection costs a lookup
-///     instead of another helper process.
+///     Reads and invokes shell commands in the native <c>yafm-shellmenu.exe</c> helper, the only
+///     process that loads third-party shell handlers; a failing handler can only take that helper
+///     down, and the managed runtime never hosts the old CLR extensions. A read is kept for a while
+///     and an identical read that is still running is shared, so the second right-click on a
+///     selection costs a lookup instead of another helper process.
 /// </summary>
 internal static class ShellMenuClient
 {
@@ -33,14 +32,12 @@ internal static class ShellMenuClient
     private static readonly TimeSpan FullLifetime = TimeSpan.FromSeconds(60);
 
     /// <summary>
-    ///     How long a reduced answer stays, so a handler that was busy once is asked again soon
-    ///     instead of being hidden for a minute.
+    ///     How long an empty answer stays, so a missing or failing helper is not spawned on every
+    ///     right-click while still being retried soon.
     /// </summary>
-    private static readonly TimeSpan SafeLifetime = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan EmptyLifetime = TimeSpan.FromSeconds(10);
 
-    private static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan HelperTimeout = TimeSpan.FromSeconds(8);
-    private static readonly TimeSpan SafeTimeout = TimeSpan.FromSeconds(3);
 
     /// <summary>Longer arguments than this do not fit a command line, so the helper reads a file.</summary>
     private const int MaxArgumentLength = 8_000;
@@ -61,7 +58,7 @@ internal static class ShellMenuClient
     public static Task<ShellVerbsPayload> ReadAsync(IReadOnlyList<string> paths)
     {
         if (!OperatingSystem.IsWindows() || paths.Count == 0)
-            return Task.FromResult(new ShellVerbsPayload([], true));
+            return Task.FromResult(new ShellVerbsPayload([], 0, paths.Count));
 
         var read = Selection(paths);
         var key = Key(paths.Count, read);
@@ -91,7 +88,7 @@ internal static class ShellMenuClient
             Cache.Clear();
     }
 
-    public static void Invoke(IReadOnlyList<string> paths, bool safe, string? verb, int offset)
+    public static void Invoke(IReadOnlyList<string> paths, string? verb, int offset)
     {
         if (!OperatingSystem.IsWindows() || paths.Count == 0)
             return;
@@ -100,68 +97,124 @@ internal static class ShellMenuClient
         // was read before it is not what the next open should show.
         Invalidate();
 
-        if (Environment.ProcessPath is not { Length: > 0 } executable)
-            return;
-
-        if (RustHelper is { } rust && File.Exists(rust))
+        if (RustHelper is not { } rust || !File.Exists(rust))
         {
-            var rustInfo = new ProcessStartInfo(rust)
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-
-            rustInfo.ArgumentList.Add("--invoke");
-            rustInfo.ArgumentList.Add(offset.ToString(CultureInfo.InvariantCulture));
-            rustInfo.ArgumentList.Add(verb ?? "");
-
-            // The whole selection reaches the handler, not the paths one read was built from; a cut
-            // read only ever covers paths of one extension, so its command ids hold here too. The
-            // helper deletes the list file itself, since this process does not wait for it.
-            var list = AddPaths(rustInfo, paths);
-
-            Try.Run(() => Process.Start(rustInfo)?.Dispose())
-                .OnFailure(ex =>
-                {
-                    Log.Warning(ex, "Could not start the native shell menu helper");
-
-                    if (list is not null)
-                        Try.Run(() => File.Delete(list));
-                });
-
+            Log.Warning("The native shell menu helper was not found; the shell command was not run");
             return;
         }
 
-        var startInfo = new ProcessStartInfo(executable)
+        var rustInfo = new ProcessStartInfo(rust)
         {
             UseShellExecute = false,
-            CreateNoWindow = true,
-            WorkingDirectory = AppContext.BaseDirectory
+            CreateNoWindow = true
         };
 
-        startInfo.ArgumentList.Add(Constants.ShellInvokeArgument);
-        startInfo.ArgumentList.Add(safe ? "1" : "0");
-        startInfo.ArgumentList.Add(offset.ToString(CultureInfo.InvariantCulture));
-        startInfo.ArgumentList.Add(verb ?? "");
+        rustInfo.ArgumentList.Add("--invoke");
+        rustInfo.ArgumentList.Add(offset.ToString(CultureInfo.InvariantCulture));
+        rustInfo.ArgumentList.Add(verb ?? "");
 
-        // The app's own helper only reads arguments, so it gets what fits a command line.
-        foreach (var path in Fitting(paths))
-            startInfo.ArgumentList.Add(path);
+        // The whole selection reaches the handler, not the paths one read was built from; a cut
+        // read only ever covers paths of one extension, so its command ids hold here too. The
+        // helper deletes the list file itself, since this process does not wait for it.
+        var list = AddPaths(rustInfo, paths);
 
-        _ = Task.Run(async () =>
+        Try.Run(() => Process.Start(rustInfo)?.Dispose())
+            .OnFailure(ex =>
+            {
+                Log.Warning(ex, "Could not start the native shell menu helper");
+
+                if (list is not null)
+                    Try.Run(() => File.Delete(list));
+            });
+    }
+
+    /// <summary>
+    ///     Reads the menu for a caller that needs the answer now, the Start menu pin. It uses the
+    ///     same native helper as the right-click menu and answers empty when it is unavailable.
+    /// </summary>
+    public static List<ShellVerb> ReadSync(IReadOnlyList<string> paths)
+    {
+        if (!OperatingSystem.IsWindows() || paths.Count == 0)
+            return [];
+
+        if (RustHelper is not { } rust || !File.Exists(rust))
         {
+            Log.Warning("The native shell menu helper was not found; the Start menu pin action is unavailable");
+            return [];
+        }
+
+        return ReadWithRustAsync(rust, paths).GetAwaiter().GetResult() ?? [];
+    }
+
+    /// <summary>
+    ///     Runs one command and waits for its exit status, for the Start menu pin which reports
+    ///     whether Windows accepted it. False when the helper is unavailable or fails.
+    /// </summary>
+    public static bool InvokeSync(IReadOnlyList<string> paths, string? verb, int offset)
+    {
+        if (!OperatingSystem.IsWindows() || paths.Count == 0)
+            return false;
+
+        Invalidate();
+
+        if (RustHelper is not { } rust || !File.Exists(rust))
+        {
+            Log.Warning("The native shell menu helper was not found; the shell command was not run");
+            return false;
+        }
+
+        var info = new ProcessStartInfo(rust)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+
+        info.ArgumentList.Add("--invoke");
+        info.ArgumentList.Add(offset.ToString(CultureInfo.InvariantCulture));
+        info.ArgumentList.Add(verb ?? "");
+        var list = AddPaths(info, paths);
+
+        try
+        {
+            using var process = Try.Run(() => Process.Start(info)).GetOrNull();
+            if (process is null)
+            {
+                Log.Warning("Could not start the native shell menu helper");
+                return false;
+            }
+
+            using var cancellation = new CancellationTokenSource(HelperTimeout);
+
             try
             {
-                var status = await Process.RunAsync(startInfo);
-
-                if (status.ExitCode != 0)
-                    Log.Warning("The shell command helper exited with {Code}", status.ExitCode);
+                process.WaitForExitAsync(cancellation.Token).GetAwaiter().GetResult();
             }
-            catch (Exception ex)
+            catch (OperationCanceledException)
             {
-                Log.Warning(ex, "Could not start the shell command helper");
+                Try.Run(() => process.Kill(true));
+                Log.Warning("The native shell menu helper timed out after {Seconds}s and was stopped",
+                    HelperTimeout.TotalSeconds);
+                return false;
             }
-        });
+
+            if (process.ExitCode != 0)
+            {
+                Log.Warning("The native shell menu helper exited with {Code}", process.ExitCode);
+                return false;
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Could not run the shell command in the native helper");
+            return false;
+        }
+        finally
+        {
+            if (list is not null)
+                Try.Run(() => File.Delete(list));
+        }
     }
 
     /// <summary>
@@ -212,24 +265,24 @@ internal static class ShellMenuClient
         }
     }
 
-    /// <summary>An answer that failed or skipped the extensions is worth less, so it is kept less.</summary>
+    /// <summary>An answer with no verbs is worth less, so it is kept less.</summary>
     private static TimeSpan Lifetime(ShellVerbsPayload payload) =>
-        payload.Safe || payload.Verbs.Count == 0 ? SafeLifetime : FullLifetime;
+        payload.Verbs.Count == 0 ? EmptyLifetime : FullLifetime;
 
     private static async Task<ShellVerbsPayload> ReadCoreAsync(string key, IReadOnlyList<string> paths, int total,
         long version)
     {
         if (!OperatingSystem.IsWindows())
-            return new ShellVerbsPayload([], true);
+            return new ShellVerbsPayload([], 0, total);
 
         try
         {
             ShellVerbsPayload payload;
 
             if (await ReadFullAsync(paths) is { } full)
-                payload = new ShellVerbsPayload(full, false, paths.Count, total);
+                payload = new ShellVerbsPayload(full, paths.Count, total);
             else
-                payload = new ShellVerbsPayload(await ReadSafeAsync(paths), true, paths.Count, total);
+                payload = new ShellVerbsPayload([], 0, total);
 
             // A command that ran while this read was going can have changed the answer, so a read
             // an invocation overtook is returned to its caller but never kept.
@@ -246,88 +299,16 @@ internal static class ShellMenuClient
     }
 
     [SupportedOSPlatform("windows")]
-    private static async Task<List<ShellVerb>> ReadSafeAsync(IReadOnlyList<string> paths)
-    {
-        // The standard verbs do not depend on how many paths were selected, so this fallback reads a
-        // bounded handful however large the selection is.
-        var sample = paths.Take(MaxPaths).ToArray();
-
-        try
-        {
-            var work = StaThread.RunAsync(() => ShellMenu.Read(sample, true));
-
-            // The fallback answers at its own deadline: a shell that hangs may cost the menu its
-            // extensions, never its answer. An overrun is left to the pool's own deadline.
-            return await work.WaitAsync(SafeTimeout);
-        }
-        catch (Exception ex)
-        {
-            Log.Debug(ex, "Could not read the standard shell verbs");
-            return [];
-        }
-    }
-
-    [SupportedOSPlatform("windows")]
     private static async Task<List<ShellVerb>?> ReadFullAsync(IReadOnlyList<string> paths)
     {
-        if (RustHelper is { } rust && File.Exists(rust))
+        if (RustHelper is not { } rust || !File.Exists(rust))
         {
-            var native = await ReadWithRustAsync(rust, paths);
-            if (native is not null)
-                return native;
-        }
-
-        if (Environment.ProcessPath is not { Length: > 0 } executable)
-            return null;
-
-        var output = Path.Combine(Path.GetTempPath(), $"yafm-verbs-{Guid.NewGuid():N}.json");
-
-        try
-        {
-            var startInfo = new ProcessStartInfo(executable)
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WorkingDirectory = AppContext.BaseDirectory
-            };
-
-            startInfo.ArgumentList.Add(Constants.ShellVerbsArgument);
-            startInfo.ArgumentList.Add(output);
-
-            foreach (var path in Fitting(paths))
-                startInfo.ArgumentList.Add(path);
-
-            using var process = Try.Run(() => Process.Start(startInfo)).GetOrNull();
-            if (process is null)
-                return null;
-
-            using var cancellation = new CancellationTokenSource(ReadTimeout);
-
-            try
-            {
-                var status = await process.WaitForExitStatusAsync(cancellation.Token);
-
-                if (status.ExitCode != 0 || !File.Exists(output))
-                    return null;
-            }
-            catch (OperationCanceledException)
-            {
-                Try.Run(() => process.Kill(true));
-                return null;
-            }
-
-            var json = await File.ReadAllTextAsync(output);
-            return JsonSerializer.Deserialize(json, AppJsonContext.Default.ListShellVerb);
-        }
-        catch (Exception ex)
-        {
-            Log.Debug(ex, "Could not read the shell context menu in the helper");
+            Log.Warning("The native shell menu helper was not found at {Path}",
+                RustHelper ?? "yafm-shellmenu.exe");
             return null;
         }
-        finally
-        {
-            Try.Run(() => File.Delete(output));
-        }
+
+        return await ReadWithRustAsync(rust, paths);
     }
 
     /// <summary>Runs the native COM helper, which does not block managed shell extensions.</summary>
@@ -351,7 +332,10 @@ internal static class ShellMenuClient
 
             using var process = Try.Run(() => Process.Start(startInfo)).GetOrNull();
             if (process is null)
+            {
+                Log.Warning("The native shell menu helper could not be started");
                 return null;
+            }
 
             // The helper builds the menu twice so a cold read cannot leave entries out, and a
             // handler may start a packaged COM server on the first build.
@@ -366,18 +350,26 @@ internal static class ShellMenuClient
                 // The wait ends here and the helper is killed, so a handler that hangs cannot keep
                 // reading behind a menu the user has already closed.
                 Try.Run(() => process.Kill(true));
+                Log.Warning("The native shell menu helper timed out after {Seconds}s and was stopped",
+                    HelperTimeout.TotalSeconds);
                 return null;
             }
 
             if (process.ExitCode != 0 || !File.Exists(output))
+            {
+                Log.Warning("The native shell menu helper exited with {Code}", process.ExitCode);
                 return null;
+            }
 
             var json = await File.ReadAllTextAsync(output);
-            return JsonSerializer.Deserialize(json, AppJsonContext.Default.ListShellVerb);
+            var verbs = JsonSerializer.Deserialize(json, AppJsonContext.Default.ListShellVerb);
+            if (verbs is null)
+                Log.Warning("The native shell menu helper wrote no answer");
+            return verbs;
         }
         catch (Exception ex)
         {
-            Log.Debug(ex, "Could not read the shell context menu in the native helper");
+            Log.Warning(ex, "Could not read the shell context menu in the native helper");
             return null;
         }
         finally
@@ -428,8 +420,7 @@ internal static class ShellMenuClient
     }
 
     /// <summary>
-    ///     The paths a plain command line can carry. The app's own helper reads arguments only, so a
-    ///     selection that would not fit is represented by the paths that do.
+    ///     The paths a plain command line can carry, for when the path list file could not be written.
     /// </summary>
     private static List<string> Fitting(IReadOnlyList<string> paths)
     {

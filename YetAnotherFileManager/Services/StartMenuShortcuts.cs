@@ -136,7 +136,7 @@ internal static class StartMenuShortcuts
     /// <summary>Uses the shell's own "Pin to Start" verb when this Windows version exposes it.</summary>
     private static bool Pin(string shortcut)
     {
-        var pin = ShellMenu.Read([shortcut], false)
+        var pin = ShellMenuClient.ReadSync([shortcut])
             .FirstOrDefault(verb => verb.Enabled && IsPinToStart(verb.Label));
 
         if (pin is null)
@@ -145,7 +145,7 @@ internal static class StartMenuShortcuts
             return false;
         }
 
-        return ShellMenu.Invoke([shortcut], false, pin.Verb, pin.Offset);
+        return ShellMenuClient.InvokeSync([shortcut], pin.Verb, pin.Offset);
     }
 
     private static bool IsPinToStart(string label)

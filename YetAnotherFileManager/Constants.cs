@@ -40,12 +40,6 @@ public static class Constants
     /// <summary>Adds deletion to the elevated report run.</summary>
     public const string OrphansDeleteArgument = "--delete";
 
-    /// <summary>Command line mode that extracts a shell context menu into a JSON file.</summary>
-    public const string ShellVerbsArgument = "--shell-verbs";
-
-    /// <summary>Command line mode that invokes one extracted shell command, isolated from the app.</summary>
-    public const string ShellInvokeArgument = "--shell-invoke";
-
     /// <summary>
     ///     Elevated helper that toggles the NTFS case-sensitivity flag: <c>--case-sensitive path 1</c>.
     ///     Windows only allows the change with administrator rights.

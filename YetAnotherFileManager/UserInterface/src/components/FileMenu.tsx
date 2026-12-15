@@ -198,8 +198,8 @@ export function FileMenu({
     // Junctions, the shell verb list and the "open with" chooser are Windows-only; the menus stay
     // on the actions the host can actually run.
     const windows = platform === "windows";
-    const [shell, setShell] = useState<{ verbs: ShellVerb[]; safe: boolean; covered: number; total: number; loading: boolean }>({
-        verbs: [], safe: true, covered: 0, total: 0, loading: false,
+    const [shell, setShell] = useState<{ verbs: ShellVerb[]; covered: number; total: number; loading: boolean }>({
+        verbs: [], covered: 0, total: 0, loading: false,
     });
     const [openWithApps, setOpenWithApps] = useState<{
         recommended: OpenWithProgram[];
@@ -219,7 +219,7 @@ export function FileMenu({
 
     useEffect(() => {
         if (!menu) {
-            setShell({verbs: [], safe: true, covered: 0, total: 0, loading: false});
+            setShell({verbs: [], covered: 0, total: 0, loading: false});
             setOpenWithApps({recommended: [], other: [], loading: false});
             return;
         }
@@ -231,7 +231,7 @@ export function FileMenu({
 
         setShell(cached
             ? {...cached, loading: false}
-            : {verbs: [], safe: true, covered: 0, total: 0, loading: windows && shellPaths.length > 0 && !archiveView});
+            : {verbs: [], covered: 0, total: 0, loading: windows && shellPaths.length > 0 && !archiveView});
 
         if (!cached && windows && shellPaths.length > 0 && !archiveView) {
             void listShellVerbs(shellPaths).then(
@@ -240,7 +240,7 @@ export function FileMenu({
                 },
                 () => {
                     if (shellRequest.current === shellToken)
-                        setShell({verbs: [], safe: true, covered: 0, total: 0, loading: false});
+                        setShell({verbs: [], covered: 0, total: 0, loading: false});
                 },
             );
         }
@@ -1177,7 +1177,7 @@ export function FileMenu({
                 icon: <MenuIcon source={verb.icon}/>,
                 disabled: !verb.enabled,
                 checked: verb.checked,
-                onSelect: () => void invokeShellVerb(shellPaths, shell.safe, verb.verb, verb.offset),
+                onSelect: () => void invokeShellVerb(shellPaths, verb.verb, verb.offset),
             })),
             ...[...node.children.entries()].map(([label, child]) => ({
                 label,
@@ -1193,7 +1193,7 @@ export function FileMenu({
 
         items.push({
             id: "more_actions",
-            label: `${t(shell.safe ? "more_actions" : "more_actions_extensions")}${readFrom}`,
+            label: `${t("more_actions")}${readFrom}`,
             icon: <ExecutableIcon size={14}/>,
             separatorBefore: true,
             children: toItems(root),

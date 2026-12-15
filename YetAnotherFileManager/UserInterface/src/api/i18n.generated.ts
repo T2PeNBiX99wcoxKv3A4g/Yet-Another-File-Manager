@@ -524,7 +524,6 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "modified": true;
         "monospace": true;
         "more_actions": true;
-        "more_actions_extensions": true;
         "motion": true;
         "mount_point": true;
         "mount_source": true;

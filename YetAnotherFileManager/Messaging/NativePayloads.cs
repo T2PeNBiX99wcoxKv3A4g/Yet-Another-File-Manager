@@ -580,10 +580,10 @@ internal sealed record ShellVerb(
 ///     <paramref name="Total" /> how many were selected, so a huge selection of one kind can say
 ///     that its menu describes only its first paths.
 /// </summary>
-internal sealed record ShellVerbsPayload(List<ShellVerb> Verbs, bool Safe, int Covered = 0, int Total = 0);
+internal sealed record ShellVerbsPayload(List<ShellVerb> Verbs, int Covered = 0, int Total = 0);
 
 /// <summary>Payload for <c>shell.invoke</c>: the command to run for the selected paths.</summary>
-internal sealed record ShellInvokeRequest(List<string> Paths, string? Verb, int Offset, bool Safe);
+internal sealed record ShellInvokeRequest(List<string> Paths, string? Verb, int Offset);
 
 /// <summary>One application that can open a file, for the Open with submenu.</summary>
 internal sealed record OpenWithProgram(string Name, string Path, string? Icon);
