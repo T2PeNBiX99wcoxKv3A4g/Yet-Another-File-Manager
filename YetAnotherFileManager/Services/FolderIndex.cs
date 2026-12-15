@@ -30,7 +30,7 @@ internal static class FolderIndex
     /// </summary>
     private const string ConflictPrefix = ".yafm-index.sync-conflict-";
 
-    private const int SchemaVersion = 8;
+    private const int SchemaVersion = 9;
 
     private static readonly ConcurrentDictionary<string, bool> Unusable = new(StringComparer.OrdinalIgnoreCase);
 
@@ -152,6 +152,14 @@ internal static class FolderIndex
         // v8: the walk that wrote the sizes of earlier indexes never looked below the second level,
         // so a file deeper in the tree was left out of every number above it. Those numbers cannot
         // be corrected without walking again, so they are dropped; counts do not depend on depth.
+        """
+        DELETE FROM sizes;
+        """,
+
+        // v9: a number could stay forever because a deep file change never moves the folder's own
+        // timestamp, and a nested walk used to trust the aged row below it. Drop the old rows once
+        // so every folder is walked again under the freshness policy; counts still do not depend
+        // on the size walk.
         """
         DELETE FROM sizes;
         """,
@@ -1083,8 +1091,9 @@ internal static class FolderIndex
         {
             await using var command = connection.CreateCommand();
             command.Transaction = transaction;
-            command.CommandText = "INSERT INTO sizes (name, bytes, computed_at) VALUES ($name, $bytes, $now) " +
-                                  "ON CONFLICT(name) DO UPDATE SET bytes = excluded.bytes, computed_at = excluded.computed_at";
+            command.CommandText = "INSERT INTO sizes (name, bytes, computed_at, stamp) VALUES ($name, $bytes, $now, 0) " +
+                                  "ON CONFLICT(name) DO UPDATE SET bytes = excluded.bytes, computed_at = excluded.computed_at, " +
+                                  "stamp = 0";
             command.Parameters.AddWithValue("$name", name);
             command.Parameters.AddWithValue("$bytes", bytes);
             command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());

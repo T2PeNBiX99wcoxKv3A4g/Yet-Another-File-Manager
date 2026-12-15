@@ -15,21 +15,14 @@ namespace YetAnotherFileManager.Services;
 ///     Sizes and counts used to be separate services, each with its own queue and its own walk of
 ///     the same directory. One walk now feeds both notifications, and the periodic audit notices a
 ///     child that changed on disk without walking it, so a size updates while its folder stays open.
-///     Work runs on two speeds: the folder the window shows is walked by every worker, the tabs behind
-///     it by one of their own, and switching back to a tab promotes what it left in the slow lane. A
-///     walk whose folder the window closed is given up instead of finishing a tree nobody looks at.
+///     Focus only sets priority: the folder the window shows is walked by the fast workers, everything
+///     else sits in a lazy backlog of its own that still drains to completion. Walking is never
+///     abandoned because the user moved on, and a folder is never left out because its parent has
+///     many children.
 /// </remarks>
 [Singleton]
 internal partial class FolderMeasureService
 {
-    /// <summary>
-    ///     A folder at or below this size is measured whole. A cache directory can hold thousands,
-    ///     and walking all of them in one visit made navigation crawl, so it is measured in bursts;
-    ///     because cached answers are skipped, the next listing continues where this one stopped.
-    /// </summary>
-    private const int MeasureAll = 2_000;
-
-    private const int Burst = 128;
     private const int FlushDelay = 150;
 
     /// <summary>
@@ -40,14 +33,12 @@ internal partial class FolderMeasureService
     /// </summary>
     private const int NestedBatch = 256;
 
-    /// <summary>How many folders keep their last results for the page to fetch.</summary>
-    private const int LatestFolders = 16;
-
     /// <summary>
-    ///     How long queued work stays welcome before "not on screen" means the user left the folder.
-    ///     A listing can be asked for before the window has said which folders it shows.
+    ///     How many folders keep their last results for the page to fetch. A walk can finish folders
+    ///     for several parents in one burst, so the bound leaves room for more than the one on screen;
+    ///     an evicted folder still has its numbers in its index.
     /// </summary>
-    private const int GraceMilliseconds = 2_000;
+    private const int LatestFolders = 64;
 
     /// <summary>The children one audit round stats; a folder with more is checked in turns.</summary>
     private const int AuditBatch = 512;
@@ -57,6 +48,12 @@ internal partial class FolderMeasureService
 
     /// <summary>Folders measured at once. One worker leaves a listing of forty folders waiting in line.</summary>
     private static readonly int Workers = Math.Clamp(Environment.ProcessorCount / 2, 2, 4);
+
+    /// <summary>
+    ///     The lazy lane's workers. Two keep one huge folder from freezing every folder behind it while
+    ///     staying low enough not to compete with the folder on screen or hammer the disk.
+    /// </summary>
+    private static readonly int SlowWorkers = Math.Clamp(Environment.ProcessorCount / 2, 1, 2);
 
     private static readonly EnumerationOptions TopLevel = new()
     {
@@ -94,10 +91,12 @@ internal partial class FolderMeasureService
     /// </summary>
     private readonly ConcurrentDictionary<string, MeasuredValues> _latest = new(StringComparer.OrdinalIgnoreCase);
 
+    private readonly record struct LatestNumber(long Value, long Stamp, long ComputedAt);
+
     private sealed class MeasuredValues
     {
-        public ConcurrentDictionary<string, long> Sizes { get; } = new(StringComparer.OrdinalIgnoreCase);
-        public ConcurrentDictionary<string, long> Counts { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public ConcurrentDictionary<string, LatestNumber> Sizes { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public ConcurrentDictionary<string, LatestNumber> Counts { get; } = new(StringComparer.OrdinalIgnoreCase);
         public long At { get; set; } = Environment.TickCount64;
     }
 
@@ -108,13 +107,11 @@ internal partial class FolderMeasureService
     private List<string> _recent = [];
     private long _lastActive;
 
-    private readonly SemaphoreSlim _fastWork = new(0);
-
     /// <summary>
-    ///     The slow lane's own permit: one walk at a time, on a worker of its own, so a folder behind
-    ///     the tab on screen never takes the worker the tab needs.
+    ///     Serializes index writes, so a slower flush cannot commit an older number after a newer
+    ///     measurement of the same folder.
     /// </summary>
-    private readonly SemaphoreSlim _slowWork = new(0);
+    private readonly SemaphoreSlim _persistGate = new(1, 1);
 
     private bool _flushScheduled;
     private Timer? _flushTimer;
@@ -124,7 +121,8 @@ internal partial class FolderMeasureService
         for (var index = 0; index < Workers; index++)
             _ = Task.Run(() => WorkAsync(slow: false));
 
-        _ = Task.Run(() => WorkAsync(slow: true));
+        for (var index = 0; index < SlowWorkers; index++)
+            _ = Task.Run(() => WorkAsync(slow: true));
     }
 
     /// <summary>
@@ -204,11 +202,21 @@ internal partial class FolderMeasureService
         _changed[Path.TrimEndingDirectorySeparator(path)] = Environment.TickCount64;
     }
 
-    /// <summary>Drops the marks once they outgrew their bound; a lost hint only shows an old number.</summary>
+    /// <summary>Drops the oldest marks once they outgrew their bound; a lost hint only shows an old number.</summary>
     private void Trim()
     {
-        if (_changed.Count > ChangedLimit)
-            _changed.Clear();
+        if (_changed.Count <= ChangedLimit)
+            return;
+
+        // Keep the newer half: those are the changes an upcoming listing is most likely to meet.
+        var keep = _changed.OrderByDescending(pair => pair.Value)
+            .Take(ChangedLimit / 2)
+            .Select(pair => pair.Key)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var key in _changed.Keys.ToList())
+            if (!keep.Contains(key))
+                _changed.TryRemove(key, out _);
     }
 
     /// <summary>
@@ -231,14 +239,14 @@ internal partial class FolderMeasureService
     public void Request(string directory, IReadOnlyCollection<string> children, bool counts,
         IReadOnlyDictionary<string, long>? expected = null)
     {
-        var limit = children.Count <= MeasureAll ? children.Count : Burst;
+        if (children.Count == 0)
+            return;
 
-        var queued = children.Take(limit).ToArray();
-
-        // The folder the window shows is served from its own lane, so its numbers come first.
+        // The folder the window shows is served from its own lane, so its numbers come first. Every
+        // other folder still goes into the lazy lane and is walked to the end; nothing is capped.
         var focused = IndexFocus.Is(directory);
 
-        foreach (var child in queued)
+        foreach (var child in children)
         {
             var key = Path.Combine(directory, child);
 
@@ -254,18 +262,26 @@ internal partial class FolderMeasureService
             if (expected is not null && expected.TryGetValue(child, out var value))
                 known = value;
 
-            _queue.Enqueue(new Measurement(directory, child, counts, known, Environment.TickCount64), focused);
-            (focused ? _fastWork : _slowWork).Release();
+            try
+            {
+                _queue.Enqueue(new Measurement(directory, child, counts, known), focused);
+            }
+            catch
+            {
+                _queued.TryRemove(key, out _);
+                throw;
+            }
         }
 
         lock (_recentGate)
-            RememberLocked([.. queued.Select(child => Path.Combine(directory, child))]);
+            RememberLocked([.. children.Select(child => Path.Combine(directory, child))]);
     }
 
     /// <summary>
     ///     Moves what was queued for a folder that just came on screen from the slow lane into the fast
-    ///     one. A listing can be asked for before the window says which folder it shows, and switching
-    ///     back to a tab promotes everything that tab left in the slow lane.
+    ///     one, and puts older fast-lane work back into the backlog. A listing can be asked for before
+    ///     the window says which folder it shows, and switching back to a tab promotes everything that
+    ///     tab left in the slow lane.
     /// </summary>
     public void Promote(string? directory)
     {
@@ -274,79 +290,80 @@ internal partial class FolderMeasureService
 
         var folder = Path.TrimEndingDirectorySeparator(directory);
 
-        var moved = _queue.Promote(item => string.Equals(Path.TrimEndingDirectorySeparator(item.Parent), folder,
+        _queue.Reprioritize(item => string.Equals(Path.TrimEndingDirectorySeparator(item.Parent), folder,
             StringComparison.OrdinalIgnoreCase));
-
-        // One permit per item, so the fast workers pick the promoted work up. The slow lane's permit
-        // for the same item stays behind and is spent finding nothing, which costs one wake.
-        for (var index = 0; index < moved; index++)
-            _fastWork.Release();
     }
 
     /// <summary>One child folder waiting for its walk, and what the listing knew about it.</summary>
-    private readonly record struct Measurement(string Parent, string Child, bool Counts, long Expected, long QueuedAt)
+    private readonly record struct Measurement(string Parent, string Child, bool Counts, long Expected)
     {
         public string Path { get; } = System.IO.Path.Combine(Parent, Child);
     }
 
     /// <summary>
-    ///     Whether this work is still worth doing: the folder it belongs to is on screen, or was so
-    ///     recently that the window may not have said yet which folder it shows. Walking a tree the
-    ///     user has left costs the disk time the folder now on screen needs.
-    /// </summary>
-    internal static bool StillWanted(string parent, long queuedAt) =>
-        Environment.TickCount64 - queuedAt < GraceMilliseconds
-        || IndexFocus.Is(parent)
-        || DirectoryWatcher.Instance.Shows(parent);
-
-    /// <summary>
-    ///     One lane's worker. The fast workers only take what the folder on screen asked for, and the
-    ///     slow worker only what the tabs behind it left, so a walk for a folder nobody is looking at
-    ///     can never hold a worker the folder on screen needs.
+    ///     One lane's worker. Fast workers only take what the folder on screen asked for, and slow
+    ///     workers only the backlog, so a walk for a folder nobody is looking at can never hold a
+    ///     worker the folder on screen needs. A worker catches every failure of one measurement and
+    ///     keeps going, so the queue can never lose its workers for good.
     /// </summary>
     private async Task WorkAsync(bool slow)
     {
         while (true)
         {
-            await (slow ? _slowWork : _fastWork).WaitAsync();
-
-            var taken = slow
-                ? _queue.TryDequeueBacklog(out var item)
-                : _queue.TryDequeueFocused(out item);
-
-            if (!taken)
-                continue;
-
-            _running[item.Path] = Environment.TickCount64;
+            Measurement item;
 
             try
             {
-                // A folder renamed or deleted while it waited has nothing left to walk, and the
-                // listing that follows drops its row.
-                if (!Directory.Exists(item.Path) || !StillWanted(item.Parent, item.QueuedAt))
-                    continue;
-
-                var measured = await MeasureAsync(item.Path, item.Parent, item.QueuedAt);
-
-                if (measured is not { } value)
-                    continue;
-
-                Queue(_pendingSizes, item.Parent, item.Child, new MeasuredValue(value.Size, value.Stamp));
-
-                if (item.Counts)
-                    Queue(_pendingCounts, item.Parent, item.Child, value.Count);
-
-                // A number that moved leaves the folder above it wrong as well, and only its own
-                // listing can walk that folder again. This carries a deep change up one level per
-                // visit instead of trusting a total that no longer adds up.
-                if (item.Expected >= 0 && value.Size != item.Expected)
-                    MarkChanged(item.Parent);
+                item = slow
+                    ? await _queue.DequeueBacklogAsync()
+                    : await _queue.DequeueFocusedAsync();
             }
-            finally
+            catch (Exception ex)
             {
-                _running.TryRemove(item.Path, out _);
-                _queued.TryRemove(item.Path, out _);
+                Serilog.Log.Warning(ex, "A folder measurement worker could not wait for work");
+                await Task.Delay(100);
+                continue;
             }
+
+            await ProcessAsync(item);
+        }
+    }
+
+    private async Task ProcessAsync(Measurement item)
+    {
+        _running[item.Path] = Environment.TickCount64;
+
+        try
+        {
+            // A folder renamed or deleted while it waited has nothing left to walk, and the
+            // listing that follows drops its row.
+            if (!Directory.Exists(item.Path))
+                return;
+
+            var measured = await MeasureAsync(item.Path);
+
+            if (measured is not { } value)
+                return;
+
+            Queue(_pendingSizes, item.Parent, item.Child, new MeasuredValue(value.Size, value.Stamp));
+
+            if (item.Counts)
+                Queue(_pendingCounts, item.Parent, item.Child, value.Count);
+
+            // A number that moved leaves the folder above it wrong as well, and only its own
+            // listing can walk that folder again. This carries a deep change up one level per
+            // visit instead of trusting a total that no longer adds up.
+            if (item.Expected >= 0 && value.Size != item.Expected)
+                MarkChanged(item.Parent);
+        }
+        catch (Exception ex)
+        {
+            Serilog.Log.Warning(ex, "Could not measure the folder {Path}", item.Path);
+        }
+        finally
+        {
+            _running.TryRemove(item.Path, out _);
+            _queued.TryRemove(item.Path, out _);
         }
     }
 
@@ -368,9 +385,12 @@ internal partial class FolderMeasureService
             DirectoryIndex.AgedBefore(SettingsService.Instance.Current.CachedSizeDays));
 
         // The numbers start moving now instead of waiting for a surface to list the folder again;
-        // the ping that follows a measurement reaches every tab and panel showing it.
+        // the ping that follows a measurement reaches every tab and panel showing it. The cached
+        // numbers are the comparison, so a total that moved still marks the folder above it.
         if (marked.Count > 0)
-            Request(directory, marked, KeepsCounts);
+            Request(directory, marked, KeepsCounts,
+                cached.ToDictionary(pair => pair.Key, pair => pair.Value.Size,
+                    StringComparer.OrdinalIgnoreCase));
 
         return marked.Count > 0;
     }
@@ -433,39 +453,35 @@ internal partial class FolderMeasureService
     /// <summary>
     ///     Size and direct item count of one folder, with the moment the folder itself last changed so
     ///     a listing can tell later that the number is behind. A child whose cached number was taken
-    ///     while the folder looked exactly as it does now is trusted; anything else is walked, however
-    ///     deep it sits, because a total that leaves out a deeper file is worse than a slow one. An
-    ///     unreadable child contributes zero. A folder the window left behind is dropped instead of
-    ///     walked to the end, and its number stays missing until it is shown again.
+    ///     while the folder looked exactly as it does now and is still fresh is trusted; anything
+    ///     else is walked, however deep it sits, because a total that leaves out a deeper file is
+    ///     worse than a slow one. An unreadable child contributes zero. Every walk runs to the end.
     /// </summary>
     /// <param name="path">The folder to walk.</param>
-    /// <param name="parent">The folder on screen whose number this walk fills in.</param>
-    /// <param name="queuedAt">When the work was queued, which is what the grace is measured from.</param>
-    private async Task<(long Size, long Count, long Stamp)?> MeasureAsync(string path, string parent, long queuedAt)
+    private async Task<(long Size, long Count, long Stamp)?> MeasureAsync(string path)
     {
         var result = await Try.Run(async () =>
         {
-            if (!StillWanted(parent, queuedAt))
-                return default((long Size, long Count, long Stamp)?);
-
             var started = Environment.TickCount64;
 
             // Read before the walk, and in the same unit the listing uses for its own timestamps:
             // this number describes the folder as it is now.
             var stamp = new DateTimeOffset(Directory.GetLastWriteTimeUtc(path)).ToUnixTimeMilliseconds();
 
+            // The same age policy the listing applies to its cached rows; a nested walk must not
+            // keep trusting a deeper number the folder above it was re-walked to refresh.
+            var agedBefore = DirectoryIndex.AgedBefore(SettingsService.Instance.Current.CachedSizeDays);
+
             // The numbers this walk gathered are written once the walk is done with the disk, a batch
             // of folders at a time, instead of a transaction of its own in the middle of every folder.
             var nested = new NestedWrites();
 
-            var measured = await WalkAsync(path, parent, queuedAt, nested);
+            var measured = await WalkAsync(path, started, agedBefore, nested);
 
             await nested.FlushAsync();
 
             if (measured is not { } value)
                 return default((long Size, long Count, long Stamp)?);
-
-            Settle(path, started);
 
             return ((long Size, long Count, long Stamp)?)(value.Size, value.Count, stamp);
         });
@@ -480,14 +496,9 @@ internal partial class FolderMeasureService
     ///     before the children are known cost a database lookup per folder whether or not anything
     ///     could be answered from it.
     /// </summary>
-    private async Task<(long Size, long Count)?> WalkAsync(string path, string parent, long queuedAt,
+    private async Task<(long Size, long Count)?> WalkAsync(string path, long started, long agedBefore,
         NestedWrites nested)
     {
-        // The same guard every folder had as its own walk: a tree the window left behind is dropped
-        // before its next folder is read, not only at the next hundredth entry.
-        if (!StillWanted(parent, queuedAt))
-            return default;
-
         long total = 0;
         long count = 0;
         var children = new List<(string Name, long Stamp)>();
@@ -503,10 +514,7 @@ internal partial class FolderMeasureService
                 continue;
             }
 
-            // A big tree is given up on once the folder it was measured for left the screen; a
-            // check every few entries costs nothing next to the walk itself.
-            if (++count % 256 == 0 && !StillWanted(parent, queuedAt))
-                return default;
+            count++;
 
             if (entry.IsDirectory)
             {
@@ -520,7 +528,10 @@ internal partial class FolderMeasureService
         }
 
         if (children.Count == 0)
+        {
+            Settle(path, started);
             return (total, count);
+        }
 
         // A folder whose numbers live in the central database still answers from them, and so does
         // one the blacklist sent there. A folder that keeps its own index and has none yet says
@@ -537,33 +548,33 @@ internal partial class FolderMeasureService
             var child = Path.Combine(path, name);
 
             // A child the index answers for is trusted only while the folder still carries the
-            // timestamp the number was measured with. A zero stamp is a row from before the column
-            // existed, which says nothing and is walked again.
+            // timestamp the number was measured with and the number has not aged out. A zero stamp
+            // is a row from before the column existed, and an old number may predate a deep change
+            // that never moved the folder's own timestamp, so both are walked again.
             if (!WasChanged(child) && cached is not null
                                    && cached.TryGetValue(name, out var known)
-                                   && known.Stamp > 0 && known.Stamp == modified)
+                                   && known.Stamp > 0 && known.Stamp == modified
+                                   && !DirectoryIndex.IsAged(known.ComputedAt, agedBefore))
             {
                 total += known.Size;
                 continue;
             }
 
-            // Each child keeps the guard it had as its own walk, so a folder that cannot be read
-            // costs itself and not every folder beside it.
-            var measured = (await Try.Run(() => WalkAsync(child, parent, queuedAt, nested))).GetOrNull();
-
-            // A walk that was given up on must not be stored as a folder that holds nothing.
-            if (measured is null && !StillWanted(parent, queuedAt))
-                return default;
+            // Each child keeps its own guard, so a folder that cannot be read costs itself and not
+            // every folder beside it.
+            var measured = (await Try.Run(() => WalkAsync(child, started, agedBefore, nested))).GetOrNull();
 
             // Written even when zero: a folder that was emptied must not keep its old size, and a
-            // child that cannot be read contributes nothing.
-            rows[name] = measured is { } value ? new MeasuredValue(value.Size, modified) : new(0, 0);
+            // child that cannot be read contributes nothing. Its timestamp is kept too, so an
+            // unreadable folder is not re-walked on every listing; the age check retries it later.
+            rows[name] = new MeasuredValue(measured?.Size ?? 0, modified);
             total += measured?.Size ?? 0;
         }
 
         if (cached is not null)
-            await nested.AddAsync(path, rows, cached);
+            await nested.AddAsync(path, rows, cached, agedBefore);
 
+        Settle(path, started);
         return (total, count);
     }
 
@@ -615,9 +626,9 @@ internal partial class FolderMeasureService
         ///     repeated walk's writes.
         /// </summary>
         public async ValueTask AddAsync(string directory, Dictionary<string, MeasuredValue> rows,
-            Dictionary<string, (long Size, long Stamp, long ComputedAt)> cached)
+            Dictionary<string, (long Size, long Stamp, long ComputedAt)> cached, long agedBefore)
         {
-            if (rows.Count == 0 || Unchanged(rows, cached))
+            if (rows.Count == 0 || Unchanged(rows, cached, agedBefore))
                 return;
 
             _pending.Add((directory, rows));
@@ -642,13 +653,18 @@ internal partial class FolderMeasureService
                 await DirectoryIndex.SetNestedSizesAsync(directory, rows);
         }
 
-        /// <summary>Whether every measured child already sits in the index exactly as measured.</summary>
+        /// <summary>
+        ///     Whether every measured child already sits in the index exactly as measured and fresh.
+        ///     An aged row is rewritten even when its number did not move, so a re-walk refreshes the
+        ///     moment it was checked instead of looking aged again on the very next listing.
+        /// </summary>
         private static bool Unchanged(Dictionary<string, MeasuredValue> rows,
-            Dictionary<string, (long Size, long Stamp, long ComputedAt)> cached)
+            Dictionary<string, (long Size, long Stamp, long ComputedAt)> cached, long agedBefore)
         {
             foreach (var (name, measured) in rows)
                 if (!cached.TryGetValue(name, out var known)
-                    || known.Size != measured.Value || known.Stamp != measured.Stamp)
+                    || known.Size != measured.Value || known.Stamp != measured.Stamp
+                    || DirectoryIndex.IsAged(known.ComputedAt, agedBefore))
                     return false;
 
             return true;
@@ -711,8 +727,35 @@ internal partial class FolderMeasureService
 
         latest.At = Environment.TickCount64;
 
-        return (new Dictionary<string, long>(latest.Sizes, StringComparer.OrdinalIgnoreCase),
-            new Dictionary<string, long>(latest.Counts, StringComparer.OrdinalIgnoreCase));
+        return (latest.Sizes.ToDictionary(pair => pair.Key, pair => pair.Value.Value,
+                StringComparer.OrdinalIgnoreCase),
+            latest.Counts.ToDictionary(pair => pair.Key, pair => pair.Value.Value,
+                StringComparer.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    ///     Whether the newest in-memory result for an entry still describes the folder with this
+    ///     timestamp and has not aged out, so a listing can trust it until the index write lands.
+    /// </summary>
+    public bool HasFreshSize(string directory, string name, long stamp) =>
+        IsFresh(directory, name, stamp, sizes: true);
+
+    /// <summary>Whether the newest in-memory count still describes the folder with this timestamp.</summary>
+    public bool HasFreshCount(string directory, string name, long stamp) =>
+        IsFresh(directory, name, stamp, sizes: false);
+
+    private bool IsFresh(string directory, string name, long stamp, bool sizes)
+    {
+        if (!_latest.TryGetValue(directory, out var latest))
+            return false;
+
+        var values = sizes ? latest.Sizes : latest.Counts;
+
+        if (!values.TryGetValue(name, out var known) || known.Stamp <= 0 || known.Stamp != stamp)
+            return false;
+
+        return !DirectoryIndex.IsAged(known.ComputedAt,
+            DirectoryIndex.AgedBefore(SettingsService.Instance.Current.CachedSizeDays));
     }
 
     private void Remember(string parent,
@@ -722,13 +765,22 @@ internal partial class FolderMeasureService
         var latest = _latest.GetOrAdd(parent, _ => new MeasuredValues());
         latest.At = Environment.TickCount64;
 
-        if (sizes.TryGetValue(parent, out var measuredSizes))
+        var computedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        sizes.TryGetValue(parent, out var measuredSizes);
+
+        if (measuredSizes is not null)
             foreach (var (name, value) in measuredSizes)
-                latest.Sizes[name] = value.Value;
+                latest.Sizes[name] = new LatestNumber(value.Value, value.Stamp, computedAt);
 
         if (counts.TryGetValue(parent, out var measuredCounts))
             foreach (var (name, value) in measuredCounts)
-                latest.Counts[name] = value;
+            {
+                var stamp = measuredSizes is not null && measuredSizes.TryGetValue(name, out var size)
+                    ? size.Stamp
+                    : 0L;
+
+                latest.Counts[name] = new LatestNumber(value, stamp, computedAt);
+            }
 
         // Browsing a tree must not grow this without end; an evicted folder keeps its numbers in
         // its index, which is what the next listing paints from.
@@ -744,12 +796,15 @@ internal partial class FolderMeasureService
     /// <summary>
     ///     Writes a whole batch in one transaction per folder. Doing this per measured child made a
     ///     folder with thirty children open thirty SQLite write transactions while a listing was
-    ///     also trying to read the same index.
+    ///     also trying to read the same index. One write at a time keeps an older batch from landing
+    ///     after a newer measurement of the same folder.
     /// </summary>
-    private static async Task PersistAsync(
+    private async Task PersistAsync(
         Dictionary<string, Dictionary<string, MeasuredValue>> sizes,
         Dictionary<string, Dictionary<string, long>> counts)
     {
+        await _persistGate.WaitAsync();
+
         try
         {
             foreach (var (parent, values) in sizes)
@@ -761,6 +816,10 @@ internal partial class FolderMeasureService
         catch (Exception ex)
         {
             Serilog.Log.Warning(ex, "Could not persist the measured folder sizes");
+        }
+        finally
+        {
+            _persistGate.Release();
         }
     }
 

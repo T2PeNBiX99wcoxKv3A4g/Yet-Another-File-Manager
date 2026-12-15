@@ -199,7 +199,7 @@ internal partial class CentralIndex
     {
         await using (var check = connection.CreateCommand())
         {
-            check.CommandText = "SELECT Value FROM Settings WHERE DirectoryKey = '' AND Key = 'sizes-rebuilt'";
+            check.CommandText = "SELECT Value FROM Settings WHERE DirectoryKey = '' AND Key = 'sizes-rebuilt-2'";
 
             if (await check.ExecuteScalarAsync() is not null)
                 return;
@@ -208,7 +208,7 @@ internal partial class CentralIndex
         await using var rebuild = connection.CreateCommand();
         rebuild.CommandText = "DELETE FROM Sizes; " +
                               "INSERT OR REPLACE INTO Settings (DirectoryKey, Key, Value) " +
-                              "VALUES ('', 'sizes-rebuilt', '1')";
+                              "VALUES ('', 'sizes-rebuilt-2', '1')";
         await rebuild.ExecuteNonQueryAsync();
     }
 

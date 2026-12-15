@@ -1,3 +1,4 @@
+using Microsoft.Data.Sqlite;
 using PhotinoNetUtils.Utils;
 using YetAnotherFileManager.Services;
 using Xunit;
@@ -19,6 +20,9 @@ public sealed class FolderSizeTests : IDisposable
 
     public void Dispose()
     {
+        DirectoryWatcher.Instance.Watch([], "test");
+        IndexFocus.Set(null);
+
         foreach (var path in Directory.EnumerateFiles(_root, "*", SearchOption.AllDirectories))
         {
             Try.Run(() => File.SetAttributes(path, FileAttributes.Normal));
@@ -79,12 +83,90 @@ public sealed class FolderSizeTests : IDisposable
         Assert.True(FolderMeasureService.Instance.WasChanged(child));
     }
 
+    [Fact]
+    public async Task An_aged_nested_cached_size_is_walked_to_the_bottom_again()
+    {
+        var child = Path.Combine(_root, "child");
+        var grand = Path.Combine(child, "grand");
+        var deep = Path.Combine(grand, "deep");
+        Directory.CreateDirectory(deep);
+        await File.WriteAllBytesAsync(Path.Combine(deep, "game.bin"), new byte[4096]);
+
+        // The child's own index has a stale number for grand, with the timestamp grand still has.
+        await FolderIndex.SetSizesAsync(child, Sizes(("grand", 999, Stamped(grand))));
+        await MakeOldAsync(child, "grand");
+
+        FolderMeasureService.Instance.Request(_root, ["child"], false);
+
+        Assert.Equal(4096, await MeasuredAsync("child", 4096));
+        Assert.Equal(4096, (await FolderIndex.CachedSizesAsync(child))["grand"].Size);
+    }
+
+    [Fact]
+    public async Task A_marked_deep_change_is_walked_even_when_the_timestamps_match()
+    {
+        var child = Path.Combine(_root, "child");
+        var grand = Path.Combine(child, "grand");
+        var deep = Path.Combine(grand, "deep");
+        Directory.CreateDirectory(deep);
+        await File.WriteAllBytesAsync(Path.Combine(deep, "game.bin"), new byte[4096]);
+
+        await FolderIndex.SetSizesAsync(child, Sizes(("grand", 999, Stamped(grand))));
+
+        FolderMeasureService.Instance.MarkChanged(grand);
+        FolderMeasureService.Instance.Request(_root, ["child"], false);
+
+        Assert.Equal(4096, await MeasuredAsync("child", 4096));
+        Assert.False(FolderMeasureService.Instance.WasChanged(child));
+        Assert.False(FolderMeasureService.Instance.WasChanged(grand));
+    }
+
+    [Fact]
+    public async Task A_listing_re_measures_an_aged_cached_size()
+    {
+        var child = Path.Combine(_root, "child");
+        var grand = Path.Combine(child, "grand");
+        var deep = Path.Combine(grand, "deep");
+        Directory.CreateDirectory(deep);
+        var file = Path.Combine(deep, "game.bin");
+        await File.WriteAllBytesAsync(file, new byte[1024]);
+
+        var childTime = Directory.GetLastWriteTimeUtc(child);
+        var grandTime = Directory.GetLastWriteTimeUtc(grand);
+
+        await FolderIndex.SetSizesAsync(_root, Sizes(("child", 1024, Stamped(child))));
+        await MakeOldAsync(_root, "child");
+
+        // A deep file grows; the folder timestamps never move, so only the age check can notice.
+        await File.WriteAllBytesAsync(file, new byte[2048]);
+        Directory.SetLastWriteTimeUtc(grand, grandTime);
+        Directory.SetLastWriteTimeUtc(child, childTime);
+
+        await FileSystemService.List(_root, true);
+
+        Assert.Equal(2048, await MeasuredAsync("child", 2048));
+    }
+
+    [Fact]
+    public async Task A_listing_re_measures_a_cached_size_without_a_timestamp()
+    {
+        var child = Path.Combine(_root, "child");
+        Directory.CreateDirectory(child);
+        await File.WriteAllBytesAsync(Path.Combine(child, "a.bin"), new byte[300]);
+
+        await FolderIndex.SetSizesAsync(_root, Sizes(("child", 512, 0)));
+
+        await FileSystemService.List(_root, true);
+
+        Assert.Equal(300, await MeasuredAsync("child", 300));
+    }
+
     /// <summary>The size announced for one child of the root, once it matches, or the last one seen.</summary>
     private async Task<long> MeasuredAsync(string child, long expected)
     {
         var size = long.MinValue;
 
-        for (var attempt = 0; attempt < 100; attempt++)
+        for (var attempt = 0; attempt < 200; attempt++)
         {
             size = FolderMeasureService.Instance.Latest(_root).Sizes.GetValueOrDefault(child, long.MinValue);
 
@@ -99,4 +181,21 @@ public sealed class FolderSizeTests : IDisposable
 
     private static long Stamped(string path) =>
         new DateTimeOffset(Directory.GetLastWriteTimeUtc(path)).ToUnixTimeMilliseconds();
+
+    private static Dictionary<string, MeasuredValue> Sizes(params (string Name, long Bytes, long Stamp)[] values) =>
+        values.ToDictionary(value => value.Name,
+            value => new MeasuredValue(value.Bytes, value.Stamp), StringComparer.OrdinalIgnoreCase);
+
+    private static async Task MakeOldAsync(string directory, string name)
+    {
+        await using var connection = new SqliteConnection(
+            new SqliteConnectionStringBuilder { DataSource = FolderIndex.PathFor(directory), Pooling = false }
+                .ToString());
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE sizes SET computed_at = $old WHERE name = $name";
+        command.Parameters.AddWithValue("$old", DateTimeOffset.UtcNow.AddDays(-400).ToUnixTimeMilliseconds());
+        command.Parameters.AddWithValue("$name", name);
+        await command.ExecuteNonQueryAsync();
+    }
 }

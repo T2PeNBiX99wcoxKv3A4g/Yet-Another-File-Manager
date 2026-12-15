@@ -2084,7 +2084,7 @@ internal partial class FileSystemService : INativeMessageHandler
         // watcher feeds, so the queue below picks it up.
         MarkStaleEntries(directory.FullName, entries, stored);
 
-        RequestMeasurements(directory.FullName, entries, measure, sizes, counts);
+        RequestMeasurements(directory.FullName, entries, measure, sizes, stored);
 
         return new(directory.FullName, directory.Parent?.FullName, entries,
             UnderCurrentNames(entries, sizes), view, UnderCurrentNames(entries, resolvedTags), tagColors,
@@ -2216,56 +2216,104 @@ internal partial class FileSystemService : INativeMessageHandler
 
     /// <summary>
     ///     Marks the child folders whose cached number cannot be trusted: the folder changed on disk
-    ///     since it was measured (while the app was closed, or while it was never on screen), or it
-    ///     was measured so long ago that a change would fit in the time since. Both end up in the pool
-    ///     the watcher feeds, so the next listing measures the child again.
+    ///     since it was measured (while the app was closed, or while it was never on screen), its row
+    ///     has no timestamp at all, or it was measured so long ago that a change would fit in the time
+    ///     since. Both end up in the pool the watcher feeds, so the next listing measures the child
+    ///     again.
     /// </summary>
     private static void MarkStaleEntries(string directory, List<FileEntry> entries,
         DirectoryIndex.MetadataSnapshot stored)
     {
-        if (stored.Stamps.Count == 0 && stored.Aged.Count == 0)
-            return;
+        var service = FolderMeasureService.Instance;
 
         foreach (var entry in entries)
         {
             if (!entry.IsDirectory)
                 continue;
 
+            // A measurement that finished after the index was read already covers this entry.
+            if (service.HasFreshSize(directory, entry.Name, entry.Modified))
+                continue;
+
+            var changed = stored.Sizes.ContainsKey(entry.Name)
+                          && (!stored.Stamps.TryGetValue(entry.Name, out var stamp) || stamp <= 0
+                              || stamp != entry.Modified);
+
             // A real change is worth carrying up the tree; age is not, because the folder above it
             // may still add up and re-walking the whole path is what a listing cannot afford.
-            if (stored.Stamps.TryGetValue(entry.Name, out var stamp) && stamp != entry.Modified)
-                FolderMeasureService.Instance.MarkChanged(Path.Combine(directory, entry.Name));
+            if (changed)
+                service.MarkChanged(Path.Combine(directory, entry.Name));
             else if (stored.Aged.Contains(entry.Name))
-                FolderMeasureService.Instance.MarkAged(Path.Combine(directory, entry.Name));
+                service.MarkAged(Path.Combine(directory, entry.Name));
         }
     }
 
     /// <summary>
-    ///     Queues the child folders whose size or item count the index does not hold, and the ones
-    ///     that changed since their number was written. A child the index already answers for is
-    ///     skipped, so a listing measures what it does not know instead of walking the same first
-    ///     children again on every visit.
+    ///     Queues every child folder whose size or item count the index cannot vouch for: a value
+    ///     that is missing, carries the wrong timestamp, or has aged out, plus anything the watcher
+    ///     marked changed. Every other child is left alone, so a listing measures what it does not
+    ///     know instead of walking the whole folder again on every visit.
     /// </summary>
     private static void RequestMeasurements(string directory, List<FileEntry> entries, bool sizes,
-        Dictionary<string, long> measuredSizes, Dictionary<string, long> measuredCounts)
+        Dictionary<string, long> measuredSizes, DirectoryIndex.MetadataSnapshot stored)
     {
         var counts = FolderMeasureService.KeepsCounts;
 
         if (!sizes && !counts)
             return;
 
-        var children = entries
-            .Where(entry => entry.IsDirectory)
-            .Where(entry => (sizes && !measuredSizes.ContainsKey(entry.Name))
-                            || (counts && !measuredCounts.ContainsKey(entry.Name))
-                            || FolderMeasureService.Instance.WasChanged(Path.Combine(directory, entry.Name)))
-            .Select(entry => entry.Name)
-            .ToList();
+        var service = FolderMeasureService.Instance;
+        var children = new List<string>();
+
+        foreach (var entry in entries)
+        {
+            if (!entry.IsDirectory)
+                continue;
+
+            var child = Path.Combine(directory, entry.Name);
+
+            if (service.WasChanged(child))
+            {
+                children.Add(entry.Name);
+                continue;
+            }
+
+            if (sizes && !SizeIsFresh(entry, directory, stored, service))
+            {
+                children.Add(entry.Name);
+                continue;
+            }
+
+            if (counts && !CountIsFresh(entry, directory, stored, service))
+                children.Add(entry.Name);
+        }
 
         // The numbers the window is showing are what a fresh walk has to be compared with, so a
         // folder whose total moved can mark the folder above it.
         if (children.Count > 0)
-            FolderMeasureService.Instance.Request(directory, children, counts, measuredSizes);
+            service.Request(directory, children, counts, measuredSizes);
+    }
+
+    private static bool SizeIsFresh(FileEntry entry, string directory, DirectoryIndex.MetadataSnapshot stored,
+        FolderMeasureService service)
+    {
+        var storedFresh = stored.Sizes.ContainsKey(entry.Name)
+                          && stored.Stamps.TryGetValue(entry.Name, out var stamp)
+                          && stamp > 0 && stamp == entry.Modified
+                          && !stored.Aged.Contains(entry.Name);
+
+        return storedFresh || service.HasFreshSize(directory, entry.Name, entry.Modified);
+    }
+
+    private static bool CountIsFresh(FileEntry entry, string directory, DirectoryIndex.MetadataSnapshot stored,
+        FolderMeasureService service)
+    {
+        var storedFresh = stored.Counts.ContainsKey(entry.Name)
+                          && stored.Stamps.TryGetValue(entry.Name, out var stamp)
+                          && stamp > 0 && stamp == entry.Modified
+                          && !stored.Aged.Contains(entry.Name);
+
+        return storedFresh || service.HasFreshCount(directory, entry.Name, entry.Modified);
     }
 
     /// <summary>

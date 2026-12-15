@@ -19,7 +19,15 @@ public sealed class FolderMeasureTests : IDisposable
 
     public void Dispose()
     {
+        DirectoryWatcher.Instance.Watch([], "test");
         IndexFocus.Set(null);
+
+        foreach (var path in Directory.EnumerateFiles(_root, "*", SearchOption.AllDirectories))
+        {
+            Try.Run(() => File.SetAttributes(path, FileAttributes.Normal));
+            Try.Run(() => File.Delete(path));
+        }
+
         Try.Run(() => Directory.Delete(_root, true));
     }
 
@@ -120,27 +128,22 @@ public sealed class FolderMeasureTests : IDisposable
     }
 
     [Fact]
-    public void Work_for_a_folder_the_window_left_behind_is_no_longer_wanted()
+    public async Task Work_for_a_folder_the_window_left_behind_still_completes()
     {
         var shown = Path.Combine(_root, "shown");
         var left = Path.Combine(_root, "left");
 
         Directory.CreateDirectory(shown);
-        Directory.CreateDirectory(left);
+        Directory.CreateDirectory(Path.Combine(left, "child"));
+        await File.WriteAllBytesAsync(Path.Combine(left, "child", "a.bin"), new byte[128]);
 
+        // The user is somewhere else and the folder is not watched. Its work is still drained by
+        // the lazy lane instead of being thrown away when a short grace runs out.
+        IndexFocus.Set(shown);
         DirectoryWatcher.Instance.Watch([shown], "test");
+        FolderMeasureService.Instance.Request(left, ["child"], false);
 
-        Assert.True(FolderMeasureService.StillWanted(shown, Environment.TickCount64));
-
-        // A listing is asked for before the window has said which folders it shows, so fresh work
-        // is wanted even for a folder nobody admits to showing yet.
-        Assert.True(FolderMeasureService.StillWanted(left, Environment.TickCount64));
-        Assert.False(FolderMeasureService.StillWanted(left, Environment.TickCount64 - 10_000));
-
-        // With nothing on screen there is nothing to abandon work for.
-        DirectoryWatcher.Instance.Watch([], "test");
-
-        Assert.True(FolderMeasureService.StillWanted(left, Environment.TickCount64 - 10_000));
+        Assert.Equal(128, await MeasuredAsync(left, "child", 128));
     }
 
     [Fact]
@@ -188,21 +191,161 @@ public sealed class FolderMeasureTests : IDisposable
         Assert.Equal(32, Measured(behind, "child", 32));
     }
 
+    [Fact]
+    public async Task Every_child_folder_is_queued_even_when_the_listing_is_large()
+    {
+        // More than the old 2,000-child threshold, where only the first 128 children were queued.
+        var names = Enumerable.Range(0, 2_001).Select(index => $"folder-{index:D4}").ToList();
+
+        foreach (var name in names)
+            Directory.CreateDirectory(Path.Combine(_root, name));
+
+        IndexFocus.Set(_root);
+        FolderMeasureService.Instance.Request(_root, names, false);
+
+        var sizes = await WaitForAsync(() =>
+        {
+            var latest = FolderMeasureService.Instance.Latest(_root).Sizes;
+            return latest.Count == names.Count ? latest : null;
+        }, TimeSpan.FromSeconds(60));
+
+        Assert.Equal(names.Count, sizes.Count);
+        Assert.All(names, name => Assert.Equal(0, sizes[name]));
+    }
+
+    [Fact]
+    public async Task Promotion_from_the_backlog_does_not_deadlock_or_drop_work()
+    {
+        var shown = Path.Combine(_root, "shown");
+        var other = Path.Combine(_root, "other");
+        Directory.CreateDirectory(shown);
+        Directory.CreateDirectory(other);
+
+        var names = Enumerable.Range(0, 40).Select(index => $"child-{index:D2}").ToList();
+
+        foreach (var name in names)
+        {
+            var folder = Path.Combine(shown, name);
+            Directory.CreateDirectory(folder);
+            await File.WriteAllBytesAsync(Path.Combine(folder, "a.bin"), new byte[11]);
+        }
+
+        IndexFocus.Set(other);
+        FolderMeasureService.Instance.Request(shown, names, false);
+
+        IndexFocus.Set(shown);
+        FolderMeasureService.Instance.Promote(shown);
+
+        await Task.WhenAll(Enumerable.Range(0, 8)
+            .Select(_ => Task.Run(() => FolderMeasureService.Instance.Promote(shown))));
+
+        var sizes = await WaitForAsync(() =>
+        {
+            var latest = FolderMeasureService.Instance.Latest(shown).Sizes;
+            return latest.Count == names.Count ? latest : null;
+        }, TimeSpan.FromSeconds(30));
+
+        Assert.Equal(names.Count, sizes.Count);
+        Assert.All(names, name => Assert.Equal(11, sizes[name]));
+    }
+
+    [Fact]
+    public async Task A_vanished_child_is_cleaned_up_so_it_can_be_measured_when_it_appears()
+    {
+        var shown = Path.Combine(_root, "shown");
+        Directory.CreateDirectory(shown);
+        IndexFocus.Set(shown);
+
+        FolderMeasureService.Instance.Request(shown, ["late"], false);
+
+        // Let the worker reach the missing folder and clean up its queue entry.
+        await Task.Delay(200);
+
+        var late = Path.Combine(shown, "late");
+        Directory.CreateDirectory(late);
+        await File.WriteAllBytesAsync(Path.Combine(late, "a.bin"), new byte[77]);
+
+        FolderMeasureService.Instance.Request(shown, ["late"], false);
+
+        Assert.Equal(77, await MeasuredAsync(shown, "late", 77));
+    }
+
+    [Fact]
+    public async Task A_deleted_folder_does_not_hold_the_queue()
+    {
+        var shown = Path.Combine(_root, "shown");
+        var deleted = Path.Combine(shown, "deleted");
+        var kept = Path.Combine(shown, "kept");
+        var other = Path.Combine(_root, "other");
+
+        Directory.CreateDirectory(deleted);
+        Directory.CreateDirectory(kept);
+        Directory.CreateDirectory(other);
+        await File.WriteAllBytesAsync(Path.Combine(deleted, "a.bin"), new byte[999]);
+        await File.WriteAllBytesAsync(Path.Combine(kept, "a.bin"), new byte[55]);
+
+        IndexFocus.Set(other);
+        FolderMeasureService.Instance.Request(shown, ["deleted", "kept"], false);
+
+        Try.Run(() =>
+        {
+            foreach (var file in Directory.EnumerateFiles(deleted, "*", SearchOption.AllDirectories))
+            {
+                File.SetAttributes(file, FileAttributes.Normal);
+                File.Delete(file);
+            }
+
+            Directory.Delete(deleted, true);
+        });
+
+        Assert.Equal(55, await MeasuredAsync(shown, "kept", 55));
+    }
+
+    [Fact]
+    public async Task A_promoted_item_wakes_a_waiting_fast_worker()
+    {
+        var lane = new FocusedLane<string>();
+        lane.Enqueue("waiting", false);
+
+        var taken = lane.DequeueFocusedAsync().AsTask();
+
+        Assert.Equal(1, lane.Promote(item => item == "waiting"));
+        Assert.Equal("waiting", await taken.WaitAsync(TimeSpan.FromSeconds(2)));
+    }
+
     /// <summary>The size announced for one child, once it matches, or the last one seen.</summary>
-    private static long Measured(string parent, string child, long expected)
+    private static long Measured(string parent, string child, long expected) =>
+        MeasuredAsync(parent, child, expected).GetAwaiter().GetResult();
+
+    private static async Task<long> MeasuredAsync(string parent, string child, long expected)
     {
         var size = long.MinValue;
 
-        for (var attempt = 0; attempt < 100; attempt++)
+        for (var attempt = 0; attempt < 200; attempt++)
         {
             size = FolderMeasureService.Instance.Latest(parent).Sizes.GetValueOrDefault(child, long.MinValue);
 
             if (size == expected)
                 return size;
 
-            Thread.Sleep(50);
+            await Task.Delay(50);
         }
 
         return size;
+    }
+
+    private static async Task<T> WaitForAsync<T>(Func<T?> probe, TimeSpan timeout) where T : class
+    {
+        var until = Environment.TickCount64 + (long)timeout.TotalMilliseconds;
+
+        while (Environment.TickCount64 < until)
+        {
+            if (probe() is { } value)
+                return value;
+
+            await Task.Delay(50);
+        }
+
+        return probe() ?? throw new TimeoutException("The expected measurements never arrived.");
     }
 }

@@ -253,7 +253,7 @@ public sealed record AppSettings(
             MemoryTrimThresholdMb = 256,
             MemoryTrimIntervalSeconds = 15,
             MemoryTrimOnTray = false,
-            DirectoryIndexSizeDays = 7,
+            DirectoryIndexSizeDays = 1,
             ContextMenuHidden = [],
             ExtractNestedArchives = false,
             DeleteNestedArchives = false,
@@ -276,7 +276,7 @@ public sealed record AppSettings(
     ///     Zero turns the age check off, which trusts a cached size until something changes the folder.
     /// </summary>
     [JsonIgnore]
-    public int CachedSizeDays => Math.Clamp(DirectoryIndexSizeDays ?? 7, 0, 365);
+    public int CachedSizeDays => Math.Clamp(DirectoryIndexSizeDays ?? 1, 0, 365);
 
     [JsonIgnore]
     public bool AutoTrimMemory => MemoryAutoTrim ?? true;

@@ -101,9 +101,34 @@ public sealed class FolderIndexTests : IDisposable
         // the second level, so they are dropped and the next listing measures the folders again.
         await FolderIndex.SetTagsAsync(_directory, "notes", ["red"]);
 
-        Assert.Equal(8L, await ScalarAsync("PRAGMA user_version"));
+        Assert.Equal(9L, await ScalarAsync("PRAGMA user_version"));
         Assert.Empty(await FolderIndex.SizesAsync(_directory));
         Assert.Equal(["red"], (await FolderIndex.TagsAsync(_directory))["notes"]);
+    }
+
+    [Fact]
+    public async Task A_version_8_index_drops_sizes_that_could_have_stayed_stale()
+    {
+        await FolderIndex.SaveListingAsync(_directory, [Entry("audio", 1_700_000_000_000)]);
+        await FolderIndex.SetSizesAsync(_directory, Sizes(("audio", 4096, 1_700_000_000_000)));
+        await ExecuteAsync("PRAGMA user_version = 8");
+
+        // The old freshness policy could keep trusting a number whose deep file changed without
+        // moving the folder timestamp. A write migrates the file and drops those rows once.
+        await FolderIndex.SetTagsAsync(_directory, "notes", ["red"]);
+
+        Assert.Equal(9L, await ScalarAsync("PRAGMA user_version"));
+        Assert.Empty(await FolderIndex.SizesAsync(_directory));
+        Assert.Empty((await FolderIndex.ReadMetadataAsync(_directory, 0))!.Sizes);
+        Assert.Equal(["red"], (await FolderIndex.TagsAsync(_directory))["notes"]);
+    }
+
+    [Fact]
+    public void An_unknown_measurement_time_counts_as_aged_once_the_check_is_on()
+    {
+        Assert.True(DirectoryIndex.IsAged(0, DirectoryIndex.AgedBefore(1)));
+        Assert.False(DirectoryIndex.IsAged(0, 0));
+        Assert.False(DirectoryIndex.IsAged(100, 100));
     }
 
     [Fact]

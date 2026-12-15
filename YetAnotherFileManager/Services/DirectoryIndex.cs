@@ -510,8 +510,11 @@ internal static class DirectoryIndex
     internal static long AgedBefore(int days) =>
         days > 0 ? DateTimeOffset.UtcNow.AddDays(-days).ToUnixTimeMilliseconds() : 0;
 
-    /// <summary>Whether a size measured at this moment is old enough to be worth walking again.</summary>
-    internal static bool IsAged(long computedAt, long before) => computedAt > 0 && computedAt < before;
+    /// <summary>
+    ///     Whether a size measured at this moment is old enough to be worth walking again. A row whose
+    ///     measurement time is unknown counts as aged once the age check is on.
+    /// </summary>
+    internal static bool IsAged(long computedAt, long before) => before > 0 && computedAt < before;
 
     /// <summary>Everything one listing reads from the index, gathered over one connection.</summary>
     internal sealed record MetadataSnapshot(
