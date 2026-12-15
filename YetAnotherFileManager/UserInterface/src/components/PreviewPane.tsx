@@ -7,6 +7,7 @@ import {readStoredNumber, writeStoredNumber} from "../storage";
 import {isArchiveLocation} from "../utils/format";
 import {paneSurface} from "../ui/panel";
 import {Range, rangeFill} from "../ui/inputs";
+import {useVideoPreviewVolume} from "../ui/previewVolume";
 import {
     CenterControl,
     formatTime,
@@ -41,7 +42,7 @@ interface PreviewPaneProps {
     onWidthCommit?: (width: number) => void;
     /** Open or closed; the width animates instead of the pane disappearing. */
     open?: boolean;
-    /** Play video previews with sound; off means muted. */
+    /** Play audio in video previews; off keeps previews muted until the user uses the volume control. */
     videoAudio: boolean;
     /** Start a video preview automatically; off means the user presses play. */
     videoAutoplay: boolean;
@@ -93,8 +94,6 @@ export function PreviewPane({
     // Audio previews have their own autoplay setting; before the settings arrive the default stays off.
     const audioAutoplay = settings?.previewAudioAutoplay ?? false;
     const [nativeMedia, setNativeMedia] = useState<string | null>(null);
-    const [audioOn, setAudioOn] = useState(videoAudio);
-    const [volume, setVolume] = useState(1);
     const [playing, setPlaying] = useState(false);
     const [videoHover, setVideoHover] = useState(false);
     const [duration, setDuration] = useState(0);
@@ -144,6 +143,8 @@ export function PreviewPane({
     const media = useMediaUrl(video || audio ? previewPath : null, info?.modified ?? 0, extension);
     const pdfPreview = usePdfPreview(pdf ? previewPath : null, info?.modified ?? 0);
     const icon = useIcon(!video && !audio && !image && !text && !pdf ? previewPath : null, info?.isDirectory ?? false);
+    const {volume, changeVolume: changeVideoVolume, toggleMute: toggleVideoAudio} =
+        useVideoPreviewVolume(videoAudio, videoAutoplay, media);
 
     useEffect(() => {
         setNativeMedia(null);
@@ -155,14 +156,8 @@ export function PreviewPane({
 
     useEffect(() => {
         setNativeMedia(null);
-        setAudioOn(videoAudio);
         setPdfFailed(false);
     }, [path, videoAudio]);
-
-    useEffect(() => {
-        // A new file starts at full volume; toggling the setting mid-file keeps the slider where it was.
-        setVolume(1);
-    }, [path]);
 
     useEffect(() => {
         const element = videoRef.current;
@@ -170,8 +165,8 @@ export function PreviewPane({
             return;
 
         element.volume = volume;
-        element.muted = !audioOn;
-    }, [audioOn, volume, media]);
+        element.muted = volume <= 0;
+    }, [volume, media]);
 
     useEffect(() => {
         if (!previewPath || !text) {
@@ -352,37 +347,6 @@ export function PreviewPane({
             element.pause();
     };
 
-    const toggleVideoAudio = () => {
-        const next = !audioOn;
-        const nextVolume = next && volume <= 0 ? 1 : volume;
-
-        if (next && volume <= 0)
-            setVolume(1);
-
-        // The properties are set directly too, so the change takes effect even while the element
-        // is already playing and React only patches the attribute after the click.
-        const element = videoRef.current;
-        if (element) {
-            element.muted = !next;
-            element.volume = nextVolume;
-        }
-
-        setAudioOn(next);
-    };
-
-    const changeVideoVolume = (next: number) => {
-        const clamped = Math.min(1, Math.max(0, next));
-        const element = videoRef.current;
-
-        if (element) {
-            element.volume = clamped;
-            element.muted = clamped <= 0;
-        }
-
-        setVolume(clamped);
-        setAudioOn(clamped > 0);
-    };
-
     return (
         <Root $open={open}>
             {open && (
@@ -418,7 +382,7 @@ export function PreviewPane({
                                             autoPlay={videoAutoplay}
                                             controls={false}
                                             key={media}
-                                            muted={!audioOn}
+                                            muted={volume <= 0}
                                             onClick={toggleVideo}
                                             onDurationChange={(event) => setDuration(event.currentTarget.duration || 0)}
                                             onError={(event) => {
@@ -428,13 +392,17 @@ export function PreviewPane({
                                                 setNativeMedia(media);
                                             }}
                                             onLoadedMetadata={(event) => {
-                                                event.currentTarget.muted = !audioOn;
+                                                event.currentTarget.muted = volume <= 0;
                                                 event.currentTarget.volume = volume;
                                                 setDuration(event.currentTarget.duration || 0);
                                                 setPosition(event.currentTarget.currentTime);
                                             }}
                                             onPause={() => setPlaying(false)}
-                                            onPlay={() => setPlaying(true)}
+                                            onPlay={(event) => {
+                                                event.currentTarget.volume = volume;
+                                                event.currentTarget.muted = volume <= 0;
+                                                setPlaying(true);
+                                            }}
                                             onTimeUpdate={(event) => setPosition(event.currentTarget.currentTime)}
                                             playsInline
                                             poster={poster ?? undefined}
@@ -478,7 +446,6 @@ export function PreviewPane({
                                                     value={Math.min(position, duration || 0)}
                                                 />
                                                 <MediaVolumeControl
-                                                    audioOn={audioOn}
                                                     muteLabel={t("mute")}
                                                     onToggleMute={toggleVideoAudio}
                                                     onVolumeChange={changeVideoVolume}

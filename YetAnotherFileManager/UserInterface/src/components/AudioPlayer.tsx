@@ -2,6 +2,7 @@ import {useEffect, useRef, useState} from "react";
 import styled from "styled-components";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {Range, rangeFill} from "../ui/inputs";
+import {usePreviewVolume} from "../ui/previewVolume";
 import {
     CenterControl,
     FallbackNote,
@@ -33,9 +34,8 @@ export function AudioPlayer({src, autoplay}: AudioPlayerProps) {
     const [hover, setHover] = useState(false);
     const [duration, setDuration] = useState(0);
     const [position, setPosition] = useState(0);
-    const [volume, setVolume] = useState(1);
-    const [audioOn, setAudioOn] = useState(true);
     const [failed, setFailed] = useState(false);
+    const {volume, changeVolume, toggleMute} = usePreviewVolume();
 
     useEffect(() => {
         autoStarted.current = false;
@@ -43,8 +43,6 @@ export function AudioPlayer({src, autoplay}: AudioPlayerProps) {
         setHover(false);
         setDuration(0);
         setPosition(0);
-        setVolume(1);
-        setAudioOn(true);
         setFailed(false);
     }, [src]);
 
@@ -54,8 +52,8 @@ export function AudioPlayer({src, autoplay}: AudioPlayerProps) {
             return;
 
         element.volume = volume;
-        element.muted = !audioOn;
-    }, [audioOn, volume, src]);
+        element.muted = volume <= 0;
+    }, [volume, src]);
 
     const toggle = () => {
         const element = audioRef.current;
@@ -65,35 +63,6 @@ export function AudioPlayer({src, autoplay}: AudioPlayerProps) {
             void element.play().catch(() => undefined);
         else
             element.pause();
-    };
-
-    const toggleAudio = () => {
-        const next = !audioOn;
-        const nextVolume = next && volume <= 0 ? 1 : volume;
-
-        if (next && volume <= 0)
-            setVolume(1);
-
-        const element = audioRef.current;
-        if (element) {
-            element.muted = !next;
-            element.volume = nextVolume;
-        }
-
-        setAudioOn(next);
-    };
-
-    const changeVolume = (next: number) => {
-        const clamped = Math.min(1, Math.max(0, next));
-        const element = audioRef.current;
-
-        if (element) {
-            element.volume = clamped;
-            element.muted = clamped <= 0;
-        }
-
-        setVolume(clamped);
-        setAudioOn(clamped > 0);
     };
 
     if (failed)
@@ -113,11 +82,15 @@ export function AudioPlayer({src, autoplay}: AudioPlayerProps) {
             <audio
                 autoPlay={autoplay}
                 key={src}
+                muted={volume <= 0}
                 onCanPlay={(event) => {
                     if (!autoplay || autoStarted.current) return;
 
                     autoStarted.current = true;
-                    void event.currentTarget.play().catch(() => undefined);
+                    const element = event.currentTarget;
+                    element.volume = volume;
+                    element.muted = volume <= 0;
+                    void element.play().catch(() => undefined);
                 }}
                 onDurationChange={(event) => setDuration(event.currentTarget.duration || 0)}
                 onEnded={() => {
@@ -131,6 +104,8 @@ export function AudioPlayer({src, autoplay}: AudioPlayerProps) {
                     setFailed(true);
                 }}
                 onLoadedMetadata={(event) => {
+                    event.currentTarget.volume = volume;
+                    event.currentTarget.muted = volume <= 0;
                     setDuration(event.currentTarget.duration || 0);
                     setPosition(event.currentTarget.currentTime);
                 }}
@@ -184,9 +159,8 @@ export function AudioPlayer({src, autoplay}: AudioPlayerProps) {
                         value={Math.min(position, duration || 0)}
                     />
                     <MediaVolumeControl
-                        audioOn={audioOn}
                         muteLabel={t("mute")}
-                        onToggleMute={toggleAudio}
+                        onToggleMute={toggleMute}
                         onVolumeChange={changeVolume}
                         unmuteLabel={t("unmute")}
                         volume={volume}

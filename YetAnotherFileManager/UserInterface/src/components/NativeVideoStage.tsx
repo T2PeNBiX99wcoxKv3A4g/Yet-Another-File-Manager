@@ -2,6 +2,7 @@ import {useEffect, useRef, useState} from "react";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {liveVideoBase} from "../api/files";
 import {Range, rangeFill} from "../ui/inputs";
+import {useVideoPreviewVolume} from "../ui/previewVolume";
 import {
     CenterControl,
     FallbackNote,
@@ -19,7 +20,7 @@ interface NativeVideoStageProps {
     /** Physical path of the file; archive entries are already extracted by the preview pane. */
     path: string;
     poster: string | null;
-    /** Sound setting; off starts muted and the speaker button toggles it. */
+    /** Play audio in video previews; off keeps the preview muted until the user uses the volume control. */
     videoAudio: boolean;
     /** Start playing as soon as the file is open; off waits for the play button. */
     videoAutoplay: boolean;
@@ -68,9 +69,8 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
     const [hover, setHover] = useState(false);
     const [duration, setDuration] = useState(0);
     const [position, setPosition] = useState(0);
-    const [audioOn, setAudioOn] = useState(videoAudio);
-    const [volume, setVolume] = useState(1);
     const [frameShown, setFrameShown] = useState(false);
+    const {volume, changeVolume, toggleMute} = useVideoPreviewVolume(videoAudio, videoAutoplay, path);
 
     const stageRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -81,8 +81,7 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
     const endedRef = useRef(false);
     const durationRef = useRef(0);
     const autoplayRef = useRef(videoAutoplay);
-    const audioOnRef = useRef(videoAudio);
-    const volumeRef = useRef(1);
+    const volumeRef = useRef(volume);
     const audioContextRef = useRef<AudioContext | null>(null);
     const gainNodeRef = useRef<GainNode | null>(null);
     const sourcesRef = useRef<AudioBufferSourceNode[]>([]);
@@ -94,6 +93,7 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
     const audioRequestIdRef = useRef(0);
 
     autoplayRef.current = videoAutoplay;
+    volumeRef.current = volume;
 
     /** Stops and forgets every queued audio chunk; called on pause, seek and close. */
     const stopAudio = () => {
@@ -134,7 +134,7 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
             }
 
             const gain = context.createGain();
-            gain.gain.value = audioOnRef.current ? volumeRef.current : 0;
+            gain.gain.value = volumeRef.current;
             gain.connect(context.destination);
             audioContextRef.current = context;
             gainNodeRef.current = gain;
@@ -146,16 +146,16 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
         return context;
     };
 
-    /** Writes the current mute and volume state into the WebAudio gain node. */
+    /** Writes the current effective volume into the WebAudio gain node. */
     const applyGain = () => {
         const gain = gainNodeRef.current;
         if (gain)
-            gain.gain.value = audioOnRef.current ? volumeRef.current : 0;
+            gain.gain.value = volumeRef.current;
     };
 
     /** Schedules converted stereo frames on WebAudio in the same way the old main-thread path did. */
     const schedulePcm = (left: Float32Array, right: Float32Array) => {
-        if (!audioOnRef.current || left.length === 0)
+        if (volumeRef.current <= 0 || left.length === 0)
             return;
 
         const context = ensureAudio();
@@ -182,7 +182,7 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
 
     /** Synchronous conversion kept as the fallback when the worker cannot start or crashes. */
     const decodeAndSchedule = (pcm: ArrayBuffer) => {
-        if (!audioOnRef.current)
+        if (volumeRef.current <= 0)
             return;
 
         const frames = Math.floor(pcm.byteLength / 4);
@@ -277,7 +277,7 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
     };
 
     const enqueueAudio = (buffer: ArrayBuffer, ptsMs: number) => {
-        if (!audioOnRef.current)
+        if (volumeRef.current <= 0)
             return;
 
         if (!ensureWorker()) {
@@ -308,17 +308,16 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
     };
 
     useEffect(() => {
-        // A new file starts at full slider volume; toggling the setting mid-file keeps the slider.
-        volumeRef.current = 1;
-        setVolume(1);
-    }, [path]);
-
-    useEffect(() => {
-        audioOnRef.current = videoAudio;
-        setAudioOn(videoAudio);
         applyGain();
-        if (!videoAudio) stopAudio();
-    }, [path, videoAudio]);
+        if (volume <= 0) {
+            stopAudio();
+            return;
+        }
+        // Unmuting an autoplaying preview happens on a user gesture, so this also resumes a
+        // suspended AudioContext that the browser refused to start on its own.
+        if (playing)
+            ensureAudio();
+    }, [volume, playing]);
 
     useEffect(() => () => {
         // One worker per mounted player: tear it down with the component, not on path changes.
@@ -480,7 +479,8 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
 
                     if (autoplayRef.current) {
                         endedRef.current = false;
-                        ensureAudio();
+                        if (volumeRef.current > 0)
+                            ensureAudio();
                         sendCommand({type: "play"});
                         setPlaying(true);
                     }
@@ -588,43 +588,10 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
             sendCommand({type: "seek", t: 0});
         }
 
-        ensureAudio();
+        if (volumeRef.current > 0)
+            ensureAudio();
         sendCommand({type: "play"});
         setPlaying(true);
-    };
-
-    const toggleAudio = () => {
-        const next = !audioOn;
-
-        if (next && volumeRef.current <= 0) {
-            volumeRef.current = 1;
-            setVolume(1);
-        }
-
-        audioOnRef.current = next;
-        setAudioOn(next);
-        applyGain();
-        if (next)
-            ensureAudio();
-        else
-            stopAudio();
-    };
-
-    const changeVolume = (next: number) => {
-        const clamped = Math.min(1, Math.max(0, next));
-        const on = clamped > 0;
-
-        volumeRef.current = clamped;
-        setVolume(clamped);
-        audioOnRef.current = on;
-        setAudioOn(on);
-        applyGain();
-        // Chunks are dropped while muted, so unmuting from the slider only brings back the next
-        // one that arrives; the gain applies at once to any sources already scheduled.
-        if (on)
-            ensureAudio();
-        else
-            stopAudio();
     };
 
     const seekTo = (seconds: number) => {
@@ -692,9 +659,8 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
                                 value={Math.min(position, duration || 0)}
                             />
                             <MediaVolumeControl
-                                audioOn={audioOn}
                                 muteLabel={t("mute")}
-                                onToggleMute={toggleAudio}
+                                onToggleMute={toggleMute}
                                 onVolumeChange={changeVolume}
                                 unmuteLabel={t("unmute")}
                                 volume={volume}

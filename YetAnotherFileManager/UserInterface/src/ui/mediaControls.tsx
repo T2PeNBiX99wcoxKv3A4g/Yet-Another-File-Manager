@@ -142,7 +142,7 @@ export const MediaIconButton = styled.button`
 `;
 
 /** The speaker toggle and its compact slider, grouped after the seek bar. */
-const MediaVolume = styled.div`
+const MediaVolume = styled.div<{ "data-media-volume"?: string }>`
     display: flex;
     align-items: center;
     flex-shrink: 0;
@@ -155,9 +155,7 @@ const MediaVolume = styled.div`
 `;
 
 interface MediaVolumeControlProps {
-    /** False draws the slashed speaker; the slider keeps its level so unmuting restores it. */
-    audioOn: boolean;
-    /** Slider level in 0..1. */
+    /** Effective level in 0..1 where 0 is muted and draws the slashed speaker. */
     volume: number;
     onVolumeChange: (volume: number) => void;
     onToggleMute: () => void;
@@ -170,9 +168,9 @@ interface MediaVolumeControlProps {
 /**
  * The speaker button and volume slider shared by the video and audio previews. It sits in the
  * seek row after the seek slider so both controls fit the narrow details pane and look the same.
+ * There is no separate mute flag: volume 0 is mute, so the slider and icon always agree.
  */
 export function MediaVolumeControl({
-    audioOn,
     volume,
     onVolumeChange,
     onToggleMute,
@@ -180,17 +178,18 @@ export function MediaVolumeControl({
     muteLabel,
     unmuteLabel
 }: MediaVolumeControlProps) {
-    const toggleLabel = audioOn ? muteLabel : unmuteLabel;
+    const muted = volume <= 0;
+    const toggleLabel = muted ? unmuteLabel : muteLabel;
 
     return (
-        <MediaVolume>
+        <MediaVolume data-media-volume="">
             <MediaIconButton
                 aria-label={toggleLabel}
                 onClick={onToggleMute}
                 title={toggleLabel}
                 type="button"
             >
-                {audioOn ? <SpeakerIcon size={15}/> : <SpeakerMutedIcon size={15}/>}
+                {muted ? <SpeakerMutedIcon size={15}/> : <SpeakerIcon size={15}/>}
             </MediaIconButton>
             <Range
                 $fill={rangeFill(volume, 0, 1)}
