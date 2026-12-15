@@ -355,7 +355,7 @@ export function dataBase(): Promise<string> {
 }
 
 /** Bump when the thumbnail encoding changes, so the web view drops the bitmaps it cached. */
-const ThumbnailRevision = 2;
+const ThumbnailRevision = 3;
 
 /**
  * How many thumbnail images the web view fetches at once. A wall of tiles mounts more than that,

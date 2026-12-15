@@ -272,7 +272,8 @@ internal static class DataPlane
         if (path.Length == 0)
             return AppSchemeHandler.Error(404, "Not Found");
 
-        var size = Math.Clamp(query.Number("size", 128), 32, 512);
+        // The details pane asks for a 1024px preview; the native decoders cap at the same size.
+        var size = Math.Clamp(query.Number("size", 128), 32, 1024);
         var bytes = await Thumbnails.GetAsync(path, size, query["v"], CancellationToken.None);
 
         return bytes is null

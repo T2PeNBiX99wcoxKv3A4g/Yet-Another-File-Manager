@@ -18,6 +18,9 @@ internal static unsafe partial class ShellThumbnail
     private const int SiigbfResizeToFit = 0x00;
     private const int SiigbfBiggerSizeOk = 0x01;
 
+    /// <summary>Size shell thumbnail providers are known to answer reliably; used when a larger request fails.</summary>
+    private const int ShellFallbackSize = 512;
+
     /// <summary><c>IUnknown::Release</c> lives at slot 2 of every COM vtable.</summary>
     private const int ReleaseSlot = 2;
 
@@ -39,28 +42,15 @@ internal static unsafe partial class ShellThumbnail
 
             try
             {
-                var getImage = (delegate* unmanaged[Stdcall]<IntPtr, NativeSize, int, IntPtr*, int>)
-                    (*(IntPtr**)item)[GetImageSlot];
+                // Some shell providers fail above about 640 px, and some hand back a bitmap larger
+                // than BitmapImage accepts (1024 px), instead of scaling to the requested size; the
+                // old 512 px cap on thumbnails hid both. Retry at 512 so a large preview still loads.
+                var bytes = Read(item, size);
 
-                var request = new NativeSize
-                {
-                    Width = size,
-                    Height = size
-                };
-                var bitmap = IntPtr.Zero;
+                if (bytes is null && size > ShellFallbackSize)
+                    bytes = Read(item, ShellFallbackSize);
 
-                if (getImage(item, request, SiigbfResizeToFit | SiigbfBiggerSizeOk, &bitmap) != 0
-                    || bitmap == IntPtr.Zero)
-                    return null;
-
-                try
-                {
-                    return BitmapImage.ToPng(bitmap);
-                }
-                finally
-                {
-                    DeleteObject(bitmap);
-                }
+                return bytes;
             }
             finally
             {
@@ -71,6 +61,32 @@ internal static unsafe partial class ShellThumbnail
         {
             Log.Debug(ex, "Could not read a thumbnail for {Path}", path);
             return null;
+        }
+    }
+
+    private static byte[]? Read(IntPtr item, int size)
+    {
+        var getImage = (delegate* unmanaged[Stdcall]<IntPtr, NativeSize, int, IntPtr*, int>)
+            (*(IntPtr**)item)[GetImageSlot];
+
+        var request = new NativeSize
+        {
+            Width = size,
+            Height = size
+        };
+        var bitmap = IntPtr.Zero;
+
+        if (getImage(item, request, SiigbfResizeToFit | SiigbfBiggerSizeOk, &bitmap) != 0
+            || bitmap == IntPtr.Zero)
+            return null;
+
+        try
+        {
+            return BitmapImage.ToPng(bitmap);
+        }
+        finally
+        {
+            DeleteObject(bitmap);
         }
     }
 
