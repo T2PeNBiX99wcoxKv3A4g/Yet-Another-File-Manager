@@ -65,7 +65,8 @@ internal static partial class FileOperations
             // while the folder around it cannot move and an unlink can only fail. A folder is refused
             // at once; the file is offered as a question because deleting it breaks its shortcuts
             // and updates. Both answers name the programs that hold the selection.
-            var images = await Task.Run(RunningImages);
+            // Running images only lock files on Windows; the process-image query is kernel32-only.
+            var images = OperatingSystem.IsWindows() ? await Task.Run(RunningImages) : [];
             var locked = LockedBy(images, items);
             var lockedFiles = locked.Where(entry => File.Exists(entry.Item)).ToList();
             var lockedFolders = locked.Except(lockedFiles).ToList();

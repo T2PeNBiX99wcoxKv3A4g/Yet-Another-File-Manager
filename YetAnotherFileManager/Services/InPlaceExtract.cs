@@ -62,14 +62,51 @@ internal static class InPlaceExtract
     /// </summary>
     public static bool SameVolume(string archivePath, string target) =>
         Volume(archivePath) is { } archive && Volume(target) is { } destination
-        && string.Equals(archive, destination, StringComparison.OrdinalIgnoreCase);
+        && string.Equals(archive, destination, OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal);
 
     /// <summary>The volume a path is on, as the system names it, or null when it cannot say.</summary>
     private static string? Volume(string path) =>
-        Try.Run(() => Path.GetPathRoot(Path.GetFullPath(path)) is { Length: > 0 } root
-                ? new DriveInfo(root).Name
-                : null)
-            .GetOrNull();
+        VolumeRoot(path) is { Length: > 0 } root ? new DriveInfo(root).Name : null;
+
+    /// <summary>
+    ///     The mount point that holds a path. On Unix every path's root is "/", so the drive list is
+    ///     searched for the longest mount point containing the path; Windows only has drive roots.
+    /// </summary>
+    private static string? VolumeRoot(string path) =>
+        Try.Run(() =>
+        {
+            var full = Path.GetFullPath(path);
+            if (OperatingSystem.IsWindows())
+                return Path.GetPathRoot(full) is { Length: > 0 } root ? root : null;
+
+            string? best = null;
+
+            foreach (var drive in DriveInfo.GetDrives())
+            {
+                if (!Try.Run(() => drive.IsReady).GetOrElse(_ => false))
+                    continue;
+
+                var root = Path.TrimEndingDirectorySeparator(drive.RootDirectory.FullName);
+                if (root.Length == 0)
+                    continue;
+
+                if (!IsInside(full, root))
+                    continue;
+
+                if (best is null || root.Length > best.Length)
+                    best = root;
+            }
+
+            return best ?? Path.GetPathRoot(full);
+        }).GetOrNull();
+
+    private static bool IsInside(string path, string root) =>
+        root == Path.DirectorySeparatorChar.ToString()
+            ? path.StartsWith(root, StringComparison.Ordinal)
+            : path.Equals(root, StringComparison.Ordinal)
+              || path.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal);
 
     /// <summary>
     ///     How much the archive holds unpacked: the sum of its members, and the largest one. A
@@ -92,7 +129,7 @@ internal static class InPlaceExtract
     ///     machine could do.
     /// </summary>
     public static long FreeSpace(string path) =>
-        Try.Run(() => Path.GetPathRoot(Path.GetFullPath(path)) is { Length: > 0 } root
+        Try.Run(() => VolumeRoot(path) is { Length: > 0 } root
                 ? new DriveInfo(root).AvailableFreeSpace
                 : long.MaxValue)
             .GetOrElse(_ => long.MaxValue);
