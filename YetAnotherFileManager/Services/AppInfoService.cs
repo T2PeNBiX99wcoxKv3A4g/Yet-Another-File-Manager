@@ -57,7 +57,7 @@ internal partial class AppInfoService
     [PublicAPI]
     public static string LogDirectory()
     {
-        var directory = AppPaths.LogDirectory(Constants.Name);
+        var directory = Constants.LogDirectory;
 
         // A read-only or missing parent is reported by the folder view, not here.
         Try.Run(() => Directory.CreateDirectory(directory));

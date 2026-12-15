@@ -41,6 +41,11 @@ internal static class DefaultFileManager
     /// <summary>Whether the registered folder command still points at this executable.</summary>
     public static DefaultManagerStatusPayload Status()
     {
+        // A disposable profile has no shell registration of its own; do not surface the real
+        // account's registration (it would name the installed copy's path in screenshots).
+        if (Constants.ProfileDirectory is not null)
+            return new(false, false, null);
+
         if (OperatingSystem.IsLinux())
             return StatusLinux();
 

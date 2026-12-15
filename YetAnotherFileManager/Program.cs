@@ -226,7 +226,7 @@ internal static partial class Program
 
         // Main must stay synchronous: [STAThread] is ignored for an async entry point, and the
         // Photino message loop / WebView2 require an STA thread.
-        Logging.Initialize(Constants.Name, "app");
+        InitializeLogging();
 
         if (EmbeddedNative.PhotinoPath is { Length: > 0 } nativePath)
             Log.Information("Photino native library: {Path}", nativePath);
@@ -255,8 +255,12 @@ internal static partial class Program
 
         // Only one instance may run; later launches hand their paths to it and exit. This happens
         // before anything expensive: a second launch used to read the settings, bind the share ports
-        // and start a web server only to forward its arguments and quit.
-        using var singleInstance = picker is null ? new SingleInstance(Constants.Name) : null;
+        // and start a web server only to forward its arguments and quit. The shared guard lives in
+        // the real profile, so a disposable-profile run stays on its own and never forwards to the
+        // user's open window.
+        using var singleInstance = picker is null && Constants.ProfileDirectory is null
+            ? new SingleInstance(Constants.Name)
+            : null;
 
         if (singleInstance is { IsFirstInstance: false })
         {
@@ -397,15 +401,17 @@ internal static partial class Program
 
             // Older builds took the installer formats over; put them back. Nothing on screen needs
             // the repair before the first frame, so it runs beside the window instead of holding
-            // startup behind registry and file IO.
-            _ = Task.Run(() => Try.Run(() =>
-            {
-                ArchiveAssociations.RepairInstallerFormats();
+            // startup behind registry and file IO. An isolated profile is disposable and never
+            // touches the machine's shell registrations.
+            if (Constants.ProfileDirectory is null)
+                _ = Task.Run(() => Try.Run(() =>
+                {
+                    ArchiveAssociations.RepairInstallerFormats();
 
-                // The same for formats this build cannot read: an extension a user double-clicks
-                // must lead to a handler that can open it.
-                ArchiveAssociations.RepairRetiredFormats();
-            }).OnFailure(ex => Log.Warning(ex, "Could not repair the archive associations")));
+                    // The same for formats this build cannot read: an extension a user double-clicks
+                    // must lead to a handler that can open it.
+                    ArchiveAssociations.RepairRetiredFormats();
+                }).OnFailure(ex => Log.Warning(ex, "Could not repair the archive associations")));
 
             // Local sharing reads the stored folders and peers, then binds discovery, the encrypted
             // listener and (when a web share exists) a browser file server. None of it is needed to
@@ -487,6 +493,28 @@ internal static partial class Program
     }
 
     /// <summary>
+    ///     Opens the rolling log where the profile lives. The shared logger always targets the real
+    ///     per-user folder, so an isolated profile writes its own log instead of touching that one.
+    /// </summary>
+    private static void InitializeLogging()
+    {
+        if (Constants.ProfileDirectory is null)
+        {
+            Logging.Initialize(Constants.Name, "app");
+            return;
+        }
+
+        Log.Logger = new LoggerConfiguration()
+            .MinimumLevel.Information()
+            .WriteTo.File(
+                Path.Combine(Constants.LogDirectory, "app-.log"),
+                rollingInterval: RollingInterval.Day,
+                retainedFileCountLimit: 7,
+                shared: true)
+            .CreateLogger();
+    }
+
+    /// <summary>
     ///     Loads the Rust helper off the startup path. The window, the settings and the first frame do
     ///     not need it; the first gallery scan or native thumbnail does, and waits for this same load.
     /// </summary>
@@ -505,7 +533,7 @@ internal static partial class Program
         Log.Logger = new LoggerConfiguration()
             .MinimumLevel.Information()
             .WriteTo.File(
-                Path.Combine(AppPaths.LogDirectory(Constants.Name), "pick-.log"),
+                Path.Combine(Constants.LogDirectory, "pick-.log"),
                 rollingInterval: RollingInterval.Day,
                 retainedFileCountLimit: 7,
                 shared: true)

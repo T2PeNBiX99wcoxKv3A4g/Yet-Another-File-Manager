@@ -500,7 +500,8 @@ internal partial class WindowManager
             .SetTemporaryFilesPath(webViewPath)
             // Photino drops a Start Menu shortcut for toast registration. That is wanted for the
             // main window, but a transient picker must not leave one named after its title.
-            .SetNotificationsEnabled(Picker is null)
+            // An isolated profile also stays out of the Start Menu shortcut notifications register.
+            .SetNotificationsEnabled(Picker is null && Constants.ProfileDirectory is null)
             .SetUseOsDefaultSize(false)
             .SetUseOsDefaultLocation(false)
             .SetSize(new(width, height))
@@ -564,7 +565,7 @@ internal partial class WindowManager
                 // Photino registers for notifications by writing a Start Menu shortcut named after
                 // the executable; the installer writes one named after the app, so the copy is
                 // renamed or removed here and only one entry stays.
-                if (Picker is null)
+                if (Picker is null && Constants.ProfileDirectory is null)
                     StartMenuShortcut.Adopt(Constants.WindowTitle, Constants.Name);
             }
             else if (OperatingSystem.IsLinux())
@@ -591,7 +592,7 @@ internal partial class WindowManager
                 _ = Task.Delay(TimeSpan.FromSeconds(10)).ContinueWith(_ => HideWhenRendered());
             }
 
-            if (Picker is null)
+            if (Picker is null && Constants.ProfileDirectory is null)
                 PhotinoNotifications.Attach(window);
 
             MainWindowCreated?.Invoke();

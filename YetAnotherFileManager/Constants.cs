@@ -152,14 +152,39 @@ public static class Constants
     internal static ILogger Logger => Log.Logger.ForContext("SourceContext", "Core");
 
     /// <summary>
-    ///     Where the settings and other user data live: <c>%APPDATA%\YetAnotherFileManager</c> (roaming),
-    ///     beside the recent and frequent lists.
+    ///     Environment variable that puts every file the app writes under one disposable folder.
+    ///     Screenshots and tests set it so a run never reads or changes the real user's profile.
     /// </summary>
-    internal static string SettingsDirectory => AppPaths.SettingsDirectory(Name);
+    public const string ProfileEnvironmentVariable = "YAFM_PROFILE_DIR";
+
+    /// <summary>The isolated profile root, or null when the app uses the normal per-user folders.</summary>
+    internal static string? ProfileDirectory =>
+        Environment.GetEnvironmentVariable(ProfileEnvironmentVariable) is { Length: > 0 } configured
+            ? Path.GetFullPath(configured)
+            : null;
+
+    /// <summary>
+    ///     Where the settings and other user data live: <c>%APPDATA%\YetAnotherFileManager</c> (roaming),
+    ///     beside the recent and frequent lists, or <c>roaming</c> inside the isolated profile.
+    /// </summary>
+    internal static string SettingsDirectory => ProfileDirectory is { } profile
+        ? EnsureDirectory(Path.Combine(profile, "roaming"))
+        : AppPaths.SettingsDirectory(Name);
 
     /// <summary>
     ///     A directory we own, used as the host's content root. The static server creates a <c>wwwroot</c>
     ///     web root under it when missing, which without this would land next to the executable.
     /// </summary>
-    internal static string DataDirectory => AppPaths.DataDirectory(Name);
+    internal static string DataDirectory => ProfileDirectory is { } profile
+        ? EnsureDirectory(Path.Combine(profile, "local"))
+        : AppPaths.DataDirectory(Name);
+
+    /// <summary>Where the rolling log files are written, next to the settings.</summary>
+    internal static string LogDirectory => EnsureDirectory(Path.Combine(SettingsDirectory, "logs"));
+
+    private static string EnsureDirectory(string path)
+    {
+        Directory.CreateDirectory(path);
+        return path;
+    }
 }

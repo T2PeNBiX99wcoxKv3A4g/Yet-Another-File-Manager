@@ -41,7 +41,10 @@ internal static partial class CrashDumps
 
         if (OperatingSystem.IsWindows())
         {
-            Import();
+            // An isolated profile must not take the real profile's crash dumps with it.
+            if (Constants.ProfileDirectory is null)
+                Import();
+
             _filter ??= Filter;
             SetUnhandledExceptionFilter(_filter);
             return;
