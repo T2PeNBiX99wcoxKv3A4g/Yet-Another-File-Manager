@@ -29,7 +29,11 @@ internal static class DefaultFileManager
     private const string WinECommand =
         @"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command";
 
-    public static void Apply(bool enabled) =>
+    public static void Apply(bool enabled)
+    {
+        if (!ProfileMode.AllowsSystemIntegration(ProfileMode.IsIsolated))
+            return;
+
         Try.Run(() =>
         {
             if (OperatingSystem.IsWindows())
@@ -37,13 +41,14 @@ internal static class DefaultFileManager
             else if (OperatingSystem.IsLinux())
                 ApplyLinux(enabled);
         }).OnFailure(ex => Log.Warning(ex, "Could not apply the default file manager choice"));
+    }
 
     /// <summary>Whether the registered folder command still points at this executable.</summary>
     public static DefaultManagerStatusPayload Status()
     {
         // A disposable profile has no shell registration of its own; do not surface the real
         // account's registration (it would name the installed copy's path in screenshots).
-        if (Constants.ProfileDirectory is not null)
+        if (ProfileMode.IsIsolated)
             return new(false, false, null);
 
         if (OperatingSystem.IsLinux())

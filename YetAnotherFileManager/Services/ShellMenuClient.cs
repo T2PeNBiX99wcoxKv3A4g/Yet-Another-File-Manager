@@ -315,7 +315,7 @@ internal static class ShellMenuClient
     [SupportedOSPlatform("windows")]
     private static async Task<List<ShellVerb>?> ReadWithRustAsync(string helper, IReadOnlyList<string> paths)
     {
-        var output = Path.Combine(Path.GetTempPath(), $"yafm-verbs-{Guid.NewGuid():N}.json");
+        var output = Path.Combine(Constants.TempDirectory, $"yafm-verbs-{Guid.NewGuid():N}.json");
         string? list = null;
 
         try
@@ -397,7 +397,7 @@ internal static class ShellMenuClient
             return null;
         }
 
-        var list = Path.Combine(Path.GetTempPath(), $"yafm-paths-{Guid.NewGuid():N}.txt");
+        var list = Path.Combine(Constants.TempDirectory, $"yafm-paths-{Guid.NewGuid():N}.txt");
 
         try
         {

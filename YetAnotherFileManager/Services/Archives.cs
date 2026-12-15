@@ -94,7 +94,7 @@ internal static class Archives
     private static readonly ConcurrentDictionary<string, string> NestedOwners = new(PathComparison.Comparer);
 
     /// <summary>Where everything an archive needed staged goes; the engine's joined sets land here too.</summary>
-    internal static readonly string TempRoot = Path.Combine(Path.GetTempPath(), "YetAnotherFileManager", "Archives");
+    internal static readonly string TempRoot = Path.Combine(Constants.TempDirectory, "YetAnotherFileManager", "Archives");
 
     private static readonly ConcurrentDictionary<string, (long Length, long Ticks, bool Encrypted)>
         EncryptionCache = new(PathComparison.Comparer);

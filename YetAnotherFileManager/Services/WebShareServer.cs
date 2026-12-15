@@ -72,6 +72,12 @@ internal partial class WebShareServer
     /// </summary>
     public async Task ApplyAsync()
     {
+        if (!ProfileMode.AllowsNetworkListeners(ProfileMode.IsIsolated))
+        {
+            await StopAsync();
+            return;
+        }
+
         var hasWebShare = ShareStore.Instance.All.Any(share => share.Mode == "web");
         if (!hasWebShare)
         {

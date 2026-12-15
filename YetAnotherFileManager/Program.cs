@@ -258,7 +258,7 @@ internal static partial class Program
         // and start a web server only to forward its arguments and quit. The shared guard lives in
         // the real profile, so a disposable-profile run stays on its own and never forwards to the
         // user's open window.
-        using var singleInstance = picker is null && Constants.ProfileDirectory is null
+        using var singleInstance = picker is null && !ProfileMode.IsIsolated
             ? new SingleInstance(Constants.Name)
             : null;
 
@@ -290,7 +290,7 @@ internal static partial class Program
         // never touches the registry, so a development build cannot take the installed one's
         // folder handler, archive handler or link handler back by simply running. A picker has no
         // window to bring back, so it does not register the hot key either.
-        if (picker is null)
+        if (picker is null && ProfileMode.AllowsGlobalHotkey(ProfileMode.IsIsolated))
         {
             GlobalHotkey.Apply(SettingsService.Instance.Current.GlobalHotkey,
                 () => WindowManager.Instance.ShowMainWindow());
@@ -345,16 +345,19 @@ internal static partial class Program
 
             Log.Information("Serving React app at {AppUrl}", appUrl);
 
-            using var updates = new UpdateService(new UpdateOptions(
-                "T2PeNBiX99wcoxKv3A4g",
-                "Yet-Another-File-Manager",
-                Constants.Name,
-                AppInfoService.Version,
-                $"{Constants.Name}-{{version}}-win-x64.msi",
-                Constants.ReleasesUrl,
-                AppInfoService.LogDirectory(),
-                () => WindowManager.Instance.Exit(),
-                WindowManager.Instance.Notify));
+            using var updates = ProfileMode.IsIsolated
+                ? null
+                : new UpdateService(new UpdateOptions(
+                    "T2PeNBiX99wcoxKv3A4g",
+                    "Yet-Another-File-Manager",
+                    Constants.Name,
+                    AppInfoService.Version,
+                    $"{Constants.Name}-{{version}}-win-x64.msi",
+                    Constants.ReleasesUrl,
+                    AppInfoService.LogDirectory(),
+                    () => WindowManager.Instance.Exit(),
+                    WindowManager.Instance.Notify));
+            using var profileUpdates = ProfileMode.IsIsolated ? new ProfileUpdateStub() : null;
 
             AppMemory.Start();
 
@@ -365,19 +368,23 @@ internal static partial class Program
             // The interface, its calls and its data all answer over yafm:// in this process.
             manager.Scheme = AppSchemeHandler.Create(Constants.DataDirectory, typeof(Program).Assembly);
 #endif
-            manager.IconPath = AppIcon.EnsureExtracted(typeof(Program).Assembly, Constants.Name);
+            manager.IconPath = AppIconFile.EnsureExtracted(typeof(Program).Assembly, Constants.DataDirectory);
 
-            // Without a tray the window is the only way back in, so it always shows there.
-            var hasTray = manager.TrayAvailable;
+            // Without a tray the window is the only way back in, so it always shows there. An
+            // isolated profile never creates a tray icon, so its window starts visible as well.
+            var hasTray = ProfileMode.AllowsTray(ProfileMode.IsIsolated) && manager.TrayAvailable;
             // Opening a folder or a yafm:// link is a direct user action, and so is any launch that
             // is not the logon entry (Win+E, the Start menu, an IDE). Only the logon entry obeys the
             // "start hidden" setting; everything else shows the window.
-            manager.ShowMainWindowOnStartup = startupPaths.Count > 0
+            manager.ShowMainWindowOnStartup = ProfileMode.IsIsolated
+                                              || startupPaths.Count > 0
                                               || !autostart
                                               || !SettingsService.Instance.Current.StartsHidden
                                               || !hasTray;
 
-            using var tray = CreateTray(manager.IconPath);
+            using var tray = ProfileMode.AllowsTray(ProfileMode.IsIsolated)
+                ? CreateTray(manager.IconPath)
+                : null;
 
             manager.MainWindowCreated += [SuppressMessage("ReSharper", "AccessToDisposedClosure")]() =>
             {
@@ -389,7 +396,7 @@ internal static partial class Program
                 // toolkit. Asked for any earlier, the request is merely queued and the answer can
                 // only say that nothing exists yet - which is the answer that closes the window for
                 // real instead of hiding it.
-                if (OperatingSystem.IsLinux())
+                if (OperatingSystem.IsLinux() && tray is not null)
                     StartTray(tray);
             };
 
@@ -403,7 +410,7 @@ internal static partial class Program
             // the repair before the first frame, so it runs beside the window instead of holding
             // startup behind registry and file IO. An isolated profile is disposable and never
             // touches the machine's shell registrations.
-            if (Constants.ProfileDirectory is null)
+            if (!ProfileMode.IsIsolated)
                 _ = Task.Run(() => Try.Run(() =>
                 {
                     ArchiveAssociations.RepairInstallerFormats();
@@ -415,10 +422,12 @@ internal static partial class Program
 
             // Local sharing reads the stored folders and peers, then binds discovery, the encrypted
             // listener and (when a web share exists) a browser file server. None of it is needed to
-            // paint the window, so it starts here instead of holding the first frame back.
-            _ = Task.Run(async () =>
-                (await Try.Run(() => ShareService.Instance.InitializeAsync()))
-                .OnFailure(ex => Log.Warning(ex, "Local sharing could not start")));
+            // paint the window, so it starts here instead of holding the first frame back. An
+            // isolated profile never opens those listeners.
+            if (!ProfileMode.IsIsolated)
+                _ = Task.Run(async () =>
+                    (await Try.Run(() => ShareService.Instance.InitializeAsync()))
+                    .OnFailure(ex => Log.Warning(ex, "Local sharing could not start")));
 
             // The window is already visible at startup; these only decide what it shows. Paths that
             // arrive now are queued until the interface reports that it is listening.
@@ -427,7 +436,7 @@ internal static partial class Program
 
             // The tray is built here on Windows, where it is a window-message object, and from
             // MainWindowCreated on Linux, where it is a toolkit object.
-            if (!OperatingSystem.IsLinux())
+            if (!OperatingSystem.IsLinux() && tray is not null)
                 StartTray(tray);
 
             manager.Run();
@@ -479,7 +488,7 @@ internal static partial class Program
 #if !DEBUG
         manager.Scheme = AppSchemeHandler.Create(Constants.DataDirectory, typeof(Program).Assembly);
 #endif
-        manager.IconPath = AppIcon.EnsureExtracted(typeof(Program).Assembly, Constants.Name);
+        manager.IconPath = AppIconFile.EnsureExtracted(typeof(Program).Assembly, Constants.DataDirectory);
         manager.Picker = picker;
 
         var settings = SettingsService.Instance.Current;
@@ -496,18 +505,21 @@ internal static partial class Program
     ///     Opens the rolling log where the profile lives. The shared logger always targets the real
     ///     per-user folder, so an isolated profile writes its own log instead of touching that one.
     /// </summary>
-    private static void InitializeLogging()
+    private static void InitializeLogging() => ConfigureLogging("app");
+
+    /// <summary>Sets up the rolling file log for one of this app's runs or helpers.</summary>
+    internal static void ConfigureLogging(string prefix)
     {
-        if (Constants.ProfileDirectory is null)
+        if (!ProfileMode.IsIsolated)
         {
-            Logging.Initialize(Constants.Name, "app");
+            Logging.Initialize(Constants.Name, prefix);
             return;
         }
 
         Log.Logger = new LoggerConfiguration()
             .MinimumLevel.Information()
             .WriteTo.File(
-                Path.Combine(Constants.LogDirectory, "app-.log"),
+                Path.Combine(Constants.LogDirectory, $"{prefix}-.log"),
                 rollingInterval: RollingInterval.Day,
                 retainedFileCountLimit: 7,
                 shared: true)
@@ -608,6 +620,9 @@ internal static partial class Program
     [SupportedOSPlatform("windows")]
     private static int RunStartupTask(string[] args)
     {
+        if (ProfileMode.IsIsolated)
+            return 1;
+
         var index = Array.IndexOf(args, Constants.StartupTaskArgument);
         if (index < 0 || index + 1 >= args.Length)
             return 2;
@@ -720,7 +735,7 @@ internal static partial class Program
                         new XElement(ns + "Arguments", Constants.AutostartArgument),
                         new XElement(ns + "WorkingDirectory", Path.GetDirectoryName(executable) ?? "")))));
 
-        var path = Path.Combine(Path.GetTempPath(), $"yafm-task-{Guid.NewGuid():N}.xml");
+        var path = Path.Combine(Constants.TempDirectory, $"yafm-task-{Guid.NewGuid():N}.xml");
         using var writer = new StreamWriter(path, false, new UnicodeEncoding(false, true));
         document.Save(writer);
         return path;
@@ -787,7 +802,7 @@ internal static partial class Program
 
     private static async Task RunOrphansReportAsync(string[] args)
     {
-        Logging.Initialize(Constants.Name, "cleanup");
+        ConfigureLogging("cleanup");
 
         try
         {

@@ -20,8 +20,9 @@
     The workspace defaults to M:\yafm-demo rather than a folder under %TEMP%, because the paths
     appear in the screenshots and a temporary path would expose the user name. If M: is not
     available, pass -Root on any existing drive. The folder is removed afterwards unless -Keep is
-    passed. A folder that already exists is only reused when this script created it (it carries a
-    .yafm-screenshot marker); otherwise the script refuses instead of deleting user data.
+    passed. An existing folder is only replaced when it carries the exact .yafm-screenshot JSON
+    marker created by this script for that root and -Force is passed; dangerous roots (drive roots,
+    the user profile, temp, the repository or anything containing it) are always refused.
 
 .PARAMETER Exe
     Path to the release executable. When omitted, the script looks beside the publish output and
@@ -44,6 +45,10 @@
 .PARAMETER Keep
     Leave the workspace and the application profile on disk for inspection. The application is
     still closed.
+
+.PARAMETER Force
+    Replace an existing workspace only when it has a valid marker created by this script for the
+    exact same -Root. Without this switch an existing marked workspace is refused.
 
 .PARAMETER TimeoutSeconds
     How long the capture helper waits for the window and each page to become ready. Default: 60.
@@ -68,12 +73,13 @@ param(
     [ValidateRange(320, 8192)][int]$Width = 1400,
     [ValidateRange(240, 8192)][int]$Height = 900,
     [switch]$Keep,
+    [switch]$Force,
     [ValidateRange(5, 600)][int]$TimeoutSeconds = 60
 )
 
 $ErrorActionPreference = 'Stop'
 
-$repoRoot = Split-Path $PSScriptRoot -Parent
+$repoRoot = [System.IO.Path]::GetFullPath((Split-Path $PSScriptRoot -Parent))
 if (-not $Output) {
     $Output = Join-Path $repoRoot 'docs'
 }
@@ -94,7 +100,106 @@ if (-not $Exe) {
 
 $Exe = (Resolve-Path -LiteralPath $Exe).Path
 $Output = [System.IO.Path]::GetFullPath($Output)
-$rootFull = [System.IO.Path]::GetFullPath($Root)
+
+$script:MarkerTool = 'yafm-screenshot-workspace'
+$script:MarkerVersion = 1
+$script:PathComparison = if ([OperatingSystem]::IsWindows()) {
+    [System.StringComparison]::OrdinalIgnoreCase
+} else {
+    [System.StringComparison]::Ordinal
+}
+
+function Get-NormalizedPath([string]$Path) {
+    return [System.IO.Path]::TrimEndingDirectorySeparator([System.IO.Path]::GetFullPath($Path))
+}
+
+function Test-SamePath([string]$Left, [string]$Right) {
+    return [string]::Equals((Get-NormalizedPath $Left), (Get-NormalizedPath $Right), $script:PathComparison)
+}
+
+# True when $Ancestor is $Path itself or a parent directory of $Path.
+function Test-PathContains([string]$Ancestor, [string]$Path) {
+    $parent = Get-NormalizedPath $Ancestor
+    $child = Get-NormalizedPath $Path
+    if ([string]::Equals($parent, $child, $script:PathComparison)) {
+        return $true
+    }
+    $prefix = $parent.TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar) +
+        [System.IO.Path]::DirectorySeparatorChar
+    return $child.StartsWith($prefix, $script:PathComparison)
+}
+
+function Assert-SafeWorkspaceRoot([string]$Path) {
+    $full = Get-NormalizedPath $Path
+    $volumeRoot = Get-NormalizedPath ([System.IO.Path]::GetPathRoot($full))
+    if (-not $volumeRoot -or (Test-SamePath $full $volumeRoot)) {
+        throw "Refusing dangerous workspace root '$full': it is a drive or volume root."
+    }
+
+    $homeDir = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
+    $protected = @(
+        $repoRoot,
+        $homeDir,
+        $env:USERPROFILE,
+        $env:HOME,
+        [System.IO.Path]::GetTempPath()
+    ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+        ForEach-Object { Get-NormalizedPath $_ } |
+        Select-Object -Unique
+
+    foreach ($protectedPath in $protected) {
+        if (Test-PathContains $full $protectedPath) {
+            throw "Refusing dangerous workspace root '$full': it contains protected path '$protectedPath'."
+        }
+        if (Test-PathContains $protectedPath $full) {
+            throw "Refusing dangerous workspace root '$full': it is inside protected path '$protectedPath'."
+        }
+    }
+}
+
+function Test-ScreenshotMarker([string]$Workspace, [string]$MarkerPath) {
+    if (-not (Test-Path -LiteralPath $MarkerPath -PathType Leaf)) {
+        return $false
+    }
+
+    try {
+        $data = [System.IO.File]::ReadAllText($MarkerPath) | ConvertFrom-Json -ErrorAction Stop
+        if ($null -eq $data -or $data -isnot [System.Management.Automation.PSCustomObject]) {
+            return $false
+        }
+
+        $names = @($data.PSObject.Properties.Name | Sort-Object)
+        if ($names.Count -ne 3 -or ($names -join ',') -ne 'root,tool,version') {
+            return $false
+        }
+        if ($data.tool -isnot [string] -or $data.tool -ne $script:MarkerTool) {
+            return $false
+        }
+        if (-not (($data.version -is [int]) -or ($data.version -is [long])) -or [long]$data.version -ne $script:MarkerVersion) {
+            return $false
+        }
+        if ($data.root -isnot [string] -or [string]::IsNullOrWhiteSpace($data.root)) {
+            return $false
+        }
+        return Test-SamePath ([string]$data.root) $Workspace
+    }
+    catch {
+        return $false
+    }
+}
+
+function Write-ScreenshotMarker([string]$Workspace, [string]$MarkerPath) {
+    $markerJson = [ordered]@{
+        tool = $script:MarkerTool
+        version = $script:MarkerVersion
+        root = (Get-NormalizedPath $Workspace)
+    } | ConvertTo-Json -Compress
+    [System.IO.File]::WriteAllText($MarkerPath, $markerJson + "`n", [System.Text.UTF8Encoding]::new($false))
+}
+
+$rootFull = Get-NormalizedPath $Root
+Assert-SafeWorkspaceRoot $rootFull
+
 $marker = Join-Path $rootFull '.yafm-screenshot'
 $profileRoot = Join-Path $rootFull '.profile'
 $roaming = Join-Path $profileRoot 'roaming'
@@ -111,14 +216,20 @@ if (-not $qualifier -or -not (Test-Path -LiteralPath $qualifier)) {
 }
 
 if (Test-Path -LiteralPath $rootFull) {
-    if (-not (Test-Path -LiteralPath $marker)) {
-        throw "Refusing to reuse '$rootFull': it exists and was not created by this script. Pass another -Root, or remove it yourself."
+    if (-not (Test-Path -LiteralPath $rootFull -PathType Container)) {
+        throw "Refusing to reuse '$rootFull': it exists and is not a directory."
+    }
+    if (-not (Test-ScreenshotMarker -Workspace $rootFull -MarkerPath $marker)) {
+        throw "Refusing to reuse '$rootFull': it exists without a valid exact .yafm-screenshot marker from this script. Pass another -Root, or remove it yourself."
+    }
+    if (-not $Force) {
+        throw "Refusing to reuse existing marked workspace '$rootFull' without -Force. Pass -Force to replace it, or remove it yourself."
     }
     Remove-Item -LiteralPath $rootFull -Recurse -Force
 }
 
 New-Item -ItemType Directory -Path $rootFull, $roaming, $local, $staging -Force | Out-Null
-[System.IO.File]::WriteAllText($marker, "Disposable screenshot workspace created by scripts/update-screenshots.ps1.`n")
+Write-ScreenshotMarker -Workspace $rootFull -MarkerPath $marker
 
 # A partial settings file is enough: values not listed here keep the app's fresh-install defaults,
 # including the default overview banner. The workspace setup makes the captures deterministic:
@@ -256,21 +367,26 @@ finally {
     if ($Keep) {
         Write-Host "Kept workspace and profile at $rootFull"
     }
-    elseif (Test-Path -LiteralPath $marker) {
-        for ($attempt = 0; $attempt -lt 12; $attempt++) {
-            try {
-                Remove-Item -LiteralPath $rootFull -Recurse -Force -ErrorAction Stop
-                break
-            }
-            catch {
-                Start-Sleep -Milliseconds 300
-            }
-        }
-        if (Test-Path -LiteralPath $rootFull) {
-            Write-Warning "Could not remove '$rootFull' completely (files may still be open); remove it manually."
+    elseif (Test-Path -LiteralPath $rootFull) {
+        if (-not (Test-ScreenshotMarker -Workspace $rootFull -MarkerPath $marker)) {
+            Write-Warning "Not removing '$rootFull': its .yafm-screenshot marker is missing or invalid."
         }
         else {
-            Write-Host "Removed workspace $rootFull"
+            for ($attempt = 0; $attempt -lt 12; $attempt++) {
+                try {
+                    Remove-Item -LiteralPath $rootFull -Recurse -Force -ErrorAction Stop
+                    break
+                }
+                catch {
+                    Start-Sleep -Milliseconds 300
+                }
+            }
+            if (Test-Path -LiteralPath $rootFull) {
+                Write-Warning "Could not remove '$rootFull' completely (files may still be open); remove it manually."
+            }
+            else {
+                Write-Host "Removed workspace $rootFull"
+            }
         }
     }
 }

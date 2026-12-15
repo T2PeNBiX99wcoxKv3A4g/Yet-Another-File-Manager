@@ -17,7 +17,11 @@ internal static class WindowsIntegration
     private const string CapabilitiesPath = @"Software\YetAnotherFileManager\Capabilities";
 
     /// <summary>Writes the category for whichever handlers are on, and removes it when none is.</summary>
-    public static void Refresh(AppSettings settings) =>
+    public static void Refresh(AppSettings settings)
+    {
+        if (!ProfileMode.AllowsSystemIntegration(ProfileMode.IsIsolated))
+            return;
+
         Try.Run(() =>
         {
             if (!OperatingSystem.IsWindows())
@@ -34,6 +38,7 @@ internal static class WindowsIntegration
 
             Register(executable, settings.ArchiveHandler == true, settings.LinksEnabled == true);
         }).OnFailure(ex => Log.Warning(ex, "Could not register the app's capabilities"));
+    }
 
     [SupportedOSPlatform("windows")]
     private static void Register(string executable, bool archive, bool links)

@@ -213,7 +213,9 @@ internal partial class WindowManager
         _mainWindowReady = true;
 
         // The recycle bin changes outside the app; the watcher lets its page refresh on a ping.
-        _ = Task.Run(RecycleBin.StartWatching);
+        // An isolated profile stays off the real machine's recycle-bin watchers.
+        if (!ProfileMode.IsIsolated)
+            _ = Task.Run(RecycleBin.StartWatching);
 
         if (!_readyLogged)
         {
@@ -501,7 +503,7 @@ internal partial class WindowManager
             // Photino drops a Start Menu shortcut for toast registration. That is wanted for the
             // main window, but a transient picker must not leave one named after its title.
             // An isolated profile also stays out of the Start Menu shortcut notifications register.
-            .SetNotificationsEnabled(Picker is null && Constants.ProfileDirectory is null)
+            .SetNotificationsEnabled(Picker is null && !ProfileMode.IsIsolated)
             .SetUseOsDefaultSize(false)
             .SetUseOsDefaultLocation(false)
             .SetSize(new(width, height))
@@ -565,7 +567,7 @@ internal partial class WindowManager
                 // Photino registers for notifications by writing a Start Menu shortcut named after
                 // the executable; the installer writes one named after the app, so the copy is
                 // renamed or removed here and only one entry stays.
-                if (Picker is null && Constants.ProfileDirectory is null)
+                if (Picker is null && !ProfileMode.IsIsolated)
                     StartMenuShortcut.Adopt(Constants.WindowTitle, Constants.Name);
             }
             else if (OperatingSystem.IsLinux())
@@ -592,7 +594,7 @@ internal partial class WindowManager
                 _ = Task.Delay(TimeSpan.FromSeconds(10)).ContinueWith(_ => HideWhenRendered());
             }
 
-            if (Picker is null && Constants.ProfileDirectory is null)
+            if (Picker is null && !ProfileMode.IsIsolated)
                 PhotinoNotifications.Attach(window);
 
             MainWindowCreated?.Invoke();

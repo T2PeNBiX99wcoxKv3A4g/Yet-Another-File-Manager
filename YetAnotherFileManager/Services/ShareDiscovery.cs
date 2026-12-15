@@ -33,6 +33,18 @@ internal partial class ShareDiscovery
 
     public void Apply(bool enabled, string deviceName)
     {
+        if (!ProfileMode.AllowsNetworkListeners(ProfileMode.IsIsolated))
+        {
+            lock (_gate)
+            {
+                StopQuery();
+                StopSocket();
+                _found.Clear();
+            }
+
+            return;
+        }
+
         lock (_gate)
         {
             _deviceName = deviceName;

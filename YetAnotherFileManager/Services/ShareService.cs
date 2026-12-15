@@ -37,6 +37,10 @@ internal partial class ShareService
     /// <summary>Reads the stored shares and peers and starts discovery, the listener and the web server.</summary>
     public async Task InitializeAsync()
     {
+        // An isolated profile never opens listeners, discovery or the web share server.
+        if (!ProfileMode.AllowsNetworkListeners(ProfileMode.IsIsolated))
+            return;
+
         await ShareStore.Instance.InitializeAsync();
         await SharePeerStore.Instance.InitializeAsync();
         await ShareDeviceStore.Instance.InitializeAsync();
@@ -274,6 +278,9 @@ internal partial class ShareService
     public void OnPeerPaired(SharePeer peer)
     {
         Constants.Logger.Information("Device {Name} ({Id}) is paired for sharing", peer.Name, peer.Id);
+        if (ProfileMode.IsIsolated)
+            return;
+
         _ = RefreshCatalogAsync(peer, true);
         _ = PushPeersAsync();
     }
@@ -282,6 +289,10 @@ internal partial class ShareService
 
     private Task<NativeResponse?> StartPairAsync(NativeContext context)
     {
+        if (!ProfileMode.AllowsNetworkListeners(ProfileMode.IsIsolated))
+            return Task.FromResult<NativeResponse?>(context.Fail("share.pair.start.result",
+                "Sharing is disabled in an isolated profile."));
+
         var request = context.Payload<SharePairStartRequest>();
         if (request is not { Host.Length: > 0, Port: > 0 })
             return Task.FromResult<NativeResponse?>(context.Fail("share.pair.start.result",
@@ -348,6 +359,9 @@ internal partial class ShareService
     /// <summary>Called whenever discovery sees a device appear or disappear.</summary>
     public void OnDiscoveryChanged()
     {
+        if (ProfileMode.IsIsolated)
+            return;
+
         foreach (var device in ShareDiscovery.Instance.Snapshot())
         {
             var peer = SharePeerStore.Instance.Find(device.Id);
@@ -411,6 +425,9 @@ internal partial class ShareService
     /// <summary>Fetches a paired device's share catalogue, at most once every few seconds.</summary>
     private async Task RefreshCatalogAsync(SharePeer peer, bool force)
     {
+        if (ProfileMode.IsIsolated)
+            return;
+
         var now = Environment.TickCount64;
         if (!force && _refreshing.TryGetValue(peer.Id, out var last) && now - last < CatalogFreshFor.TotalMilliseconds)
             return;
@@ -493,6 +510,10 @@ internal partial class ShareService
 
     private static Task<NativeResponse?> BrowseAsync(NativeContext context)
     {
+        if (ProfileMode.IsIsolated)
+            return Task.FromResult<NativeResponse?>(context.Fail("share.browse.result",
+                "Sharing is disabled in an isolated profile."));
+
         var request = context.Payload<ShareBrowseRequest>();
         if (request is not { DeviceId.Length: > 0, ShareId.Length: > 0 })
             return Task.FromResult<NativeResponse?>(context.Fail("share.browse.result",
@@ -559,6 +580,10 @@ internal partial class ShareService
 
     private static Task<NativeResponse?> DownloadAsync(NativeContext context)
     {
+        if (ProfileMode.IsIsolated)
+            return Task.FromResult<NativeResponse?>(context.Fail("share.download.result",
+                "Sharing is disabled in an isolated profile."));
+
         var request = context.Payload<ShareDownloadRequest>();
         if (request is not { DeviceId.Length: > 0, ShareId.Length: > 0, Path.Length: > 0 })
             return Task.FromResult<NativeResponse?>(context.Fail("share.download.result",
@@ -630,7 +655,7 @@ internal partial class ShareService
             .Split('/', StringSplitOptions.RemoveEmptyEntries)
             .Select(segment => segment is "." or ".." ? "_" : segment.Replace(':', '_'));
 
-        return Path.Combine(Path.GetTempPath(), "yafm-share", request.DeviceId, request.ShareId,
+        return Path.Combine(Constants.TempDirectory, "yafm-share", request.DeviceId, request.ShareId,
             Path.Combine(segments.ToArray()));
     }
 

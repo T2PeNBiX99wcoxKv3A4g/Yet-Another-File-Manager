@@ -18,7 +18,11 @@ internal static class ArchiveAssociations
 
     private static readonly string[] Associations = ArchiveFormats.Associations;
 
-    public static void Apply(bool enabled) =>
+    public static void Apply(bool enabled)
+    {
+        if (!ProfileMode.AllowsSystemIntegration(ProfileMode.IsIsolated))
+            return;
+
         Try.Run(() =>
         {
             if (OperatingSystem.IsWindows())
@@ -26,6 +30,7 @@ internal static class ArchiveAssociations
             else if (OperatingSystem.IsLinux())
                 ApplyLinux(enabled);
         }).OnFailure(ex => Log.Warning(ex, "Could not apply the archive associations"));
+    }
 
     /// <summary>
     ///     Reports the handler currently stored for the app's ProgId. A matching ProgId that points
@@ -35,7 +40,7 @@ internal static class ArchiveAssociations
     {
         // A disposable profile has no shell registration of its own; do not surface the real
         // account's registration (it would name the installed copy's path in screenshots).
-        if (Constants.ProfileDirectory is not null)
+        if (ProfileMode.IsIsolated)
             return new(false, false, null);
 
         if (OperatingSystem.IsLinux())
@@ -195,7 +200,7 @@ internal static class ArchiveAssociations
 
     private static void Retire(string[] extensions)
     {
-        if (!OperatingSystem.IsWindows())
+        if (ProfileMode.IsIsolated || !OperatingSystem.IsWindows())
             return;
 
         var backups = AssociationBackupStore.Read();

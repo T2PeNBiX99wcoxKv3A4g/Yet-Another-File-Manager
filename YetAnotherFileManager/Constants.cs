@@ -160,6 +160,7 @@ public static class Constants
     /// <summary>The isolated profile root, or null when the app uses the normal per-user folders.</summary>
     internal static string? ProfileDirectory =>
         Environment.GetEnvironmentVariable(ProfileEnvironmentVariable) is { Length: > 0 } configured
+        && !string.IsNullOrWhiteSpace(configured)
             ? Path.GetFullPath(configured)
             : null;
 
@@ -181,6 +182,14 @@ public static class Constants
 
     /// <summary>Where the rolling log files are written, next to the settings.</summary>
     internal static string LogDirectory => EnsureDirectory(Path.Combine(SettingsDirectory, "logs"));
+
+    /// <summary>
+    ///     Where this app stages temporary files. An isolated profile keeps them under its own root so
+    ///     nothing is shared with, or left in, the real user's temp folder.
+    /// </summary>
+    internal static string TempDirectory => ProfileDirectory is { } profile
+        ? EnsureDirectory(Path.Combine(profile, "local", "temp"))
+        : Path.GetTempPath();
 
     private static string EnsureDirectory(string path)
     {

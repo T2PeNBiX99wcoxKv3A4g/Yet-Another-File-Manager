@@ -102,10 +102,10 @@ internal static class ElevatedOperation
         if (!await ElevationPrompt.AskAsync(request.Kind, target))
             return Denied();
 
-        var requestPath = Path.Combine(Path.GetTempPath(), $"yafm-op-{id}.json");
-        var resultPath = Path.Combine(Path.GetTempPath(), $"yafm-op-{id}.result.json");
-        var progressPath = Path.Combine(Path.GetTempPath(), $"yafm-op-{id}.progress.json");
-        var cancelPath = Path.Combine(Path.GetTempPath(), $"yafm-op-{id}.cancel");
+        var requestPath = Path.Combine(Constants.TempDirectory, $"yafm-op-{id}.json");
+        var resultPath = Path.Combine(Constants.TempDirectory, $"yafm-op-{id}.result.json");
+        var progressPath = Path.Combine(Constants.TempDirectory, $"yafm-op-{id}.progress.json");
+        var cancelPath = Path.Combine(Constants.TempDirectory, $"yafm-op-{id}.cancel");
         request = request with { ProgressPath = progressPath, CancelPath = cancelPath };
 
         using var stop = new CancellationTokenSource();
@@ -211,7 +211,7 @@ internal static class ElevatedOperation
             return 2;
 
         IsHelper = true;
-        Logging.Initialize(Constants.Name, "elevated");
+        Program.ConfigureLogging("elevated");
         SettingsService.Instance.LoadAsync().GetAwaiter().GetResult();
 
         var requestPath = args[index + 1];

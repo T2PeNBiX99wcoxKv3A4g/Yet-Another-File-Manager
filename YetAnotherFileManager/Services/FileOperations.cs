@@ -146,7 +146,7 @@ internal static partial class FileOperations
     [SupportedOSPlatform("windows")]
     private static async Task<bool> WriteThroughHelperAsync(string directory, string path, byte[] content)
     {
-        var temporary = Path.Combine(Path.GetTempPath(), $"yafm-{Guid.NewGuid():N}{Path.GetExtension(path)}");
+        var temporary = Path.Combine(Constants.TempDirectory, $"yafm-{Guid.NewGuid():N}{Path.GetExtension(path)}");
 
         try
         {

@@ -35,6 +35,11 @@ internal partial class StartupService
 
     private StartupService()
     {
+        // An isolated profile has no real logon entry to reconcile, and must not read or rewrite
+        // the user's Startup folder, scheduled task or systemd unit.
+        if (ProfileMode.IsIsolated)
+            return;
+
         // This runs before the window exists and the work below spawns schtasks, which is slow when
         // the machine is still busy logging on. Nothing on screen needs the answer, so it runs
         // beside startup instead of holding the window back.
@@ -47,6 +52,9 @@ internal partial class StartupService
     /// <summary>Removes the logon entry the other mode owns, once the stored mode is confirmed.</summary>
     private async Task ReconcileAsync()
     {
+        if (ProfileMode.IsIsolated)
+            return;
+
         var mode = SettingsService.Instance.Current.Startup;
 
         // The filesystem says which entry is live: a shortcut that still starts this copy counts,
@@ -75,7 +83,7 @@ internal partial class StartupService
     }
 
     /// <summary>True where a per-user login entry can be written.</summary>
-    public static bool IsSupported => StartupRegistration.IsSupported;
+    public static bool IsSupported => ProfileMode.AllowsStartupEntry(ProfileMode.IsIsolated) && StartupRegistration.IsSupported;
 
     private static string? Executable => Environment.ProcessPath;
 
@@ -89,6 +97,9 @@ internal partial class StartupService
     [NativeMessage("app.startup")]
     private async Task<NativeResponse?> StatusAsync(NativeContext context)
     {
+        if (ProfileMode.IsIsolated)
+            return context.Reply("app.startup.result", new StartupStatusPayload(false, "none", false, null));
+
         var stored = SettingsService.Instance.Current.Startup;
         var active = await IsActiveAsync(stored);
 
@@ -108,17 +119,26 @@ internal partial class StartupService
     }
 
     /// <summary>Stores the mode the filesystem already shows, so the page and the file agree.</summary>
-    private static void Adopt(string mode) =>
+    private static void Adopt(string mode)
+    {
+        if (ProfileMode.IsIsolated)
+            return;
+
         _ = Task.Run(() => SettingsService.Instance.UpdateSilentlyAsync(settings => settings with
         {
             StartupMode = mode
         }));
+    }
 
     [NativeMessage("app.startup.set")]
     private async Task<NativeResponse?> SetAsync(NativeContext context)
     {
         var requestedMode = context.Payload<StartupSetRequest>()?.Mode;
         var mode = requestedMode is "shortcut" or "task" ? requestedMode : "none";
+
+        if (ProfileMode.IsIsolated)
+            return context.Reply("app.startup.set.result", new StartupStatusPayload(false, "none", false,
+                "Startup entries are disabled in an isolated profile."));
 
         if (!IsSupported)
             return context.Reply("app.startup.set.result", new StartupStatusPayload(false, "none", false,
@@ -139,6 +159,9 @@ internal partial class StartupService
 
     private async Task<string> StatusModeAsync()
     {
+        if (ProfileMode.IsIsolated)
+            return "none";
+
         var stored = SettingsService.Instance.Current.Startup;
         if (await IsActiveAsync(stored))
             return stored;
@@ -149,6 +172,9 @@ internal partial class StartupService
     /// <summary>Applies one mode and removes the other mechanism.</summary>
     private async Task<(bool Ok, string? Error)> ApplyAsync(string mode, bool interactive = false)
     {
+        if (ProfileMode.IsIsolated)
+            return (false, "Startup entries are disabled in an isolated profile.");
+
         switch (mode)
         {
             case "shortcut":
@@ -175,6 +201,9 @@ internal partial class StartupService
 
     private async Task<bool> IsActiveAsync(string mode)
     {
+        if (ProfileMode.IsIsolated)
+            return false;
+
         switch (mode)
         {
             case "shortcut":

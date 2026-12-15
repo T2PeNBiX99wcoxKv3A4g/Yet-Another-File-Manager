@@ -244,7 +244,7 @@ internal static class Thumbnails
         if (string.IsNullOrEmpty(executable))
             return null;
 
-        var output = Path.Combine(Path.GetTempPath(), $"yafm-pdf-{Guid.NewGuid():N}.png");
+        var output = Path.Combine(Constants.TempDirectory, $"yafm-pdf-{Guid.NewGuid():N}.png");
 
         try
         {

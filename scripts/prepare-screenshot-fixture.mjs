@@ -3,10 +3,17 @@
 //
 // Everything is generated locally with Node's standard library: text files, valid ZIP archives
 // and small PNG pictures drawn pixel by pixel. No user folder is read and no package is installed.
+// A new root receives the .yafm-screenshot marker; an existing root is only written when that
+// marker is valid for the exact same root. Dangerous roots (drive roots, user profile, temp, the
+// repository or anything containing it) are refused.
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
+
+const MARKER_TOOL = "yafm-screenshot-workspace";
+const MARKER_VERSION = 1;
 
 const args = parseArgs(process.argv.slice(2));
 const root = args.root;
@@ -16,10 +23,40 @@ if (!root) {
     process.exit(2);
 }
 
-const fullRoot = path.resolve(root);
-const fixedTime = new Date(2026, 10, 4, 19, 2, 0);
+const fullRoot = normalizePath(root);
 
-fs.mkdirSync(fullRoot, {recursive: true});
+try {
+    assertSafeWorkspaceRoot(fullRoot);
+} catch (error) {
+    console.error(error.message);
+    process.exit(2);
+}
+
+const markerPath = path.join(fullRoot, ".yafm-screenshot");
+let rootExists = false;
+try {
+    const info = fs.lstatSync(fullRoot);
+    rootExists = true;
+    if (!info.isDirectory())
+        throw new Error(`Refusing to use '${fullRoot}': it exists and is not a directory.`);
+} catch (error) {
+    if (error?.code !== "ENOENT") {
+        console.error(error?.message ?? error);
+        process.exit(1);
+    }
+}
+
+if (rootExists) {
+    if (!hasValidMarker(fullRoot, markerPath)) {
+        console.error(`Refusing to write into '${fullRoot}': it exists without a valid exact .yafm-screenshot marker from this script. Pass a new -Root, or remove it yourself.`);
+        process.exit(1);
+    }
+} else {
+    fs.mkdirSync(fullRoot, {recursive: true});
+    writeMarker(fullRoot, markerPath);
+}
+
+const fixedTime = new Date(2026, 10, 4, 19, 2, 0);
 
 const projects = path.join(fullRoot, "Projects");
 const photos = path.join(fullRoot, "Photos");
@@ -111,6 +148,74 @@ function parseArgs(argv) {
         parsed[key] = value;
     }
     return parsed;
+}
+
+function normalizePath(value) {
+    const resolved = path.resolve(value);
+    const volumeRoot = path.parse(resolved).root;
+    return resolved === volumeRoot ? resolved : resolved.replace(/[\\/]+$/, "");
+}
+
+function pathKey(value) {
+    const normalized = normalizePath(value);
+    return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
+function samePath(left, right) {
+    return pathKey(left) === pathKey(right);
+}
+
+/** True when ancestor is target itself or a parent directory of target. */
+function isInsideOrEqual(ancestor, target) {
+    const parent = pathKey(ancestor);
+    const child = pathKey(target);
+    if (parent === child) return true;
+    const prefix = parent.endsWith(path.sep) ? parent : parent + path.sep;
+    return child.startsWith(prefix);
+}
+
+function assertSafeWorkspaceRoot(directory) {
+    const volumeRoot = path.parse(directory).root;
+    if (!volumeRoot || samePath(directory, volumeRoot))
+        throw new Error(`Refusing dangerous workspace root '${directory}': it is a drive or volume root.`);
+
+    const repoRoot = path.resolve(import.meta.dirname, "..");
+    const protectedRoots = [repoRoot, os.homedir(), process.env.USERPROFILE, process.env.HOME, os.tmpdir()]
+        .filter((value) => typeof value === "string" && value.trim().length > 0);
+
+    for (const protectedRoot of protectedRoots) {
+        if (isInsideOrEqual(directory, protectedRoot))
+            throw new Error(`Refusing dangerous workspace root '${directory}': it contains protected path '${protectedRoot}'.`);
+        if (isInsideOrEqual(protectedRoot, directory))
+            throw new Error(`Refusing dangerous workspace root '${directory}': it is inside protected path '${protectedRoot}'.`);
+    }
+}
+
+function hasValidMarker(directory, file) {
+    try {
+        const info = fs.lstatSync(file);
+        if (!info.isFile())
+            return false;
+
+        const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+            return false;
+        if (Object.keys(parsed).sort().join(",") !== "root,tool,version")
+            return false;
+        if (parsed.tool !== MARKER_TOOL || parsed.version !== MARKER_VERSION || typeof parsed.root !== "string")
+            return false;
+        if (parsed.root.trim().length === 0)
+            return false;
+
+        return samePath(parsed.root, directory);
+    } catch {
+        return false;
+    }
+}
+
+function writeMarker(directory, file) {
+    const marker = {tool: MARKER_TOOL, version: MARKER_VERSION, root: directory};
+    fs.writeFileSync(file, JSON.stringify(marker) + "\n", {encoding: "utf8", flag: "wx"});
 }
 
 function writeTree(directory, files) {

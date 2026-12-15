@@ -29,7 +29,7 @@ internal static class UrlScheme
     {
         // A disposable profile has no shell registration of its own; do not surface the real
         // account's registration (it would name the installed copy's path in screenshots).
-        if (Constants.ProfileDirectory is not null)
+        if (ProfileMode.IsIsolated)
             return new(false, false, null);
 
         if (OperatingSystem.IsLinux())
@@ -84,6 +84,9 @@ internal static class UrlScheme
 
     public static bool Register()
     {
+        if (!ProfileMode.AllowsSystemIntegration(ProfileMode.IsIsolated))
+            return false;
+
         if (OperatingSystem.IsLinux())
             return RegisterLinux();
 
@@ -140,6 +143,9 @@ internal static class UrlScheme
 
     public static bool Unregister()
     {
+        if (!ProfileMode.AllowsSystemIntegration(ProfileMode.IsIsolated))
+            return false;
+
         if (OperatingSystem.IsLinux())
             LinuxDesktop.Remove(DesktopName);
         else if (OperatingSystem.IsWindows())

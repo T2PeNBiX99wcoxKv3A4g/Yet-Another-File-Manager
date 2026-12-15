@@ -99,6 +99,9 @@ internal sealed class SettingsService : SettingsServiceBase<SettingsService, App
 
     protected override void OnSaved(AppSettings settings)
     {
+        if (ProfileMode.IsIsolated)
+            return;
+
         GlobalHotkey.Apply(settings.GlobalHotkey, () => WindowManager.Instance.ShowMainWindow());
 
         // The share server follows the port and the HTTPS switch, so a save reapplies them; it does

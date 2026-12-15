@@ -19,7 +19,7 @@ internal partial class SharePeerServer
 
     public void Apply(bool enabled)
     {
-        if (!enabled)
+        if (!enabled || !ProfileMode.AllowsNetworkListeners(ProfileMode.IsIsolated))
         {
             Stop();
             return;

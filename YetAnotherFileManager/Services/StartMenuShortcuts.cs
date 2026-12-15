@@ -20,6 +20,9 @@ internal static class StartMenuShortcuts
 {
     public static async Task<StartMenuPayload> CreateAsync(string path, string scope, bool pin)
     {
+        if (!ProfileMode.AllowsSystemIntegration(ProfileMode.IsIsolated))
+            return new(false, null, false, "Start menu shortcuts are disabled in an isolated profile.");
+
         if (string.IsNullOrWhiteSpace(path) || (!File.Exists(path) && !Directory.Exists(path)))
             return new(false, null, false, "The item no longer exists.");
 
@@ -40,6 +43,9 @@ internal static class StartMenuShortcuts
     /// <summary>The elevated helper's entry point; the shortcut and its pin are its whole job.</summary>
     public static int RunHelper(string[] args)
     {
+        if (!ProfileMode.AllowsSystemIntegration(ProfileMode.IsIsolated))
+            return 1;
+
         var index = Array.IndexOf(args, Constants.StartMenuShortcutArgument);
         if (index < 0 || args.Length < index + 4)
             return 2;

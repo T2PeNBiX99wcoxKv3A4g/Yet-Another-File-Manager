@@ -119,6 +119,10 @@ internal static class RecycleBin
     /// </summary>
     public static void StartWatching()
     {
+        // An isolated profile does not watch the machine's real recycle bins.
+        if (ProfileMode.IsIsolated)
+            return;
+
         lock (WatchGate)
         {
             if (_watching)
