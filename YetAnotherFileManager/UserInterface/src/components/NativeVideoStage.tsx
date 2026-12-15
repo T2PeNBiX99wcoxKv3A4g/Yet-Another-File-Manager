@@ -9,11 +9,10 @@ import {
     formatTime,
     MediaControlRow,
     MediaControls,
-    MediaIconButton,
     MediaTimes,
+    MediaVolumeControl,
     VideoStage,
 } from "../ui/mediaControls";
-import {SpeakerIcon, SpeakerMutedIcon} from "../ui/mediaIcons";
 import {FileIcon, PlayIcon} from "./Icons";
 
 interface NativeVideoStageProps {
@@ -70,6 +69,7 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
     const [duration, setDuration] = useState(0);
     const [position, setPosition] = useState(0);
     const [audioOn, setAudioOn] = useState(videoAudio);
+    const [volume, setVolume] = useState(1);
     const [frameShown, setFrameShown] = useState(false);
 
     const stageRef = useRef<HTMLDivElement | null>(null);
@@ -82,6 +82,7 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
     const durationRef = useRef(0);
     const autoplayRef = useRef(videoAutoplay);
     const audioOnRef = useRef(videoAudio);
+    const volumeRef = useRef(1);
     const audioContextRef = useRef<AudioContext | null>(null);
     const gainNodeRef = useRef<GainNode | null>(null);
     const sourcesRef = useRef<AudioBufferSourceNode[]>([]);
@@ -133,7 +134,7 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
             }
 
             const gain = context.createGain();
-            gain.gain.value = audioOnRef.current ? 1 : 0;
+            gain.gain.value = audioOnRef.current ? volumeRef.current : 0;
             gain.connect(context.destination);
             audioContextRef.current = context;
             gainNodeRef.current = gain;
@@ -143,6 +144,13 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
             void context.resume().catch(() => undefined);
 
         return context;
+    };
+
+    /** Writes the current mute and volume state into the WebAudio gain node. */
+    const applyGain = () => {
+        const gain = gainNodeRef.current;
+        if (gain)
+            gain.gain.value = audioOnRef.current ? volumeRef.current : 0;
     };
 
     /** Schedules converted stereo frames on WebAudio in the same way the old main-thread path did. */
@@ -300,11 +308,15 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
     };
 
     useEffect(() => {
+        // A new file starts at full slider volume; toggling the setting mid-file keeps the slider.
+        volumeRef.current = 1;
+        setVolume(1);
+    }, [path]);
+
+    useEffect(() => {
         audioOnRef.current = videoAudio;
         setAudioOn(videoAudio);
-
-        const gain = gainNodeRef.current;
-        if (gain) gain.gain.value = videoAudio ? 1 : 0;
+        applyGain();
         if (!videoAudio) stopAudio();
     }, [path, videoAudio]);
 
@@ -583,12 +595,33 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
 
     const toggleAudio = () => {
         const next = !audioOn;
+
+        if (next && volumeRef.current <= 0) {
+            volumeRef.current = 1;
+            setVolume(1);
+        }
+
         audioOnRef.current = next;
         setAudioOn(next);
-
-        const gain = gainNodeRef.current;
-        if (gain) gain.gain.value = next ? 1 : 0;
+        applyGain();
         if (next)
+            ensureAudio();
+        else
+            stopAudio();
+    };
+
+    const changeVolume = (next: number) => {
+        const clamped = Math.min(1, Math.max(0, next));
+        const on = clamped > 0;
+
+        volumeRef.current = clamped;
+        setVolume(clamped);
+        audioOnRef.current = on;
+        setAudioOn(on);
+        applyGain();
+        // Chunks are dropped while muted, so unmuting from the slider only brings back the next
+        // one that arrives; the gain applies at once to any sources already scheduled.
+        if (on)
             ensureAudio();
         else
             stopAudio();
@@ -658,19 +691,15 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
                                 type="range"
                                 value={Math.min(position, duration || 0)}
                             />
-                            <MediaIconButton
-                                aria-label={t(audioOn ? "mute" : "unmute")}
-                                onClick={(event) => {
-                                    event.stopPropagation();
-                                    toggleAudio();
-                                }}
-                                title={t(audioOn ? "mute" : "unmute")}
-                                type="button"
-                            >
-                                {audioOn
-                                    ? <SpeakerIcon size={15}/>
-                                    : <SpeakerMutedIcon size={15}/>}
-                            </MediaIconButton>
+                            <MediaVolumeControl
+                                audioOn={audioOn}
+                                muteLabel={t("mute")}
+                                onToggleMute={toggleAudio}
+                                onVolumeChange={changeVolume}
+                                unmuteLabel={t("unmute")}
+                                volume={volume}
+                                volumeLabel={t("volume")}
+                            />
                         </MediaControlRow>
                     </MediaControls>
                 </>

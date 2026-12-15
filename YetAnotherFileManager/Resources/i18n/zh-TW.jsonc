@@ -1138,6 +1138,7 @@
   "pause": "暫停",
   "mute": "靜音",
   "unmute": "取消靜音",
+  "volume": "音量",
   "could_not_open_this_folder": "無法開啟此資料夾",
   "this_folder_could_not_be_opened": "無法開啟此資料夾。",
   "this_folder_could_not_be_read": "無法讀取此資料夾。",

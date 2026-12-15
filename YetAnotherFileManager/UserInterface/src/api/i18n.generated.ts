@@ -1127,6 +1127,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "view": true;
         "view_only": true;
         "violet": true;
+        "volume": true;
         "walking_now": true;
         "wallpaper": true;
         "web": true;

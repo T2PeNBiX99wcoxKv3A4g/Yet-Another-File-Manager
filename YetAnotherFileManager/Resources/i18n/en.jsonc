@@ -1138,6 +1138,7 @@
   "pause": "Pause",
   "mute": "Mute",
   "unmute": "Unmute",
+  "volume": "Volume",
   "could_not_open_this_folder": "Could not open this folder",
   "this_folder_could_not_be_opened": "This folder could not be opened.",
   "this_folder_could_not_be_read": "This folder could not be read.",

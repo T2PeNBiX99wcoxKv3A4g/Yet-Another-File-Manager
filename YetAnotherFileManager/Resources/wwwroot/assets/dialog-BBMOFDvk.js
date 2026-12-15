@@ -1,22 +1,22 @@
-import{n as e,u as t,vn as n}from"./panel-CuJdu0_t.js";import"./scrollbars-64j_7wAh.js";var r=n.div`
-    ${e}
+import{gn as e,n as t,u as n}from"./panel-BdA7hLwv.js";import"./scrollbars-D4kNL76V.js";var r=e.div`
+    ${t}
     z-index: ${({$zIndex:e})=>e};
     display: grid;
     place-items: center;
     padding: 24px;
-`,i=n.div`
+`,i=e.div`
     padding: 18px 18px 14px;
     border: 1px solid var(--border-color);
     border-radius: var(--radius-md);
     background: var(--bg-secondary);
     box-shadow: var(--shadow-dialog);
-    ${t}
-`,a=n.h2`
+    ${n}
+`,a=e.h2`
     margin: 0 0 8px;
     color: var(--text-primary);
     font-size: 14px;
     font-weight: 600;
-`,o=n.div`
+`,o=e.div`
     display: flex;
     justify-content: flex-end;
     gap: 8px;

@@ -1,4 +1,6 @@
 import styled from "styled-components";
+import {Range, rangeFill} from "./inputs";
+import {SpeakerIcon, SpeakerMutedIcon} from "./mediaIcons";
 
 /** Seconds as m:ss, or h:mm:ss once the media is longer than an hour. */
 export function formatTime(seconds: number): string {
@@ -138,6 +140,72 @@ export const MediaIconButton = styled.button`
         color: #fff;
     }
 `;
+
+/** The speaker toggle and its compact slider, grouped after the seek bar. */
+const MediaVolume = styled.div`
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+    gap: 4px;
+
+    > input[type="range"] {
+        width: 54px;
+        flex: none;
+    }
+`;
+
+interface MediaVolumeControlProps {
+    /** False draws the slashed speaker; the slider keeps its level so unmuting restores it. */
+    audioOn: boolean;
+    /** Slider level in 0..1. */
+    volume: number;
+    onVolumeChange: (volume: number) => void;
+    onToggleMute: () => void;
+    /** Translated labels passed in so this shared control stays i18n-agnostic. */
+    volumeLabel: string;
+    muteLabel: string;
+    unmuteLabel: string;
+}
+
+/**
+ * The speaker button and volume slider shared by the video and audio previews. It sits in the
+ * seek row after the seek slider so both controls fit the narrow details pane and look the same.
+ */
+export function MediaVolumeControl({
+    audioOn,
+    volume,
+    onVolumeChange,
+    onToggleMute,
+    volumeLabel,
+    muteLabel,
+    unmuteLabel
+}: MediaVolumeControlProps) {
+    const toggleLabel = audioOn ? muteLabel : unmuteLabel;
+
+    return (
+        <MediaVolume>
+            <MediaIconButton
+                aria-label={toggleLabel}
+                onClick={onToggleMute}
+                title={toggleLabel}
+                type="button"
+            >
+                {audioOn ? <SpeakerIcon size={15}/> : <SpeakerMutedIcon size={15}/>}
+            </MediaIconButton>
+            <Range
+                $fill={rangeFill(volume, 0, 1)}
+                aria-label={volumeLabel}
+                max={1}
+                min={0}
+                onChange={(event) => onVolumeChange(Number(event.target.value))}
+                step={0.01}
+                title={volumeLabel}
+                type="range"
+                value={Math.min(1, Math.max(0, volume))}
+            />
+        </MediaVolume>
+    );
+}
 
 /** What a media box shows when the web view cannot decode the file: its poster or icon. */
 export const FallbackStage = styled.div`

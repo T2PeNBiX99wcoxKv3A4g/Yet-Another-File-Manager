@@ -1,4 +1,4 @@
-import{F as e,Sn as t,dn as n,un as r,vn as i,yn as a}from"./panel-CuJdu0_t.js";import{Z as o}from"./scrollbars-64j_7wAh.js";import{i as s,r as c}from"./dialog-DNs5fECs.js";var l=t(a(),1),u=`/assets/attributions-BldIQdUQ.json`,d=n(),f=i.div`
+import{F as e,_n as t,bn as n,cn as r,gn as i,ln as a}from"./panel-BdA7hLwv.js";import{Z as o}from"./scrollbars-D4kNL76V.js";import{i as s,r as c}from"./dialog-BBMOFDvk.js";var l=n(t(),1),u=`/assets/attributions-BldIQdUQ.json`,d=a(),f=i.div`
     display: flex;
     flex-direction: column;
     width: min(920px, 100%);

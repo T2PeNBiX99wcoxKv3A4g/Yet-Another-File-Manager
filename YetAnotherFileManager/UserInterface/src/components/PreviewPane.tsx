@@ -12,11 +12,10 @@ import {
     formatTime,
     MediaControlRow,
     MediaControls,
-    MediaIconButton,
     MediaTimes,
+    MediaVolumeControl,
     VideoStage,
 } from "../ui/mediaControls";
-import {SpeakerIcon, SpeakerMutedIcon} from "../ui/mediaIcons";
 import {AudioPlayer} from "./AudioPlayer";
 import {NativeVideoStage} from "./NativeVideoStage";
 import {FileIcon, FolderIcon, PlayIcon} from "./Icons";
@@ -95,6 +94,7 @@ export function PreviewPane({
     const audioAutoplay = settings?.previewAudioAutoplay ?? false;
     const [nativeMedia, setNativeMedia] = useState<string | null>(null);
     const [audioOn, setAudioOn] = useState(videoAudio);
+    const [volume, setVolume] = useState(1);
     const [playing, setPlaying] = useState(false);
     const [videoHover, setVideoHover] = useState(false);
     const [duration, setDuration] = useState(0);
@@ -158,6 +158,20 @@ export function PreviewPane({
         setAudioOn(videoAudio);
         setPdfFailed(false);
     }, [path, videoAudio]);
+
+    useEffect(() => {
+        // A new file starts at full volume; toggling the setting mid-file keeps the slider where it was.
+        setVolume(1);
+    }, [path]);
+
+    useEffect(() => {
+        const element = videoRef.current;
+        if (!element)
+            return;
+
+        element.volume = volume;
+        element.muted = !audioOn;
+    }, [audioOn, volume, media]);
 
     useEffect(() => {
         if (!previewPath || !text) {
@@ -339,15 +353,34 @@ export function PreviewPane({
     };
 
     const toggleVideoAudio = () => {
-        const element = videoRef.current;
         const next = !audioOn;
+        const nextVolume = next && volume <= 0 ? 1 : volume;
 
-        // The property is set directly too, so the change takes effect even while the element is
-        // already playing and React only patches the attribute after the click.
-        if (element)
+        if (next && volume <= 0)
+            setVolume(1);
+
+        // The properties are set directly too, so the change takes effect even while the element
+        // is already playing and React only patches the attribute after the click.
+        const element = videoRef.current;
+        if (element) {
             element.muted = !next;
+            element.volume = nextVolume;
+        }
 
         setAudioOn(next);
+    };
+
+    const changeVideoVolume = (next: number) => {
+        const clamped = Math.min(1, Math.max(0, next));
+        const element = videoRef.current;
+
+        if (element) {
+            element.volume = clamped;
+            element.muted = clamped <= 0;
+        }
+
+        setVolume(clamped);
+        setAudioOn(clamped > 0);
     };
 
     return (
@@ -396,6 +429,7 @@ export function PreviewPane({
                                             }}
                                             onLoadedMetadata={(event) => {
                                                 event.currentTarget.muted = !audioOn;
+                                                event.currentTarget.volume = volume;
                                                 setDuration(event.currentTarget.duration || 0);
                                                 setPosition(event.currentTarget.currentTime);
                                             }}
@@ -443,16 +477,15 @@ export function PreviewPane({
                                                     type="range"
                                                     value={Math.min(position, duration || 0)}
                                                 />
-                                                <MediaIconButton
-                                                    aria-label={t(audioOn ? "mute" : "unmute")}
-                                                    onClick={toggleVideoAudio}
-                                                    title={t(audioOn ? "mute" : "unmute")}
-                                                    type="button"
-                                                >
-                                                    {audioOn
-                                                        ? <SpeakerIcon size={15}/>
-                                                        : <SpeakerMutedIcon size={15}/>}
-                                                </MediaIconButton>
+                                                <MediaVolumeControl
+                                                    audioOn={audioOn}
+                                                    muteLabel={t("mute")}
+                                                    onToggleMute={toggleVideoAudio}
+                                                    onVolumeChange={changeVideoVolume}
+                                                    unmuteLabel={t("unmute")}
+                                                    volume={volume}
+                                                    volumeLabel={t("volume")}
+                                                />
                                             </MediaControlRow>
                                         </MediaControls>
                                     </VideoStage>

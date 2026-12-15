@@ -1138,6 +1138,7 @@
   "pause": "一時停止",
   "mute": "ミュート",
   "unmute": "ミュート解除",
+  "volume": "音量",
   "could_not_open_this_folder": "このフォルダーを開けませんでした",
   "this_folder_could_not_be_opened": "このフォルダーを開けませんでした。",
   "this_folder_could_not_be_read": "このフォルダーを読み取れませんでした。",
