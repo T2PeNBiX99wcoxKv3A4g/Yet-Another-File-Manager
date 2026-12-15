@@ -506,12 +506,18 @@ mod windows_impl {
     }
 
     fn menu_icon(bitmap: HBITMAP) -> Option<String> {
-        // Small handles are the HBMMENU_* sentinels, not real bitmaps.
-        if (bitmap.0 as isize) <= 16 {
+        if is_menu_sentinel(bitmap.0 as isize) {
             return None;
         }
 
         unsafe { bitmap_to_png(bitmap) }
+    }
+
+    /// Whether a menu bitmap handle is one of the <c>HBMMENU_*</c> pseudo handles. The real GDI
+    /// bitmap handles returned by <c>GetMenuItemInfoW</c> are 32-bit values sign-extended to
+    /// pointer width on 64-bit Windows, so a negative value is not by itself a sentinel.
+    fn is_menu_sentinel(handle: isize) -> bool {
+        handle == -1 || (0..=16).contains(&handle)
     }
 
     unsafe fn bitmap_to_png(bitmap: HBITMAP) -> Option<String> {
@@ -777,6 +783,19 @@ mod windows_impl {
             opaque_all(&mut pixels);
 
             assert_eq!(pixels, [0, 0, 0, 255, 30, 20, 10, 255]);
+        }
+
+        #[test]
+        fn menu_sentinels_are_not_negative_bitmap_handles() {
+            assert!(is_menu_sentinel(0));
+            assert!(is_menu_sentinel(1));
+            assert!(is_menu_sentinel(16));
+            assert!(is_menu_sentinel(-1));
+
+            // A 32-bit GDI handle with the top bit set sign-extends to this value on 64-bit Windows.
+            let sign_extended = 0xffff_ffff_9d05_3753u64 as isize;
+            assert!(!is_menu_sentinel(sign_extended));
+            assert!(!is_menu_sentinel(0x1105_45f6));
         }
 
         #[test]
