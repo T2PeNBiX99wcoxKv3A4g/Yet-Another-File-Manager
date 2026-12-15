@@ -135,7 +135,7 @@ internal sealed class ListingPages
 
     private static int Checked(bool descending, int result) => descending ? -result : result;
 
-    private static int CompareByName(ListingEntry left, ListingEntry right, bool descending)
+    internal static int CompareByName(ListingEntry left, ListingEntry right, bool descending)
     {
         var folder = FoldersFirst(left, right);
         return folder != 0
@@ -143,7 +143,7 @@ internal sealed class ListingPages
             : Checked(descending, StringComparer.OrdinalIgnoreCase.Compare(left.Name, right.Name));
     }
 
-    private static int CompareBySize(ListingEntry left, ListingEntry right, bool descending)
+    internal static int CompareBySize(ListingEntry left, ListingEntry right, bool descending)
     {
         var folder = FoldersFirst(left, right);
         if (folder != 0)
@@ -156,7 +156,7 @@ internal sealed class ListingPages
         return Checked(descending, result);
     }
 
-    private static int CompareByModified(ListingEntry left, ListingEntry right, bool descending)
+    internal static int CompareByModified(ListingEntry left, ListingEntry right, bool descending)
     {
         var folder = FoldersFirst(left, right);
         if (folder != 0)
@@ -169,7 +169,7 @@ internal sealed class ListingPages
         return Checked(descending, result);
     }
 
-    private static int CompareByCreated(ListingEntry left, ListingEntry right, bool descending)
+    internal static int CompareByCreated(ListingEntry left, ListingEntry right, bool descending)
     {
         var folder = FoldersFirst(left, right);
         if (folder != 0)
@@ -182,31 +182,37 @@ internal sealed class ListingPages
         return Checked(descending, result);
     }
 
-    private static int CompareByType(ListingEntry left, ListingEntry right, bool descending)
+    internal static int CompareByType(ListingEntry left, ListingEntry right, bool descending)
     {
         var folder = FoldersFirst(left, right);
         if (folder != 0)
             return folder;
 
-        var result = ExtensionOf(left.Name.AsSpan()).CompareTo(ExtensionOf(right.Name.AsSpan()),
-            StringComparison.OrdinalIgnoreCase);
+        var result = ExtensionOf(left).CompareTo(ExtensionOf(right), StringComparison.OrdinalIgnoreCase);
         if (result == 0)
             result = StringComparer.OrdinalIgnoreCase.Compare(left.Name, right.Name);
 
         return Checked(descending, result);
     }
 
+    /// <summary>Folders have no extension; files use the extension <see cref="Path.GetExtension(string)" /> gives.</summary>
+    private static ReadOnlySpan<char> ExtensionOf(ListingEntry entry) =>
+        entry.IsDirectory ? default : ExtensionOf(entry.Name.AsSpan());
+
     /// <summary>
     ///     The extension as <see cref="Path.GetExtension(string)" /> defines it, without allocating a
     ///     string per comparison: sorting a hundred thousand names by type makes millions of them.
     /// </summary>
-    private static ReadOnlySpan<char> ExtensionOf(ReadOnlySpan<char> name)
+    internal static ReadOnlySpan<char> ExtensionOf(ReadOnlySpan<char> name)
     {
+        var separator = Path.DirectorySeparatorChar;
+        var alternate = Path.AltDirectorySeparatorChar;
+
         for (var index = name.Length - 1; index >= 0; index--)
         {
             var value = name[index];
 
-            if (value == '\\' || value == '/')
+            if (value == separator || value == alternate)
                 return default;
 
             if (value != '.')

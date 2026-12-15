@@ -1879,7 +1879,7 @@ internal partial class FileSystemService : INativeMessageHandler
     }
 
     private static string TempReportPath() =>
-        Path.Combine(Path.GetTempPath(), $"yafm-orphans-{Guid.NewGuid():N}.json");
+        Path.Combine(Constants.TempDirectory, $"yafm-orphans-{Guid.NewGuid():N}.json");
 
     /// <summary>The listing still running for each tab, so the next one can stop it.</summary>
     private static readonly ConcurrentDictionary<string, CancellationTokenSource> ListingCancellations =
@@ -1997,16 +1997,8 @@ internal partial class FileSystemService : INativeMessageHandler
         var hasHiddenOrSystem = false;
         var count = 0;
 
-        foreach (var raw in new FileSystemEnumerable<ListedEntry>(directory,
-                     static (ref FileSystemEntry entry) => new ListedEntry(
-                         entry.FileName.ToString(),
-                         entry.ToFullPath(),
-                         entry.IsDirectory,
-                         entry.IsDirectory ? 0 : entry.Length,
-                         entry.LastWriteTimeUtc.ToUnixTimeMilliseconds(),
-                         entry.CreationTimeUtc.ToUnixTimeMilliseconds(),
-                         entry.Attributes,
-                         entry.LastWriteTimeUtc.UtcDateTime.Ticks),
+        foreach (var raw in new FileSystemEnumerable<ListedEntry?>(directory,
+                     static (ref FileSystemEntry entry) => ReadListedEntry(ref entry),
                      ListingOptions)
                  {
                      ShouldIncludePredicate = static (ref FileSystemEntry entry) =>
@@ -2017,17 +2009,20 @@ internal partial class FileSystemService : INativeMessageHandler
             if (++count % CheckEvery == 0)
                 cancellationToken.ThrowIfCancellationRequested();
 
-            var (target, valid) = LinkOf(raw.FullPath, raw.IsDirectory, raw.Attributes);
+            if (raw is not { } listed)
+                continue;
+
+            var (target, valid) = LinkOf(listed.FullPath, listed.IsDirectory, listed.Attributes);
             var entry = new FileEntry(
-                raw.Name,
-                raw.FullPath,
-                raw.IsDirectory,
-                raw.Size,
-                raw.Modified,
-                (raw.Attributes & FileAttributes.Hidden) != 0,
-                (raw.Attributes & FileAttributes.System) != 0,
-                hasIcons ? icons.GetValueOrDefault(raw.Name) : null,
-                raw.Created,
+                listed.Name,
+                listed.FullPath,
+                listed.IsDirectory,
+                listed.Size,
+                listed.Modified,
+                (listed.Attributes & FileAttributes.Hidden) != 0,
+                (listed.Attributes & FileAttributes.System) != 0,
+                hasIcons ? icons.GetValueOrDefault(listed.Name) : null,
+                listed.Created,
                 target,
                 valid,
                 0);
@@ -2037,7 +2032,7 @@ internal partial class FileSystemService : INativeMessageHandler
             // container just to draw a lock is what made a drive full of archives crawl.
             if (!entry.IsDirectory && Archives.IsArchive(entry.Name))
             {
-                if (Archives.KnownEncryption(entry.FullPath, entry.Size, raw.ModifiedTicks) is { } known)
+                if (Archives.KnownEncryption(entry.FullPath, entry.Size, listed.ModifiedTicks) is { } known)
                     entry = entry with { IsEncrypted = known };
                 else if (entry.Size <= Archives.MaxEncryptionCheckSize)
                     uncheckedArchives.Add((entry.Name, entry.FullPath, entry.Size));
@@ -2079,6 +2074,30 @@ internal partial class FileSystemService : INativeMessageHandler
             folders.AddRange(files);
 
         return new ScanResult(folders, uncheckedArchives, hasShortcuts, hasHiddenOrSystem);
+    }
+
+    /// <summary>
+    ///     Reads one entry from the enumeration, treating an entry whose metadata cannot be read as
+    ///     absent instead of failing the whole folder. Normal entries never throw here.
+    /// </summary>
+    private static ListedEntry? ReadListedEntry(ref FileSystemEntry entry)
+    {
+        try
+        {
+            return new ListedEntry(
+                entry.FileName.ToString(),
+                entry.ToFullPath(),
+                entry.IsDirectory,
+                entry.IsDirectory ? 0 : entry.Length,
+                entry.LastWriteTimeUtc.ToUnixTimeMilliseconds(),
+                entry.CreationTimeUtc.ToUnixTimeMilliseconds(),
+                entry.Attributes,
+                entry.LastWriteTimeUtc.UtcDateTime.Ticks);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
     }
 
     /// <summary>The enumeration options the listing uses: everything the folder holds, links included.</summary>
