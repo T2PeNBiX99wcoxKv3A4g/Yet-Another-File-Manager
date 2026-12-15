@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.87.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.86.2..v0.87.0) - 2026-12-15
+
+### ⛰️  Features
+
+- *(media)* Fade preview audio on pause and resume - ([7882f2b](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/7882f2bb96e5ce146c711eafe2426b9a08fe1d1b))
+- *(ui)* Merge page status into the bottom-right status card - ([9cb832a](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/9cb832ad8b2fa13a2ed142cf8901b936a51695e1))
+- *(ui)* Try floating sidebar and status cards instead of bottom bar - ([32b169a](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/32b169af5dd06f22d4d6ff8c9b355baafffaaec5))
+- *(ui)* Add default overview banner and sidebar/overview context menus - ([319bb1f](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/319bb1f2fa8c95d4fec8776da39a9c0759c5298c))
+
+### 🐛 Bug Fixes
+
+- *(perf)* Restore type sort, blacklist equivalence and per-entry safety - ([70c2c98](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/70c2c98b692619bcde295cc241b714f6a000cce2))
+- *(profile)* Fully quarantine isolated profiles and guard screenshot roots - ([1348001](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/1348001dd6848bd7d13685b98b9da79dab9cd8ff))
+- *(shellmenu)* Treat sign-extended GDI bitmap handles as bitmaps - ([bdfd244](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/bdfd244c30f18b4b7841acf812daa5b18f87ea6a))
+- *(ui)* Enlarge details preview icons and steady panel collapse - ([680498c](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/680498c89f8d4065f4025789e1ac24f83e6967cd))
+- *(ui)* Restore overview edit guards and tighten sidebar quick removal - ([590e282](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/590e282065a7169544beaa23f65ab7e6bde626ea))
+- Address remaining audit follow-ups for profile stub, sidebar and script - ([16c7d8b](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/16c7d8b400970234e0764c7ac5fbc36a8f259266))
+
+### 📚 Documentation
+
+- *(screenshots)* Refresh README images for floating UI - ([8ee1b06](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/8ee1b063d4e34a451573b389b37eddc1bb9d43cc))
+
+### ⚡ Performance
+
+- *(fs)* Cut listing allocations, blacklist cost and cached prefill size - ([92a06fe](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/92a06fee4147639b2e8247bbcff81bd596d32386))
+
+### ⚙️ Miscellaneous Tasks
+
+- *(screenshots)* Isolate screenshot profile and refresh README images - ([0e92998](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/0e92998f032ec423716650c18d329d81dc1b1c17))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([36f2614](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/36f2614e9876f98e0cc8a9a10e849d4564254bff))
+
+
 ## [0.86.2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.86.1..v0.86.2) - 2026-12-15
 
 ### 🐛 Bug Fixes
