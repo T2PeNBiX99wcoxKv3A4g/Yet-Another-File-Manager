@@ -86,15 +86,19 @@ internal partial class FolderMeasureService
     private readonly FocusedLane<Measurement> _queue = new();
 
     /// <summary>
-    ///     Directory jobs of the focused walks. Roots are taken before descendants so every child of
-    ///     the folder on screen starts before any subtree grows, and descendants of the folder on
-    ///     screen are taken before work a different folder left behind.
+    ///     Directory jobs of the focused walks, split by the folder that owns each root and by
+    ///     whether the job is a root or a descendant. The folder on screen is served before the rest:
+    ///     all its roots first, then its descendants, then the lazy backlog of other folders. A focus
+    ///     switch moves every pending job between the lanes without changing the signal count.
     /// </summary>
     private readonly Lock _jobsGate = new();
-    private readonly Queue<WalkNode> _rootJobs = new();
-    private readonly Queue<WalkNode> _focusedJobs = new();
-    private readonly Queue<WalkNode> _otherJobs = new();
+    private readonly Queue<WalkNode> _focusedRootJobs = new();
+    private readonly Queue<WalkNode> _focusedDescendantJobs = new();
+    private readonly Queue<WalkNode> _lazyRootJobs = new();
+    private readonly Queue<WalkNode> _lazyDescendantJobs = new();
     private readonly SemaphoreSlim _jobSignal = new(0);
+    private string? _jobsFocus;
+    private string? _seenIndexFocus;
 
     /// <summary>Children already queued or being walked; listing the folder again queues nothing new.</summary>
     private readonly ConcurrentDictionary<string, byte> _queued = new(StringComparer.OrdinalIgnoreCase);
@@ -313,6 +317,15 @@ internal partial class FolderMeasureService
 
         _queue.Reprioritize(item => string.Equals(Path.TrimEndingDirectorySeparator(item.Parent), folder,
             StringComparison.OrdinalIgnoreCase));
+
+        // The walker queues cover the jobs of the measurements that were already dispatched, so a
+        // focus switch has to move them too instead of only reordering the measurements still waiting.
+        lock (_jobsGate)
+        {
+            _seenIndexFocus = IndexFocus.Current;
+            _jobsFocus = folder;
+            ReprioritizeJobsLocked();
+        }
     }
 
     /// <summary>One child folder waiting for its walk, and what the listing knew about it.</summary>
@@ -325,6 +338,7 @@ internal partial class FolderMeasureService
     private sealed class WalkRoot(Measurement item, NestedWrites nested, long started, long agedBefore)
     {
         public Measurement Item { get; } = item;
+        public string ParentFolder { get; } = Path.TrimEndingDirectorySeparator(item.Parent);
         public NestedWrites Nested { get; } = nested;
         public long Started { get; } = started;
         public long AgedBefore { get; } = agedBefore;
@@ -415,21 +429,18 @@ internal partial class FolderMeasureService
     {
         lock (_jobsGate)
         {
-            if (node.Parent is null)
-                _rootJobs.Enqueue(node);
-            else if (IndexFocus.Is(node.Root.Item.Parent))
-                _focusedJobs.Enqueue(node);
-            else
-                _otherJobs.Enqueue(node);
+            SyncFocusLocked();
+            EnqueueJobLocked(node);
         }
 
         _jobSignal.Release();
     }
 
     /// <summary>
-    ///     Takes the next directory job. Roots come first so every direct child is enumerated before
-    ///     any large subtree expands, then descendants of the folder on screen, then the work left
-    ///     behind by other folders. A descendant whose folder lost focus is moved to the backlog.
+    ///     Takes the next directory job in priority order: roots of the folder on screen, its
+    ///     descendants, then the lazy roots and descendants of other folders. The focus is checked
+    ///     before each dequeue, so a switch that did not go through <see cref="Promote" /> still
+    ///     reorders everything pending before the next job is handed out.
     /// </summary>
     private async ValueTask<WalkNode> NextJobAsync()
     {
@@ -439,22 +450,112 @@ internal partial class FolderMeasureService
 
             lock (_jobsGate)
             {
-                if (_rootJobs.TryDequeue(out var root))
-                    return root;
+                SyncFocusLocked();
 
-                while (_focusedJobs.TryDequeue(out var focused))
-                {
-                    if (IndexFocus.Is(focused.Root.Item.Parent))
-                        return focused;
+                if (_focusedRootJobs.TryDequeue(out var focusedRoot))
+                    return focusedRoot;
 
-                    _otherJobs.Enqueue(focused);
-                }
+                if (_focusedDescendantJobs.TryDequeue(out var focusedDescendant))
+                    return focusedDescendant;
 
-                if (_otherJobs.TryDequeue(out var other))
-                    return other;
+                if (_lazyRootJobs.TryDequeue(out var lazyRoot))
+                    return lazyRoot;
+
+                if (_lazyDescendantJobs.TryDequeue(out var lazyDescendant))
+                    return lazyDescendant;
             }
         }
     }
+
+    /// <summary>
+    ///     Moves every pending job to the lane of the folder the window now shows. Jobs keep their
+    ///     relative order inside each lane, nothing is dropped or duplicated, and no signal is added
+    ///     or removed because the total number of queued jobs did not change.
+    /// </summary>
+    private void SyncFocusLocked()
+    {
+        var focus = IndexFocus.Current;
+
+        if (string.Equals(_seenIndexFocus, focus, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        _seenIndexFocus = focus;
+        _jobsFocus = focus;
+        ReprioritizeJobsLocked();
+    }
+
+    private bool IsFocusedJobLocked(WalkNode node) =>
+        _jobsFocus is { Length: > 0 } focus
+        && string.Equals(node.Root.ParentFolder, focus, StringComparison.OrdinalIgnoreCase);
+
+    private void EnqueueJobLocked(WalkNode node)
+    {
+        var focused = IsFocusedJobLocked(node);
+
+        if (node.Parent is null)
+            (focused ? _focusedRootJobs : _lazyRootJobs).Enqueue(node);
+        else
+            (focused ? _focusedDescendantJobs : _lazyDescendantJobs).Enqueue(node);
+    }
+
+    private void ReprioritizeJobsLocked()
+    {
+        RebuildJobsLocked(_focusedRootJobs, _lazyRootJobs);
+        RebuildJobsLocked(_focusedDescendantJobs, _lazyDescendantJobs);
+    }
+
+    /// <summary>
+    ///     Rebuilds one pair of lanes around the current focus: matching jobs move ahead, others move
+    ///     to the lazy lane, with the earlier lazy order kept before the newly demoted jobs.
+    /// </summary>
+    private void RebuildJobsLocked(Queue<WalkNode> focused, Queue<WalkNode> lazy)
+    {
+        List<WalkNode> promoted = [];
+        List<WalkNode> demoted = [];
+
+        foreach (var node in lazy)
+            if (!IsFocusedJobLocked(node))
+                demoted.Add(node);
+
+        foreach (var node in focused)
+            if (!IsFocusedJobLocked(node))
+                demoted.Add(node);
+
+        foreach (var node in focused)
+            if (IsFocusedJobLocked(node))
+                promoted.Add(node);
+
+        foreach (var node in lazy)
+            if (IsFocusedJobLocked(node))
+                promoted.Add(node);
+
+        focused.Clear();
+        lazy.Clear();
+
+        foreach (var node in promoted)
+            focused.Enqueue(node);
+
+        foreach (var node in demoted)
+            lazy.Enqueue(node);
+    }
+
+    /// <summary>The pending walker jobs in dequeue order; used by tests to verify focus switching.</summary>
+    internal JobQueueSnapshot PendingJobs()
+    {
+        lock (_jobsGate)
+        {
+            SyncFocusLocked();
+
+            return new(
+                [.. _focusedRootJobs.Select(ToPendingJob)],
+                [.. _focusedDescendantJobs.Select(ToPendingJob)],
+                [.. _lazyRootJobs.Select(ToPendingJob)],
+                [.. _lazyDescendantJobs.Select(ToPendingJob)]);
+        }
+    }
+
+    private static PendingJob ToPendingJob(WalkNode node) =>
+        new(node.Root.ParentFolder, node.Path, node.Parent is null);
 
     /// <summary>The focused walker loop: one directory job at a time, bounded by the walker count.</summary>
     private async Task WalkWorkerAsync()
@@ -680,6 +781,9 @@ internal partial class FolderMeasureService
         }
     }
 
+    /// <summary>Test hook observing the order in which focused child measurements complete.</summary>
+    internal Action<string>? CompletedForTest { get; set; }
+
     /// <summary>Publishes a finished focused child measurement, then releases its queue slot.</summary>
     private async Task FinishRootAsync(WalkNode node, bool failed)
     {
@@ -695,6 +799,7 @@ internal partial class FolderMeasureService
 
             var value = (node.Size, node.Count, node.Stamp);
 
+            CompletedForTest?.Invoke(item.Path);
             Queue(_pendingSizes, item.Parent, item.Child, new MeasuredValue(value.Size, value.Stamp));
 
             if (item.Counts)
@@ -1284,3 +1389,17 @@ internal sealed record MeasureQueueSnapshot(
     List<string> Backlog,
     List<string> Running,
     List<string> Recent);
+
+/// <summary>One pending walker job and the folder whose measurement owns it.</summary>
+internal sealed record PendingJob(string Folder, string Path, bool IsRoot);
+
+/// <summary>The walker queues in the order workers take them, for focus-priority tests.</summary>
+internal sealed record JobQueueSnapshot(
+    List<PendingJob> FocusedRoots,
+    List<PendingJob> FocusedDescendants,
+    List<PendingJob> LazyRoots,
+    List<PendingJob> LazyDescendants)
+{
+    public IEnumerable<PendingJob> All =>
+        [.. FocusedRoots, .. FocusedDescendants, .. LazyRoots, .. LazyDescendants];
+}
