@@ -271,6 +271,9 @@ function acknowledgeStartup(path: string) {
 /** How many closed tabs Ctrl+Shift+T can walk back through. */
 const ClosedTabLimit = 20;
 
+/** How long the footer waits between attempts to read the host's build info. */
+const AppInfoRetryMaxMs = 5_000;
+
 /** Colours a tab group can take, in the order new groups pick them. */
 const GroupColors = ["#4f8cff", "#a855f7", "#ec4899", "#ef4444", "#f59e0b", "#22c55e", "#14b8a6", "#94a3b8"];
 
@@ -2493,6 +2496,10 @@ export default function App() {
 
     // The repository the visible folder belongs to; null outside one, and in every non-files view.
     const activeGit = kind === "files" ? active.listing?.git ?? null : null;
+    /** The real desktop build info; the browser stub has platform "web" and is not shown as a version. */
+    const desktopInfo = appInfo && appInfo.platform !== "web" ? appInfo : null;
+    /** Only a page with no desktop shell at all may say it is a browser preview. */
+    const browserPreview = !desktopInfo && !Native.available;
 
     const splitRef = useRef<HTMLDivElement | null>(null);
 
@@ -3380,8 +3387,43 @@ export default function App() {
         reloadPlaces();
         reloadSettings();
         reloadDrives();
-        void getAppInfo().then(setAppInfo, () => setAppInfo(null));
     }, [load, reloadPlaces, reloadSettings, reloadDrives]);
+
+    // The footer's build line comes from the host. This runs once on mount: a rejection used to
+    // leave the footer stuck on "browser preview", and a later failure from the mount effect above
+    // could overwrite a good answer with null. A failed request now keeps retrying with backoff and
+    // never clears what was already shown.
+    useEffect(() => {
+        let alive = true;
+        let timer: number | undefined;
+
+        const load = (attempt: number) => {
+            void getAppInfo().then((info) => {
+                if (!alive) return;
+
+                if (info.platform === "web") {
+                    // A real desktop answer is never replaced by the browser stub; keep checking in
+                    // case the page was loaded just before the desktop shell attached.
+                    setAppInfo((current) => current && current.platform !== "web" ? current : info);
+                    timer = window.setTimeout(() => load(attempt + 1), AppInfoRetryMaxMs);
+                    return;
+                }
+
+                setAppInfo(info);
+            }, () => {
+                if (!alive) return;
+
+                const delay = Math.min(300 * 2 ** Math.min(attempt, 4), AppInfoRetryMaxMs);
+                timer = window.setTimeout(() => load(attempt + 1), delay);
+            });
+        };
+
+        load(0);
+        return () => {
+            alive = false;
+            if (timer !== undefined) window.clearTimeout(timer);
+        };
+    }, []);
 
     // The footer shows a dot when a newer build is published; the backend caches the answer.
     useEffect(() => {
@@ -5135,32 +5177,31 @@ export default function App() {
 
                         <StatusBar>
                             <span>{statusText}</span>
-                            {appInfo ? (
-                                <StatusRight>
-                                    <BackgroundTasksButton/>
-                                    {activeGit && <GitStatusButton git={activeGit}/>}
-                                    <span>v{appInfo.version} · {appInfo.platform}</span>
-                                    {appInfo.debug && <DebugTag>debug</DebugTag>}
-                                    {update?.available && (
-                                        <UpdatePill
-                                            onClick={(event) => {
-                                                setSettingsFocus("updates");
-                                                openView("settings", wantsNewTab(event));
-                                            }}
-                                            title={t("version_version_is_available", {version: update.latest})}
-                                            type="button"
-                                        >
-                                            <UpdateDot/>
-                                            {t("update_available")}
-                                        </UpdatePill>
-                                    )}
-                                </StatusRight>
-                            ) : (
-                                <StatusRight>
-                                    {activeGit && <GitStatusButton git={activeGit}/>}
+                            <StatusRight>
+                                {!browserPreview && <BackgroundTasksButton/>}
+                                {activeGit && <GitStatusButton git={activeGit}/>}
+                                {desktopInfo ? (
+                                    <>
+                                        <span>v{desktopInfo.version} · {desktopInfo.platform}</span>
+                                        {desktopInfo.debug && <DebugTag>debug</DebugTag>}
+                                        {update?.available && (
+                                            <UpdatePill
+                                                onClick={(event) => {
+                                                    setSettingsFocus("updates");
+                                                    openView("settings", wantsNewTab(event));
+                                                }}
+                                                title={t("version_version_is_available", {version: update.latest})}
+                                                type="button"
+                                            >
+                                                <UpdateDot/>
+                                                {t("update_available")}
+                                            </UpdatePill>
+                                        )}
+                                    </>
+                                ) : browserPreview ? (
                                     <span>{t("browser_preview")}</span>
-                                </StatusRight>
-                            )}
+                                ) : null}
+                            </StatusRight>
                         </StatusBar>
                     </Main>
                 </Body>

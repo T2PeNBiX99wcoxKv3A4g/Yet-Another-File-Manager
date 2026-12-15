@@ -1,11 +1,10 @@
-import {Native} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
+import {type AppInfo, Native} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 // The build and update clients come from the shared bridge; the messages this app adds itself
 // (memory, the yafm:// registration and the startup modes) stay here.
 export {
     cancelUpdateDownload,
     checkForUpdates as checkUpdate,
-    getAppInfo,
     getUpdateStatus,
     installUpdate,
     onUpdateChangelog,
@@ -14,12 +13,28 @@ export {
     openReleasesPage as openReleasePage,
     openUrl,
     startUpdateDownload,
-    type AppInfo,
     type UpdateAck,
     type UpdateCheck,
     type UpdatePhase,
     type UpdateProgress,
 } from "@t2penbix99wcoxkv3a4g/photino-net-utils";
+
+export type {AppInfo};
+
+/** How long the footer waits for the host's build answer before asking again. */
+const AppInfoTimeoutMs = 4_000;
+
+/**
+ * Reads the version, platform and debug flag from the desktop host. Without a host the shared
+ * browser stub is returned; with one, a short deadline lets the caller retry a request that was
+ * lost while the window was still starting instead of leaving the footer stuck.
+ */
+export async function getAppInfo(): Promise<AppInfo> {
+    if (!Native.available)
+        return {version: "dev", platform: "web", logDirectory: "", rounded: false, debug: false};
+
+    return await Native.request<AppInfo>("app.info", undefined, AppInfoTimeoutMs);
+}
 
 export interface MemoryUsage {
     /** Bytes the managed heap holds right now. */
