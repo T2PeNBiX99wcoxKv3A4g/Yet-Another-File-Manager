@@ -21,6 +21,7 @@ import {
 import {AudioPlayer} from "./AudioPlayer";
 import {NativeVideoStage} from "./NativeVideoStage";
 import {FileIcon, FolderIcon, PlayIcon} from "./Icons";
+import {BuiltinIcon, iconForName} from "../icons/fileTypes";
 import {Timestamp} from "./Timestamp";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {clampSeekTarget, mediaDuration, videoToggleAction} from "../utils/mediaPlayback";
@@ -151,7 +152,11 @@ export function PreviewPane({
     const imagePreview = useMediaUrl(browserImage ? previewPath : null, info?.modified ?? 0, extension);
     const media = useMediaUrl(video || audio ? previewPath : null, info?.modified ?? 0, extension);
     const pdfPreview = usePdfPreview(pdf ? previewPath : null, info?.modified ?? 0);
-    const icon = useIcon(!video && !audio && !image && !text && !pdf ? previewPath : null, info?.isDirectory ?? false);
+    // Use the same large/jumbo request the grid uses for its tiles, and scale it like gridIconSize:
+    // the preview box is resizable, so the icon follows its height up to the grid's 160px cap.
+    const icon = useIcon(!video && !audio && !image && !text && !pdf ? previewPath : null,
+        info?.isDirectory ?? false, true);
+    const iconSize = Math.max(40, Math.min(mediaHeight - 56, 160));
     const {volume, changeVolume: changeVideoVolume, toggleMute: toggleVideoAudio} =
         useVideoPreviewVolume(videoAudio, videoAutoplay, media);
     const browserVideo = Boolean(video && media && !videoFailed && nativeMedia !== media);
@@ -549,10 +554,10 @@ export function PreviewPane({
                                                 </TextBox>
                                             )
                                             : icon
-                                                ? <img alt="" src={icon}/>
+                                                ? <img alt="" height={iconSize} src={icon} width={iconSize}/>
                                                 : info.isDirectory
-                                                    ? <FolderIcon size={64}/>
-                                                    : <FileIcon size={64}/>}
+                                                    ? <FolderIcon size={iconSize}/>
+                                                    : <BuiltinIcon name={iconForName(info.name)} size={iconSize}/>}
                 </Media>
 
                 <MediaSplitter
@@ -644,10 +649,14 @@ const Panel = styled.aside<{ $open: boolean }>`
     min-height: 0;
     overflow: hidden;
     ${paneSurface}
-    margin: ${({$open}) => $open ? "8px 8px 8px 0" : "0"};
+    /* Keep the vertical gap while closing so the card's top edge stays put; only the right gap
+       follows the width collapse. */
+    margin: 8px ${({$open}) => $open ? "8px" : "0"} 8px 0;
     border-width: ${({$open}) => $open ? "1px" : "0"};
     font-family: var(--font-details), var(--font-cjk);
-    transition: width 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: width 180ms cubic-bezier(0.22, 1, 0.36, 1),
+        margin-right 180ms cubic-bezier(0.22, 1, 0.36, 1),
+        border-width 180ms cubic-bezier(0.22, 1, 0.36, 1);
 `;
 
 /** The details pane's empty state, used by the recycle bin when nothing is selected. */
