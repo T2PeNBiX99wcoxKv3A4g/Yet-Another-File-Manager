@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.85.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.85.0..v0.85.1) - 2026-12-15
+
+### 🐛 Bug Fixes
+
+- *(fs)* Walk the shown folder's tree in parallel and roll sizes up - ([729109f](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/729109f5afc75a7604e05ea8778e1386fac67f7d))
+
+### ⚙️ Miscellaneous Tasks
+
+- Remove personal machine and fixture paths from docs and tests - ([f8a5367](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/f8a5367e673464e8ab50d685518bb120f14bad43))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([bba679f](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/bba679faa4779e356a8d1929c83b96407ed1a3b9))
+
+
 ## [0.85.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.84.0..v0.85.0) - 2026-12-15
 
 ### ⛰️  Features
