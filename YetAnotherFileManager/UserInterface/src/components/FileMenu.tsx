@@ -226,7 +226,8 @@ export function FileMenu({
 
         const shellToken = ++shellRequest.current;
         // A selection that was read a moment ago paints its verbs at once; the shell only answers
-        // the first look at a selection.
+        // the first look at a selection. Everything here is Windows-only, so another host neither
+        // asks the shell nor waits for its answer.
         const cached = windows && !archiveView ? cachedShellVerbs(shellPaths) : null;
 
         setShell(cached
@@ -247,7 +248,7 @@ export function FileMenu({
 
         const openWithToken = ++openWithRequest.current;
 
-        if (!archiveView && single && target && windows) {
+        if (!archiveView && single && target && !target.isDirectory && windows) {
             setOpenWithApps({recommended: [], other: [], loading: true});
             void listOpenWith(target.path).then(
                 (result) => {
@@ -262,11 +263,12 @@ export function FileMenu({
         } else {
             setOpenWithApps({recommended: [], other: [], loading: false});
         }
-    }, [menu, single, target?.path, target?.isDirectory, shellPaths.length, archiveView]);
+    }, [menu, single, target?.path, target?.isDirectory, shellPaths.length, archiveView, windows]);
 
-    // The case flag lives on the folder itself, so it is read when the menu opens.
+    // The case flag lives on the folder itself, so it is read when the menu opens. NTFS is the
+    // only host with that flag, so another platform never asks and never draws the entry.
     useEffect(() => {
-        if (!menu || archiveView || !casePath) {
+        if (!menu || archiveView || !windows || !casePath) {
             setCaseState(null);
             return;
         }
@@ -284,7 +286,7 @@ export function FileMenu({
         return () => {
             alive = false;
         };
-    }, [menu, casePath, archiveView]);
+    }, [menu, casePath, archiveView, windows]);
 
     if (!menu)
         return null;
@@ -446,11 +448,14 @@ export function FileMenu({
     const createLinkIn = async (kind: LinkKind, source: string, folder: string, name: string,
                                 allowExisting = false) => {
         const root = folder.replace(/[\\/]+$/, "");
-        let result = await createLink(kind, source, `${root}\\${name}`);
+        // A link is written where the folder really is: the host's separator, not a Windows one.
+        const separator = folder.includes("\\") ? "\\" : "/";
+        const linkPath = (linkName: string) => `${root}${separator}${linkName}`;
+        let result = await createLink(kind, source, linkPath(name));
 
         if (!allowExisting && !result.ok && /exist/i.test(result.error ?? "")) {
             for (let attempt = 1; attempt <= 9; attempt++) {
-                result = await createLink(kind, source, `${root}\\${numberedName(name, attempt)}`);
+                result = await createLink(kind, source, linkPath(numberedName(name, attempt)));
                 if (result.ok || !/exist/i.test(result.error ?? ""))
                     break;
             }
@@ -695,7 +700,7 @@ export function FileMenu({
             });
         }
 
-        if (!archiveView && caseState !== null) {
+        if (!archiveView && windows && caseState !== null) {
             items.push({
                 id: "case_sensitive_names",
                 label: t("case_sensitive_names"), icon: <CaseSensitiveIcon size={14}/>,
@@ -871,7 +876,7 @@ export function FileMenu({
             });
         }
 
-        if (platform === "windows" && !archiveView && single && target && onAddToStartMenu) {
+        if (windows && !archiveView && single && target && onAddToStartMenu) {
             items.push({
                 id: "add_to_start_menu",
                 label: t("add_to_start_menu"),
@@ -898,7 +903,7 @@ export function FileMenu({
                 onSelect: () => undefined,
             });
         }
-        if (!archiveView && windows && single && target) {
+        if (!archiveView && windows && single && target && !target.isDirectory) {
             const children: ContextMenuItem[] = [];
 
             if (openWithApps.loading) {
@@ -945,7 +950,7 @@ export function FileMenu({
             });
         }
 
-        if (!archiveView && platform === "windows" && menu.paths.length > 0) {
+        if (!archiveView && windows && menu.paths.length > 0) {
             items.push({
                 id: "share",
                 label: t("share"), icon: <ShareIcon size={14}/>, separatorBefore: true,
@@ -1050,7 +1055,7 @@ export function FileMenu({
             });
         }
 
-        if (!archiveView && target?.isDirectory && caseState !== null) {
+        if (!archiveView && windows && target?.isDirectory && caseState !== null) {
             items.push({
                 id: "case_sensitive_names",
                 label: t("case_sensitive_names"), icon: <CaseSensitiveIcon size={14}/>,
@@ -1127,7 +1132,7 @@ export function FileMenu({
             });
     }
 
-    if (shell.loading) {
+    if (windows && shell.loading) {
         items.push({
             id: "more_actions",
             label: t("more_actions"),
@@ -1137,7 +1142,7 @@ export function FileMenu({
             separatorBefore: true,
             onSelect: () => undefined,
         });
-    } else if (shell.verbs.length > 0) {
+    } else if (windows && shell.verbs.length > 0) {
         type ShellNode = { items: ShellVerb[]; children: Map<string, ShellNode> };
         const root: ShellNode = {items: [], children: new Map()};
 

@@ -3106,6 +3106,7 @@ export function OverviewView({
                             onAddToStartMenu={onAddToStartMenu}
                     onOpen={openMenuTarget}
                     onOpenFile={(path) => onPick ? onPick(path) : void openFile(path)}
+                    platform={platform}
                     shortcuts={defaultShortcuts()}
                     target={menu.target}
                 />

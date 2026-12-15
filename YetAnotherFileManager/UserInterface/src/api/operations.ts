@@ -305,7 +305,7 @@ export async function setCaseSensitive(path: string, enabled: boolean): Promise<
     return await Native.request<CaseSensitiveResult>("fs.caseSensitive.set", {path, enabled});
 }
 
-/** The kinds of link Windows can create. */
+/** The kinds of link the host can create; a junction is Windows-only. */
 export type LinkKind = "symbolic-file" | "symbolic-folder" | "hard" | "junction"
     | "hard-copy" | "symbolic-copy" | "smart-copy" | "smart-mirror" | "multi-version-smart-copy";
 
@@ -384,7 +384,7 @@ export async function sharePaths(paths: string[]): Promise<ShareSheetResult> {
     await Native.request("fs.operation.openWith", {path});
 }
 
-/** Opens Windows Terminal in a folder, with a PowerShell fallback. */
+/** Opens a terminal in a folder, using the platform's own terminal. */
 export async function openTerminal(path: string): Promise<void> {
     if (!Native.available) return;
 

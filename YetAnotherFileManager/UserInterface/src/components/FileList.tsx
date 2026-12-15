@@ -2291,6 +2291,7 @@ export function FileList({
             info={previewInfo}
             onWidth={resizePreview}
             onWidthCommit={commitPreviewWidth}
+            platform={platform}
             selectionNote={selected.size > 1 ? plural(t, selected.size, "k_1_item_selected", "count_items_selected") : undefined}
             videoAudio={previewVideoAudio}
             videoAutoplay={previewVideoAutoplay}

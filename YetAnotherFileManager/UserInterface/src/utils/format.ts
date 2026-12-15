@@ -326,7 +326,10 @@ export function parentPath(path: string): string {
     const trimmed = path.replace(/[\\/]+$/, "");
     const cut = Math.max(trimmed.lastIndexOf("\\"), trimmed.lastIndexOf("/"));
 
-    return cut > 0 ? trimmed.slice(0, cut) : trimmed;
+    if (cut > 0) return trimmed.slice(0, cut);
+
+    // A Linux entry directly under the root belongs to "/", not to itself.
+    return trimmed.startsWith("/") && trimmed.length > 1 ? "/" : trimmed;
 }
 
 /**
@@ -357,6 +360,10 @@ export function parentLocation(path: string): string | null {
     // C:\foo -> C:\; \\server\share\folder -> \\server\share
     if (cut === 2 && trimmed[1] === ":")
         return `${trimmed.slice(0, 2)}\\`;
+
+    // A Linux entry directly under the root is held by "/".
+    if (cut === 0 && trimmed.startsWith("/"))
+        return "/";
 
     return trimmed.slice(0, cut);
 }
@@ -439,7 +446,10 @@ export function archiveFile(path: string): string {
     const index = parts.findIndex((part) =>
         archiveExtensions.some((extension) => part.toLowerCase().endsWith(extension)));
 
-    return index < 0 ? path : parts.slice(0, index + 1).join("\\");
+    // Keep the host's separator: joining a Linux path with a backslash makes a file name that
+    // does not exist, and the archive then cannot be read back.
+    const separator = path.includes("\\") ? "\\" : "/";
+    return index < 0 ? path : parts.slice(0, index + 1).join(separator);
 }
 
 /** ZIP archives can be edited through a temporary working copy and atomically rebuilt. */

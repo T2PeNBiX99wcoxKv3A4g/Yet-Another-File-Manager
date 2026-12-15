@@ -4456,6 +4456,10 @@ export default function App() {
 
     /** Adds the selected entry to one of the Start menus; pinning is best effort. */
     const addToStartMenu = async (path: string, scope: "user" | "machine", pin: boolean) => {
+        // Only Windows has a Start menu; the menus already hide the entry elsewhere, and this
+        // keeps a programmatic call from reaching a helper that cannot do anything.
+        if (appInfo?.platform !== "windows") return;
+
         const result = await addStartMenuShortcut(path, scope, pin);
 
         if (!result.ok) {
@@ -5167,6 +5171,7 @@ export default function App() {
                                     onWidth={resizeDetails}
                                     onWidthCommit={commitDetailsWidth}
                                     open={detailsVisible}
+                                    platform={appInfo?.platform}
                                     selectionNote={detailsNote}
                                     videoAudio={settings?.previewVideoAudio ?? configDefaults().previewVideoAudio}
                                     videoAutoplay={settings?.previewVideoAutoplay ?? configDefaults().previewVideoAutoplay}
@@ -5231,6 +5236,7 @@ export default function App() {
                         onClose={() => setCreateMenu(null)}
                         onCreateFile={(extension) => void createItem(extension)}
                         onCreateFolder={(caseSensitive) => void createItem(null, caseSensitive)}
+                        platform={appInfo?.platform}
                         shortcuts={shortcuts}
                     />
                 )}
@@ -5261,6 +5267,7 @@ export default function App() {
                             if (result.ok) refreshFolderTabs(path);
                         })}
                         onRefresh={() => refreshFolderTabs(pathMenu.path)}
+                        platform={appInfo?.platform}
                         shortcuts={shortcuts}
                         target={{path: pathMenu.path, isDirectory: true}}
                     />

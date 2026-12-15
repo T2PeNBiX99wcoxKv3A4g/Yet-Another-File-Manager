@@ -153,7 +153,13 @@ export const ContextMenuEntries: ContextMenuEntry[] = [
         icon: <FolderIcon size={14}/>,
     },
     {
-        id: "more_actions", label: "more_actions", scope: "both", submenu: true, icon: <ExecutableIcon size={14}/>,
+        // The shell extension list comes from Explorer; no other host has one to offer.
+        id: "more_actions",
+        label: "more_actions",
+        scope: "both",
+        submenu: true,
+        windowsOnly: true,
+        icon: <ExecutableIcon size={14}/>,
     },
 ];
 

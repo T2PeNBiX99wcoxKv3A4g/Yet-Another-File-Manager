@@ -42,6 +42,8 @@ interface PreviewPaneProps {
     onWidthCommit?: (width: number) => void;
     /** Open or closed; the width animates instead of the pane disappearing. */
     open?: boolean;
+    /** The host platform; the native fallback player decodes through Windows Media Foundation. */
+    platform?: string;
     /** Play audio in video previews; off keeps previews muted until the user uses the volume control. */
     videoAudio: boolean;
     /** Start a video preview automatically; off means the user presses play. */
@@ -84,6 +86,7 @@ export function PreviewPane({
                                 onWidth,
                                 onWidthCommit,
                                 open = true,
+                                platform,
                                 videoAudio,
                                 videoAutoplay,
                                 selectionNote,
@@ -94,6 +97,10 @@ export function PreviewPane({
     // Audio previews have their own autoplay setting; before the settings arrive the default stays off.
     const audioAutoplay = settings?.previewAudioAutoplay ?? false;
     const [nativeMedia, setNativeMedia] = useState<string | null>(null);
+    const [videoFailed, setVideoFailed] = useState(false);
+    // The fallback decodes through Media Foundation, so only Windows can play what the browser
+    // cannot. Elsewhere a failed video stays a poster instead of opening a player that cannot work.
+    const nativeVideo = platform === "windows";
     const [playing, setPlaying] = useState(false);
     const [videoHover, setVideoHover] = useState(false);
     const [duration, setDuration] = useState(0);
@@ -148,6 +155,7 @@ export function PreviewPane({
 
     useEffect(() => {
         setNativeMedia(null);
+        setVideoFailed(false);
         setPlaying(false);
         setVideoHover(false);
         setDuration(0);
@@ -156,8 +164,9 @@ export function PreviewPane({
 
     useEffect(() => {
         setNativeMedia(null);
+        setVideoFailed(false);
         setPdfFailed(false);
-    }, [path, videoAudio]);
+    }, [path, videoAudio, platform]);
 
     useLayoutEffect(() => {
         const element = videoRef.current;
@@ -360,7 +369,11 @@ export function PreviewPane({
                 <Media style={{height: mediaHeight}}>
                     {video
                         ? media
-                            ? nativeMedia === media
+                            ? videoFailed
+                                ? poster
+                                    ? <img alt="" src={poster}/>
+                                    : <FileIcon size={64}/>
+                                : nativeMedia === media
                                 ? (
                                     <NativeVideoStage
                                         key={media}
@@ -386,7 +399,8 @@ export function PreviewPane({
                                                 // An aborted load belongs to the file that was just left.
                                                 if (event.currentTarget.error?.code === 1)
                                                     return;
-                                                setNativeMedia(media);
+                                                if (nativeVideo) setNativeMedia(media);
+                                                else setVideoFailed(true);
                                             }}
                                             onLoadedMetadata={(event) => {
                                                 applyMediaVolume(event.currentTarget, volume);

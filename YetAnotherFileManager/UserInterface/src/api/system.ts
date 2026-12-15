@@ -71,7 +71,7 @@ export async function releaseWebViewMemory(): Promise<boolean> {
     return data.ok === true;
 }
 
-/** Opens the folder Windows writes the app's crash dumps to, beside the logs. */
+/** Opens the folder the app writes its crash dumps to, beside the logs. */
 export async function openCrashDumpsFolder(): Promise<void> {
     if (!Native.available) return;
 

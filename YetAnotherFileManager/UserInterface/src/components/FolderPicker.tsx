@@ -79,6 +79,8 @@ interface FolderPickerProps {
     lastExtension?: string;
     /** Which palette the background previews follow. */
     theme: ResolvedTheme;
+    /** The host platform, so the shared menus and lists hide actions this host cannot run. */
+    platform?: string;
     places?: Place[];
     onCancel: () => void;
     /** The type the user ended on, counting from 1, for callers that ask which filter was used. */
@@ -111,6 +113,7 @@ export function FolderPicker({
                                  defaultExtension = "",
                                  lastExtension = "",
                                  theme,
+                                 platform,
                                  onCancel,
                                  onSelect,
                              }: FolderPickerProps) {
@@ -732,7 +735,7 @@ export function FolderPicker({
 
     const typeName = (value: string) => setFileName(value);
 
-    const startCreate = async (extension: string | null) => {
+    const startCreate = async (extension: string | null, caseSensitive = false) => {
         const menu = createMenu;
         setCreateMenu(null);
 
@@ -740,7 +743,7 @@ export function FolderPicker({
             return;
 
         const result = extension === null
-            ? await newFolder(currentFolder)
+            ? await newFolder(currentFolder, caseSensitive)
             : await newFile(currentFolder, extension);
 
         if (!result.ok || result.path === null)
@@ -983,6 +986,7 @@ export function FolderPicker({
                                 onRecentCleared={() => undefined}
                                 onSelectionChange={handleSelection}
                                 places={places}
+                                platform={platform}
                                 readOnly
                                 recent={recent}
                                 recentLimit={10}
@@ -995,6 +999,7 @@ export function FolderPicker({
                             <GalleryView
                                 onPick={(path) => submit([path])}
                                 onSelectionChange={handleSelection}
+                                platform={platform}
                                 showCheckboxes={settings?.showCheckboxes ?? configDefaults().showCheckboxes}
                                 view={{...defaultDirectoryView(), columns: []}}
                             />
@@ -1109,6 +1114,7 @@ export function FolderPicker({
                                 onSelectEntry={selectEntry}
                                 onRefresh={() => setReload((value) => value + 1)}
                                 onSelectionChange={handleSelection}
+                                platform={platform}
                                 selectionMenuId="picker"
                                 onSort={() => undefined}
                                 openOnSingleClick={settings?.openOnSingleClick ?? configDefaults().openOnSingleClick}
@@ -1135,7 +1141,8 @@ export function FolderPicker({
                     menu={{x: createMenu.x, y: createMenu.y, paths: [], background: true}}
                     onClose={() => setCreateMenu(null)}
                     onCreateFile={isFileMode ? (extension) => void startCreate(extension) : undefined}
-                    onCreateFolder={() => void startCreate(null)}
+                    onCreateFolder={(caseSensitive) => void startCreate(null, caseSensitive)}
+                    platform={platform}
                     shortcuts={defaultShortcuts()}
                 />
             )}

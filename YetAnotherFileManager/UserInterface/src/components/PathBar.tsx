@@ -3,7 +3,7 @@ import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {listNames, type Place} from "../api/files";
 import {isShareLocation, parseShareLocation, shareLocation} from "../api/share";
-import {openWith, showProperties} from "../api/operations";
+import {showProperties} from "../api/operations";
 import {useQuickAccess} from "../quick";
 import {useShareNames} from "../shareNames";
 import {
@@ -12,7 +12,6 @@ import {
     ChevronRightIcon,
     CopyIcon,
     CrossIcon,
-    ExecutableIcon,
     GearIcon,
     PlusIcon,
     ServerIcon
@@ -323,22 +322,15 @@ export function PathBar({path, label, icon, focusToken, onNavigate, onContextMen
                             separatorBefore: true,
                             onSelect: () => void copyText(crumbMenu.path),
                         },
-                        // yafm:// pages are not file system objects, so neither the shell's
-                        // "open_with_2" nor the shell's Properties dialog can do anything for them.
+                        // A crumb is a folder, so "Open with" (a file-only action) does not apply;
+                        // yafm:// pages are not file system objects either, so Properties stays out.
                         ...(!isViewLocation(crumbMenu.path)
-                            ? []
-                            : [
-                                {
-                                    label: t("open_with"),
-                                    icon: <ExecutableIcon size={14}/>,
-                                    onSelect: () => void openWith(crumbMenu.path),
-                                },
-                                {
-                                    label: t("properties"),
-                                    icon: <GearIcon size={14}/>,
-                                    onSelect: () => void showProperties([crumbMenu.path]),
-                                },
-                            ]),
+                            ? [{
+                                label: t("properties"),
+                                icon: <GearIcon size={14}/>,
+                                onSelect: () => void showProperties([crumbMenu.path]),
+                            }]
+                            : []),
                     ]}
                     onClose={() => setCrumbMenu(null)}
                     x={crumbMenu.x}

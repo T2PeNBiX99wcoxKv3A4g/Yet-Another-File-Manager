@@ -1081,6 +1081,9 @@ export function SettingsView({
 
     /** Opens the update panel and starts fetching the installer; progress arrives as events. */
     const downloadAndInstall = async () => {
+        // The published installer is the Windows MSI; other hosts update from the release page.
+        if (!isWindows) return;
+
         installStarted.current = false;
         setUpdateError(null);
         setUpdateDialog({phase: "changelog", changelog: "", downloaded: 0, total: 0, percent: 0});
@@ -1273,16 +1276,20 @@ export function SettingsView({
 
             if (active !== wanted)
                 setSchemeError(wanted
-                    ? "Windows did not accept the registration. Try again."
+                    ? isWindows
+                        ? "Windows did not accept the registration. Try again."
+                        : "The registration did not take effect. Try again."
                     : "The registration is still there. Try turning it off again.");
         } catch {
-            setSchemeError("The request to Windows failed. Try again.");
+            setSchemeError(isWindows
+                ? "The request to Windows failed. Try again."
+                : "The request failed. Try again.");
         } finally {
             setSchemeBusy(false);
         }
     };
 
-    /** Shows or hides ordinary hidden files for this app only; null goes back to following Explorer. */
+    /** Shows or hides ordinary hidden files for this app only; null goes back to the system. */
     const changeHidden = async (show: boolean | null) => {
         if (hiddenBusy) return;
 
@@ -1320,7 +1327,9 @@ export function SettingsView({
                     ? "Windows did not accept the folder registration. Try again."
                     : "The registration is still there. Try turning it off again.");
         } catch {
-            setDefaultManagerError("The request to Windows failed. Try again.");
+            setDefaultManagerError(isWindows
+                ? "The request to Windows failed. Try again."
+                : "The request failed. Try again.");
         } finally {
             setDefaultManagerBusy(false);
         }
@@ -1339,9 +1348,13 @@ export function SettingsView({
             onSettingsChanged();
 
             if (!active)
-                setArchiveError("Windows did not accept the archive registration. Try again.");
+                setArchiveError(isWindows
+                    ? "Windows did not accept the archive registration. Try again."
+                    : "The archive registration did not take effect. Try again.");
         } catch {
-            setArchiveError("The request to Windows failed. Try again.");
+            setArchiveError(isWindows
+                ? "The request to Windows failed. Try again."
+                : "The request failed. Try again.");
         } finally {
             setArchiveBusy(false);
         }
@@ -1361,7 +1374,9 @@ export function SettingsView({
             if (status.registered)
                 setArchiveError("The registration is still there. Try turning it off again.");
         } catch {
-            setArchiveError("The request to Windows failed. Try again.");
+            setArchiveError(isWindows
+                ? "The request to Windows failed. Try again."
+                : "The request failed. Try again.");
         } finally {
             setArchiveBusy(false);
         }
@@ -2269,7 +2284,9 @@ export function SettingsView({
                                 </Label>
                                 <Note>
                                     {updateState?.available
-                                        ? t("the_installer_downloads_installs_itself_and_closes_the_app")
+                                        ? isWindows
+                                            ? t("the_installer_downloads_installs_itself_and_closes_the_app")
+                                            : t("download_the_new_build_from_the_releases_page")
                                         : t("reads_the_version_file_the_release_workflow_publishes")}
                                 </Note>
                             </RowText>
@@ -3721,22 +3738,24 @@ export function SettingsView({
                                 <Knob/>
                             </Toggle>
                         </Row>
-                        <Row>
-                            <RowText>
-                                <Label>{t("use_custom_folder_icons")}</Label>
-                                <Note>
-                                    {t("folders_that_define_an_icon_desktop_ini_keep_showing_it_even_when_system_icons_are_off")}
-                                </Note>
-                            </RowText>
-                            <Toggle
-                                $on={settings?.customFolderIcons ?? configDefaults().customFolderIcons}
-                                disabled={!settings}
-                                onClick={() => void update({customFolderIcons: !settings?.customFolderIcons})}
-                                type="button"
-                            >
-                                <Knob/>
-                            </Toggle>
-                        </Row>
+                        {isWindows && (
+                            <Row>
+                                <RowText>
+                                    <Label>{t("use_custom_folder_icons")}</Label>
+                                    <Note>
+                                        {t("folders_that_define_an_icon_desktop_ini_keep_showing_it_even_when_system_icons_are_off")}
+                                    </Note>
+                                </RowText>
+                                <Toggle
+                                    $on={settings?.customFolderIcons ?? configDefaults().customFolderIcons}
+                                    disabled={!settings}
+                                    onClick={() => void update({customFolderIcons: !settings?.customFolderIcons})}
+                                    type="button"
+                                >
+                                    <Knob/>
+                                </Toggle>
+                            </Row>
+                        )}
                     </Rows>
                 </Section>
 
@@ -3930,7 +3949,9 @@ export function SettingsView({
                             <RowText>
                                 <Label>{t("show_hidden_files")}</Label>
                                 <Note>
-                                    {t("toggles_ordinary_hidden_files_for_this_session_alt_also_works_system_files_still_follow_explorer")}
+                                    {isWindows
+                                        ? t("toggles_ordinary_hidden_files_for_this_session_alt_also_works_system_files_still_follow_explorer")
+                                        : t("toggles_ordinary_hidden_files_for_this_session")}
                                     {visibility?.overridden && (
                                         <ResetInline
                                             disabled={hiddenBusy}
@@ -3959,14 +3980,18 @@ export function SettingsView({
                                 </Toggle>
                             </RowEnd>
                         </Row>
-                        <Row>
-                            <Label>{t("protected_operating_system_files")}</Label>
-                            <Value>{describe(t, visibility?.showSystem)}</Value>
-                        </Row>
+                        {isWindows && (
+                            <Row>
+                                <Label>{t("protected_operating_system_files")}</Label>
+                                <Value>{describe(t, visibility?.showSystem)}</Value>
+                            </Row>
+                        )}
                     </Rows>
-                    <Footnote>
-                        {t("hidden_items_follow_this_app_s_switch_protected_operating_system_files_still_follow_windows")}
-                    </Footnote>
+                    {isWindows && (
+                        <Footnote>
+                            {t("hidden_items_follow_this_app_s_switch_protected_operating_system_files_still_follow_windows")}
+                        </Footnote>
+                    )}
                 </Section>
 
                 <AttributionLink onClick={() => setAttributionOpen(true)} type="button">

@@ -13,6 +13,7 @@ import {
     showRecycleProperties,
 } from "../api/files";
 import {useIcon, useThumbnail} from "../api/icons";
+import {showProperties} from "../api/operations";
 import {showMessage} from "../api/dialogs";
 import {canPreview} from "../preview";
 import {
@@ -453,6 +454,9 @@ export function RecycleView({
     };
 
     const loadAdmin = async () => {
+        // The elevated all-profiles scan is a Windows helper; the button is hidden elsewhere.
+        if (!isWindows) return;
+
         setBusy(true);
         setAdminNotice(null);
 
@@ -477,6 +481,8 @@ export function RecycleView({
     };
 
     const purgeAll = async () => {
+        if (!isWindows) return;
+
         setBusy(true);
         setConfirm(null);
 
@@ -557,11 +563,17 @@ export function RecycleView({
         {
             label: t("properties"),
             icon: <GearIcon size={14}/>,
-            disabled: selectedEntries.length !== 1,
+            // The shell sheet only exists on Windows. Elsewhere the app's own page opens the
+            // stored content, so the entry stays useful instead of doing nothing.
+            disabled: selectedEntries.length !== 1
+                || (!isWindows && !selectedEntries[0]?.hasContent),
             separatorBefore: true,
             onSelect: () => {
                 const [entry] = selectedEntries;
-                if (entry) void showRecycleProperties(entry.id);
+                if (!entry) return;
+
+                if (isWindows) void showRecycleProperties(entry.id);
+                else void showProperties([entry.contentPath]);
             },
         },
         {

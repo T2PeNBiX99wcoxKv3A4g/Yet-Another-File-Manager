@@ -332,7 +332,7 @@ export async function getDefaultManagerStatus(): Promise<DefaultManagerStatus> {
     return await Native.request<DefaultManagerStatus>("app.defaultManager.status");
 }
 
-/** Turns the folder handler on or off and answers with what Windows now holds. */
+/** Turns the folder handler on or off and answers with what the host now holds. */
 export async function setDefaultManager(enabled: boolean): Promise<DefaultManagerStatus> {
     if (!Native.available) return EmptyDefaultManagerStatus;
 

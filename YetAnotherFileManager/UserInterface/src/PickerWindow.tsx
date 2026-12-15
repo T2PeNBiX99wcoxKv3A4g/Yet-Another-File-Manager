@@ -2,6 +2,7 @@ import {useEffect, useRef, useState} from "react";
 import styled from "styled-components";
 import {Native, ResizeHandles, useTheme, useWindowDrag, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {type AppSettings, getSettings} from "./api/settings";
+import {getAppInfo} from "./api/system";
 import {defaultViewSettings, type DirectoryView, type ResolvedView} from "./api/files";
 import {type ProtectedPrompt, setProtectedAsker} from "./api/safety";
 import {applyTheme, normalizeThemeMode} from "./theme";
@@ -80,6 +81,8 @@ export function PickerWindow({mode, save = false, multiple, extensions, types, t
     const t = useTranslation();
     const drag = useWindowDrag();
     const [settings, setSettings] = useState<AppSettings | null>(null);
+    // The picker is a second window of the same host, so its menus need the same platform.
+    const [platform, setPlatform] = useState<string | undefined>(undefined);
     const theme = useTheme(normalizeThemeMode(settings?.themeMode));
     // The picker's view is a session choice; it starts from the app defaults and is not saved.
     const [viewOverrides, setViewOverrides] = useState<Partial<DirectoryView>>({});
@@ -108,6 +111,7 @@ export function PickerWindow({mode, save = false, multiple, extensions, types, t
 
     useEffect(() => {
         void getSettings().then(setSettings, () => undefined);
+        void getAppInfo().then((info) => setPlatform(info.platform), () => undefined);
     }, []);
 
     useEffect(() => {
@@ -171,6 +175,7 @@ export function PickerWindow({mode, save = false, multiple, extensions, types, t
                     inline
                     mode={mode}
                     multiple={multiple}
+                    platform={platform}
                     onCancel={() => Native.send({type: "pick.cancel"})}
                     onSelect={(paths, type, extension) =>
                         Native.send({type: "pick.submit", payload: {paths, type, extension}})}
