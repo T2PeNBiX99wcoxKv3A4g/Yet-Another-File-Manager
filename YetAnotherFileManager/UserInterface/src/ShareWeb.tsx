@@ -34,7 +34,7 @@ import {WallpaperLayer} from "./ui/wallpaper";
 import {builtInUrl, isBuiltInVideo} from "./backgrounds/concepts";
 import {applyTheme} from "./theme";
 import {errorText, formatBytes, ImageExtensions, isVideoPath} from "./utils/format";
-import {shareProof} from "./share-crypto";
+import {deriveShareProof, disposeShareCrypto} from "./share-crypto-client";
 import {
     detectShareLanguage,
     hasSavedShareLanguage,
@@ -278,6 +278,9 @@ export function ShareWeb() {
     });
     const upload = useRef<HTMLInputElement | null>(null);
 
+    // The derivation worker belongs to this page; leaving it stops the worker.
+    useEffect(() => () => disposeShareCrypto(), []);
+
     useEffect(() => {
         document.documentElement.lang = language;
     }, [language]);
@@ -394,7 +397,7 @@ export function ShareWeb() {
         try {
             const body = new URLSearchParams({
                 nonce: access.nonce,
-                proof: shareProof(password, access.salt, access.nonce, access.iterations ?? 0)
+                proof: await deriveShareProof(password, access.salt, access.nonce, access.iterations ?? 0)
             });
             const response = await fetch("/api/access/password", {
                 method: "POST",

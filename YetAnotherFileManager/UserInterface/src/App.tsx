@@ -98,7 +98,15 @@ import {
 } from "./api/archivePassword";
 import type {PageFind} from "./ui/textSearch";
 import {FindBar} from "./components/FindBar";
-import {EmptyFind, type FindState, matchesName} from "./find";
+import {EmptyFind, type FindState} from "./find";
+import {listingQueryKey, matchesListingLabel, type ListingQuerySpec} from "./ui/listingKeys";
+import {appendListingLabels, buildListingLabels, listingLabel} from "./ui/listingSnapshot";
+import {
+    createListingWorkerClient,
+    ListingWorkerThreshold,
+    listingWorkerSupported,
+    type ListingWorkerClient,
+} from "./ui/listingWorker";
 import {type QuickAccess, QuickAccessProvider, quickName, quickPlace} from "./quick";
 import {shareTitle} from "./shareLocation";
 import {useShareNames} from "./shareNames";
@@ -559,6 +567,13 @@ function rememberEncryption(map: Map<string, Record<string, boolean>>, path: str
     }
 }
 
+interface FindWorkerReply {
+    generation: number;
+    request: number;
+    specKey: string;
+    matched: Uint8Array;
+}
+
 export default function App() {
     const t = useTranslation();
     const [tabs, setTabs] = useState<Tab[]>(() => [createTab()]);
@@ -926,17 +941,182 @@ export default function App() {
     // keeps the caret and the bar immediate while the matching follows a frame behind.
     const deferredFind = useDeferredValue(find);
 
+    const findListing = focusedTab.listing;
+    const [findWorkerFailed, setFindWorkerFailed] = useState(false);
+    const [findWorkerReply, setFindWorkerReply] = useState<FindWorkerReply | null>(null);
+    const findWorkerClient = useRef<ListingWorkerClient | null>(null);
+    const findWorkerRequest = useRef(0);
+    const findWorkerRequestSpec = useRef("");
+    const findWorkerSent = useRef<{ generation: number; length: number } | null>(null);
+    const findWorkerGeneration = useRef(0);
+    const findLabelCache = useRef<{
+        shape: unknown[];
+        entries: FileEntry[];
+        labels: string[];
+        generation: number;
+    } | null>(null);
+    const findHitsCache = useRef<{ entries: FileEntry[]; generation: number; hits: string[] } | null>(null);
+    const findWorkerEligible = searching && (findListing?.entries.length ?? 0) > ListingWorkerThreshold
+        && !findWorkerFailed && listingWorkerSupported();
+
+    // The labels-only snapshot for the window's quick search; appended pages extend it in place.
+    const findSnapshot = useMemo(() => {
+        if (!findWorkerEligible || !findListing) return null;
+
+        const shape: unknown[] = [findListing.path, findListing.signature, quickAccess];
+        const cached = findLabelCache.current;
+        const sameShape = cached !== null && shape.length === cached.shape.length
+            && shape.every((value, index) => value === cached.shape[index]);
+        const appended = cached !== null && sameShape
+            && cached.entries.length <= findListing.entries.length
+            && (cached.entries.length === 0
+                || (cached.entries[0] === findListing.entries[0]
+                    && cached.entries[cached.entries.length - 1] === findListing.entries[cached.entries.length - 1]));
+
+        if (cached && appended) {
+            if (findListing.entries.length > cached.entries.length)
+                appendListingLabels(cached.labels, findListing.entries, cached.entries.length,
+                    findListing.entries.length, quickAccess);
+
+            cached.entries = findListing.entries;
+            return {labels: cached.labels, generation: cached.generation, count: findListing.entries.length};
+        }
+
+        const labels = buildListingLabels(findListing.entries, quickAccess);
+        const generation = ++findWorkerGeneration.current;
+        findLabelCache.current = {shape, entries: findListing.entries, labels, generation};
+        return {labels, generation, count: findListing.entries.length};
+    }, [findWorkerEligible, findListing?.entries, findListing?.path, findListing?.signature, quickAccess]);
+
+    const findSpec = useMemo<ListingQuerySpec>(() => ({
+        searching: true,
+        query: {
+            query: deferredFind.query,
+            matchCase: deferredFind.matchCase,
+            regex: deferredFind.regex,
+        },
+        mode: "dim",
+        sort: "name",
+        descending: false,
+        ordered: false,
+        matchOnly: true,
+    }), [deferredFind.query, deferredFind.matchCase, deferredFind.regex]);
+    const findSpecKey = useMemo(() => listingQueryKey(findSpec), [findSpec]);
+    const findSnapshotRef = useRef(findSnapshot);
+    findSnapshotRef.current = findSnapshot;
+
+    useEffect(() => {
+        if (!findWorkerEligible || findWorkerClient.current) return;
+
+        const client = createListingWorkerClient((reply) => {
+            if (reply.generation !== findSnapshotRef.current?.generation
+                || reply.request !== findWorkerRequest.current)
+                return;
+
+            setFindWorkerReply({
+                generation: reply.generation,
+                request: reply.request,
+                specKey: findWorkerRequestSpec.current,
+                matched: reply.matched,
+            });
+        }, () => setFindWorkerFailed(true));
+
+        if (!client) {
+            setFindWorkerFailed(true);
+            return;
+        }
+
+        findWorkerClient.current = client;
+        findWorkerSent.current = null;
+        setFindWorkerReply(null);
+    }, [findWorkerEligible]);
+
+    useEffect(() => {
+        const client = findWorkerClient.current;
+        if (!findWorkerEligible || !client || !findSnapshot) return;
+
+        const sent = findWorkerSent.current;
+
+        if (!sent || sent.generation !== findSnapshot.generation) {
+            client.snapshot(findSnapshot.generation, {labels: findSnapshot.labels});
+            findWorkerSent.current = {generation: findSnapshot.generation, length: findSnapshot.count};
+            return;
+        }
+
+        if (sent.length < findSnapshot.count) {
+            client.append(findSnapshot.generation, {
+                labels: findSnapshot.labels.slice(sent.length, findSnapshot.count),
+            });
+            findWorkerSent.current = {generation: findSnapshot.generation, length: findSnapshot.count};
+        } else if (sent.length > findSnapshot.count) {
+            client.snapshot(findSnapshot.generation, {labels: findSnapshot.labels});
+            findWorkerSent.current = {generation: findSnapshot.generation, length: findSnapshot.count};
+        }
+    }, [findWorkerEligible, findSnapshot?.generation, findSnapshot?.count]);
+
+    useEffect(() => {
+        const client = findWorkerClient.current;
+        if (!findWorkerEligible || !client || !findSnapshot) return;
+
+        const request = ++findWorkerRequest.current;
+        findWorkerRequestSpec.current = findSpecKey;
+        client.query(findSnapshot.generation, request, findSpec);
+    }, [findWorkerEligible, findSnapshot?.generation, findSnapshot?.count, findSpec, findSpecKey]);
+
+    useEffect(() => () => {
+        findWorkerClient.current?.dispose();
+        findWorkerClient.current = null;
+        findWorkerSent.current = null;
+    }, []);
+
+    useEffect(() => {
+        if (!searching) findHitsCache.current = null;
+    }, [searching]);
+
     /** The entries the current query matches, in list order; the find bar walks this. */
-    const findHits = useMemo(
-        () => searching && focusedTab.listing
-            ? focusedTab.listing.entries
-                .filter((entry) => matchesName(
-                    entry.isDirectory ? quickName(quickAccess, entry.fullPath, entry.name) : entry.name,
-                    deferredFind))
-                .map((entry) => entry.fullPath)
-            : [],
-        [searching, deferredFind, focusedTab.listing, quickAccess],
-    );
+    const findHits = useMemo(() => {
+        if (!searching || !findListing) return [];
+
+        const entries = findListing.entries;
+
+        if (findWorkerEligible) {
+            const current = findSnapshot;
+            const reply = findWorkerReply;
+
+            if (current && reply && reply.generation === current.generation
+                && reply.specKey === findSpecKey && reply.matched.length === entries.length) {
+                const hits: string[] = [];
+
+                for (let index = 0; index < entries.length; index++)
+                    if (reply.matched[index] === 1) hits.push(entries[index].fullPath);
+
+                findHitsCache.current = {entries, generation: current.generation, hits};
+                return hits;
+            }
+
+            const cached = findHitsCache.current;
+            const reusable = cached !== null && findSnapshot !== null
+                && cached.generation === findSnapshot.generation
+                && cached.entries.length <= entries.length
+                && (cached.entries === entries
+                    || cached.entries.length === 0
+                    || (cached.entries[0] === entries[0]
+                        && cached.entries[cached.entries.length - 1] === entries[cached.entries.length - 1]));
+
+            return reusable && cached ? cached.hits : [];
+        }
+
+        const query = {query: deferredFind.query, matchCase: deferredFind.matchCase, regex: deferredFind.regex};
+        const hits: string[] = [];
+
+        for (const entry of entries)
+            if (matchesListingLabel(listingLabel(entry, quickAccess), query)) hits.push(entry.fullPath);
+
+        return hits;
+    }, [
+        searching, deferredFind, findListing, quickAccess, findWorkerEligible, findSnapshot,
+        findSpecKey, findWorkerReply,
+    ]);
 
     // A new query starts again at the first hit; stepping through them leaves the query alone.
     useEffect(() => {

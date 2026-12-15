@@ -84,6 +84,23 @@ import {type EntryGroup, groupEntries, GridRules, PreviewKindRules} from "../ui/
 import {DefaultStripHeight, useImageStrip} from "../ui/imageStrip";
 import {ResetColumnWidthsEvent, ViewColumns} from "../ui/viewColumns";
 import {elevatedPanel} from "../ui/panel";
+import {
+    appendListingOrder,
+    buildListingOrder,
+    listingQueryKey,
+    sliceListingSnapshot,
+    snapshotPayloadOf,
+    type ListingOrder,
+    type ListingQuerySpec,
+    type ListingSnapshotData,
+} from "../ui/listingKeys";
+import {appendListingSnapshot, buildListingSnapshot} from "../ui/listingSnapshot";
+import {
+    createListingWorkerClient,
+    ListingWorkerThreshold,
+    listingWorkerSupported,
+    type ListingWorkerClient,
+} from "../ui/listingWorker";
 
 /**
  * How many preview tiles the strip mounts at once. A huge folder would stall the window if every
@@ -217,6 +234,14 @@ interface RowModel {
     repository: boolean;
     /** True when the entry was cut and will move the next time something is pasted. */
     cut?: boolean;
+}
+
+interface WorkerListingReply {
+    generation: number;
+    request: number;
+    specKey: string;
+    order: Uint32Array;
+    matched: Uint8Array;
 }
 
 /** Used when nothing is cut, so the prop has a stable identity. */
@@ -581,14 +606,230 @@ export function FileList({
     // thousands of entries, and the bar still shows every character at once.
     const deferredQuery = useDeferredValue(findQuery);
 
+    // The query/sort flags the worker and the synchronous path both need. `searching` is the current
+    // query while `query` is the deferred one, matching the list's existing frame-lag contract.
+    const spec = useMemo<ListingQuerySpec>(
+        () => ({
+            searching,
+            query: deferredQuery,
+            mode: findMode,
+            sort: view.sort,
+            descending: view.sortDescending,
+            ordered: listing?.ordered ?? false,
+        }),
+        [searching, deferredQuery, findMode, view.sort, view.sortDescending, listing?.ordered]);
+    const specKey = useMemo(() => listingQueryKey(spec), [spec]);
+
+    const [workerFailed, setWorkerFailed] = useState(false);
+    const [workerReply, setWorkerReply] = useState<WorkerListingReply | null>(null);
+    const workerClient = useRef<ListingWorkerClient | null>(null);
+    const workerRequest = useRef(0);
+    const workerRequestSpec = useRef("");
+    const workerSent = useRef<{ generation: number; length: number } | null>(null);
+    const workerGeneration = useRef(0);
+    const snapshotCache = useRef<{
+        shape: unknown[];
+        entries: FileEntry[];
+        data: ListingSnapshotData;
+        generation: number;
+        types: boolean;
+    } | null>(null);
+
+    // Only a folder past the threshold (and only while a worker still exists) leaves the main thread.
+    const useWorker = (listing?.entries.length ?? 0) > ListingWorkerThreshold
+        && !workerFailed && listingWorkerSupported();
+
+    // The compact snapshot changes only when a listing changes, never on a query or sort change.
+    // Appending a page extends the same arrays so the worker gets a slice instead of a full clone.
+    const snapshot = useMemo(() => {
+        if (!listing) return null;
+
+        const needsTypes = view.sort === "type";
+        const shape: unknown[] = [
+            listing.path, listing.signature, listing.tags, listing.folderSizes, listing.counts, quick, t,
+        ];
+        const cached = snapshotCache.current;
+        const sameShape = cached !== null && shape.length === cached.shape.length
+            && shape.every((value, index) => value === cached.shape[index]);
+        const appended = cached !== null && sameShape
+            && cached.entries.length <= listing.entries.length
+            && (cached.entries.length === 0
+                || (cached.entries[0] === listing.entries[0]
+                    && cached.entries[cached.entries.length - 1] === listing.entries[cached.entries.length - 1]));
+
+        if (cached && appended && (!needsTypes || cached.types)) {
+            if (listing.entries.length > cached.entries.length)
+                appendListingSnapshot(cached.data, listing.entries, cached.entries.length, listing.entries.length,
+                    listing, quick, t, cached.types);
+
+            cached.entries = listing.entries;
+            return {data: cached.data, generation: cached.generation, count: listing.entries.length, types: cached.types};
+        }
+
+        const includeTypes = needsTypes || (cached?.types ?? false);
+        const data = buildListingSnapshot(listing.entries, listing, quick, t, includeTypes);
+        const generation = ++workerGeneration.current;
+
+        snapshotCache.current = {shape, entries: listing.entries, data, generation, types: includeTypes};
+        return {data, generation, count: listing.entries.length, types: includeTypes};
+    }, [listing?.entries, listing?.path, listing?.signature, listing?.tags, listing?.folderSizes,
+        listing?.counts, view.sort === "type", quick, t]);
+
+    const snapshotRef = useRef(snapshot);
+    snapshotRef.current = snapshot;
+
+    useEffect(() => {
+        if (!useWorker || workerClient.current) return;
+
+        const client = createListingWorkerClient((reply) => {
+            if (reply.generation !== snapshotRef.current?.generation
+                || reply.request !== workerRequest.current)
+                return;
+
+            setWorkerReply({...reply, specKey: workerRequestSpec.current});
+        }, () => setWorkerFailed(true));
+
+        if (!client) {
+            setWorkerFailed(true);
+            return;
+        }
+
+        workerClient.current = client;
+        workerSent.current = null;
+        setWorkerReply(null);
+    }, [useWorker]);
+
+    useEffect(() => {
+        const client = workerClient.current;
+        if (!useWorker || !client || !snapshot) return;
+
+        const sent = workerSent.current;
+
+        if (!sent || sent.generation !== snapshot.generation) {
+            client.snapshot(snapshot.generation, snapshotPayloadOf(snapshot.data));
+            workerSent.current = {generation: snapshot.generation, length: snapshot.count};
+            return;
+        }
+
+        if (sent.length < snapshot.count) {
+            client.append(snapshot.generation, sliceListingSnapshot(snapshot.data, sent.length, snapshot.count));
+            workerSent.current = {generation: snapshot.generation, length: snapshot.count};
+        } else if (sent.length > snapshot.count) {
+            client.snapshot(snapshot.generation, snapshotPayloadOf(snapshot.data));
+            workerSent.current = {generation: snapshot.generation, length: snapshot.count};
+        }
+    }, [useWorker, snapshot?.generation, snapshot?.count]);
+
+    useEffect(() => {
+        const client = workerClient.current;
+        if (!useWorker || !client || !snapshot) return;
+
+        const request = ++workerRequest.current;
+        workerRequestSpec.current = specKey;
+        client.query(snapshot.generation, request, spec);
+    }, [useWorker, snapshot?.generation, snapshot?.count, spec, specKey]);
+
+    useEffect(() => () => {
+        workerClient.current?.dispose();
+        workerClient.current = null;
+        workerSent.current = null;
+    }, []);
+
+    // Below the threshold, or after a worker failure, the same compact arrays are ordered on the
+    // main thread by the same shared function; a page still only merges into the existing order.
+    const syncOrderCache = useRef<{
+        generation: number;
+        specKey: string;
+        order: Uint32Array;
+        matched: Uint8Array;
+    } | null>(null);
+
+    const syncOrder = useMemo<ListingOrder | null>(() => {
+        if (!snapshot || useWorker) return null;
+
+        const cached = syncOrderCache.current;
+        const data = snapshot.data;
+
+        if (cached && cached.generation === snapshot.generation && cached.specKey === specKey
+            && cached.matched.length <= snapshot.count) {
+            if (cached.matched.length < snapshot.count) {
+                const next = appendListingOrder(data.labels, data, cached, cached.matched.length, spec);
+                syncOrderCache.current = {
+                    generation: snapshot.generation,
+                    specKey,
+                    order: next.order,
+                    matched: next.matched,
+                };
+                return next;
+            }
+
+            return {order: cached.order, matched: cached.matched};
+        }
+
+        const next = buildListingOrder(data.labels, data, spec);
+        syncOrderCache.current = {
+            generation: snapshot.generation,
+            specKey,
+            order: next.order,
+            matched: next.matched,
+        };
+        return next;
+    }, [snapshot, useWorker, spec, specKey]);
+
+    const workerOrderPending = useWorker && !(workerReply && snapshot
+        && workerReply.generation === snapshot.generation
+        && workerReply.specKey === specKey
+        && workerReply.matched.length === snapshot.count);
+
     // Rebuilding every row on each page turned a long scroll into a stall: appending 400 entries to
     // a 100 000 entry folder mapped and sorted all 100 000 again. The cache keeps the rows that were
     // already built and only maps the page that arrived, as long as the listing is still the same
     // one. A rename bumps the signature, so a locally changed row is never kept by mistake.
-    const rowCache = useRef<{ shape: unknown[]; entries: FileEntry[]; rows: RowModel[] } | null>(null);
+    const rowCache = useRef<{
+        shape: unknown[];
+        entries: FileEntry[];
+        path: string;
+        byIndex: RowModel[];
+        rows: RowModel[];
+    } | null>(null);
+    const rowsPending = useRef(false);
 
     const rows = useMemo(() => {
-        if (!listing) return [];
+        if (!listing || !snapshot) {
+            rowsPending.current = false;
+            return [];
+        }
+
+        const reply = workerReply;
+        const workerCurrent = useWorker && reply !== null
+            && reply.generation === snapshot.generation
+            && reply.specKey === specKey
+            && reply.matched.length === snapshot.count;
+
+        if (useWorker && !workerCurrent) {
+            // Keep the same folder's rows while the worker catches up; a different listing waits.
+            const cached = rowCache.current;
+            const reusable = cached !== null && cached.path === listing.path
+                && cached.entries.length <= listing.entries.length
+                && (cached.entries === listing.entries
+                    || cached.entries.length === 0
+                    || (cached.entries[0] === listing.entries[0]
+                        && cached.entries[cached.entries.length - 1] === listing.entries[cached.entries.length - 1]));
+
+            rowsPending.current = !reusable;
+            return reusable && cached ? cached.rows : [];
+        }
+
+        const result: ListingOrder | null = useWorker
+            ? reply === null ? null : {order: reply.order, matched: reply.matched}
+            : syncOrder;
+
+        if (!result) {
+            rowsPending.current = false;
+            return [];
+        }
+
+        rowsPending.current = false;
 
         // Git reports paths in the repository's casing; a folder entry may differ in case on a
         // case-insensitive volume, so the lookup ignores it. Only changed entries are present, so
@@ -604,16 +845,16 @@ export function FileList({
         const shape: unknown[] = [
             listing.path,
             listing.signature,
-            listing.ordered ?? false,
             listing.tags,
             listing.git,
             listing.repositories,
-            view.sort === "size" || view.sort === "items" ? listing.folderSizes : null,
-            view.sort === "size" || view.sort === "items" ? listing.counts : null,
-            searching, deferredQuery, findMode, quick, view.sort, view.sortDescending, t, cutPaths,
+            quick,
+            cutPaths,
+            spec.searching,
+            spec.query,
         ];
 
-        const toRow = (entry: FileEntry): RowModel => {
+        const toRow = (entry: FileEntry, index: number): RowModel => {
             // Quick access places are folders; looking them up for every file would normalize
             // two paths per file on each sort or search.
             const place = entry.isDirectory ? quickPlace(quick, entry.fullPath) : undefined;
@@ -623,7 +864,7 @@ export function FileList({
                 entry,
                 place,
                 label,
-                ranges: searching ? rangesOf(label, deferredQuery) : null,
+                ranges: spec.searching && result.matched[index] === 1 ? rangesOf(label, spec.query) : null,
                 tags: listing.tags[entry.name] ?? [],
                 git: gitByName?.get(entry.name.toLowerCase()) ?? null,
                 repository: entry.isDirectory && (repositories?.has(entry.name) ?? false),
@@ -640,55 +881,30 @@ export function FileList({
                 || (cached.entries[0] === listing.entries[0]
                     && cached.entries[cached.entries.length - 1] === listing.entries[cached.entries.length - 1]));
 
-        // The paged route sorts the whole folder before it cuts pages, but it orders names by code
-        // point: the window's natural, locale-aware order (2 before 10, the way Explorer shows it)
-        // is different, so names are always put in place here. Times are plain numbers and match
-        // the route exactly. Columns whose value only the window knows - a measured folder size, a
-        // child count, a tag, the Type label or the link status - are sorted here as well.
-        const routeSorts = listing.ordered && (view.sort === "modified" || view.sort === "created");
-        const compare = rowComparator(view, listing, t);
+        const byIndex = cached && appended ? cached.byIndex : new Array<RowModel>(listing.entries.length);
+        const built = new Array<RowModel>(result.order.length);
 
-        let built: RowModel[];
+        for (let at = 0; at < result.order.length; at++) {
+            const index = result.order[at];
+            let row = byIndex[index];
 
-        if (appended && cached !== null) {
-            const added: RowModel[] = [];
-
-            for (let index = cached.entries.length; index < listing.entries.length; index++) {
-                const row = toRow(listing.entries[index]);
-
-                if (!searching || findMode === "dim" || row.ranges !== null)
-                    added.push(row);
+            if (!row) {
+                row = toRow(listing.entries[index], index);
+                byIndex[index] = row;
             }
 
-            if (routeSorts) {
-                built = added.length === 0 ? cached.rows : [...cached.rows, ...added];
-            } else if (added.length > 4_000) {
-                // A search or a select-all can bring the whole folder at once; sorting one batch is
-                // cheaper than inserting tens of thousands of rows one by one.
-                built = sortRows([...cached.rows, ...added], view, listing, t);
-            } else {
-                // The rows already on screen are sorted; only the page that arrived has to find its
-                // place. Sorting the whole folder again on every page is what made a 100 000 entry
-                // scroll stutter.
-                built = insertSorted(cached.rows, added, compare);
-            }
-        } else {
-            const matched = listing.entries
-                .map(toRow)
-                .filter((row) => !searching || findMode === "dim" || row.ranges !== null);
-
-            built = routeSorts ? matched : sortRows(matched, view, listing, t);
+            built[at] = row;
         }
 
-        rowCache.current = {shape, entries: listing.entries, rows: built};
+        rowCache.current = {shape, entries: listing.entries, path: listing.path, byIndex, rows: built};
         return built;
     }, [
-        listing?.entries, listing?.tags, listing?.path, listing?.signature, listing?.ordered, listing?.git,
-        view.sort === "size" || view.sort === "items" ? listing?.folderSizes : null,
-        view.sort === "size" || view.sort === "items" ? listing?.counts : null,
-        searching, deferredQuery, findMode, quick, view.sort, view.sortDescending, t, cutPaths,
+        listing?.entries, listing?.tags, listing?.path, listing?.signature, listing?.git, listing?.repositories,
+        quick, cutPaths, spec, specKey, snapshot, useWorker, workerReply, syncOrder,
     ]);
 
+    const workerListingPending = rowsPending.current;
+    const loadingRows = (loading && !listing) || workerListingPending;
     rowsRef.current = rows;
 
     // The find bar's "select all matches" button asks the list to take every row the search matched,
@@ -726,7 +942,7 @@ export function FileList({
     // the loaded rows asks for everything at once, since scrolling page by page to that row would
     // leave the viewport empty for far too long.
     useEffect(() => {
-        if (rows.length === 0 || virtualRows <= rows.length) return;
+        if (workerOrderPending || rows.length === 0 || virtualRows <= rows.length) return;
 
         if (windowStart >= rows.length) {
             if (onLoadRest) onLoadRest();
@@ -736,7 +952,7 @@ export function FileList({
 
         if (windowEnd >= rows.length)
             onLoadMore?.();
-    }, [onLoadMore, onLoadRest, rows.length, virtualRows, windowStart, windowEnd]);
+    }, [onLoadMore, onLoadRest, rows.length, virtualRows, windowStart, windowEnd, workerOrderPending]);
 
     useEffect(() => {
         const node = body.current;
@@ -2131,7 +2347,7 @@ export function FileList({
                             </GridSelectAll>
                         )}
 
-                        {loading && !listing
+                        {loadingRows
                             ? <Tiles $size={view.gridSize}><PlaceholderTiles size={view.gridSize}/></Tiles>
                             : (
                                 <div ref={gridContent}>
@@ -2164,7 +2380,7 @@ export function FileList({
                                 </div>
                             )}
 
-                        {!loading && listing && rows.length === 0 && (
+                        {!loading && !workerListingPending && listing && rows.length === 0 && (
                             error
                                 ? (
                                     <ErrorStage>
@@ -2321,7 +2537,7 @@ export function FileList({
                     }}
                     ref={body}
                 >
-                    {loading && !listing
+                    {loadingRows
                         ? <PlaceholderRows template={template} columns={visible.length}/>
                         : (
                             <>
@@ -2368,7 +2584,7 @@ export function FileList({
                             </>
                         )}
 
-                    {!loading && listing && rows.length === 0 && (
+                    {!loading && !workerListingPending && listing && rows.length === 0 && (
                         error
                             ? (
                                 <ErrorStage>
@@ -2584,36 +2800,6 @@ function stepTo(tiles: HTMLElement[], from: DOMRect, direction: NavDirection): H
     return best;
 }
 
-/** One collator for every listing: `localeCompare` with options allocates per comparison. */
-const NameCollator = new Intl.Collator(undefined, {numeric: true, sensitivity: "base"});
-
-/** The value the view sorts one entry by. */
-function sortValue(entry: FileEntry, view: ResolvedView, listing: DirectoryListing,
-                   t: Translate): string | number {
-    switch (view.sort) {
-        case "type":
-            return typeLabel(entry.name, entry.isDirectory, entry.linkTarget, t);
-        case "size":
-            return entry.isDirectory ? listing.folderSizes[entry.name] ?? 0 : entry.size;
-        case "modified":
-            return entry.modified;
-        case "created":
-            return entry.created;
-        case "items":
-            return entry.isDirectory ? listing.counts[entry.name] ?? -1 : -1;
-        case "linkCount":
-            return entry.linkCount > 1 ? entry.linkCount : 0;
-        case "linkStatus":
-            if (entry.linkTarget != null) return entry.linkValid ? 0 : 1;
-            return entry.linkCount > 1 ? 2 : 3;
-        case "tags":
-            return (listing.tags[entry.name] ?? []).join(", ");
-        default:
-            return entry.name;
-    }
-}
-
-/** Folders stay first, the way Explorer keeps them, and the chosen column orders the rest. */
 /** The short badge a row shows while an operation is changing it. */
 function busyLabel(t: Translate, kind: string): string {
     return kind === "move" ? t("moving") : t("deleting");
@@ -2644,75 +2830,6 @@ function ErrorPrompt({error, t}: { error: string; t: Translate }) {
             {detail.length > 0 && <ErrorDetail>{detail}</ErrorDetail>}
         </ErrorCard>
     );
-}
-
-function rowComparator(view: ResolvedView, listing: DirectoryListing, t: Translate) {
-    // Sort keys are computed once per row across every comparison the page insertion makes.
-    const keys = new Map<RowModel, string | number>();
-    const keyOf = (row: RowModel) => {
-        let value = keys.get(row);
-        if (value === undefined) {
-            value = sortValue(row.entry, view, listing, t);
-            keys.set(row, value);
-        }
-        return value;
-    };
-
-    return (left: RowModel, right: RowModel): number => {
-        if (left.entry.isDirectory !== right.entry.isDirectory)
-            return left.entry.isDirectory ? -1 : 1;
-
-        const a = keyOf(left);
-        const b = keyOf(right);
-        const order = typeof a === "number" && typeof b === "number"
-            ? a - b
-            : NameCollator.compare(String(a), String(b));
-
-        return view.sortDescending ? -order : order;
-    };
-}
-
-function sortRows(rows: RowModel[], view: ResolvedView, listing: DirectoryListing, t: Translate): RowModel[] {
-    // Sort keys are computed once per row instead of on every comparison; a column like Type or
-    // Tags would otherwise be rebuilt tens of thousands of times for one listing.
-    const keys = new Map(rows.map((row) => [row, sortValue(row.entry, view, listing, t)]));
-
-    return [...rows].sort((left, right) => {
-        if (left.entry.isDirectory !== right.entry.isDirectory)
-            return left.entry.isDirectory ? -1 : 1;
-
-        const a = keys.get(left)!;
-        const b = keys.get(right)!;
-        const order = typeof a === "number" && typeof b === "number"
-            ? a - b
-            : NameCollator.compare(String(a), String(b));
-
-        return view.sortDescending ? -order : order;
-    });
-}
-
-/** Puts a newly arrived page into the rows already sorted, without sorting them all again. */
-function insertSorted(sorted: RowModel[], added: RowModel[], compare: (left: RowModel, right: RowModel) => number) {
-    if (added.length === 0)
-        return sorted;
-
-    const tail = [...added].sort(compare);
-    const merged = new Array<RowModel>(sorted.length + tail.length);
-    let left = 0;
-    let right = 0;
-    let at = 0;
-
-    // A linear merge, keeping the existing row first on a tie, matches inserting each new row after
-    // its equals; splicing one row at a time shifted the whole tail for every page entry.
-    while (left < sorted.length && right < tail.length) {
-        if (compare(sorted[left], tail[right]) <= 0) merged[at++] = sorted[left++];
-        else merged[at++] = tail[right++];
-    }
-
-    while (left < sorted.length) merged[at++] = sorted[left++];
-    while (right < tail.length) merged[at++] = tail[right++];
-
-    return merged;
 }
 
 /** A grid section, plus what the windowed grid needs to know about a partly mounted one. */

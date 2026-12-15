@@ -1,0 +1,1 @@
+(function(){let e=self;e.addEventListener(`message`,t=>{let{id:n,buffer:r}=t.data,i=Math.floor(r.byteLength/4),a=new DataView(r),o=new Float32Array(i),s=new Float32Array(i);for(let e=0;e<i;e++){let t=e*4;o[e]=a.getInt16(t,!0)/32768,s[e]=a.getInt16(t+2,!0)/32768}e.postMessage({id:n,left:o,right:s},[o.buffer,s.buffer])})})();

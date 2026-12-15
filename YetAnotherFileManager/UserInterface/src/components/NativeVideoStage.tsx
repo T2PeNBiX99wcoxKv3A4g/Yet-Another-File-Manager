@@ -35,6 +35,28 @@ interface ReadyMessage {
     message?: string;
 }
 
+interface PcmRequest {
+    id: number;
+    buffer: ArrayBuffer;
+}
+
+interface PcmResponse {
+    id: number;
+    left: Float32Array;
+    right: Float32Array;
+}
+
+interface AudioChunk {
+    buffer: ArrayBuffer;
+    ptsMs: number;
+}
+
+/** 80 ms lead matches the host's pacing so a late chunk still joins the queue on time. */
+const AUDIO_LEAD_SECONDS = 0.08;
+
+/** Raw chunks waiting for the worker: enough to absorb jitter, small enough to bound memory. */
+const MAX_QUEUED_AUDIO_CHUNKS = 24;
+
 /**
  * The fallback video player for formats Chromium cannot decode: Windows Media Foundation decodes
  * the file in the host, and this stage paints the RGBA frames on a canvas while playing the PCM
@@ -64,11 +86,21 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
     const gainNodeRef = useRef<GainNode | null>(null);
     const sourcesRef = useRef<AudioBufferSourceNode[]>([]);
     const lastScheduledEndRef = useRef(0);
+    const workerRef = useRef<Worker | null>(null);
+    const workerFailedRef = useRef(false);
+    const audioQueueRef = useRef<AudioChunk[]>([]);
+    const audioInFlightRef = useRef<{ id: number; ptsMs: number } | null>(null);
+    const audioRequestIdRef = useRef(0);
 
     autoplayRef.current = videoAutoplay;
 
     /** Stops and forgets every queued audio chunk; called on pause, seek and close. */
     const stopAudio = () => {
+        // Dropping in-flight/queued chunks makes late worker replies stale (their id no longer
+        // matches), so old audio never leaks into the next play or seek position.
+        audioQueueRef.current = [];
+        audioInFlightRef.current = null;
+
         const sources = sourcesRef.current;
         sourcesRef.current = [];
 
@@ -113,6 +145,148 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
         return context;
     };
 
+    /** Schedules converted stereo frames on WebAudio in the same way the old main-thread path did. */
+    const schedulePcm = (left: Float32Array, right: Float32Array) => {
+        if (!audioOnRef.current || left.length === 0)
+            return;
+
+        const context = ensureAudio();
+        const gain = gainNodeRef.current;
+        if (!context || !gain || context.state !== "running")
+            return;
+
+        const buffer = context.createBuffer(2, left.length, 48000);
+        buffer.getChannelData(0).set(left);
+        buffer.getChannelData(1).set(right);
+
+        const source = context.createBufferSource();
+        source.buffer = buffer;
+        source.connect(gain);
+
+        const startAt = Math.max(context.currentTime + AUDIO_LEAD_SECONDS, lastScheduledEndRef.current);
+        source.start(startAt);
+        lastScheduledEndRef.current = startAt + buffer.duration;
+        sourcesRef.current.push(source);
+        source.onended = () => {
+            sourcesRef.current = sourcesRef.current.filter((item) => item !== source);
+        };
+    };
+
+    /** Synchronous conversion kept as the fallback when the worker cannot start or crashes. */
+    const decodeAndSchedule = (pcm: ArrayBuffer) => {
+        if (!audioOnRef.current)
+            return;
+
+        const frames = Math.floor(pcm.byteLength / 4);
+        if (frames <= 0)
+            return;
+
+        const view = new DataView(pcm);
+        const left = new Float32Array(frames);
+        const right = new Float32Array(frames);
+
+        for (let i = 0; i < frames; i++) {
+            const at = i * 4;
+            left[i] = view.getInt16(at, true) / 32768;
+            right[i] = view.getInt16(at + 2, true) / 32768;
+        }
+
+        schedulePcm(left, right);
+    };
+
+    /** Tears down a broken worker and converts whatever is still queued on the main thread. */
+    const failWorker = (pending?: AudioChunk) => {
+        workerFailedRef.current = true;
+        audioInFlightRef.current = null;
+        const worker = workerRef.current;
+        workerRef.current = null;
+
+        if (worker) {
+            worker.onmessage = null;
+            worker.onerror = null;
+            worker.terminate();
+        }
+
+        const queued = pending ? [pending, ...audioQueueRef.current] : audioQueueRef.current;
+        audioQueueRef.current = [];
+        for (const chunk of queued) decodeAndSchedule(chunk.buffer);
+    };
+
+    /** Sends the next queued chunk; one in flight at a time keeps replies in pts/request order. */
+    const pumpAudio = () => {
+        const worker = workerRef.current;
+        if (!worker || audioInFlightRef.current)
+            return;
+
+        const chunk = audioQueueRef.current.shift();
+        if (!chunk)
+            return;
+
+        const id = ++audioRequestIdRef.current;
+        const request: PcmRequest = {id, buffer: chunk.buffer};
+        try {
+            worker.postMessage(request, [chunk.buffer]);
+            audioInFlightRef.current = {id, ptsMs: chunk.ptsMs};
+        } catch {
+            // A failed postMessage means the worker is unusable; keep this chunk ahead of the queue.
+            failWorker(chunk);
+        }
+    };
+
+    const handleWorkerMessage = (message: PcmResponse) => {
+        const inFlight = audioInFlightRef.current;
+        // Ignore replies from before a pause/seek or from a worker that has since been replaced.
+        if (!inFlight || inFlight.id !== message.id)
+            return;
+
+        audioInFlightRef.current = null;
+        schedulePcm(message.left, message.right);
+        pumpAudio();
+    };
+
+    const ensureWorker = (): Worker | null => {
+        if (workerFailedRef.current)
+            return null;
+        if (workerRef.current)
+            return workerRef.current;
+        if (typeof Worker === "undefined") {
+            workerFailedRef.current = true;
+            return null;
+        }
+
+        let worker: Worker;
+        try {
+            worker = new Worker(new URL("./pcm.worker.ts", import.meta.url), {type: "module"});
+        } catch {
+            workerFailedRef.current = true;
+            return null;
+        }
+
+        worker.onmessage = (event: MessageEvent<PcmResponse>) => handleWorkerMessage(event.data);
+        worker.onerror = () => failWorker();
+        workerRef.current = worker;
+        return worker;
+    };
+
+    const enqueueAudio = (buffer: ArrayBuffer, ptsMs: number) => {
+        if (!audioOnRef.current)
+            return;
+
+        if (!ensureWorker()) {
+            decodeAndSchedule(buffer);
+            return;
+        }
+
+        const queue = audioQueueRef.current;
+        // A slow worker must not accumulate memory without bound; drop the oldest chunk so audio
+        // stays near the video frame instead of drifting behind it.
+        if (queue.length >= MAX_QUEUED_AUDIO_CHUNKS)
+            queue.shift();
+
+        queue.push({buffer, ptsMs});
+        pumpAudio();
+    };
+
     const sendCommand = (command: Record<string, unknown>) => {
         const socket = socketRef.current;
         if (!socket || socket.readyState !== WebSocket.OPEN)
@@ -133,6 +307,20 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
         if (gain) gain.gain.value = videoAudio ? 1 : 0;
         if (!videoAudio) stopAudio();
     }, [path, videoAudio]);
+
+    useEffect(() => () => {
+        // One worker per mounted player: tear it down with the component, not on path changes.
+        const worker = workerRef.current;
+        workerRef.current = null;
+        audioQueueRef.current = [];
+        audioInFlightRef.current = null;
+
+        if (worker) {
+            worker.onmessage = null;
+            worker.onerror = null;
+            worker.terminate();
+        }
+    }, []);
 
     useEffect(() => {
         let alive = true;
@@ -174,43 +362,6 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
                     // Already closed.
                 }
             }
-        };
-
-        const playAudioChunk = (view: DataView, offset: number, byteCount: number) => {
-            if (!audioOnRef.current || byteCount < 4)
-                return;
-
-            const context = ensureAudio();
-            const gain = gainNodeRef.current;
-            if (!context || !gain || context.state !== "running")
-                return;
-
-            const available = Math.min(byteCount, view.byteLength - offset);
-            const frames = Math.floor(available / 4);
-            if (frames <= 0)
-                return;
-
-            const buffer = context.createBuffer(2, frames, 48000);
-            const left = buffer.getChannelData(0);
-            const right = buffer.getChannelData(1);
-
-            for (let i = 0; i < frames; i++) {
-                const at = offset + i * 4;
-                left[i] = view.getInt16(at, true) / 32768;
-                right[i] = view.getInt16(at + 2, true) / 32768;
-            }
-
-            const source = context.createBufferSource();
-            source.buffer = buffer;
-            source.connect(gain);
-
-            const startAt = Math.max(context.currentTime + 0.08, lastScheduledEndRef.current);
-            source.start(startAt);
-            lastScheduledEndRef.current = startAt + buffer.duration;
-            sourcesRef.current.push(source);
-            source.onended = () => {
-                sourcesRef.current = sourcesRef.current.filter((item) => item !== source);
-            };
         };
 
         let frameHandle = 0;
@@ -282,7 +433,8 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
                 if (byteCount <= 0 || buffer.byteLength < 13 + byteCount)
                     return;
 
-                playAudioChunk(view, 13, byteCount);
+                // Copy the PCM range out of the socket frame so it can be transferred to the worker.
+                enqueueAudio(buffer.slice(13, 13 + byteCount), Number(view.getBigInt64(1, true)));
             }
         };
 
