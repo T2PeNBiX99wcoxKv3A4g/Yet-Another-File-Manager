@@ -20,8 +20,8 @@ export function clampSeekTarget(seconds: number, duration: number): number {
 /** A paused video this close to the end counts as ended and restarts on a play click. */
 const EndToleranceSeconds = 0.05;
 
-/** Decides what a click on the video or its play button should do. */
-export function videoToggleAction(
+/** Decides what a click on an audio/video stage or its play button should do. */
+export function mediaToggleAction(
     ended: boolean,
     paused: boolean,
     currentTime: number,
@@ -31,6 +31,16 @@ export function videoToggleAction(
     if (ended || (paused && total > 0 && currentTime >= total - EndToleranceSeconds))
         return "replay";
     return paused ? "play" : "pause";
+}
+
+/** Video-specific name kept for existing callers. */
+export function videoToggleAction(
+    ended: boolean,
+    paused: boolean,
+    currentTime: number,
+    duration: number
+): VideoToggleAction {
+    return mediaToggleAction(ended, paused, currentTime, duration);
 }
 
 export type NativeMediaPacket =

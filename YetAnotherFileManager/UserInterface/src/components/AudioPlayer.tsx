@@ -15,6 +15,7 @@ import {
     MediaVolumeControl,
 } from "../ui/mediaControls";
 import {MusicIcon, PlayIcon} from "./Icons";
+import {clampSeekTarget, mediaDuration, mediaToggleAction} from "../utils/mediaPlayback";
 
 interface AudioPlayerProps {
     src: string;
@@ -56,10 +57,21 @@ export function AudioPlayer({src, autoplay}: AudioPlayerProps) {
         const element = audioRef.current;
         if (!element) return;
 
-        if (element.paused)
-            void element.play().catch(() => undefined);
-        else
+        const action = mediaToggleAction(element.ended, element.paused, element.currentTime, element.duration);
+        if (action === "pause") {
             element.pause();
+            return;
+        }
+
+        if (action === "replay") {
+            element.currentTime = 0;
+            setPosition(0);
+        }
+
+        void element.play().catch(() => {
+            if (audioRef.current === element)
+                setPlaying(false);
+        });
     };
 
     if (failed)
@@ -85,27 +97,43 @@ export function AudioPlayer({src, autoplay}: AudioPlayerProps) {
 
                     autoStarted.current = true;
                     applyMediaVolume(event.currentTarget, volume);
-                    void event.currentTarget.play().catch(() => undefined);
+                    const element = event.currentTarget;
+                    void element.play().catch(() => {
+                        if (audioRef.current === element)
+                            setPlaying(false);
+                    });
                 }}
-                onDurationChange={(event) => setDuration(event.currentTarget.duration || 0)}
-                onEnded={() => {
+                onDurationChange={(event) => setDuration(mediaDuration(event.currentTarget.duration))}
+                onEnded={(event) => {
+                    const element = event.currentTarget;
                     setPlaying(false);
-                    setPosition(duration);
+                    setPosition(mediaDuration(element.duration) || element.currentTime);
                 }}
                 onError={(event) => {
                     // An aborted load belongs to the file that was just left.
                     if (event.currentTarget.error?.code === 1)
                         return;
+                    setPlaying(false);
                     setFailed(true);
                 }}
                 onLoadedMetadata={(event) => {
                     applyMediaVolume(event.currentTarget, volume);
-                    setDuration(event.currentTarget.duration || 0);
+                    setDuration(mediaDuration(event.currentTarget.duration));
                     setPosition(event.currentTarget.currentTime);
                 }}
                 onPause={() => setPlaying(false)}
                 onPlay={() => setPlaying(true)}
-                onTimeUpdate={(event) => setPosition(event.currentTarget.currentTime)}
+                onSeeked={(event) => {
+                    setPosition(event.currentTarget.currentTime);
+                    setPlaying(!event.currentTarget.paused);
+                }}
+                onTimeUpdate={(event) => {
+                    // While a seek is in flight the element reports the seek target; ignore older
+                    // update ticks until it settles.
+                    if (event.currentTarget.seeking)
+                        return;
+                    setPosition(event.currentTarget.currentTime);
+                }}
                 preload="metadata"
                 ref={audioRef}
                 src={src}
@@ -136,21 +164,24 @@ export function AudioPlayer({src, autoplay}: AudioPlayerProps) {
                 </MediaTimes>
                 <MediaControlRow>
                     <Range
-                        $fill={rangeFill(position, 0, duration || 0)}
+                        $fill={rangeFill(position, 0, duration)}
                         aria-label={t("seek")}
-                        max={duration || 0}
+                        max={duration}
                         min={0}
                         onChange={(event) => {
                             const element = audioRef.current;
                             if (!element) return;
 
-                            const next = Number(event.target.value);
+                            const next = clampSeekTarget(
+                                Number(event.target.value),
+                                mediaDuration(element.duration)
+                            );
                             element.currentTime = next;
                             setPosition(next);
                         }}
                         step={0.1}
                         type="range"
-                        value={Math.min(position, duration || 0)}
+                        value={Math.min(position, duration)}
                     />
                     <MediaVolumeControl
                         muteLabel={t("mute")}

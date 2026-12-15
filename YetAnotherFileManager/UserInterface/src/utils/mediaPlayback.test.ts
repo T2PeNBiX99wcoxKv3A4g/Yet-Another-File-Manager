@@ -2,6 +2,7 @@ import {describe, expect, it} from "vitest";
 import {
     clampSeekTarget,
     mediaDuration,
+    mediaToggleAction,
     parseNativeMediaPacket,
     videoToggleAction
 } from "./mediaPlayback";
@@ -35,6 +36,13 @@ describe("media playback helpers", () => {
         expect(videoToggleAction(false, true, 4, 10)).toBe("play");
         expect(videoToggleAction(false, false, 4, 10)).toBe("pause");
         expect(videoToggleAction(false, true, 4, Number.NaN)).toBe("play");
+    });
+
+    it("uses the same toggle decisions for audio previews", () => {
+        expect(mediaToggleAction(true, true, 10, 10)).toBe("replay");
+        expect(mediaToggleAction(false, true, 9.98, 10)).toBe("replay");
+        expect(mediaToggleAction(false, true, 3, 10)).toBe("play");
+        expect(mediaToggleAction(false, false, 3, 10)).toBe("pause");
     });
 
     it("parses frame and audio packets with their seek epoch", () => {
