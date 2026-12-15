@@ -228,51 +228,69 @@ public sealed class FolderMeasureParallelTests : IDisposable
             }
         }
 
-        IndexFocus.Set(first);
-        FolderMeasureService.Instance.Request(first, names, counts: false);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var prefix = first + Path.DirectorySeparatorChar;
 
-        // Let the walker receive a batch of the first folder's jobs before the user switches away.
-        var before = await WaitForPendingAsync(first, 20);
+        // Hold the old folder's walker jobs so the queue order under test cannot race the workers
+        // finishing them on a fast filesystem (Linux ran through the whole tree in a few ms).
+        FolderMeasureService.Instance.HoldNodeForTest = path =>
+            path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ? release.Task : Task.CompletedTask;
 
-        var beforePaths = before.All
-            .Where(job => job.Folder == first)
-            .Select(job => job.Path)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        Assert.Equal(beforePaths.Count, before.All.Count(job => job.Folder == first));
-
-        // The window now shows the second folder. Its jobs must be the only ones in the fast lanes,
-        // while the first folder's jobs keep draining from the lazy lanes without being lost.
-        IndexFocus.Set(second);
-        FolderMeasureService.Instance.Promote(second);
-
-        var demoted = FolderMeasureService.Instance.PendingJobs();
-        var demotedFast = demoted.FocusedRoots.Concat(demoted.FocusedDescendants).ToList();
-        var demotedLazy = demoted.LazyRoots.Concat(demoted.LazyDescendants).ToList();
-
-        Assert.DoesNotContain(demotedFast, job => job.Folder == first);
-        Assert.Contains(demotedLazy, job => job.Folder == first);
-        Assert.All(demotedLazy, job => Assert.Equal(first, job.Folder));
-        Assert.Equal(demoted.All.Count(), demoted.All.Select(job => job.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count());
-
-        // Returning to the first folder promotes the same pending jobs back ahead of the backlog.
-        IndexFocus.Set(first);
-        FolderMeasureService.Instance.Promote(first);
-
-        var repromoted = FolderMeasureService.Instance.PendingJobs();
-        var repromotedFast = repromoted.FocusedRoots.Concat(repromoted.FocusedDescendants).ToList();
-        var repromotedLazy = repromoted.LazyRoots.Concat(repromoted.LazyDescendants).ToList();
-
-        Assert.Contains(repromotedFast, job => job.Folder == first);
-        Assert.DoesNotContain(repromotedLazy, job => job.Folder == first);
-
-        var all = await WaitForAsync(() =>
+        try
         {
-            var sizes = FolderMeasureService.Instance.Latest(first).Sizes;
-            return names.All(name => sizes.TryGetValue(name, out var size) && size == 3) ? sizes : null;
-        }, TimeSpan.FromSeconds(60));
+            IndexFocus.Set(first);
+            FolderMeasureService.Instance.Request(first, names, counts: false);
 
-        Assert.All(names, name => Assert.Equal(3, all[name]));
+            // Let the walker receive a batch of the first folder's jobs before the user switches away.
+            var before = await WaitForPendingAsync(first, 20);
+
+            var beforePaths = before.All
+                .Where(job => job.Folder == first)
+                .Select(job => job.Path)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            Assert.Equal(beforePaths.Count, before.All.Count(job => job.Folder == first));
+
+            // The window now shows the second folder. Its jobs must be the only ones in the fast lanes,
+            // while the first folder's jobs keep draining from the lazy lanes without being lost.
+            IndexFocus.Set(second);
+            FolderMeasureService.Instance.Promote(second);
+
+            var demoted = FolderMeasureService.Instance.PendingJobs();
+            var demotedFast = demoted.FocusedRoots.Concat(demoted.FocusedDescendants).ToList();
+            var demotedLazy = demoted.LazyRoots.Concat(demoted.LazyDescendants).ToList();
+
+            Assert.DoesNotContain(demotedFast, job => job.Folder == first);
+            Assert.Contains(demotedLazy, job => job.Folder == first);
+            Assert.All(demotedLazy, job => Assert.Equal(first, job.Folder));
+            Assert.Equal(demoted.All.Count(), demoted.All.Select(job => job.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+
+            // Returning to the first folder promotes the same pending jobs back ahead of the backlog.
+            IndexFocus.Set(first);
+            FolderMeasureService.Instance.Promote(first);
+
+            var repromoted = FolderMeasureService.Instance.PendingJobs();
+            var repromotedFast = repromoted.FocusedRoots.Concat(repromoted.FocusedDescendants).ToList();
+            var repromotedLazy = repromoted.LazyRoots.Concat(repromoted.LazyDescendants).ToList();
+
+            Assert.Contains(repromotedFast, job => job.Folder == first);
+            Assert.DoesNotContain(repromotedLazy, job => job.Folder == first);
+
+            release.TrySetResult(true);
+
+            var all = await WaitForAsync(() =>
+            {
+                var sizes = FolderMeasureService.Instance.Latest(first).Sizes;
+                return names.All(name => sizes.TryGetValue(name, out var size) && size == 3) ? sizes : null;
+            }, TimeSpan.FromSeconds(60));
+
+            Assert.All(names, name => Assert.Equal(3, all[name]));
+        }
+        finally
+        {
+            release.TrySetResult(true);
+            FolderMeasureService.Instance.HoldNodeForTest = null;
+        }
     }
 
     [Fact]
@@ -301,12 +319,21 @@ public sealed class FolderMeasureParallelTests : IDisposable
 
         var completed = new List<string>();
         var gate = new object();
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var prefix = first + Path.DirectorySeparatorChar;
+        var blockers = Math.Clamp(Environment.ProcessorCount, 4, 8) - 1;
+        var held = names.Take(blockers).Select(name => Path.Combine(first, name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         FolderMeasureService.Instance.CompletedForTest = path =>
         {
             lock (gate)
                 completed.Add(path);
         };
+
+        // Hold all but one walker on the old folder's roots: one worker stays free for the new folder
+        // and the held children stay unfinished until the test releases them.
+        FolderMeasureService.Instance.HoldNodeForTest = path =>
+            held.Contains(path) ? release.Task : Task.CompletedTask;
 
         try
         {
@@ -326,11 +353,13 @@ public sealed class FolderMeasureParallelTests : IDisposable
                     return completed.Contains(secondChild) ? completed.ToList() : null;
             }, TimeSpan.FromSeconds(20));
 
-            // The new folder's child completed before the old folder's queued children drained.
-            Assert.True(order.Count(path => path.StartsWith(first + Path.DirectorySeparatorChar,
+            // The new folder's child completed before the old folder's walked children drained.
+            Assert.True(order.Count(path => path.StartsWith(prefix,
                 StringComparison.OrdinalIgnoreCase)) < names.Count);
 
             Assert.Equal(33, await MeasuredAsync(second, "child", 33));
+
+            release.TrySetResult(true);
 
             var all = await WaitForAsync(() =>
             {
@@ -342,7 +371,9 @@ public sealed class FolderMeasureParallelTests : IDisposable
         }
         finally
         {
+            release.TrySetResult(true);
             FolderMeasureService.Instance.CompletedForTest = null;
+            FolderMeasureService.Instance.HoldNodeForTest = null;
         }
     }
 

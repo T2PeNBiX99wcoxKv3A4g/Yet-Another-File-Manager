@@ -606,6 +606,9 @@ internal partial class FolderMeasureService
     {
         try
         {
+            if (HoldNodeForTest is { } hold)
+                await hold(node.Path);
+
             if (node.Parent is null && !Directory.Exists(node.Path))
             {
                 await PropagateAsync(node, failed: true);
@@ -783,6 +786,9 @@ internal partial class FolderMeasureService
 
     /// <summary>Test hook observing the order in which focused child measurements complete.</summary>
     internal Action<string>? CompletedForTest { get; set; }
+
+    /// <summary>Test hook awaited before a walker enumerates a directory, so a test can hold old work.</summary>
+    internal Func<string, Task>? HoldNodeForTest { get; set; }
 
     /// <summary>Publishes a finished focused child measurement, then releases its queue slot.</summary>
     private async Task FinishRootAsync(WalkNode node, bool failed)
