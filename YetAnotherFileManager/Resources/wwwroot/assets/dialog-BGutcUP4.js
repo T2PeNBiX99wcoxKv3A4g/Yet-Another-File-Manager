@@ -1,4 +1,4 @@
-import{gn as e,n as t,u as n}from"./panel-BdA7hLwv.js";import"./scrollbars-D4kNL76V.js";var r=e.div`
+import{gn as e,n as t,u as n}from"./panel-BdA7hLwv.js";import"./scrollbars-Xjvn2h10.js";var r=e.div`
     ${t}
     z-index: ${({$zIndex:e})=>e};
     display: grid;

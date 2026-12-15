@@ -43,6 +43,8 @@ installSmoothScroll();
 
 // A resize is written 200 ms after it stops; a window that closes in between keeps the last value.
 window.addEventListener("pagehide", flushStoredState);
+// Load the stored panel sizes and preview volume before any module reads them during rendering.
+loadStoredState();
 
 const rootElement = document.getElementById("root");
 const parameters = new URLSearchParams(window.location.search);
@@ -62,9 +64,6 @@ const pickRequest = PickerWindow === null
 
 if (rootElement) {
     const start = (request: Awaited<typeof pickRequest>) => {
-        // The stored panel sizes are read as the components mount, so they are loaded first.
-        loadStoredState();
-
         createRoot(rootElement).render(
         <StrictMode>
             <LocalizationProvider>

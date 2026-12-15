@@ -1,4 +1,5 @@
 import styled from "styled-components";
+import {flushStoredState} from "../storage";
 import {Range, rangeFill} from "./inputs";
 import {SpeakerIcon, SpeakerMutedIcon} from "./mediaIcons";
 
@@ -182,7 +183,12 @@ export function MediaVolumeControl({
     const toggleLabel = muted ? unmuteLabel : muteLabel;
 
     return (
-        <MediaVolume data-media-volume="">
+        <MediaVolume
+            data-media-volume=""
+            onClick={flushStoredState}
+            onKeyUp={flushStoredState}
+            onPointerUp={flushStoredState}
+        >
             <MediaIconButton
                 aria-label={toggleLabel}
                 onClick={onToggleMute}

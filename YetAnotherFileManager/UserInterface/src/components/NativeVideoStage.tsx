@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState} from "react";
+import {useEffect, useLayoutEffect, useRef, useState} from "react";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {liveVideoBase} from "../api/files";
 import {Range, rangeFill} from "../ui/inputs";
@@ -307,7 +307,7 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
         }
     };
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         applyGain();
         if (volume <= 0) {
             stopAudio();

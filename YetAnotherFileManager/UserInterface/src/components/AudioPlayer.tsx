@@ -1,8 +1,8 @@
-import {useEffect, useRef, useState} from "react";
+import {useEffect, useLayoutEffect, useRef, useState} from "react";
 import styled from "styled-components";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {Range, rangeFill} from "../ui/inputs";
-import {usePreviewVolume} from "../ui/previewVolume";
+import {applyMediaVolume, usePreviewVolume} from "../ui/previewVolume";
 import {
     CenterControl,
     FallbackNote,
@@ -46,13 +46,10 @@ export function AudioPlayer({src, autoplay}: AudioPlayerProps) {
         setFailed(false);
     }, [src]);
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         const element = audioRef.current;
-        if (!element)
-            return;
-
-        element.volume = volume;
-        element.muted = volume <= 0;
+        if (element)
+            applyMediaVolume(element, volume);
     }, [volume, src]);
 
     const toggle = () => {
@@ -87,10 +84,8 @@ export function AudioPlayer({src, autoplay}: AudioPlayerProps) {
                     if (!autoplay || autoStarted.current) return;
 
                     autoStarted.current = true;
-                    const element = event.currentTarget;
-                    element.volume = volume;
-                    element.muted = volume <= 0;
-                    void element.play().catch(() => undefined);
+                    applyMediaVolume(event.currentTarget, volume);
+                    void event.currentTarget.play().catch(() => undefined);
                 }}
                 onDurationChange={(event) => setDuration(event.currentTarget.duration || 0)}
                 onEnded={() => {
@@ -104,8 +99,7 @@ export function AudioPlayer({src, autoplay}: AudioPlayerProps) {
                     setFailed(true);
                 }}
                 onLoadedMetadata={(event) => {
-                    event.currentTarget.volume = volume;
-                    event.currentTarget.muted = volume <= 0;
+                    applyMediaVolume(event.currentTarget, volume);
                     setDuration(event.currentTarget.duration || 0);
                     setPosition(event.currentTarget.currentTime);
                 }}

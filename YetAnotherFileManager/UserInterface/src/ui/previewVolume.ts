@@ -1,14 +1,23 @@
-import {useEffect, useRef, useState, useSyncExternalStore} from "react";
+import {useEffect, useState, useSyncExternalStore} from "react";
 import {readStoredNumber, writeStoredNumber} from "../storage";
 
 /** One preview level shared by video and audio; 0 means muted. */
 const VOLUME_KEY = "yafm.preview.volume";
+/** Last audible level, so unmuting after silence restores the saved level instead of jumping to 1. */
+const AUDIBLE_KEY = "yafm.preview.volume.audible";
 
 export function clampVolume(value: number): number {
     return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 1;
 }
 
+/** Applies one effective level to a media element so output and the controls can never disagree. */
+export function applyMediaVolume(element: HTMLMediaElement, volume: number) {
+    element.volume = volume;
+    element.muted = volume <= 0;
+}
+
 let remembered: number | null = null;
+let audible: number | null = null;
 const listeners = new Set<() => void>();
 
 /**
@@ -20,9 +29,26 @@ function readRemembered(): number {
     return remembered;
 }
 
+/** The saved level an unmute restores; a muted saved level falls back to the last audible one. */
+function readAudible(): number {
+    if (audible === null) {
+        const saved = readRemembered();
+        const stored = saved > 0 ? saved : clampVolume(readStoredNumber(AUDIBLE_KEY, 1));
+        audible = stored > 0 ? stored : 1;
+    }
+    return audible;
+}
+
 function writeRemembered(value: number) {
     const clamped = clampVolume(value);
-    if (clamped === readRemembered())
+    const changed = clamped !== readRemembered();
+
+    if (clamped > 0 && clamped !== readAudible()) {
+        audible = clamped;
+        writeStoredNumber(AUDIBLE_KEY, clamped);
+    }
+
+    if (!changed)
         return;
 
     remembered = clamped;
@@ -52,29 +78,17 @@ export interface PreviewVolumeControls {
 /** The shared controls for a preview that always uses the remembered level (audio). */
 export function usePreviewVolume(): PreviewVolumeControls {
     const volume = useRememberedVolume();
-    const lastNonZero = useRef(volume > 0 ? volume : 1);
 
-    useEffect(() => {
-        if (volume > 0)
-            lastNonZero.current = volume;
-    }, [volume]);
-
-    const changeVolume = (next: number) => {
-        const clamped = clampVolume(next);
-        if (clamped > 0)
-            lastNonZero.current = clamped;
-        writeRemembered(clamped);
+    return {
+        volume,
+        changeVolume: (next) => writeRemembered(next),
+        toggleMute: () => writeRemembered(volume > 0 ? 0 : readAudible()),
     };
-
-    const toggleMute = () => {
-        changeVolume(volume > 0 ? 0 : lastNonZero.current > 0 ? lastNonZero.current : 1);
-    };
-
-    return {volume, changeVolume, toggleMute};
 }
 
 interface VideoGate {
     key: unknown;
+    videoAudio: boolean;
     activated: boolean;
     settingMuted: boolean;
 }
@@ -84,7 +98,7 @@ interface VideoGate {
  * after the user interacts with the app (like a social feed), because browsers block unmuted
  * autoplay and a preview should not surprise anyone with sound. `videoAudio` off keeps previews
  * muted even after interaction; the speaker and slider still unmute explicitly. Changing the file
- * resets the interaction gate, never the remembered last non-zero level.
+ * resets the interaction gate, never the shared remembered level.
  */
 export function useVideoPreviewVolume(
     videoAudio: boolean,
@@ -92,9 +106,9 @@ export function useVideoPreviewVolume(
     resetKey: unknown,
 ): PreviewVolumeControls {
     const remembered = useRememberedVolume();
-    const lastNonZero = useRef(remembered > 0 ? remembered : 1);
     const [gate, setGate] = useState<VideoGate>(() => ({
         key: resetKey,
+        videoAudio,
         activated: !autoplay,
         settingMuted: !videoAudio,
     }));
@@ -102,23 +116,15 @@ export function useVideoPreviewVolume(
     let activated = gate.activated;
     let settingMuted = gate.settingMuted;
 
-    // Adjust synchronously during render so a new autoplay file never commits one frame audible.
+    // Adjust synchronously during render so a new file or a setting change is never audible for a frame.
     if (gate.key !== resetKey) {
         activated = !autoplay;
         settingMuted = !videoAudio;
-        setGate({key: resetKey, activated, settingMuted});
+        setGate({key: resetKey, videoAudio, activated, settingMuted});
+    } else if (gate.videoAudio !== videoAudio) {
+        settingMuted = !videoAudio;
+        setGate({...gate, videoAudio, settingMuted});
     }
-
-    useEffect(() => {
-        setGate((current) => current.settingMuted === !videoAudio
-            ? current
-            : {...current, settingMuted: !videoAudio});
-    }, [videoAudio]);
-
-    useEffect(() => {
-        if (remembered > 0)
-            lastNonZero.current = remembered;
-    }, [remembered]);
 
     const gated = autoplay && videoAudio && !activated;
 
@@ -149,16 +155,13 @@ export function useVideoPreviewVolume(
     const volume = gated || settingMuted ? 0 : remembered;
 
     const changeVolume = (next: number) => {
-        const clamped = clampVolume(next);
-        if (clamped > 0)
-            lastNonZero.current = clamped;
+        writeRemembered(next);
         setGate((current) => ({...current, activated: true, settingMuted: false}));
-        writeRemembered(clamped);
     };
 
-    const toggleMute = () => {
-        changeVolume(volume > 0 ? 0 : lastNonZero.current > 0 ? lastNonZero.current : 1);
+    return {
+        volume,
+        changeVolume,
+        toggleMute: () => changeVolume(volume > 0 ? 0 : readAudible()),
     };
-
-    return {volume, changeVolume, toggleMute};
 }

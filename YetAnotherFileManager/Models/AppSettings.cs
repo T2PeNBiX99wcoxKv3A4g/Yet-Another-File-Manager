@@ -236,7 +236,7 @@ public sealed record AppSettings(
         new AppSettings(false, false, true, ["**/.git/**", "**/uv/cache/**", "**/scoop/buckets/**"], [], null, 10, null,
             ["quick", "frequent", "recent", "home", "drives", "share", "favorites"], null, 1, null,
             null, null, null, null, null, ["quick", "frequent", "recent", "drives"], null, null, true, null, 0, null,
-            true, false, false, false, false, false, true, null, null, null, null, false, null, null, null, null, null, null, null, 5,
+            true, false, false, false, true, false, true, null, null, null, null, false, null, null, null, null, null, null, null, 5,
             "24", null, null, false, 1200, 800, "relative", null, 220, [], 0.3, null, null, null, null, null, null, null,
             RelativeTime: true, RelativeTimeWindowMinutes: 60) with
         {
@@ -357,7 +357,7 @@ public sealed record AppSettings(
     public bool PlaysPreviewVideoAudio => PreviewVideoAudio ?? false;
 
     [JsonIgnore]
-    public bool AutoplaysPreviewVideo => PreviewVideoAutoplay ?? false;
+    public bool AutoplaysPreviewVideo => PreviewVideoAutoplay ?? true;
 
     [JsonIgnore]
     public bool AutoplaysPreviewAudio => PreviewAudioAutoplay ?? false;

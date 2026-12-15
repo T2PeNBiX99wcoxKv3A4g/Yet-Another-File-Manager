@@ -293,7 +293,7 @@ export function FileList({
                              onPaste,
                              confirmDelete = false,
                              previewVideoAudio = false,
-                             previewVideoAutoplay = false,
+                             previewVideoAutoplay = true,
                              showDetails = true,
                              onPreviewInfo,
                              onActivate,

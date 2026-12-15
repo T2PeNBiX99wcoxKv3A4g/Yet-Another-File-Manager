@@ -66,6 +66,8 @@ function flush() {
         return;
     }
 
+    // A request rather than Native.send: a keepalive fetch is rejected by the custom scheme
+    // transport, which silently lost every stored value (including the preview volume).
     void Native.request("ui.state.set", {entries}).catch(() => undefined);
 }
 

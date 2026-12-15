@@ -1,4 +1,4 @@
-import {type PointerEvent as ReactPointerEvent, useEffect, useRef, useState, useSyncExternalStore} from "react";
+import {type PointerEvent as ReactPointerEvent, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore} from "react";
 import styled from "styled-components";
 import {previewText, type TextPreview} from "../api/files";
 import {useArchiveEntryPath, useIcon, useMediaUrl, usePdfPreview, useThumbnail} from "../api/icons";
@@ -7,7 +7,7 @@ import {readStoredNumber, writeStoredNumber} from "../storage";
 import {isArchiveLocation} from "../utils/format";
 import {paneSurface} from "../ui/panel";
 import {Range, rangeFill} from "../ui/inputs";
-import {useVideoPreviewVolume} from "../ui/previewVolume";
+import {applyMediaVolume, useVideoPreviewVolume} from "../ui/previewVolume";
 import {
     CenterControl,
     formatTime,
@@ -159,13 +159,10 @@ export function PreviewPane({
         setPdfFailed(false);
     }, [path, videoAudio]);
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         const element = videoRef.current;
-        if (!element)
-            return;
-
-        element.volume = volume;
-        element.muted = volume <= 0;
+        if (element)
+            applyMediaVolume(element, volume);
     }, [volume, media]);
 
     useEffect(() => {
@@ -392,15 +389,13 @@ export function PreviewPane({
                                                 setNativeMedia(media);
                                             }}
                                             onLoadedMetadata={(event) => {
-                                                event.currentTarget.muted = volume <= 0;
-                                                event.currentTarget.volume = volume;
+                                                applyMediaVolume(event.currentTarget, volume);
                                                 setDuration(event.currentTarget.duration || 0);
                                                 setPosition(event.currentTarget.currentTime);
                                             }}
                                             onPause={() => setPlaying(false)}
                                             onPlay={(event) => {
-                                                event.currentTarget.volume = volume;
-                                                event.currentTarget.muted = volume <= 0;
+                                                applyMediaVolume(event.currentTarget, volume);
                                                 setPlaying(true);
                                             }}
                                             onTimeUpdate={(event) => setPosition(event.currentTarget.currentTime)}
