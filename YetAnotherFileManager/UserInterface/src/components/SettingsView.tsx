@@ -64,6 +64,7 @@ import {requestFile, requestFolder} from "../folder-picker";
 import {SelectMenu} from "./SelectMenu";
 import {ConfirmDialog} from "./ConfirmDialog";
 import {type PageFind, useTextSearch} from "../ui/textSearch";
+import {cancelSmoothScroll} from "../ui/smoothScroll";
 import {Field, InlineInput, Range, rangeFill} from "../ui/inputs";
 import {RemoveButton, SmallButton} from "../ui/buttons";
 import {Notice, UsageBar, sectionLabel} from "../ui/atoms";
@@ -308,6 +309,9 @@ const SettingSections: { id: string; label: LocalizationKey }[] = [
     {id: "files", label: "files"},
 ];
 
+/** Keys that scroll the focused column natively, so a glide has to yield to them as well. */
+const ScrollKeys = new Set(["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "]);
+
 /**
  * One glyph per section, keyed by the heading's own text key so a heading and its entry in the
  * table of contents cannot drift apart.
@@ -435,6 +439,23 @@ export function SettingsView({
     const [backgroundUrl, setBackgroundUrl] = useState("");
     const page = useRef<HTMLDivElement | null>(null);
     const sectionRefs = useRef<Record<string, HTMLElement | null>>({});
+    const toc = useRef<HTMLElement | null>(null);
+    // The scroller and the rail only exist once `settings` has loaded: the hooks below depend on
+    // this flag instead of running with a null `page.current` on first mount.
+    const ready = settings !== null;
+    /** The section the column is easing towards, and where that is, so notches extend one motion. */
+    const aim = useRef<{ top: number; index: number } | null>(null);
+    const glide = useRef(0);
+
+    /** Cancels the glide frame and clears its target in one place, so no animator outlives input. */
+    const stopGlide = () => {
+        aim.current = null;
+        if (glide.current !== 0) {
+            cancelAnimationFrame(glide.current);
+            glide.current = 0;
+        }
+    };
+
     const defaultView = settings?.defaultView ?? defaultViewSettings();
     const customPresets = settings?.themePresets ?? [];
     const isWindows = appInfo?.platform === "windows";
@@ -463,50 +484,68 @@ export function SettingsView({
     useTextSearch(page, find ?? null, "section", onSearchMatches ?? (() => undefined), [settings]);
 
     // The table of contents follows the section that is currently at the top of the scroller.
+    // This waits for `ready`: before settings load the component renders null, so a mount-time
+    // effect would find no scroller and never watch the one that appears afterwards.
     useEffect(() => {
+        if (!ready) return;
         const scroller = page.current;
         if (!scroller) return;
 
         const updateActive = () => {
+            if (!scroller.isConnected || aim.current) return;
+
             const top = scroller.getBoundingClientRect().top;
-            const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 8;
-
-            if (atBottom) {
-                setActiveSection(SettingSections[SettingSections.length - 1].id);
-                return;
-            }
-
+            const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
             const threshold = top + 110;
             let current = SettingSections[0].id;
+            let lastVisible = current;
 
             for (const {id} of SettingSections) {
                 const element = sectionRefs.current[id];
-                if (element && element.getBoundingClientRect().top <= threshold)
-                    current = id;
+                if (!element) continue;
+
+                const box = element.getBoundingClientRect();
+                // A section hidden by the page search has no layout box and must not win the scan.
+                if (box.width === 0 && box.height === 0) continue;
+
+                lastVisible = id;
+                if (box.top <= threshold) current = id;
             }
 
-            setActiveSection(current);
+            // Only a column that can really scroll gets the bottom pin; a short page would
+            // otherwise highlight the last section while showing everything from the top.
+            if (maxScroll > 0 && scroller.scrollTop >= maxScroll - 8)
+                setActiveSection(lastVisible);
+            else
+                setActiveSection(current);
         };
 
         updateActive();
         scroller.addEventListener("scroll", updateActive, {passive: true});
         window.addEventListener("resize", updateActive);
 
+        // Sections grow and shrink (expanded rows, bundled fonts, preview images) without a scroll
+        // event, so watch their boxes as well as the viewport.
+        const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(updateActive);
+        observer?.observe(scroller);
+        for (const {id} of SettingSections) {
+            const element = sectionRefs.current[id];
+            if (element) observer?.observe(element);
+        }
+        void document.fonts?.ready.then(() => {
+            if (scroller.isConnected) updateActive();
+        });
+
         return () => {
             scroller.removeEventListener("scroll", updateActive);
             window.removeEventListener("resize", updateActive);
+            observer?.disconnect();
         };
-    }, []);
+    }, [ready]);
 
     const anchor = (id: string) => (node: HTMLElement | null) => {
         sectionRefs.current[id] = node;
     };
-
-    const toc = useRef<HTMLElement | null>(null);
-
-    /** The section the column is easing towards, and where that is, so notches extend one motion. */
-    const aim = useRef<{ top: number; index: number } | null>(null);
-    const glide = useRef(0);
 
     /**
      * Eases the column towards `aim`, which the wheel is free to move while the motion runs: a run
@@ -517,15 +556,36 @@ export function SettingsView({
 
         const tick = () => {
             const scroller = page.current;
-            if (!scroller || !aim.current) {
+            const target = aim.current;
+            if (!scroller || !scroller.isConnected || scroller.clientHeight <= 0 || !target) {
+                aim.current = null;
                 glide.current = 0;
                 return;
             }
 
-            const goal = Math.min(aim.current.top, scroller.scrollHeight - scroller.clientHeight);
-            const distance = goal - scroller.scrollTop;
+            // Follow the aimed section instead of a frozen offset, so layout shifts above it
+            // while the glide runs (collapsing rows, fonts, previews) do not land us off target.
+            const sectionId = target.index >= 0 ? SettingSections[target.index]?.id : undefined;
+            const section = sectionId ? sectionRefs.current[sectionId] : null;
+            let wanted = target.top;
+            if (section && section.getClientRects().length > 0)
+                wanted = scroller.scrollTop + section.getBoundingClientRect().top
+                    - scroller.getBoundingClientRect().top;
 
-            if (Math.abs(distance) < 0.5) {
+            if (!Number.isFinite(wanted)) {
+                aim.current = null;
+                glide.current = 0;
+                return;
+            }
+
+            // Re-read the range every frame: content growing or shrinking during the glide moves
+            // the bottom edge, and the target has to stay inside the current scrollable range.
+            const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+            const goal = Math.min(Math.max(wanted, 0), maxScroll);
+            const current = scroller.scrollTop;
+            const distance = goal - current;
+
+            if (!Number.isFinite(distance) || Math.abs(distance) < 0.5) {
                 // This glide is the only animator here: the global smooth rule would ease the final
                 // landing a second time and make the column drift past its target.
                 scroller.scrollTo({top: goal, behavior: "instant"});
@@ -534,9 +594,20 @@ export function SettingsView({
                 return;
             }
 
-            // Ease towards the aim, capped so a long jump still reads as motion rather than a blur.
-            const step = Math.min(Math.abs(distance) * 0.2, 140);
-            scroller.scrollTo({top: scroller.scrollTop + Math.sign(distance) * step, behavior: "instant"});
+            // Ease towards the aim, capped so a long jump still reads as motion rather than a blur,
+            // and at least one pixel so a sub-pixel distance cannot spin on a rounding boundary.
+            const step = Math.min(Math.max(Math.abs(distance) * 0.2, 1), 140);
+            scroller.scrollTo({top: current + Math.sign(distance) * step, behavior: "instant"});
+
+            // A clamped write that did not move (end of range, rounded device pixel) ends here
+            // instead of scheduling frames forever.
+            if (Math.abs(scroller.scrollTop - current) < 0.25) {
+                scroller.scrollTo({top: goal, behavior: "instant"});
+                aim.current = null;
+                glide.current = 0;
+                return;
+            }
+
             glide.current = requestAnimationFrame(tick);
         };
 
@@ -548,9 +619,26 @@ export function SettingsView({
         const section = sectionRefs.current[id];
         if (!scroller || !section) return;
 
+        const top = scroller.scrollTop + section.getBoundingClientRect().top
+            - scroller.getBoundingClientRect().top;
+        const maxScroll = scroller.scrollHeight - scroller.clientHeight;
+
+        // No layout box or no room to move: highlight the item, but do not start a glide that can
+        // never make progress (hidden search section, zero-height or not-yet-laid-out column).
+        if (!Number.isFinite(top) || scroller.clientHeight <= 0 || maxScroll <= 0
+            || section.getClientRects().length === 0) {
+            stopGlide();
+            cancelSmoothScroll(scroller);
+            setActiveSection(id);
+            return;
+        }
+
+        // This glide and the shared wheel easing write the same scrollTop: drop any wheel glide
+        // first so only one animator ever owns the column.
+        cancelSmoothScroll(scroller);
         aim.current = {
             index: SettingSections.findIndex((entry) => entry.id === id),
-            top: scroller.scrollTop + section.getBoundingClientRect().top - scroller.getBoundingClientRect().top,
+            top,
         };
 
         setActiveSection(id);
@@ -560,6 +648,7 @@ export function SettingsView({
     // The rail is shorter than the sections it lists, so it follows the one in view instead of the
     // pointer having to reach it.
     useEffect(() => {
+        if (!ready) return;
         const rail = toc.current;
         const item = rail?.querySelector<HTMLElement>(`[data-section="${activeSection}"]`);
         if (!rail || !item) return;
@@ -568,26 +657,55 @@ export function SettingsView({
         const entry = item.getBoundingClientRect();
         if (entry.top < bounds.top) rail.scrollTop += entry.top - bounds.top - 6;
         else if (entry.bottom > bounds.bottom) rail.scrollTop += entry.bottom - bounds.bottom + 6;
-    }, [activeSection]);
+    }, [activeSection, ready]);
 
-    // Turning the wheel over the column itself ends a glide: that is the user scrolling, not a step.
+    // User input on the column, the rail or the overlay thumb ends a programmatic glide at once.
+    // The listeners sit on the window because the overlay thumb is mounted on body, outside the
+    // scroller, and because the scroller only appears after settings have loaded.
     useEffect(() => {
+        if (!ready) return;
         const scroller = page.current;
         if (!scroller) return;
 
-        const stop = () => {
-            aim.current = null;
+        const stopInteraction = () => {
+            stopGlide();
+            cancelSmoothScroll(scroller);
         };
 
-        scroller.addEventListener("wheel", stop, {passive: true});
-        scroller.addEventListener("pointerdown", stop, {passive: true});
+        // A wheel over the rail steps sections through `stepFromToc`, which replaces the aim itself.
+        const onWheel = (event: Event) => {
+            const target = event.target instanceof Element ? event.target : null;
+            if (target && toc.current?.contains(target)) return;
+            stopGlide();
+        };
+
+        const onPointerDown = (event: PointerEvent) => {
+            const target = event.target instanceof Element ? event.target : null;
+            if (!target) return;
+            if (scroller.contains(target) || toc.current?.contains(target)
+                || target.closest(".yafm-scrollbar-thumb") !== null)
+                stopInteraction();
+        };
+
+        const onKeyDown = (event: KeyboardEvent) => {
+            const target = event.target instanceof Element ? event.target : null;
+            if ((target && (scroller.contains(target) || toc.current?.contains(target)))
+                || ScrollKeys.has(event.key))
+                stopInteraction();
+        };
+
+        window.addEventListener("wheel", onWheel, {capture: true, passive: true});
+        window.addEventListener("pointerdown", onPointerDown, {capture: true, passive: true});
+        window.addEventListener("keydown", onKeyDown, true);
 
         return () => {
-            scroller.removeEventListener("wheel", stop);
-            scroller.removeEventListener("pointerdown", stop);
-            cancelAnimationFrame(glide.current);
+            window.removeEventListener("wheel", onWheel, true);
+            window.removeEventListener("pointerdown", onPointerDown, true);
+            window.removeEventListener("keydown", onKeyDown, true);
+            stopGlide();
+            cancelSmoothScroll(scroller);
         };
-    }, []);
+    }, [ready]);
 
     /** When the wheel last stepped a section, so one trackpad gesture does not run down the list. */
     const stepLock = useRef(0);
@@ -618,10 +736,12 @@ export function SettingsView({
         jumpTo(SettingSections[next].id);
     };
 
-    // The footer's update dot opens this page straight at the update section.
+    // The footer's update dot opens this page straight at the update section. Wait for the
+    // sections to mount before jumping: the mount-time run has no scroller or anchors yet.
     useEffect(() => {
-        if (focusSection) jumpTo(focusSection);
-    }, [focusSection]);
+        if (ready && focusSection) jumpTo(focusSection);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [focusSection, ready]);
 
     // The translation files that exist, for the language picker; the list does not change at runtime.
     useEffect(() => {
