@@ -32,10 +32,15 @@ public sealed class IndexArtifactTests : IDisposable
     [InlineData(".yafm-index.db-wal")]
     [InlineData(".yafm-index.db-shm")]
     [InlineData(".yafm-index.sync-conflict-20261207-080545-HCVOVWP.db")]
-    [InlineData(".YAFM-INDEX.DB")]
     public void The_database_and_its_copies_are_the_apps_own_files(string name)
     {
         Assert.True(FolderIndex.IsIndexFile(name));
+    }
+
+    [Fact]
+    public void An_upper_case_index_name_is_only_the_apps_on_a_case_insensitive_filesystem()
+    {
+        Assert.Equal(OperatingSystem.IsWindows(), FolderIndex.IsIndexFile(".YAFM-INDEX.DB"));
     }
 
     [Theory]
