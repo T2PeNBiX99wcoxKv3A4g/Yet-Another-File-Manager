@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.Versioning;
 using System.Text;
 using PhotinoNetUtils.Localization;
 using PhotinoNetUtils.Utils;
@@ -29,7 +30,7 @@ internal static class PathProperties
             var (files, folders) = directory ? await Task.Run(() => Counts(path)) : (0, 0);
             var (fileSystem, mountPoint, mountSource, free, total) = await Task.Run(() => Volume(path));
             var (owner, group) = OperatingSystem.IsLinux()
-                ? await OwnershipAsync(path)
+                ? await OwnershipLinuxAsync(path)
                 : (null, null);
 
             return new(
@@ -130,20 +131,31 @@ internal static class PathProperties
     private static (string? FileSystem, string? MountPoint, string? MountSource, long Free, long Total) Volume(string path)
     {
         if (!OperatingSystem.IsLinux())
-        {
-            var root = Path.GetPathRoot(path);
-            if (root is not { Length: > 0 })
-                return (null, null, null, 0, 0);
+            return WindowsVolume(path);
 
-            var drive = Try.Run(() => new DriveInfo(root)).GetOrNull();
-            var label = Try.Run(() => drive?.VolumeLabel).GetOrNull();
+        return LinuxVolume(path);
+    }
 
-            return (Try.Run(() => drive?.DriveFormat).GetOrNull(), root,
-                label is { Length: > 0 } ? label : root,
-                Try.Run(() => drive?.AvailableFreeSpace ?? 0).GetOrElse(_ => 0L),
-                Try.Run(() => drive?.TotalSize ?? 0).GetOrElse(_ => 0L));
-        }
+    private static (string? FileSystem, string? MountPoint, string? MountSource, long Free, long Total)
+        WindowsVolume(string path)
+    {
+        var root = Path.GetPathRoot(path);
+        if (root is not { Length: > 0 })
+            return (null, null, null, 0, 0);
 
+        var drive = Try.Run(() => new DriveInfo(root)).GetOrNull();
+        var label = Try.Run(() => drive?.VolumeLabel).GetOrNull();
+
+        return (Try.Run(() => drive?.DriveFormat).GetOrNull(), root,
+            label is { Length: > 0 } ? label : root,
+            Try.Run(() => drive?.AvailableFreeSpace ?? 0).GetOrElse(_ => 0L),
+            Try.Run(() => drive?.TotalSize ?? 0).GetOrElse(_ => 0L));
+    }
+
+    [SupportedOSPlatform("linux")]
+    private static (string? FileSystem, string? MountPoint, string? MountSource, long Free, long Total)
+        LinuxVolume(string path)
+    {
         var full = Path.GetFullPath(path);
         string? bestPoint = null;
         string? source = null;
@@ -190,6 +202,7 @@ internal static class PathProperties
         return cluster <= 0 ? size : (size + cluster - 1) / cluster * cluster;
     }
 
+    [SupportedOSPlatform("windows")]
     [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode,
         SetLastError = true)]
     [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
@@ -197,7 +210,8 @@ internal static class PathProperties
         out uint freeClusters, out uint totalClusters);
 
     /// <summary>The owner and group names from <c>stat</c>, which reports them in one line.</summary>
-    private static async Task<(string? Owner, string? Group)> OwnershipAsync(string path)
+    [SupportedOSPlatform("linux")]
+    private static async Task<(string? Owner, string? Group)> OwnershipLinuxAsync(string path)
     {
         try
         {

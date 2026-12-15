@@ -67,7 +67,7 @@ internal partial class ShareStore
             lock (_gate)
             {
                 var index = _shares.FindIndex(share =>
-                    string.Equals(share.Path, path, StringComparison.OrdinalIgnoreCase));
+                    string.Equals(share.Path, path, PlatformPath.Comparison));
 
                 if (index >= 0)
                 {

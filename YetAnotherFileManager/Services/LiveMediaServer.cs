@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
+using System.Runtime.Versioning;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
@@ -24,6 +25,7 @@ namespace YetAnotherFileManager.Services;
 ///     port, is started lazily on the first <c>data/live</c> request, and only answers requests that
 ///     carry the per-run token in the path.
 /// </summary>
+[SupportedOSPlatform("windows")]
 internal static class LiveMediaServer
 {
     private const int MaxSessions = 2;

@@ -13,24 +13,24 @@ namespace YetAnotherFileManager.Services;
 [Singleton]
 internal partial class DirectoryWatcher
 {
+    private static readonly StringComparer PathComparer = PlatformPath.Comparer;
     private readonly Lock _gate = new();
 
     /// <summary>The folder timestamp each watched folder was last reported with, by path.</summary>
-    private readonly Dictionary<string, long> _folders = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, long> _folders = new(PathComparer);
     private readonly Dictionary<string, IReadOnlyList<string>> _owners = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, long> _retries = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, Timer> _timers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, long> _retries = new(PathComparer);
+    private readonly Dictionary<string, Timer> _timers = new(PathComparer);
 
     /// <summary>The folders on screen right now, as the union of every surface's list.</summary>
-    private readonly HashSet<string> _watched = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _watched = new(PathComparer);
 
     /// <summary>
     ///     The live watcher of each folder. Concurrent because the listing asks whether a folder is
     ///     covered every time it answers from its own walk, and the gate below is held while folders
     ///     are stamped — a disk call that read must not wait behind.
     /// </summary>
-    private readonly ConcurrentDictionary<string, FileSystemWatcher> _watchers =
-        new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, FileSystemWatcher> _watchers = new(PathComparer);
 
     /// <summary>
     ///     How long one folder gathers its events before the interface is told to re-read it. One
@@ -85,7 +85,7 @@ internal partial class DirectoryWatcher
         var key = string.IsNullOrWhiteSpace(owner) ? "main" : owner;
         var wanted = paths
             .Where(path => !string.IsNullOrWhiteSpace(path) && Directory.Exists(path))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Distinct(PathComparer)
             .ToList();
 
         lock (_gate)
@@ -97,18 +97,18 @@ internal partial class DirectoryWatcher
 
             var union = _owners.Values
                 .SelectMany(list => list)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Distinct(PathComparer)
                 .ToList();
 
-            foreach (var path in _watchers.Keys.Where(path => !union.Contains(path, StringComparer.OrdinalIgnoreCase))
+            foreach (var path in _watchers.Keys.Where(path => !union.Contains(path, PathComparer))
                          .ToList())
                 Remove(path);
 
-            foreach (var path in _folders.Keys.Where(path => !union.Contains(path, StringComparer.OrdinalIgnoreCase))
+            foreach (var path in _folders.Keys.Where(path => !union.Contains(path, PathComparer))
                          .ToList())
                 _folders.Remove(path);
 
-            foreach (var path in _retries.Keys.Where(path => !union.Contains(path, StringComparer.OrdinalIgnoreCase))
+            foreach (var path in _retries.Keys.Where(path => !union.Contains(path, PathComparer))
                          .ToList())
                 _retries.Remove(path);
 
@@ -187,7 +187,7 @@ internal partial class DirectoryWatcher
 
                 lock (_gate)
                     paths = AuditRound(_owners.Values.SelectMany(list => list)
-                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .Distinct(PathComparer)
                         .ToList());
 
                 // The files of a folder that changed are re-read for the same reason a watcher
@@ -303,7 +303,7 @@ internal partial class DirectoryWatcher
             lock (_gate)
             {
                 var wanted = _owners.Values.SelectMany(list => list)
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Distinct(PathComparer)
                     .ToList();
 
                 foreach (var path in wanted)
@@ -400,7 +400,7 @@ internal partial class DirectoryWatcher
     ///     content leaves the entry list alone, so the interface can paint those rows from a stat
     ///     instead of walking the folder again; null means "re-read the folder".
     /// </summary>
-    private readonly Dictionary<string, HashSet<string>?> _entries = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, HashSet<string>?> _entries = new(PathComparer);
 
     /// <summary>Rows one notification carries before the folder is read again instead.</summary>
     private const int MaxEntriesPerNotification = 16;

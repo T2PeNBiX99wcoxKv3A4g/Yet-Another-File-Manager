@@ -192,7 +192,7 @@ internal static class InPlaceExtract
                 .Select(entry => (entry.IsDirectory, Path: Path.GetFullPath(Path.Combine(root,
                     entry.Name.Replace('/', Path.DirectorySeparatorChar)
                         .TrimStart(Path.DirectorySeparatorChar)))))
-                .Where(item => item.Path.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                .Where(item => item.Path.StartsWith(root, PlatformPath.Comparison))
                 .Any(item => File.Exists(item.Path) || (!item.IsDirectory && Directory.Exists(item.Path)));
         }).GetOrElse(_ => true);
 }

@@ -31,7 +31,9 @@ internal static partial class AppMemory
         // TotalAvailableMemoryBytes is the memory the runtime considers usable. On Linux the
         // runtime can be boxed in by a cgroup or a heap hard limit, which turns the share below
         // into a meaningless 200%; the machine's own MemTotal is what the percentage means.
-        var available = OperatingSystem.IsLinux() ? PhysicalMemory() : GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
+        var available = OperatingSystem.IsLinux()
+            ? PhysicalMemory()
+            : GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
 
         // The heap can be larger than the private pages on Linux, and the share would then pass
         // 100% and read as an error.
@@ -51,17 +53,25 @@ internal static partial class AppMemory
     {
         if (!OperatingSystem.IsLinux()) return process.PrivateMemorySize64;
 
+        return LinuxPrivateBytes(process);
+    }
+
+    [SupportedOSPlatform("linux")]
+    private static long LinuxPrivateBytes(Process process)
+    {
         var bytes = ProcKilobytes("/proc/self/smaps_rollup", "Private_") * 1024;
         return bytes > 0 ? bytes : process.WorkingSet64;
     }
 
     /// <summary>The machine's RAM, in bytes, from <c>/proc/meminfo</c>; 0 when it cannot be read.</summary>
+    [SupportedOSPlatform("linux")]
     private static long PhysicalMemory() => ProcKilobytes("/proc/meminfo", "MemTotal:") * 1024;
 
     /// <summary>
-    ///     Sums the kilobytes of every line in a proc file that starts with <paramref name="prefix"/>;
+    ///     Sums the kilobytes of every line in a proc file that starts with <paramref name="prefix"/>,
     ///     0 when the file is missing, which a container image can do.
     /// </summary>
+    [SupportedOSPlatform("linux")]
     private static long ProcKilobytes(string path, string prefix)
     {
         try
@@ -174,6 +184,7 @@ internal static partial class AppMemory
         SetProcessWorkingSetSize(process.Handle, -1, -1);
     }
 
+    [SupportedOSPlatform("windows")]
     [LibraryImport("kernel32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool SetProcessWorkingSetSize(IntPtr process, nint minimum, nint maximum);

@@ -8,7 +8,7 @@ internal static class PathEntries
     public static List<ClipboardEntry> Describe(IReadOnlyList<string> paths) =>
         paths
             .Where(path => path.Length > 0)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Distinct(PlatformPath.Comparer)
             .Select(path =>
             {
                 var isDirectory = Directory.Exists(path);

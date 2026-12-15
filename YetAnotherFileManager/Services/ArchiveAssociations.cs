@@ -61,9 +61,13 @@ internal static class ArchiveAssociations
     private static ArchiveStatusPayload StatusLinux()
     {
         var desktop = LinuxAssociations.Query("application/zip");
-        return desktop.Length == 0
-            ? new(false, false, null)
-            : StatusOf(LinuxDesktop.ExecutableOf(desktop) ?? desktop);
+
+        // The system's archive handler is usually another application; only our own desktop entry
+        // means this app is registered.
+        if (!string.Equals(desktop, DesktopName, StringComparison.Ordinal))
+            return new(false, false, null);
+
+        return StatusOf(LinuxDesktop.ExecutableOf(desktop));
     }
 
     private static ArchiveStatusPayload StatusOf(string? registeredPath)
@@ -73,7 +77,7 @@ internal static class ArchiveAssociations
                                                         && Try.Run(() => string.Equals(
                                                             Path.GetFullPath(registeredPath),
                                                             Path.GetFullPath(current),
-                                                            StringComparison.OrdinalIgnoreCase)).GetOrElse(_ => false);
+                                                            PlatformPath.Comparison)).GetOrElse(_ => false);
 
         return new(registeredPath is { Length: > 0 }, matches, registeredPath);
     }

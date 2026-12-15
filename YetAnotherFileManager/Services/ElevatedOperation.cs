@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.Versioning;
 using System.Text.Json;
 using PhotinoNetUtils;
 using PhotinoNetUtils.Extensions;
@@ -23,53 +24,67 @@ internal static class ElevatedOperation
     /// <summary>True inside the elevated copy, so nothing tries to elevate again.</summary>
     public static bool IsHelper { get; private set; }
 
+    [SupportedOSPlatform("windows")]
     public static Task<ElevatedOperationResult> CopyAsync(string[] sources, string target, bool move,
         Action<ElevatedOperationProgress>? onProgress = null, CancellationToken cancellationToken = default) =>
         RunAsync(new ElevatedOperationRequest("copy", sources, target, Move: move), onProgress, cancellationToken);
 
+    [SupportedOSPlatform("windows")]
     public static Task<ElevatedOperationResult> DeleteAsync(string[] paths, bool permanent,
         Action<ElevatedOperationProgress>? onProgress = null, CancellationToken cancellationToken = default) =>
         RunAsync(new ElevatedOperationRequest("delete", paths, Permanent: permanent), onProgress,
             cancellationToken);
 
     /// <summary>Permanently deletes recycle-bin records with the administrator token.</summary>
+    [SupportedOSPlatform("windows")]
     public static Task<ElevatedOperationResult> DeleteRecycleAsync(string[] ids,
         Action<ElevatedOperationProgress>? onProgress = null, CancellationToken cancellationToken = default) =>
         RunAsync(new ElevatedOperationRequest("deleteRecycle", ids), onProgress, cancellationToken);
 
+    [SupportedOSPlatform("windows")]
     public static Task<ElevatedOperationResult> ExtractArchiveAsync(string archive, string target, int codePage,
         string? password, Action<ElevatedOperationProgress>? onProgress = null,
         CancellationToken cancellationToken = default) =>
         RunAsync(new ElevatedOperationRequest("extractArchive", [archive], target, CodePage: codePage,
             Password: password), onProgress, cancellationToken);
 
+    [SupportedOSPlatform("windows")]
     public static Task<ElevatedOperationResult> RenameAsync(string path, string name) =>
         RunAsync(new ElevatedOperationRequest("rename", [path], Name: name));
 
+    [SupportedOSPlatform("windows")]
     public static Task<ElevatedOperationResult> MoveToAsync(string source, string destination) =>
         RunAsync(new ElevatedOperationRequest("moveTo", [source], destination));
 
+    [SupportedOSPlatform("windows")]
     public static Task<ElevatedOperationResult> NewFolderAtAsync(string path) =>
         RunAsync(new ElevatedOperationRequest("newFolderAt", [], path));
 
+    [SupportedOSPlatform("windows")]
     public static Task<ElevatedOperationResult> NewFileAtAsync(string path) =>
         RunAsync(new ElevatedOperationRequest("newFileAt", [], path));
 
+    [SupportedOSPlatform("windows")]
     public static Task<ElevatedOperationResult> RestoreRecycleAsync(string[] ids) =>
         RunAsync(new ElevatedOperationRequest("restoreRecycle", ids));
 
+    [SupportedOSPlatform("windows")]
     public static Task<ElevatedOperationResult> NewFolderAsync(string directory, bool caseSensitive) =>
         RunAsync(new ElevatedOperationRequest("newFolder", [], directory, CaseSensitive: caseSensitive));
 
+    [SupportedOSPlatform("windows")]
     public static Task<ElevatedOperationResult> NewFileAsync(string directory, string? extension) =>
         RunAsync(new ElevatedOperationRequest("newFile", [], directory, Extension: extension));
 
+    [SupportedOSPlatform("windows")]
     public static Task<ElevatedOperationResult> NewShortcutAsync(string target, string directory) =>
         RunAsync(new ElevatedOperationRequest("shortcut", [target], directory));
 
+    [SupportedOSPlatform("windows")]
     public static Task<ElevatedOperationResult> WriteFileAsync(string source, string directory, string name) =>
         RunAsync(new ElevatedOperationRequest("writeFile", [source], directory, name));
 
+    [SupportedOSPlatform("windows")]
     private static async Task<ElevatedOperationResult> RunAsync(ElevatedOperationRequest request,
         Action<ElevatedOperationProgress>? onProgress = null, CancellationToken cancellationToken = default)
     {
@@ -158,6 +173,7 @@ internal static class ElevatedOperation
     }
 
     /// <summary>Copies the running task of the elevated copy into the window's status row.</summary>
+    [SupportedOSPlatform("windows")]
     private static async Task PollAsync(string path, Action<ElevatedOperationProgress> report,
         CancellationToken cancellationToken)
     {
@@ -187,6 +203,7 @@ internal static class ElevatedOperation
     }
 
     /// <summary>Runs one request in this already elevated process and writes its answer for the window.</summary>
+    [SupportedOSPlatform("windows")]
     public static int RunHelper(string[] args)
     {
         var index = Array.IndexOf(args, Constants.ElevatedOperationArgument);
@@ -239,6 +256,7 @@ internal static class ElevatedOperation
         }
     }
 
+    [SupportedOSPlatform("windows")]
     private static ElevatedOperationResult Execute(ElevatedOperationRequest request, CancellationToken token)
     {        switch (request.Kind)
         {
@@ -366,6 +384,7 @@ internal static class ElevatedOperation
     }
 
     /// <summary>Writes the running task so the window's status row can follow the helper.</summary>
+    [SupportedOSPlatform("windows")]
     private static void WriteProgress(string path)
     {
         var running = TaskCenter.Instance.Snapshot().FirstOrDefault(task => task.State == "running");

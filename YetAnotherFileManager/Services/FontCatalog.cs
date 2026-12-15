@@ -24,7 +24,9 @@ internal static class FontCatalog
         // keep it off the request thread like the Linux fontconfig call already is.
         var fonts = OperatingSystem.IsWindows()
             ? await Task.Run(WindowsFonts)
-            : await LinuxFontsAsync();
+            : OperatingSystem.IsLinux()
+                ? await LinuxFontsAsync()
+                : [];
 
         _cache = fonts
             .Where(name => !string.IsNullOrWhiteSpace(name))
@@ -57,6 +59,7 @@ internal static class FontCatalog
         });
 
     /// <summary>fontconfig answers the same question on Linux, where there is no GDI+.</summary>
+    [SupportedOSPlatform("linux")]
     private static async Task<IEnumerable<string>> LinuxFontsAsync()
     {
         var result = await Try.Run(async () =>

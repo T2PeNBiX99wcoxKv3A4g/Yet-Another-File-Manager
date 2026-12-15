@@ -30,7 +30,7 @@ internal static class LinkCopy
         var linkFull = Path.GetFullPath(link);
         var prefix = sourceFull.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
 
-        if (linkFull.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        if (linkFull.StartsWith(prefix, PlatformPath.Comparison))
             return (false, "The copy cannot be created inside its own source folder.");
 
         try

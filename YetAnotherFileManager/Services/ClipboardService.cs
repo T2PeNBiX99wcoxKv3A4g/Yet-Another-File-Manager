@@ -33,19 +33,11 @@ internal static partial class ClipboardService
     /// <summary>Puts the paths on the clipboard as files, with the effect Explorer uses for cut/copy.</summary>
     public static async Task<bool> CopyAsync(IReadOnlyList<string>? paths, bool cut)
     {
-        var files = paths?.Where(path => path.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList() ?? [];
+        var files = paths?.Where(path => path.Length > 0).Distinct(PlatformPath.Comparer).ToList() ?? [];
         if (files.Count == 0) return false;
 
         if (OperatingSystem.IsLinux())
-            return await Task.Run(() =>
-            {
-                if (!LinuxClipboard.WriteFiles(files))
-                    return false;
-
-                _linuxCut = cut;
-                _linuxSignature = LinuxClipboard.Signature(files);
-                return true;
-            });
+            return await CopyLinuxAsync(files, cut);
 
         if (!OperatingSystem.IsWindows()) return false;
 
@@ -67,11 +59,7 @@ internal static partial class ClipboardService
     public static async Task<bool> HasContentAsync()
     {
         if (OperatingSystem.IsLinux())
-            return await Task.Run(() =>
-            {
-                var (paths, _) = LinuxClipboard.ReadFiles();
-                return paths.Count > 0 || LinuxClipboard.HasText() || LinuxClipboard.HasImage();
-            });
+            return await HasContentLinuxAsync();
 
         if (!OperatingSystem.IsWindows()) return false;
 
@@ -98,7 +86,7 @@ internal static partial class ClipboardService
 
         var sequence = OperatingSystem.IsWindows()
             ? GetClipboardSequenceNumber()
-            : (uint)LinuxClipboard.Signature(paths).GetHashCode();
+            : LinuxSequence(paths);
 
         return new(PathEntries.Describe(paths), move, sequence);
     }
@@ -107,15 +95,7 @@ internal static partial class ClipboardService
     public static async Task<(List<string> Paths, bool Move, bool Read)> ReadFilesAsync()
     {
         if (OperatingSystem.IsLinux())
-            return await Task.Run(() =>
-            {
-                var (paths, read) = LinuxClipboard.ReadFiles();
-                var move = _linuxCut
-                           && _linuxSignature is not null
-                           && _linuxSignature == LinuxClipboard.Signature(paths);
-
-                return (paths, move, read);
-            });
+            return await ReadFilesLinuxAsync();
 
         if (!OperatingSystem.IsWindows())
             return ([], false, false);
@@ -127,7 +107,7 @@ internal static partial class ClipboardService
     public static async Task<string?> ReadTextAsync()
     {
         if (OperatingSystem.IsLinux())
-            return await Task.Run(LinuxClipboard.ReadText);
+            return await ReadTextLinuxAsync();
 
         return OperatingSystem.IsWindows() ? await ReadTextWindowsAsync() : null;
     }
@@ -136,7 +116,7 @@ internal static partial class ClipboardService
     public static async Task<byte[]?> ReadImagePngAsync()
     {
         if (OperatingSystem.IsLinux())
-            return await Task.Run(LinuxClipboard.ReadImagePng);
+            return await ReadImagePngLinuxAsync();
 
         return OperatingSystem.IsWindows() ? await ReadImageWindowsAsync() : null;
     }
@@ -146,12 +126,7 @@ internal static partial class ClipboardService
     {
         if (OperatingSystem.IsLinux())
         {
-            await Task.Run(() =>
-            {
-                LinuxClipboard.Clear();
-                _linuxCut = false;
-                _linuxSignature = null;
-            });
+            await ClearLinuxAsync();
             return;
         }
 
@@ -160,6 +135,57 @@ internal static partial class ClipboardService
 
         await ClearWindowsAsync();
     }
+
+    [SupportedOSPlatform("linux")]
+    private static Task<bool> CopyLinuxAsync(List<string> files, bool cut) =>
+        Task.Run(() =>
+        {
+            if (!LinuxClipboard.WriteFiles(files))
+                return false;
+
+            _linuxCut = cut;
+            _linuxSignature = LinuxClipboard.Signature(files);
+            return true;
+        });
+
+    [SupportedOSPlatform("linux")]
+    private static Task<bool> HasContentLinuxAsync() =>
+        Task.Run(() =>
+        {
+            var (paths, _) = LinuxClipboard.ReadFiles();
+            return paths.Count > 0 || LinuxClipboard.HasText() || LinuxClipboard.HasImage();
+        });
+
+    [SupportedOSPlatform("linux")]
+    private static uint LinuxSequence(IReadOnlyList<string> paths) =>
+        (uint)LinuxClipboard.Signature(paths).GetHashCode();
+
+    [SupportedOSPlatform("linux")]
+    private static Task<(List<string> Paths, bool Move, bool Read)> ReadFilesLinuxAsync() =>
+        Task.Run(() =>
+        {
+            var (paths, read) = LinuxClipboard.ReadFiles();
+            var move = _linuxCut
+                       && _linuxSignature is not null
+                       && _linuxSignature == LinuxClipboard.Signature(paths);
+
+            return (paths, move, read);
+        });
+
+    [SupportedOSPlatform("linux")]
+    private static Task<string?> ReadTextLinuxAsync() => Task.Run(LinuxClipboard.ReadText);
+
+    [SupportedOSPlatform("linux")]
+    private static Task<byte[]?> ReadImagePngLinuxAsync() => Task.Run(LinuxClipboard.ReadImagePng);
+
+    [SupportedOSPlatform("linux")]
+    private static Task ClearLinuxAsync() =>
+        Task.Run(() =>
+        {
+            LinuxClipboard.Clear();
+            _linuxCut = false;
+            _linuxSignature = null;
+        });
 
     [SupportedOSPlatform("windows")]
     private static async Task<string?> ReadTextWindowsAsync()
@@ -475,32 +501,41 @@ internal static partial class ClipboardService
         }
     }
 
+    [SupportedOSPlatform("windows")]
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     private static extern uint DragQueryFile(IntPtr hDrop, uint iFile, IntPtr lpszFile, uint cch);
 
+    [SupportedOSPlatform("windows")]
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern uint RegisterClipboardFormat(string format);
 
+    [SupportedOSPlatform("windows")]
     [LibraryImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool EmptyClipboard();
 
+    [SupportedOSPlatform("windows")]
     [LibraryImport("user32.dll", SetLastError = true)]
     private static partial IntPtr SetClipboardData(uint uFormat, IntPtr hMem);
 
+    [SupportedOSPlatform("windows")]
     [LibraryImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool IsClipboardFormatAvailable(uint format);
 
+    [SupportedOSPlatform("windows")]
     [LibraryImport("user32.dll")]
     private static partial uint GetClipboardSequenceNumber();
 
+    [SupportedOSPlatform("windows")]
     [LibraryImport("kernel32.dll", SetLastError = true)]
     private static partial IntPtr GlobalAlloc(uint uFlags, nuint dwBytes);
 
+    [SupportedOSPlatform("windows")]
     [LibraryImport("kernel32.dll", SetLastError = true)]
     private static partial nuint GlobalSize(IntPtr hMem);
 
+    [SupportedOSPlatform("windows")]
     [LibraryImport("kernel32.dll", SetLastError = true)]
     private static partial IntPtr GlobalFree(IntPtr hMem);
 

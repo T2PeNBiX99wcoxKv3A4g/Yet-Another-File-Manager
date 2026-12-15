@@ -39,7 +39,7 @@ internal partial class FileSystemService : INativeMessageHandler
     ///     changes when that file does.
     /// </summary>
     private static readonly ConcurrentDictionary<string, (bool Custom, long Stamp)> CustomFolderIcons =
-        new(StringComparer.OrdinalIgnoreCase);
+        new(PlatformPath.Comparer);
 
     /// <summary>
     ///     Types whose icon lives in the file itself or in the handler it is registered with. Asking
@@ -467,14 +467,21 @@ internal partial class FileSystemService : INativeMessageHandler
             }
 
             case "fs.recycle.properties":
+                if (!OperatingSystem.IsWindows())
+                    return context.Reply("fs.recycle.properties.result", new OkPayload(false));
+
                 await RecycleBin.ShowPropertiesAsync(context.Payload<RecycleRequest>()?.Id ?? "");
                 return context.Reply("fs.recycle.properties.result", new OkPayload());
 
             case "fs.recycle.admin.list":
-                return await ListOrphansAsAdmin(context);
+                return OperatingSystem.IsWindows()
+                    ? await ListOrphansAsAdmin(context)
+                    : context.Reply("fs.recycle.admin.list.result", new AdminOrphansPayload([], false, true));
 
             case "fs.recycle.admin.purge":
-                return await PurgeOrphansAsAdmin(context);
+                return OperatingSystem.IsWindows()
+                    ? await PurgeOrphansAsAdmin(context)
+                    : context.Reply("fs.recycle.admin.purge.result", new OkPayload(false));
 
             case "app.tabs.set":
                 return context.Reply("app.tabs.set.result",
@@ -833,6 +840,10 @@ internal partial class FileSystemService : INativeMessageHandler
 
             case "fs.operation.shortcut":
             {
+                if (!OperatingSystem.IsWindows())
+                    return context.Reply("fs.operation.shortcut.result",
+                        new PathOperationPayload(false, null, "Shortcuts are only available on Windows."));
+
                 var request = context.Payload<ShortcutRequest>();
                 var target = await MapWorkspacePathAsync(request?.Target ?? "");
                 var folder = request?.Directory is { Length: > 0 } directory
@@ -1017,6 +1028,9 @@ internal partial class FileSystemService : INativeMessageHandler
                     await FileOperations.PropertiesAsync(context.Payload<PathsPayload>()?.Paths ?? []));
 
             case "fs.operation.systemProperties":
+                if (!OperatingSystem.IsWindows())
+                    return context.Reply("fs.operation.systemProperties.result", new OkPayload(false));
+
                 await FileOperations.ShowPropertiesAsync(context.Payload<PathsPayload>()?.Paths ?? []);
                 return context.Reply("fs.operation.systemProperties.result", new OkPayload());
 
@@ -1053,6 +1067,9 @@ internal partial class FileSystemService : INativeMessageHandler
             case "fs.operation.openWith":
             {
                 var path = context.Payload<PathPayload>()?.Path ?? "";
+
+                if (!OperatingSystem.IsWindows())
+                    return context.Reply("fs.operation.openWith.result", new OkPayload(false));
 
                 if (!BusyPaths.IsBusy(path))
                     await FileOperations.OpenWithAsync(path);
@@ -1138,7 +1155,7 @@ internal partial class FileSystemService : INativeMessageHandler
                 if (request is not null && BusyPaths.FirstConflict(request.Paths) is null)
                     ShellMenuClient.Invoke(request.Paths, request.Verb, request.Offset);
 
-                return context.Reply("shell.invoke.result", new OkPayload());
+                return context.Reply("shell.invoke.result", new OkPayload(OperatingSystem.IsWindows()));
             }
 
             default:
@@ -1294,6 +1311,7 @@ internal partial class FileSystemService : INativeMessageHandler
     }
 
     /// <summary>Whether a folder defines its own icon, which Explorer reads from desktop.ini.</summary>
+    [SupportedOSPlatform("windows")]
     private static async Task<bool> HasCustomFolderIconAsync(string directory)
     {
         var desktopIni = Path.Combine(directory, "desktop.ini");
@@ -1422,7 +1440,7 @@ internal partial class FileSystemService : INativeMessageHandler
             return await GetPlacesAsync();
 
         var names = new Dictionary<string, string>(
-            SettingsService.Instance.Current.PlaceNameOverrides, StringComparer.OrdinalIgnoreCase);
+            SettingsService.Instance.Current.PlaceNameOverrides, PlatformPath.Comparer);
 
         if (string.IsNullOrWhiteSpace(request.Name))
             names.Remove(request.Path);
@@ -1474,6 +1492,7 @@ internal partial class FileSystemService : INativeMessageHandler
             : new(false, false, $"Windows refused the volume label (error {error}).");
     }
 
+    [SupportedOSPlatform("windows")]
     [LibraryImport("kernel32.dll", EntryPoint = "SetVolumeLabelW", StringMarshalling = StringMarshalling.Utf16,
         SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -1550,6 +1569,7 @@ internal partial class FileSystemService : INativeMessageHandler
     ///     Runs the app once with administrator rights and answers with every leftover record it can
     ///     see — including the profiles and folders this window may not read.
     /// </summary>
+    [SupportedOSPlatform("windows")]
     private static async Task<NativeResponse?> ListOrphansAsAdmin(NativeContext context)
     {
         var taskId = TaskCenter.Instance.Start("operation", Localization.Get("scanning_the_recycle_bin"));
@@ -1623,6 +1643,7 @@ internal partial class FileSystemService : INativeMessageHandler
     /// <summary>What a blocked change has to hand back to the window.</summary>
     private sealed record Guard(string Token, IReadOnlyList<ProtectedHit> Hits, int DelaySeconds);
 
+    [SupportedOSPlatform("windows")]
     private static async Task<NativeResponse?> PurgeOrphansAsAdmin(NativeContext context)
     {
         var taskId = TaskCenter.Instance.Start("delete",
@@ -1652,6 +1673,7 @@ internal partial class FileSystemService : INativeMessageHandler
     ///     Starts this executable elevated for one short-lived run. Windows shows the UAC prompt;
     ///     declining it is not an error, so the caller only learns that nothing happened.
     /// </summary>
+    [SupportedOSPlatform("windows")]
     private static async Task<bool> RunElevatedAsync(params string[] arguments)
     {
         if (!OperatingSystem.IsWindows())
@@ -2014,7 +2036,7 @@ internal partial class FileSystemService : INativeMessageHandler
         // On a slow volume thousands of handles can take longer than the whole listing; the column
         // stays empty there instead of blocking navigation.
         const int LinkLimit = 512;
-        var links = new ConcurrentDictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var links = new ConcurrentDictionary<string, int>(PlatformPath.Comparer);
 
         if (OperatingSystem.IsWindows() && includeLinks && infos.Count <= LinkLimit)
             await CountLinksAsync(infos, links);
@@ -2453,7 +2475,7 @@ internal partial class FileSystemService : INativeMessageHandler
         [
             .. paths
                 .Where(path => path.Length > 0 && Directory.Exists(path))
-                .DistinctBy(path => path, StringComparer.OrdinalIgnoreCase)
+                .DistinctBy(path => path, PlatformPath.Comparer)
                 .Select(path => ToPlace(path, home))
         ];
     }
@@ -2493,8 +2515,13 @@ internal partial class FileSystemService : INativeMessageHandler
 
     /// <summary>The default places without touching the disk, so an icon lookup creates nothing.</summary>
     private static List<(string Icon, string Path)> DefaultPaths(string home) =>
-        OperatingSystem.IsLinux() ? LinuxPlaces(home) : WindowsPlaces(home);
+        OperatingSystem.IsLinux()
+            ? LinuxPlaces(home)
+            : OperatingSystem.IsWindows()
+                ? WindowsPlaces(home)
+                : [];
 
+    [SupportedOSPlatform("windows")]
     private static List<(string Icon, string Path)> WindowsPlaces(string home) =>
     [
         ("home", home),
@@ -2510,6 +2537,7 @@ internal partial class FileSystemService : INativeMessageHandler
     ///     Linux keeps the user's folders in user-dirs.dirs, which is also where translated names
     ///     such as ~/下載 come from; the Windows special folders all fall back to the home directory.
     /// </summary>
+    [SupportedOSPlatform("linux")]
     private static List<(string Icon, string Path)> LinuxPlaces(string home)
     {
         var dirs = UserDirs(home);
@@ -2530,6 +2558,7 @@ internal partial class FileSystemService : INativeMessageHandler
     }
 
     /// <summary>The XDG folders from user-dirs.dirs, where $HOME stands for the user's home.</summary>
+    [SupportedOSPlatform("linux")]
     private static Dictionary<string, string> UserDirs(string home)
     {
         var config = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME") is { Length: > 0 } custom
@@ -2654,7 +2683,7 @@ internal partial class FileSystemService : INativeMessageHandler
             .Where(entry => !entry.IsDirectory && entry.Name.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
             .ToDictionary(entry => entry.FullPath,
                 entry => PhotinoShortcut.ReadTarget(entry.FullPath),
-                StringComparer.OrdinalIgnoreCase);
+                PlatformPath.Comparer);
 
         return targets.Count == 0
             ? entries
@@ -2674,7 +2703,13 @@ internal partial class FileSystemService : INativeMessageHandler
     ///     A target on anything but a ready local volume stays unknown, which the interface draws
     ///     without a verdict instead of striking it through.
     /// </summary>
-    private static bool? TargetExists(string target)
+    private static bool? TargetExists(string target) =>
+        OperatingSystem.IsWindows()
+            ? WindowsTargetExists(target)
+            : File.Exists(target) || Directory.Exists(target);
+
+    [SupportedOSPlatform("windows")]
+    private static bool? WindowsTargetExists(string target)
     {
         if (target.StartsWith(@"\\", StringComparison.Ordinal))
             return null;

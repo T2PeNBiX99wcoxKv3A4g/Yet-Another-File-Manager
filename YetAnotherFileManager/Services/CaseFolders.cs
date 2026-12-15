@@ -52,6 +52,7 @@ internal static class CaseFolders
         }
     }
 
+    [SupportedOSPlatform("windows")]
     private static async Task<bool> ElevateAsync(string path, bool enabled)
     {
         if (Environment.ProcessPath is not { Length: > 0 } executable)
@@ -137,6 +138,7 @@ internal static class CaseFolders
     ///     two names. Same-volume directory moves only rewrite the directory entry, so this stays
     ///     fast even for large folders.
     /// </summary>
+    [SupportedOSPlatform("windows")]
     private static async Task ConvertAsync(string path)
     {
         var full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar);

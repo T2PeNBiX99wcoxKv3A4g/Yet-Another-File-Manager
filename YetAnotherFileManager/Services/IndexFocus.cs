@@ -18,7 +18,7 @@ internal static class IndexFocus
 
     /// <summary>Whether this directory is the one the user is looking at.</summary>
     public static bool Is(string directory) =>
-        Current is { } current && current.Equals(Normalize(directory), StringComparison.OrdinalIgnoreCase);
+        Current is { } current && current.Equals(Normalize(directory), PlatformPath.Comparison);
 
     private static string? Normalize(string? directory) =>
         string.IsNullOrWhiteSpace(directory) ? null : Path.TrimEndingDirectorySeparator(directory);

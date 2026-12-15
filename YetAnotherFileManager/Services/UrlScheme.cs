@@ -51,9 +51,13 @@ internal static class UrlScheme
     private static SchemeStatusPayload StatusLinux()
     {
         var desktop = LinuxAssociations.Query(MimeType);
-        return desktop.Length == 0
-            ? new(false, false, null)
-            : StatusOf(LinuxDesktop.ExecutableOf(desktop) ?? desktop);
+
+        // Another application owning the scheme is not this app's registration at all; only one of
+        // our own desktop entries (the dedicated one or the package's yafm.desktop) counts.
+        if (desktop is not (DesktopName or "yafm.desktop"))
+            return new(false, false, null);
+
+        return StatusOf(LinuxDesktop.ExecutableOf(desktop) ?? desktop);
     }
 
     private static SchemeStatusPayload StatusOf(string? executable)
@@ -64,7 +68,7 @@ internal static class UrlScheme
                                                                 && Try.Run(() => string.Equals(
                                                                     Path.GetFullPath(executable),
                                                                     Path.GetFullPath(current),
-                                                                    StringComparison.OrdinalIgnoreCase))
+                                                                    PlatformPath.Comparison))
                                                                     .GetOrElse(_ => false);
 
         return new(executable is { Length: > 0 }, matches, executable);

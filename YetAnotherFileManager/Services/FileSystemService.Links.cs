@@ -71,8 +71,8 @@ internal partial class FileSystemService
         var needsElevation = result.ErrorCode is FileLinkCreation.ErrorAccessDenied
             or FileLinkCreation.ErrorPrivilegeNotHeld;
 
-        if (symbolic && needsElevation
-                     && await RunElevatedAsync(Constants.CreateLinkArgument, request.Kind, sourceToWrite, request.Link))
+        if (OperatingSystem.IsWindows() && symbolic && needsElevation
+            && await RunElevatedAsync(Constants.CreateLinkArgument, request.Kind, sourceToWrite, request.Link))
             return new(true, request.Link);
 
         return new(false, null, result.Error);

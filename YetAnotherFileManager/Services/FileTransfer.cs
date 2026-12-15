@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Runtime.Versioning;
 using PhotinoNetUtils;
 using PhotinoNetUtils.Extensions;
 using PhotinoNetUtils.Localization;
@@ -48,7 +49,7 @@ internal static class FileTransfer
             .Where(path => path.Length > 0)
             .Select(path => path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
             .Where(path => path.Length > 0 && (File.Exists(path) || Directory.Exists(path)))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Distinct(PlatformPath.Comparer)
             .ToList();
 
         if (list.Count == 0)
@@ -60,7 +61,7 @@ internal static class FileTransfer
         TransferDecision? DecisionFor(string source) =>
             decisions?.FirstOrDefault(decision =>
                 string.Equals(Path.GetFullPath(decision.Source), Path.GetFullPath(source),
-                    StringComparison.OrdinalIgnoreCase));
+                    PlatformPath.Comparison));
 
         // Moving an entry onto the folder it already lives in would only create "name (2)".
         // A rename chosen in the dialog is the one exception: the user asked for the copy.
@@ -73,7 +74,7 @@ internal static class FileTransfer
                                  || !string.Equals(
                                      Path.GetFullPath(Path.GetDirectoryName(source) ?? source)
                                          .TrimEnd(Path.DirectorySeparatorChar),
-                                     normalizedTarget, StringComparison.OrdinalIgnoreCase))
+                                     normalizedTarget, PlatformPath.Comparison))
                 .ToList();
 
             if (list.Count == 0)
@@ -108,7 +109,7 @@ internal static class FileTransfer
         using var marks = move ? BusyPaths.Mark(list, BusyPaths.Move) : null;
 
         var created = new List<string>();
-        var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var reserved = new HashSet<string>(PlatformPath.Comparer);
         var jobs = new List<Job>();
         long totalFiles = 0;
         long totalBytes = 0;
@@ -128,7 +129,7 @@ internal static class FileTransfer
                     continue;
 
                 var samePath = string.Equals(Path.GetFullPath(source),
-                    Path.GetFullPath(Path.Combine(target, name)), StringComparison.OrdinalIgnoreCase);
+                    Path.GetFullPath(Path.Combine(target, name)), PlatformPath.Comparison);
 
                 string destination;
                 var overwrite = false;
@@ -285,7 +286,7 @@ internal static class FileTransfer
             return null;
 
         var destination = UniqueDestination(folder, name, isDirectory,
-            new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+            new HashSet<string>(PlatformPath.Comparer));
 
         try
         {
@@ -309,12 +310,12 @@ internal static class FileTransfer
         if (!Directory.Exists(target))
             return conflicts;
 
-        var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var reserved = new HashSet<string>(PlatformPath.Comparer);
 
         foreach (var source in sources
                      .Where(path => path.Length > 0)
                      .Select(path => path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
-                     .Distinct(StringComparer.OrdinalIgnoreCase))
+                     .Distinct(PlatformPath.Comparer))
         {
             var isDirectory = Directory.Exists(source);
 
@@ -328,7 +329,7 @@ internal static class FileTransfer
             var destination = Path.Combine(target, name);
             var exists = Directory.Exists(destination) || File.Exists(destination);
             var samePath = string.Equals(Path.GetFullPath(source), Path.GetFullPath(destination),
-                StringComparison.OrdinalIgnoreCase);
+                PlatformPath.Comparison);
 
             if (!exists && !samePath)
                 continue;
@@ -381,6 +382,7 @@ internal static class FileTransfer
     ///     Runs a copy or move the current user may not do in an elevated copy of the app, so the
     ///     work keeps the app's own conflict naming instead of being handed to the shell.
     /// </summary>
+    [SupportedOSPlatform("windows")]
     private static async Task<(bool Ok, string? Error, List<string> Created, bool Cancelled)> RunThroughHelperAsync(
         List<string> sources, string target, bool move, CancellationToken cancellationToken)
     {
@@ -619,7 +621,7 @@ internal static class FileTransfer
         var root = Path.GetFullPath(source).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         var candidate = Path.GetFullPath(target).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
 
-        return candidate.StartsWith(root, StringComparison.OrdinalIgnoreCase);
+        return candidate.StartsWith(root, PlatformPath.Comparison);
     }
 
     private sealed record Job(string Source, string Destination, bool IsDirectory, long Files, long Bytes,

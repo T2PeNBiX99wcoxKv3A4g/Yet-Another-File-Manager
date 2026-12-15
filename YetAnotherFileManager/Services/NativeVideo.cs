@@ -1,6 +1,7 @@
 #if WINDOWS
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 
 namespace YetAnotherFileManager.Services;
 
@@ -11,6 +12,7 @@ namespace YetAnotherFileManager.Services;
 ///     the callbacks in real time. The session owns one dedicated worker thread and every COM object
 ///     lives on it.
 /// </summary>
+[SupportedOSPlatform("windows")]
 internal sealed partial class NativeVideoSession : IDisposable
 {
     private const uint MfVersion = 0x00020070;

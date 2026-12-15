@@ -30,14 +30,14 @@ internal static class Thumbnails
     private static readonly SemaphoreSlim ImageGate = new(Math.Clamp(Environment.ProcessorCount / 2, 4, 8));
 
     private static readonly SemaphoreSlim PdfGate = new(2, 2);
-    private static readonly ConcurrentDictionary<string, byte[]> Cache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, byte[]> Cache = new(PlatformPath.Comparer);
     private static readonly ConcurrentQueue<string> Order = new();
 
     /// <summary>A temporary copy of an entry read out of an archive, keyed by its virtual path.</summary>
-    private static readonly ConcurrentDictionary<string, string> Extracted = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, string> Extracted = new(PlatformPath.Comparer);
 
     /// <summary>Decodes running now, shared by every request for the same key.</summary>
-    private static readonly ConcurrentDictionary<string, Task<byte[]?>> Loads = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, Task<byte[]?>> Loads = new(PlatformPath.Comparer);
 
     /// <summary>How many requests may wait before the oldest, already scrolled away, gives its place up.</summary>
     private const int WaitingLimit = 64;

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using JetBrains.Annotations;
 using PhotinoNetUtils.Platform;
 using PhotinoNetUtils.Utils;
@@ -25,6 +26,7 @@ internal static partial class CrashDumps
     private static int _writing;
 
     /// <summary>Held in a field because Windows keeps the pointer after the call.</summary>
+    [SupportedOSPlatform("windows")]
     private static UnhandledExceptionFilter? _filter;
 
     /// <summary>The folder the dumps land in, created so the settings page can always open it.</summary>
@@ -61,6 +63,7 @@ internal static partial class CrashDumps
     ///     Windows still writes its own dump of a crash wherever its machine-wide settings say.
     ///     Those dumps are this app's, so they are moved in beside ours the next time it starts.
     /// </summary>
+    [SupportedOSPlatform("windows")]
     private static void Import()
     {
         var local = Path.Combine(
@@ -88,6 +91,7 @@ internal static partial class CrashDumps
     ///     Runs on the crashing thread before Windows Error Reporting: writes the dump, then lets
     ///     Windows do whatever it would have done without us.
     /// </summary>
+    [SupportedOSPlatform("windows")]
     private static int Filter(IntPtr exceptionInfo)
     {
         if (Interlocked.Exchange(ref _writing, 1) != 0)
@@ -120,10 +124,12 @@ internal static partial class CrashDumps
             .ToList()
             .ForEach(file => Try.Run(file.Delete));
 
+    [SupportedOSPlatform("windows")]
     [LibraryImport("dbghelp.dll", SetLastError = true)]
     private static partial int MiniDumpWriteDump(IntPtr process, uint processId, IntPtr file, uint type,
         IntPtr exception, IntPtr userStream, IntPtr callback);
 
+    [SupportedOSPlatform("windows")]
     [LibraryImport("kernel32.dll")]
     private static partial IntPtr SetUnhandledExceptionFilter(UnhandledExceptionFilter filter);
 

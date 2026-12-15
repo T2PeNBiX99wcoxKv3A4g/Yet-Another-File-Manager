@@ -32,9 +32,9 @@ internal static class ArchiveEncryptionService
     private static readonly AutoResetEvent Signal = new(false);
 
     /// <summary>Bumped per listing of a folder, so an older check cannot answer for a newer one.</summary>
-    private static readonly ConcurrentDictionary<string, int> Versions = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, int> Versions = new(PlatformPath.Comparer);
 
-    private static readonly Dictionary<string, Pending> Waiting = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, Pending> Waiting = new(PlatformPath.Comparer);
 
     /// <summary>How many folders keep their lock answers for the page to fetch.</summary>
     private const int LatestFolders = 8;
@@ -44,7 +44,7 @@ internal static class ArchiveEncryptionService
     ///     these over the data plane, so a folder of archives is not laid out in a message.
     /// </summary>
     private static readonly Dictionary<string, (Dictionary<string, bool> Values, long At)> Answers =
-        new(StringComparer.OrdinalIgnoreCase);
+        new(PlatformPath.Comparer);
 
     /// <summary>The folder the worker is opening archives for right now, if any.</summary>
     private static string? _current;
@@ -63,9 +63,9 @@ internal static class ArchiveEncryptionService
     {
         lock (Gate)
         {
-            var directories = Waiting.Keys.Order(StringComparer.OrdinalIgnoreCase).ToList();
+            var directories = Waiting.Keys.Order(PlatformPath.Comparer).ToList();
 
-            if (_current is { Length: > 0 } current && !directories.Contains(current, StringComparer.OrdinalIgnoreCase))
+            if (_current is { Length: > 0 } current && !directories.Contains(current, PlatformPath.Comparer))
                 directories.Insert(0, current);
 
             if (directories.Count > 0)
@@ -83,9 +83,9 @@ internal static class ArchiveEncryptionService
     /// <summary>Keeps a just-finished burst visible for a moment instead of blinking past the chip.</summary>
     private static void RememberLocked()
     {
-        var directories = Waiting.Keys.Order(StringComparer.OrdinalIgnoreCase).ToList();
+        var directories = Waiting.Keys.Order(PlatformPath.Comparer).ToList();
 
-        if (_current is { Length: > 0 } current && !directories.Contains(current, StringComparer.OrdinalIgnoreCase))
+        if (_current is { Length: > 0 } current && !directories.Contains(current, PlatformPath.Comparer))
             directories.Insert(0, current);
 
         RememberLocked(directories);

@@ -79,8 +79,10 @@ internal partial class StartupService
 
     private static string? Executable => Environment.ProcessPath;
 
+    [SupportedOSPlatform("linux")]
     private static string UnitPath => Path.Combine(HomeConfig(), "systemd", "user", UnitName);
 
+    [SupportedOSPlatform("linux")]
     private static string WantPath =>
         Path.Combine(HomeConfig(), "systemd", "user", "default.target.wants", UnitName);
 
@@ -210,13 +212,15 @@ internal partial class StartupService
                         WantedBy=default.target
                         """;
 
-            Directory.CreateDirectory(Path.GetDirectoryName(UnitPath)!);
-            Directory.CreateDirectory(Path.GetDirectoryName(WantPath)!);
-            await File.WriteAllTextAsync(UnitPath, unit + "\n");
+            var unitPath = UnitPath;
+            var wantPath = WantPath;
+            Directory.CreateDirectory(Path.GetDirectoryName(unitPath)!);
+            Directory.CreateDirectory(Path.GetDirectoryName(wantPath)!);
+            await File.WriteAllTextAsync(unitPath, unit + "\n");
 
-            if (File.Exists(WantPath) || Directory.Exists(WantPath))
-                Try.Run(() => File.Delete(WantPath));
-            Try.Run(() => File.CreateSymbolicLink(WantPath, $"../{UnitName}"));
+            if (File.Exists(wantPath) || Directory.Exists(wantPath))
+                Try.Run(() => File.Delete(wantPath));
+            Try.Run(() => File.CreateSymbolicLink(wantPath, $"../{UnitName}"));
 
             _ = await RunAsync("systemctl", ["--user", "daemon-reload"]);
             return (true, null);
@@ -237,8 +241,10 @@ internal partial class StartupService
         if (!OperatingSystem.IsLinux())
             return;
 
-        Try.Run(() => File.Delete(WantPath));
-        Try.Run(() => File.Delete(UnitPath));
+        var wantPath = WantPath;
+        var unitPath = UnitPath;
+        Try.Run(() => File.Delete(wantPath));
+        Try.Run(() => File.Delete(unitPath));
         _ = Task.Run(async () => await RunAsync("systemctl", ["--user", "daemon-reload"]));
     }
 
@@ -261,7 +267,8 @@ internal partial class StartupService
 
         if (OperatingSystem.IsLinux())
         {
-            var unit = (await Try.Run(() => File.ReadAllTextAsync(UnitPath))).GetOrNull();
+            var unitPath = UnitPath;
+            var unit = (await Try.Run(() => File.ReadAllTextAsync(unitPath))).GetOrNull();
             var exec = unit?.Split('\n')
                 .FirstOrDefault(line => line.TrimStart().StartsWith("ExecStart=", StringComparison.Ordinal));
 
@@ -399,6 +406,7 @@ internal partial class StartupService
         });
     }
 
+    [SupportedOSPlatform("linux")]
     private static string HomeConfig() =>
         Environment.GetEnvironmentVariable("XDG_CONFIG_HOME") is { Length: > 0 } configured
             ? configured

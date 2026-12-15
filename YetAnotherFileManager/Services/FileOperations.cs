@@ -143,6 +143,7 @@ internal static partial class FileOperations
     }
 
     /// <summary>Writes the bytes in the temp folder, then lets an elevated copy of the app place them.</summary>
+    [SupportedOSPlatform("windows")]
     private static async Task<bool> WriteThroughHelperAsync(string directory, string path, byte[] content)
     {
         var temporary = Path.Combine(Path.GetTempPath(), $"yafm-{Guid.NewGuid():N}{Path.GetExtension(path)}");
@@ -292,7 +293,7 @@ internal static partial class FileOperations
     {
         var name = Path.GetFileName(createdPath);
         var exact = sources.FirstOrDefault(source =>
-            string.Equals(Path.GetFileName(source), name, StringComparison.OrdinalIgnoreCase));
+            string.Equals(Path.GetFileName(source), name, PlatformPath.Comparison));
 
         return exact ?? sources.FirstOrDefault(source => SameName(name, Path.GetFileName(source)));
     }
@@ -302,7 +303,7 @@ internal static partial class FileOperations
      */
     private static bool SameName(string candidate, string source)
     {
-        if (string.Equals(candidate, source, StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(candidate, source, PlatformPath.Comparison))
             return true;
 
         var dot = candidate.LastIndexOf('.');
@@ -316,13 +317,13 @@ internal static partial class FileOperations
         var number = stem[(open + 2)..^1];
 
         return number.Length > 0 && number.All(char.IsDigit)
-                                 && string.Equals(stem[..open] + extension, source, StringComparison.OrdinalIgnoreCase);
+                                 && string.Equals(stem[..open] + extension, source, PlatformPath.Comparison);
     }
 
     private static List<string> ParentsOf(IEnumerable<string> paths) =>
         paths.Select(path => Path.GetDirectoryName(path))
             .Where(path => !string.IsNullOrEmpty(path))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Distinct(PlatformPath.Comparer)
             .Cast<string>()
             .ToList();
 
@@ -409,7 +410,7 @@ internal static partial class FileOperations
             return await RenamedAsync(directory, source, target);
 
         // An elevated copy of the app renames the entry after the user consents.
-        if (result.Denied && !ElevatedOperation.IsHelper)
+        if (result.Denied && OperatingSystem.IsWindows() && !ElevatedOperation.IsHelper)
         {
             var elevated = await ElevatedOperation.RenameAsync(source, Path.GetFileName(target));
             if (elevated.Ok && (File.Exists(target) || Directory.Exists(target)))
@@ -563,6 +564,7 @@ internal static partial class FileOperations
     ///     points at, named "name - Shortcut". A folder can be given when the menu creates it
     ///     somewhere else; without one the shortcut goes next to its target.
     /// </summary>
+    [SupportedOSPlatform("windows")]
     public static async Task<PathOperationPayload> NewShortcutAsync(string? target, string? directory = null)
     {
         if (!OperatingSystem.IsWindows())
@@ -637,6 +639,7 @@ internal static partial class FileOperations
     }
 
     /// <summary>Puts the shortcut back when the history redoes the operation that created it.</summary>
+    [SupportedOSPlatform("windows")]
     private static async Task<FileHistory.Step> CreateShortcutAsync(string source, string path)
     {
         if (!OperatingSystem.IsWindows())
@@ -1179,9 +1182,10 @@ internal static partial class FileOperations
     }
 
     /// <summary>Opens the shell's properties sheet for the selected entries.</summary>
+    [SupportedOSPlatform("windows")]
     public static async Task ShowPropertiesAsync(IReadOnlyList<string> paths)
     {
-        if (!OperatingSystem.IsWindows() || paths.Count == 0)
+        if (paths.Count == 0)
             return;
 
         await ShowWindowsPropertiesAsync(paths[0]);
@@ -1316,12 +1320,14 @@ internal static partial class FileOperations
         })?.Dispose()).OnFailure(ex => Log.Warning(ex, "Could not show properties for {Path}", path));
     }
 
+    [SupportedOSPlatform("windows")]
     [LibraryImport("shell32.dll", StringMarshalling = StringMarshalling.Utf16)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool SHObjectProperties(IntPtr window, uint objectType, string objectName,
         string? propertyPage);
 
     /// <summary>Opens Windows' "How do you want to open this file?" dialog.</summary>
+    [SupportedOSPlatform("windows")]
     public static Task OpenWithAsync(string path) =>
         Task.Run(() =>
         {

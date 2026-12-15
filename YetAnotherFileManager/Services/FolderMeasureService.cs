@@ -44,7 +44,7 @@ internal partial class FolderMeasureService
     private const int AuditBatch = 512;
 
     /// <summary>Where the next round of a folder that has more children than one round starts.</summary>
-    private readonly ConcurrentDictionary<string, int> _auditFrom = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, int> _auditFrom = new(PlatformPath.Comparer);
 
     /// <summary>Folders measured at once. One worker leaves a listing of forty folders waiting in line.</summary>
     private static readonly int Workers = Math.Clamp(Environment.ProcessorCount / 2, 2, 4);
@@ -73,10 +73,10 @@ internal partial class FolderMeasureService
     private readonly Lock _flushGate = new();
 
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, long>> _pendingCounts =
-        new(StringComparer.OrdinalIgnoreCase);
+        new(PlatformPath.Comparer);
 
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, MeasuredValue>>
-        _pendingSizes = new(StringComparer.OrdinalIgnoreCase);
+        _pendingSizes = new(PlatformPath.Comparer);
 
     /// <summary>
     ///     The child folders waiting for a walk. The folder on screen is served before the rest:
@@ -101,24 +101,24 @@ internal partial class FolderMeasureService
     private string? _seenIndexFocus;
 
     /// <summary>Children already queued or being walked; listing the folder again queues nothing new.</summary>
-    private readonly ConcurrentDictionary<string, byte> _queued = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, byte> _queued = new(PlatformPath.Comparer);
 
     /// <summary>The child folders a worker is walking right now, so the panel can say what is moving.</summary>
-    private readonly ConcurrentDictionary<string, long> _running = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, long> _running = new(PlatformPath.Comparer);
 
     /// <summary>
     ///     The newest results per folder. A ping only names the folder; the page reads the numbers
     ///     from here over the data plane, which is what keeps a burst of measurements off the
     ///     window's message channel. Evicted folders are still in their index.
     /// </summary>
-    private readonly ConcurrentDictionary<string, MeasuredValues> _latest = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, MeasuredValues> _latest = new(PlatformPath.Comparer);
 
     private readonly record struct LatestNumber(long Value, long Stamp, long ComputedAt);
 
     private sealed class MeasuredValues
     {
-        public ConcurrentDictionary<string, LatestNumber> Sizes { get; } = new(StringComparer.OrdinalIgnoreCase);
-        public ConcurrentDictionary<string, LatestNumber> Counts { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public ConcurrentDictionary<string, LatestNumber> Sizes { get; } = new(PlatformPath.Comparer);
+        public ConcurrentDictionary<string, LatestNumber> Counts { get; } = new(PlatformPath.Comparer);
         public long At { get; set; } = Environment.TickCount64;
     }
 
@@ -158,7 +158,7 @@ internal partial class FolderMeasureService
     {
         var focused = _queue.SnapshotFocused().Select(item => item.Path).ToList();
         var backlog = _queue.SnapshotBacklog().Select(item => item.Path).ToList();
-        var running = _running.Keys.Order(StringComparer.OrdinalIgnoreCase).ToList();
+        var running = _running.Keys.Order(PlatformPath.Comparer).ToList();
 
         lock (_recentGate)
         {
@@ -194,7 +194,7 @@ internal partial class FolderMeasureService
     ///     a walk only settles the marks that existed before it started. A mark is memory only; a
     ///     restart starts clean and shows the number the index still has, exactly as before.
     /// </summary>
-    private readonly ConcurrentDictionary<string, long> _changed = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, long> _changed = new(PlatformPath.Comparer);
 
     /// <summary>Marks a folder and its parents, so opening any of them measures it again.</summary>
     public void MarkChanged(string path)
@@ -237,7 +237,7 @@ internal partial class FolderMeasureService
         var keep = _changed.OrderByDescending(pair => pair.Value)
             .Take(ChangedLimit / 2)
             .Select(pair => pair.Key)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            .ToHashSet(PlatformPath.Comparer);
 
         foreach (var key in _changed.Keys.ToList())
             if (!keep.Contains(key))
@@ -316,7 +316,7 @@ internal partial class FolderMeasureService
         var folder = Path.TrimEndingDirectorySeparator(directory);
 
         _queue.Reprioritize(item => string.Equals(Path.TrimEndingDirectorySeparator(item.Parent), folder,
-            StringComparison.OrdinalIgnoreCase));
+            PlatformPath.Comparison));
 
         // The walker queues cover the jobs of the measurements that were already dispatched, so a
         // focus switch has to move them too instead of only reordering the measurements still waiting.
@@ -476,7 +476,7 @@ internal partial class FolderMeasureService
     {
         var focus = IndexFocus.Current;
 
-        if (string.Equals(_seenIndexFocus, focus, StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(_seenIndexFocus, focus, PlatformPath.Comparison))
             return;
 
         _seenIndexFocus = focus;
@@ -486,7 +486,7 @@ internal partial class FolderMeasureService
 
     private bool IsFocusedJobLocked(WalkNode node) =>
         _jobsFocus is { Length: > 0 } focus
-        && string.Equals(node.Root.ParentFolder, focus, StringComparison.OrdinalIgnoreCase);
+        && string.Equals(node.Root.ParentFolder, focus, PlatformPath.Comparison);
 
     private void EnqueueJobLocked(WalkNode node)
     {
@@ -670,7 +670,7 @@ internal partial class FolderMeasureService
                 : null;
 
             var walk = new List<(string Name, long Stamp)>();
-            var rows = cached is null ? null : new Dictionary<string, MeasuredValue>(StringComparer.OrdinalIgnoreCase);
+            var rows = cached is null ? null : new Dictionary<string, MeasuredValue>(PlatformPath.Comparer);
 
             foreach (var (name, modified) in children)
             {
@@ -889,7 +889,7 @@ internal partial class FolderMeasureService
         if (marked.Count > 0)
             Request(directory, marked, KeepsCounts,
                 cached.ToDictionary(pair => pair.Key, pair => pair.Value.Size,
-                    StringComparer.OrdinalIgnoreCase));
+                    PlatformPath.Comparer));
 
         return marked.Count > 0;
     }
@@ -1040,7 +1040,7 @@ internal partial class FolderMeasureService
             ? await DirectoryIndex.CachedSizesAsync(path)
             : null;
 
-        var rows = new Dictionary<string, MeasuredValue>(StringComparer.OrdinalIgnoreCase);
+        var rows = new Dictionary<string, MeasuredValue>(PlatformPath.Comparer);
 
         foreach (var (name, modified) in children)
         {
@@ -1224,7 +1224,7 @@ internal partial class FolderMeasureService
     private void Queue<T>(ConcurrentDictionary<string, ConcurrentDictionary<string, T>> pending,
         string parent, string child, T value)
     {
-        pending.GetOrAdd(parent, _ => new(StringComparer.OrdinalIgnoreCase))[child] = value;
+        pending.GetOrAdd(parent, _ => new(PlatformPath.Comparer))[child] = value;
 
         lock (_flushGate)
         {
@@ -1250,7 +1250,7 @@ internal partial class FolderMeasureService
         if (sizes.Count == 0 && counts.Count == 0)
             return;
 
-        var parents = new HashSet<string>(sizes.Keys, StringComparer.OrdinalIgnoreCase);
+        var parents = new HashSet<string>(sizes.Keys, PlatformPath.Comparer);
 
         foreach (var parent in counts.Keys)
             parents.Add(parent);
@@ -1278,9 +1278,9 @@ internal partial class FolderMeasureService
         latest.At = Environment.TickCount64;
 
         return (latest.Sizes.ToDictionary(pair => pair.Key, pair => pair.Value.Value,
-                StringComparer.OrdinalIgnoreCase),
+                PlatformPath.Comparer),
             latest.Counts.ToDictionary(pair => pair.Key, pair => pair.Value.Value,
-                StringComparer.OrdinalIgnoreCase));
+                PlatformPath.Comparer));
     }
 
     /// <summary>
@@ -1376,11 +1376,11 @@ internal partial class FolderMeasureService
     private static Dictionary<string, Dictionary<string, T>> Take<T>(
         ConcurrentDictionary<string, ConcurrentDictionary<string, T>> pending)
     {
-        var batch = new Dictionary<string, Dictionary<string, T>>(StringComparer.OrdinalIgnoreCase);
+        var batch = new Dictionary<string, Dictionary<string, T>>(PlatformPath.Comparer);
 
         foreach (var parent in pending.Keys.ToList())
             if (pending.TryRemove(parent, out var values) && !values.IsEmpty)
-                batch[parent] = new(values, StringComparer.OrdinalIgnoreCase);
+                batch[parent] = new(values, PlatformPath.Comparer);
 
         return batch;
     }

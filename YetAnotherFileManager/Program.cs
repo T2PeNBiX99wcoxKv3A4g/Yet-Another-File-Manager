@@ -753,6 +753,7 @@ internal static partial class Program
     /// <summary><c>ATTACH_PARENT_PROCESS</c>: a WinExe has no console of its own.</summary>
     private const uint AttachParent = 0xFFFFFFFF;
 
+    [SupportedOSPlatform("windows")]
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool AttachConsole(uint processId);
@@ -832,7 +833,7 @@ internal static partial class Program
             }
 
             var full = Try.Run(() => Path.GetFullPath(arg)).GetOrNull();
-            if (full is null || paths.Contains(full, StringComparer.OrdinalIgnoreCase))
+            if (full is null || paths.Contains(full, PlatformPath.Comparer))
                 continue;
 
             if (Directory.Exists(full))

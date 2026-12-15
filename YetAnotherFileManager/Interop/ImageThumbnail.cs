@@ -28,6 +28,10 @@ internal static class ImageThumbnail
     public static Task<byte[]?> PngAsync(string path, int size)
     {
 #if WINDOWS
+        // WIC is only available from Windows 10 1709; older systems still have the GDI+ path.
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 16299))
+            return Task.FromResult(Png(path, size));
+
         return WindowsAsync(path, size);
 #else
         return Task.FromResult(Png(path, size));
@@ -35,6 +39,7 @@ internal static class ImageThumbnail
     }
 
 #if WINDOWS
+    [SupportedOSPlatform("windows10.0.16299")]
     private static async Task<byte[]?> WindowsAsync(string path, int size)
     {
         try
@@ -51,6 +56,7 @@ internal static class ImageThumbnail
         return Png(path, size);
     }
 
+    [SupportedOSPlatform("windows10.0.16299")]
     private static async Task<byte[]?> WicAsync(string path, int size)
     {
         using var input = await FileRandomAccessStream.OpenAsync(path, FileAccessMode.Read);

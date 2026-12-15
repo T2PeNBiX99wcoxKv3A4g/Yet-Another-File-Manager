@@ -68,13 +68,19 @@ internal static class DefaultFileManager
         return StatusOf(active, registeredPath);
     }
 
+    private const string LinuxDesktopName = "yafm.desktop";
+
     [SupportedOSPlatform("linux")]
     private static DefaultManagerStatusPayload StatusLinux()
     {
         var desktop = LinuxAssociations.Query("inode/directory");
-        return desktop.Length == 0
-            ? new(false, false, null)
-            : StatusOf(true, LinuxDesktop.ExecutableOf(desktop) ?? desktop);
+
+        // The desktop's default folder handler is normally another file manager; only our own
+        // entry means this app is registered.
+        if (!string.Equals(desktop, LinuxDesktopName, StringComparison.Ordinal))
+            return new(false, false, null);
+
+        return StatusOf(true, LinuxDesktop.ExecutableOf(desktop));
     }
 
     private static DefaultManagerStatusPayload StatusOf(bool active, string? registeredPath)
@@ -83,9 +89,10 @@ internal static class DefaultFileManager
         var matches = registeredPath is { Length: > 0 } && current is { Length: > 0 }
                                                         && Try.Run(() => string.Equals(Path.GetFullPath(registeredPath),
                                                             Path.GetFullPath(current),
-                                                            StringComparison.OrdinalIgnoreCase)).GetOrElse(_ => false);
+                                                            PlatformPath.Comparison)).GetOrElse(_ => false);
 
         return new(active && registeredPath is { Length: > 0 }, matches, registeredPath);
+
     }
 
     [SupportedOSPlatform("windows")]
@@ -166,7 +173,7 @@ internal static class DefaultFileManager
         {
             var user = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                ".local", "share", "applications", "yafm.desktop");
+                ".local", "share", "applications", LinuxDesktopName);
 
             Directory.CreateDirectory(Path.GetDirectoryName(user)!);
             File.WriteAllText(user,
@@ -193,7 +200,7 @@ internal static class DefaultFileManager
                     return;
             }
 
-            LinuxAssociations.SetDefault("yafm.desktop", "inode/directory");
+            LinuxAssociations.SetDefault(LinuxDesktopName, "inode/directory");
             return;
         }
 
@@ -283,5 +290,5 @@ internal static class DefaultFileManager
     private static bool IsCurrent(string executable) =>
         Environment.ProcessPath is { Length: > 0 } current
         && Try.Run(() => string.Equals(Path.GetFullPath(executable), Path.GetFullPath(current),
-            StringComparison.OrdinalIgnoreCase)).GetOrElse(_ => false);
+            PlatformPath.Comparison)).GetOrElse(_ => false);
 }

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Text;
 using PhotinoNetUtils;
 using PhotinoNetUtils.Localization;
@@ -309,6 +310,7 @@ internal static partial class FileOperations
     ///     development machine, while the query does the same in 15 milliseconds. The name is the
     ///     image's file name, so no second process property is read.
     /// </remarks>
+    [SupportedOSPlatform("windows")]
     private static List<(RunningProgram Program, string Image)> RunningImages()
     {
         var images = new List<(RunningProgram, string)>();
@@ -331,6 +333,7 @@ internal static partial class FileOperations
     }
 
     /// <summary>The image path of one process, or null when it is gone or not readable.</summary>
+    [SupportedOSPlatform("windows")]
     private static unsafe string? ProcessImagePath(int id)
     {
         // PROCESS_QUERY_LIMITED_INFORMATION works on processes the ordinary token may inspect.
@@ -356,25 +359,29 @@ internal static partial class FileOperations
 
     private const uint ProcessQueryLimitedInformation = 0x1000;
 
+    [SupportedOSPlatform("windows")]
     [LibraryImport("kernel32.dll", SetLastError = true)]
     private static partial IntPtr OpenProcess(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit,
         uint processId);
 
+    [SupportedOSPlatform("windows")]
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static unsafe partial bool QueryFullProcessImageNameW(IntPtr process, uint flags, char* name,
         ref uint size);
 
+    [SupportedOSPlatform("windows")]
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool CloseHandle(IntPtr handle);
 
     /// <summary>Expands the short (8.3) segments of a path; anything already long is returned as is.</summary>
-    private static string LongPath(string path)
-    {
-        if (!OperatingSystem.IsWindows() || path.Length == 0)
-            return path;
+    private static string LongPath(string path) =>
+        OperatingSystem.IsWindows() && path.Length > 0 ? WindowsLongPath(path) : path;
 
+    [SupportedOSPlatform("windows")]
+    private static string WindowsLongPath(string path)
+    {
         var buffer = new StringBuilder(path.Length + 1);
         var written = GetLongPathNameW(path, buffer, (uint)buffer.Capacity);
 
@@ -387,13 +394,14 @@ internal static partial class FileOperations
         return written == 0 ? path : buffer.ToString();
     }
 
+    [SupportedOSPlatform("windows")]
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
     private static extern uint GetLongPathNameW(string shortPath, StringBuilder longPath, uint bufferLength);
 
     private static bool IsInside(string file, string path) =>
-        file.Equals(path, StringComparison.OrdinalIgnoreCase)
+        file.Equals(path, PlatformPath.Comparison)
         || file.StartsWith(path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-                           + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+                           + Path.DirectorySeparatorChar, PlatformPath.Comparison);
 
     /// <summary>The status center's note for entries a running program keeps locked.</summary>
     private static string InUseMessage(int count, IEnumerable<RunningProgram> holders)
@@ -433,7 +441,7 @@ internal static partial class FileOperations
     private static async Task<FileHistory.Step> RestoreFromRecycleAsync(IReadOnlyList<string> paths, long deletedAt)
     {
         var entries = await RecycleBin.ListAsync();
-        var wanted = paths.Select(Normalize).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var wanted = paths.Select(Normalize).ToHashSet(PlatformPath.Comparer);
 
         var matches = entries
             .Where(entry => entry.Deleted >= deletedAt - 5000 && wanted.Contains(Normalize(entry.OriginalPath)))
@@ -462,7 +470,7 @@ internal static partial class FileOperations
         }
 
         return new(restored > 0, ParentsOf(paths),
-            restored > 0 ? null : "Windows could not restore the deleted items.");
+            restored > 0 ? null : "The deleted items could not be restored.");
     }
 
     /// <summary>
@@ -471,14 +479,18 @@ internal static partial class FileOperations
     /// </summary>
     private static List<string> Selection(IReadOnlyList<string> paths)
     {
+        // A Windows drive root trims to "C:" (two characters); a Unix root trims to empty. A path
+        // like "/a" is a real entry on Linux and must not be mistaken for a root by its length.
+        var rootLength = OperatingSystem.IsWindows() ? 2 : 1;
+
         var items = paths
             .Where(path => path.Length > 0)
             .Select(path => path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
-            .Where(path => path.Length > 2 && (File.Exists(path) || Directory.Exists(path)))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(path => path.Length > rootLength && (File.Exists(path) || Directory.Exists(path)))
+            .Distinct(PlatformPath.Comparer)
             .ToList();
 
-        var selected = new HashSet<string>(items, StringComparer.OrdinalIgnoreCase);
+        var selected = new HashSet<string>(items, PlatformPath.Comparer);
         var kept = new List<string>(items.Count);
 
         foreach (var path in items)
@@ -487,10 +499,10 @@ internal static partial class FileOperations
             // path answers "is this inside something else" without comparing every pair.
             var parent = Path.GetDirectoryName(path);
 
-            while (parent is { Length: > 2 } && !selected.Contains(parent))
+            while (parent is { Length: > 0 } && parent.Length > rootLength && !selected.Contains(parent))
                 parent = Path.GetDirectoryName(parent);
 
-            if (parent is not { Length: > 2 })
+            if (parent is not { Length: > 0 } || parent.Length <= rootLength)
                 kept.Add(path);
         }
 
@@ -498,5 +510,5 @@ internal static partial class FileOperations
     }
 
     private static string Normalize(string path) =>
-        path.TrimEnd('\\', '/').ToLowerInvariant();
+        path.TrimEnd('\\', '/');
 }

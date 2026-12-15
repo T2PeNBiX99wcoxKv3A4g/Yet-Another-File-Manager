@@ -278,7 +278,7 @@ internal partial class WindowManager
         Log.Information("Startup path acknowledged: {Path}", done ?? "(all)");
 
         if (done is { Length: > 0 })
-            _startupPaths.RemoveAll(path => string.Equals(path, done, StringComparison.OrdinalIgnoreCase));
+            _startupPaths.RemoveAll(path => string.Equals(path, done, PlatformPath.Comparison));
         else
             _startupPaths.Clear();
 
@@ -657,7 +657,7 @@ internal partial class WindowManager
 
         Log.Information("Opening {Path}", path);
 
-        if (startup && !_startupPaths.Contains(path, StringComparer.OrdinalIgnoreCase))
+        if (startup && !_startupPaths.Contains(path, PlatformPath.Comparer))
             _startupPaths.Add(path);
 
         // Before the first render there is no UI thread to invoke on yet: the window is about to be

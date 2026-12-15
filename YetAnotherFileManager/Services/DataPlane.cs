@@ -294,6 +294,11 @@ internal static class DataPlane
     /// <summary>The loopback WebSocket base of the native video server, started on first use.</summary>
     private static async Task<PhotinoResourceResponse> LiveAsync()
     {
+        // The fallback decoder uses Windows Media Foundation; elsewhere the page keeps its
+        // browser-native player and the native route is simply unavailable.
+        if (!OperatingSystem.IsWindows())
+            return AppSchemeHandler.Error(501, "Not Supported");
+
         var url = await LiveMediaServer.EnsureStartedAsync();
         return AppSchemeHandler.Text($"{{\"url\":\"{url}\"}}", "application/json; charset=utf-8");
     }

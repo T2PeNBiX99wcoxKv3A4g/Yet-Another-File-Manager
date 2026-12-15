@@ -326,7 +326,11 @@ internal partial class HistoryService
     private static long Now() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
     /// <summary>Windows paths are case-insensitive, so the primary key folds the case.</summary>
-    private static string KeyFor(string path) => path.TrimEnd('\\', '/').ToLowerInvariant();
+    private static string KeyFor(string path)
+    {
+        var trimmed = path.TrimEnd('\\', '/');
+        return OperatingSystem.IsWindows() ? trimmed.ToLowerInvariant() : trimmed;
+    }
 
     private async Task<SqliteConnection> OpenAsync()
     {

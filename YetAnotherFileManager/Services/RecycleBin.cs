@@ -45,13 +45,16 @@ internal static class RecycleBin
         Try.Run(() => WindowsIdentity.GetCurrent().User?.Value).GetOrNull();
 
     public static IReadOnlyList<RecycleEntry> List(bool includeOrphans = false,
-        CancellationToken cancellationToken = default) =>
-    [
-        .. (OperatingSystem.IsWindows()
-                ? ListWindows(includeOrphans, cancellationToken)
-                : ListUnix(includeOrphans, cancellationToken))
-            .OrderByDescending(entry => entry.Deleted)
-    ];
+        CancellationToken cancellationToken = default)
+    {
+        var entries = OperatingSystem.IsWindows()
+            ? ListWindows(includeOrphans, cancellationToken)
+            : OperatingSystem.IsLinux()
+                ? ListUnix(includeOrphans, cancellationToken)
+                : [];
+
+        return [.. entries.OrderByDescending(entry => entry.Deleted)];
+    }
 
     private static readonly Lock ListingGate = new();
     private static readonly Dictionary<bool, (long Version, IReadOnlyList<RecycleEntry> Entries)> ListingCache = [];
@@ -200,6 +203,9 @@ internal static class RecycleBin
             yield break;
         }
 
+        if (!OperatingSystem.IsLinux())
+            yield break;
+
         foreach (var root in TrashRoots())
             if (Directory.Exists(root))
                 yield return root;
@@ -244,7 +250,10 @@ internal static class RecycleBin
     /// </summary>
     public static bool Restore(string id)
     {
-        var restored = OperatingSystem.IsWindows() ? RestoreWindows(id) : RestoreUnix(id);
+        var restored = OperatingSystem.IsWindows()
+            ? RestoreWindows(id)
+            : OperatingSystem.IsLinux() && RestoreUnix(id);
+
         if (restored)
             Invalidate();
 
@@ -285,6 +294,7 @@ internal static class RecycleBin
     ///     same mount as the source. A cross-device fallback to the home trash would fail on move,
     ///     so it is treated as "cannot recycle" and the window asks before deleting for good.
     /// </summary>
+    [SupportedOSPlatform("linux")]
     private static bool CanRecycleUnix(string path)
     {
         if (!File.Exists(path) && !Directory.Exists(path))
@@ -330,6 +340,7 @@ internal static class RecycleBin
     ///     used when the volume cannot hold a per-user one; a cross-device move then fails, which the
     ///     caller reports instead of deleting anything for good.
     /// </summary>
+    [SupportedOSPlatform("linux")]
     private static bool SendUnix(string path) =>
         Try.Run(() =>
             {
@@ -382,6 +393,7 @@ internal static class RecycleBin
             .GetOrElse(_ => false);
 
     /// <summary>The trash folder that belongs to the volume a path lives on.</summary>
+    [SupportedOSPlatform("linux")]
     private static string TrashRootFor(string source)
     {
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -405,6 +417,7 @@ internal static class RecycleBin
     }
 
     /// <summary>The mount that holds a path, as <see cref="DriveInfo" /> reports Linux mounts.</summary>
+    [SupportedOSPlatform("linux")]
     private static string? MountOf(string path) =>
         DriveInfo.GetDrives()
             .Select(drive => drive.RootDirectory.FullName)
@@ -412,6 +425,7 @@ internal static class RecycleBin
             .OrderByDescending(root => root.Length)
             .FirstOrDefault();
 
+    [SupportedOSPlatform("linux")]
     private static bool IsUnder(string path, string root)
     {
         var prefix = root.EndsWith('/') ? root : root + "/";
@@ -419,31 +433,33 @@ internal static class RecycleBin
         return path == root || path.StartsWith(prefix, StringComparison.Ordinal);
     }
 
+    [SupportedOSPlatform("linux")]
     private static void EnsurePrivate(string directory)
     {
         if (!Directory.Exists(directory))
             TryCreatePrivate(directory);
     }
 
+    [SupportedOSPlatform("linux")]
     private static bool TryCreatePrivate(string directory) =>
         Try.Run(() =>
         {
             if (!Directory.Exists(directory))
             {
                 Directory.CreateDirectory(directory);
-
-                if (OperatingSystem.IsLinux())
-                    File.SetUnixFileMode(directory,
-                        UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                File.SetUnixFileMode(directory,
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             }
 
             return true;
         }).GetOrElse(_ => false);
 
     /// <summary>The path a <c>.trashinfo</c> record stores: absolute and percent-encoded.</summary>
+    [SupportedOSPlatform("linux")]
     private static string EscapeTrashPath(string path) =>
         "/" + string.Join("/", path.TrimStart('/').Split('/').Select(Uri.EscapeDataString));
 
+    [SupportedOSPlatform("linux")]
     [DllImport("libc", EntryPoint = "geteuid")]
     private static extern uint geteuid();
 
@@ -506,8 +522,10 @@ internal static class RecycleBin
         {
             if (OperatingSystem.IsWindows())
                 DeleteWindows(id, cancellationToken, files);
-            else
+            else if (OperatingSystem.IsLinux())
                 DeleteUnix(id, cancellationToken, files);
+            else
+                throw new PlatformNotSupportedException("The recycle bin needs Windows or Linux.");
 
             return true;
         }).OnFailure(ex =>
@@ -565,8 +583,9 @@ internal static class RecycleBin
     }
 
     /// <summary>Shows the shell properties of the stored content behind one record.</summary>
+    [SupportedOSPlatform("windows")]
     public static Task ShowPropertiesAsync(string id) =>
-        !OperatingSystem.IsWindows() || id.Length == 0
+        id.Length == 0
             ? Task.CompletedTask
             : FileOperations.ShowPropertiesAsync([ContentPath(id)]);
 
@@ -876,6 +895,7 @@ internal static class RecycleBin
             return key?.GetValue(name) is int value ? value : (int?)null;
         }).GetOrNull();
 
+    [SupportedOSPlatform("windows")]
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetVolumeNameForVolumeMountPoint(string mountPoint, StringBuilder volumeName,
@@ -1059,6 +1079,7 @@ internal static class RecycleBin
 
     // ---- freedesktop.org trash ----
 
+    [SupportedOSPlatform("linux")]
     private static IEnumerable<RecycleEntry> ListUnix(bool includeOrphans, CancellationToken cancellationToken)
     {
         foreach (var root in TrashRoots().Distinct(StringComparer.Ordinal))
@@ -1074,6 +1095,7 @@ internal static class RecycleBin
     ///     The home trash, plus the per-volume trash of every mounted filesystem. Volumes use
     ///     <c>.Trash-&lt;uid&gt;</c>, or a shared <c>.Trash</c> with a folder per user.
     /// </summary>
+    [SupportedOSPlatform("linux")]
     private static IEnumerable<string> TrashRoots()
     {
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -1082,9 +1104,6 @@ internal static class RecycleBin
         yield return Path.Combine(
             string.IsNullOrWhiteSpace(dataHome) ? Path.Combine(home, ".local", "share") : dataHome,
             "Trash");
-
-        if (!OperatingSystem.IsLinux())
-            yield break;
 
         foreach (var drive in DriveInfo.GetDrives())
         {
@@ -1101,6 +1120,7 @@ internal static class RecycleBin
         }
     }
 
+    [SupportedOSPlatform("linux")]
     private static IReadOnlyList<RecycleEntry> ListTrashRoot(string root, bool includeOrphans) =>
         Try.Run(() =>
         {
@@ -1137,6 +1157,7 @@ internal static class RecycleBin
             return entries;
         }).GetOrElse(_ => []);
 
+    [SupportedOSPlatform("linux")]
     private static RecycleEntry? ReadTrashInfo(FileInfo info, string filesRoot, bool includeOrphans)
     {
         var original = ReadTrashInfoPath(info.FullName);
@@ -1170,6 +1191,7 @@ internal static class RecycleBin
             !isOrphan);
     }
 
+    [SupportedOSPlatform("linux")]
     private static bool RestoreUnix(string infoPath)
     {
         // Content whose record is gone has no original path to go back to.
@@ -1197,6 +1219,7 @@ internal static class RecycleBin
         return true;
     }
 
+    [SupportedOSPlatform("linux")]
     private static void DeleteUnix(string infoPath, CancellationToken cancellationToken, long files)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -1214,6 +1237,7 @@ internal static class RecycleBin
     }
 
     /// <summary>Whether a recycle-bin id is stored content rather than a <c>.trashinfo</c> record.</summary>
+    [SupportedOSPlatform("linux")]
     private static bool IsUnixContent(string id) =>
         string.Equals(Path.GetFileName(Path.GetDirectoryName(id)), "files", StringComparison.Ordinal);
 
@@ -1221,23 +1245,28 @@ internal static class RecycleBin
     ///     The stored name is the info file's name without the suffix, which is not always the
     ///     original file name: a second "report.txt" is stored as "report.txt.2".
     /// </summary>
+    [SupportedOSPlatform("linux")]
     private static string StoredPath(FileInfo info, string filesRoot) =>
         Path.Combine(filesRoot, info.Name[..^TrashInfoSuffix.Length]);
 
+    [SupportedOSPlatform("linux")]
     private static string TrashFilesRoot(string infoPath) =>
         Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(infoPath))!, "files");
 
+    [SupportedOSPlatform("linux")]
     private static string? ReadTrashInfoPath(string infoPath) =>
         ReadTrashInfoValues(infoPath).GetValueOrDefault("Path") is { Length: > 0 } path
             ? Uri.UnescapeDataString(path)
             : null;
 
+    [SupportedOSPlatform("linux")]
     private static long ReadTrashInfoDate(string infoPath) =>
         ReadTrashInfoValues(infoPath).GetValueOrDefault("DeletionDate") is { Length: > 0 } value
         && DateTime.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var moment)
             ? new DateTimeOffset(moment).ToUnixTimeMilliseconds()
             : 0;
 
+    [SupportedOSPlatform("linux")]
     private static Dictionary<string, string> ReadTrashInfoValues(string infoPath)
     {
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);

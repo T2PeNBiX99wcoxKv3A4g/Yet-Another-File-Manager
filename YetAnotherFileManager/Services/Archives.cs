@@ -23,7 +23,7 @@ internal static class Archives
 
     /// <summary>Files the user asked to try as archives even though their extension says otherwise.</summary>
     private static readonly ConcurrentDictionary<string, byte> ForcedArchives =
-        new(StringComparer.OrdinalIgnoreCase);
+        new(PlatformPath.Comparer);
 
     /// <summary>Remembers a file the user chose "open as archive" for, for this session.</summary>
     public static bool Force(string? path)
@@ -50,8 +50,8 @@ internal static class Archives
             var separator = Path.DirectorySeparatorChar;
 
             return ForcedArchives.Keys.Any(archive =>
-                string.Equals(full, archive, StringComparison.OrdinalIgnoreCase)
-                || full.StartsWith(archive + separator, StringComparison.OrdinalIgnoreCase));
+                string.Equals(full, archive, PlatformPath.Comparison)
+                || full.StartsWith(archive + separator, PlatformPath.Comparison));
         }).GetOrElse(_ => false);
 
     /// <summary>Whether the path itself names an archive file.</summary>
@@ -68,24 +68,24 @@ internal static class Archives
         [1252, 437, 1250, 1251, 866, 932, 936, 950, 949, 1254, 1253, 1256, 1255, 1257, 874];
 
     private static readonly ConcurrentDictionary<string, (long Length, long Ticks, int CodePage)>
-        Detected = new(StringComparer.OrdinalIgnoreCase);
+        Detected = new(PlatformPath.Comparer);
 
-    private static readonly ConcurrentDictionary<string, int> SelectedCodePages = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly ConcurrentDictionary<string, Workspace> Workspaces = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly ConcurrentDictionary<string, string> ExtractedNested = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, int> SelectedCodePages = new(PlatformPath.Comparer);
+    private static readonly ConcurrentDictionary<string, Workspace> Workspaces = new(PlatformPath.Comparer);
+    private static readonly ConcurrentDictionary<string, string> ExtractedNested = new(PlatformPath.Comparer);
 
     /// <summary>Temporary files extracted for previewing or opening, grouped by their archive.</summary>
     private static readonly ConcurrentDictionary<string, ConcurrentQueue<string>> OpenedEntries =
-        new(StringComparer.OrdinalIgnoreCase);
+        new(PlatformPath.Comparer);
 
     /// <summary>Each nested archive extracted to temp, mapped back to the archive the user opened.</summary>
-    private static readonly ConcurrentDictionary<string, string> NestedOwners = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, string> NestedOwners = new(PlatformPath.Comparer);
 
     /// <summary>Where everything an archive needed staged goes; the engine's joined sets land here too.</summary>
     internal static readonly string TempRoot = Path.Combine(Path.GetTempPath(), "YetAnotherFileManager", "Archives");
 
     private static readonly ConcurrentDictionary<string, (long Length, long Ticks, bool Encrypted)>
-        EncryptionCache = new(StringComparer.OrdinalIgnoreCase);
+        EncryptionCache = new(PlatformPath.Comparer);
 
     /// <summary>
     ///     Larger archives are not opened just to draw a lock. Reading a multi-gigabyte container can
@@ -223,7 +223,7 @@ internal static class Archives
             return true;
 
         var virtualPath = ToVirtualPath(path);
-        return !string.Equals(virtualPath, path, StringComparison.OrdinalIgnoreCase)
+        return !string.Equals(virtualPath, path, PlatformPath.Comparison)
                && TrySplit(virtualPath, out archivePath, out _);
     }
 
@@ -483,7 +483,7 @@ internal static class Archives
                 entry.Name.Replace('/', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar))))
                 .GetOrNull();
 
-            if (path is not null && path.StartsWith(root, StringComparison.OrdinalIgnoreCase) && File.Exists(path))
+            if (path is not null && path.StartsWith(root, PlatformPath.Comparison) && File.Exists(path))
                 written.Add(path);
         }
 
@@ -569,7 +569,7 @@ internal static class Archives
         TrySplit(left, out var leftArchive, out var leftInner) && leftInner.Length > 0
         && TrySplit(right, out var rightArchive, out _)
         && string.Equals(Path.GetFullPath(leftArchive), Path.GetFullPath(rightArchive),
-            StringComparison.OrdinalIgnoreCase);
+            PlatformPath.Comparison);
 
     /// <summary>
     ///     Extracts entries that live inside an archive into one private folder and returns their real
@@ -656,11 +656,11 @@ internal static class Archives
         var full = Path.GetFullPath(path);
         foreach (var (archive, workspace) in Workspaces)
         {
-            if (full.Equals(workspace.Root, StringComparison.OrdinalIgnoreCase))
+            if (full.Equals(workspace.Root, PlatformPath.Comparison))
                 return archive;
 
             var prefix = workspace.Root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            if (!full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            if (!full.StartsWith(prefix, PlatformPath.Comparison))
                 continue;
 
             var relative = Path.GetRelativePath(workspace.Root, full);
@@ -774,8 +774,8 @@ internal static class Archives
     {
         var destination = Path.GetFullPath(Path.Combine(workspace.Root, inner));
         var prefix = workspace.Root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        if (!destination.Equals(workspace.Root, StringComparison.OrdinalIgnoreCase)
-            && !destination.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        if (!destination.Equals(workspace.Root, PlatformPath.Comparison)
+            && !destination.StartsWith(prefix, PlatformPath.Comparison))
             throw new IOException(Localization.Get("the_archive_contains_an_unsafe_path"));
 
         return destination;
@@ -785,7 +785,7 @@ internal static class Archives
     {
         var destination = Path.GetFullPath(Path.Combine(root, name));
         var prefix = root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        if (!destination.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        if (!destination.StartsWith(prefix, PlatformPath.Comparison))
             throw new IOException(Localization.Get("the_archive_contains_an_unsafe_path"));
 
         return destination;
@@ -805,12 +805,12 @@ internal static class Archives
             var full = Path.GetFullPath(path);
 
             // Anything extracted from a nested archive belongs to the archive the user opened.
-            var owned = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            var owned = new HashSet<string>(PlatformPath.Comparer)
             {
                 full
             };
             foreach (var (nested, owner) in NestedOwners)
-                if (owner.Equals(full, StringComparison.OrdinalIgnoreCase))
+                if (owner.Equals(full, PlatformPath.Comparison))
                     owned.Add(nested);
 
             foreach (var archive in owned)
@@ -823,7 +823,7 @@ internal static class Archives
                         TryDeleteDirectory(directory);
 
                 foreach (var key in ExtractedNested.Keys
-                             .Where(key => ArchiveOf(key).Equals(archive, StringComparison.OrdinalIgnoreCase))
+                             .Where(key => ArchiveOf(key).Equals(archive, PlatformPath.Comparison))
                              .ToList())
                     if (ExtractedNested.TryRemove(key, out var extracted)
                         && Path.GetDirectoryName(extracted) is { Length: > 0 } directory)

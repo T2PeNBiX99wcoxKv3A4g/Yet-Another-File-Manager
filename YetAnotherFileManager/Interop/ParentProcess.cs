@@ -10,6 +10,7 @@ namespace YetAnotherFileManager.Interop;
 ///     (Task Scheduler or the Startup folder) from a launch the user asked for, without changing
 ///     every shortcut.
 /// </summary>
+[SupportedOSPlatform("windows")]
 internal static partial class ParentProcess
 {
     /// <summary>The parent process name without its extension, or null when it cannot be read.</summary>

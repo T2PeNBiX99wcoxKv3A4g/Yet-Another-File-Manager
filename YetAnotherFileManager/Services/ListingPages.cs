@@ -15,7 +15,7 @@ internal sealed class ListingPages
     /// <summary>The folders a window can page from before the oldest one is dropped.</summary>
     private const int Keep = 6;
 
-    private readonly Dictionary<string, Folder> _folders = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Folder> _folders = new(PlatformPath.Comparer);
     private readonly Lock _gate = new();
 
     public async Task<Page> ReadAsync(string path, string sort, bool descending, int from, int count,
