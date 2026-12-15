@@ -34,7 +34,8 @@ internal static class TreeRemoval
     ///     <see cref="SmallTree" /> the files are unlinked one at a time; an unknown count goes to
     ///     the native walk, which is the answer that scales.
     /// </param>
-    public static bool Run(string path, CancellationToken cancellationToken = default, long files = -1)
+    public static bool Run(string path, CancellationToken cancellationToken = default, long files = -1,
+        Action<long, long>? progress = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -44,10 +45,26 @@ internal static class TreeRemoval
         if (files is >= 0 and < SmallTree)
             return RemoveSeriallyAndReport(path, cancellationToken);
 
+        long total = 0;
+        if (progress is not null)
+        {
+            total = files > 0
+                ? files
+                : Try.Run(() => RustNative.CountFiles([path], cancellationToken)).GetOrElse(_ => 0L);
+            cancellationToken.ThrowIfCancellationRequested();
+            progress(0, total);
+        }
+
         // A helper that refuses the call outright is a reason to walk it here, not to fail the
         // caller: the serial pass below is the floor every delete has to reach anyway.
-        var removed = Try.Run(() => RustNative.DeleteTree([path], cancellationToken) == 0)
-            .GetOrElse(_ => false);
+        var removed = Try.Run(() =>
+        {
+            if (progress is null)
+                return RustNative.DeleteTree([path], cancellationToken) == 0;
+
+            return RustNative.Delete([path], Math.Max(total, 0),
+                (done, reported) => progress(done, Math.Max(total, reported)), cancellationToken) == 0;
+        }).GetOrElse(_ => false);
 
         if (removed)
             return true;
@@ -115,9 +132,10 @@ internal static class TreeRemoval
             Try.Run(() =>
             {
                 var attributes = File.GetAttributes(target);
+                var clear = FileAttributes.ReadOnly | FileAttributes.System | FileAttributes.Hidden;
 
-                if (attributes.HasFlag(FileAttributes.ReadOnly))
-                    File.SetAttributes(target, attributes & ~FileAttributes.ReadOnly);
+                if ((attributes & clear) != 0)
+                    File.SetAttributes(target, attributes & ~clear);
             });
 
         for (var attempt = 0; ; attempt++)
@@ -129,6 +147,14 @@ internal static class TreeRemoval
                 else
                     File.Delete(target);
 
+                return;
+            }
+            catch (FileNotFoundException)
+            {
+                return;
+            }
+            catch (DirectoryNotFoundException)
+            {
                 return;
             }
             catch (IOException) when (attempt < 4)

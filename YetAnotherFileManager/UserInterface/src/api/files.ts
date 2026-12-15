@@ -742,11 +742,37 @@ export async function listOrphansAsAdmin(): Promise<{ entries: RecycleEntry[]; c
 }
 
 /** Deletes every leftover record, including the ones only an administrator can reach. */
-export async function purgeOrphansAsAdmin(): Promise<boolean> {
-    if (!Native.available) return false;
+export async function purgeOrphansAsAdmin(): Promise<{
+    ok: boolean;
+    cancelled: boolean;
+    failed: boolean;
+    remaining: RecycleEntry[];
+}> {
+    if (!Native.available) return {ok: false, cancelled: true, failed: false, remaining: []};
 
-    const data = await Native.request<{ ok: boolean }>("fs.recycle.admin.purge");
-    return data.ok;
+    const data = await Native.request<{
+        ok: boolean;
+        cancelled: boolean;
+        failed: boolean;
+        remaining?: RecycleEntry[];
+    }>("fs.recycle.admin.purge");
+
+    return {
+        ok: data.ok === true,
+        cancelled: data.cancelled === true,
+        failed: data.failed === true,
+        remaining: data.remaining ?? [],
+    };
+}
+
+/** One progress event of a recycle-bin empty or batch delete. */
+export interface RecycleProgress {
+    done: number;
+    total: number;
+    id?: string | null;
+    name?: string | null;
+    filesDone?: number;
+    filesTotal?: number;
 }
 
 /** One slice of the gallery, newest first, plus how many pictures there are in total. */

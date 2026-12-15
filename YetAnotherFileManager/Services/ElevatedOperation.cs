@@ -295,7 +295,9 @@ internal static class ElevatedOperation
 
                 return failed.Count == 0
                     ? new(true, null, [], null)
-                    : new(false, Localization.Get("some_items_could_not_be_deleted"), [], null);
+                    : new(false,
+                        $"{Localization.Get("some_items_could_not_be_deleted")} {string.Join("; ", failed)}",
+                        [.. failed], null);
             }
 
             case "rename":

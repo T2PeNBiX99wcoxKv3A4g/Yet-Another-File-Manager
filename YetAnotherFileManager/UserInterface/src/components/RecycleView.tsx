@@ -8,6 +8,7 @@ import {
     listRecycle,
     purgeOrphansAsAdmin,
     type RecycleEntry,
+    type RecycleProgress,
     recycleWatching,
     restoreRecycleEntries,
     showRecycleProperties,
@@ -35,11 +36,13 @@ import {
     TileCaption,
     TileIcon,
     TileMedia,
+    TileMeta,
     TileName,
     Tiles,
 } from "./EntryTiles";
 import {setSelectionMenu, useSelectionMenu} from "../ui/selectionMenu";
-import {MetaTag} from "../ui/atoms";
+import {MetaTag, Spinner} from "../ui/atoms";
+import {onPing} from "../api/notifications";
 import {matchesName} from "../find";
 import {type PageFind, useTextSearch} from "../ui/textSearch";
 import {formatBytes, formatDate, errorText, plural} from "../utils/format";
@@ -143,6 +146,10 @@ export function RecycleView({
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [showOrphans, setShowOrphans] = useState(false);
+    const [deletingIds, setDeletingIds] = useState<Set<string>>(() => new Set());
+    const [progress, setProgress] = useState<RecycleProgress | null>(null);
+    const [operation, setOperation] = useState<"empty" | "delete" | "purge" | null>(null);
+    const activeOperation = useRef<"empty" | "delete" | "purge" | null>(null);
     const [selected, setSelected] = useState<Set<string>>(() => new Set());
     const [anchor, setAnchor] = useState<string | null>(null);
     const [sort, setSort] = useState<{ column: SortColumn; descending: boolean }>(() => {
@@ -214,6 +221,21 @@ export function RecycleView({
             window.removeEventListener("focus", focus);
         };
     }, [refreshQuietly]);
+
+    // The host reports which entry is being deleted and how many files of it are gone.
+    useEffect(() => onPing<RecycleProgress>("fs.recycle.progress", (data) => {
+        if (activeOperation.current !== "empty" && activeOperation.current !== "delete")
+            return;
+
+        setProgress({
+            done: data.done ?? 0,
+            total: data.total ?? 0,
+            id: data.id ?? null,
+            name: data.name ?? null,
+            filesDone: data.filesDone ?? 0,
+            filesTotal: data.filesTotal ?? 0,
+        });
+    }), []);
 
     // A host that cannot watch the bin falls back to a slow quiet poll; a watched one needs none.
     useEffect(() => {
@@ -357,10 +379,13 @@ export function RecycleView({
         () => rows.filter((entry) => selected.has(entry.id)),
         [rows, selected]
     );
+    const emptyTargets = useMemo(() => rows.filter((entry) => entry.removable), [rows]);
     const removable = selectedEntries.filter((entry) => entry.removable && !entry.isOrphan);
-    const deletable = selectedEntries.filter((entry) => entry.removable);
+    const deletable = selectedEntries.filter((entry) => entry.removable && !deletingIds.has(entry.id));
 
     const select = (entry: RecycleEntry, event: ReactMouseEvent) => {
+        if (deletingIds.has(entry.id)) return;
+
         const additive = event.ctrlKey || event.metaKey;
 
         setSelected((current) => {
@@ -374,7 +399,8 @@ export function RecycleView({
                     const end = Math.max(from, to);
 
                     for (let index = start; index <= end; index++)
-                        next.add(rows[index].id);
+                        if (!deletingIds.has(rows[index].id))
+                            next.add(rows[index].id);
 
                     return next;
                 }
@@ -392,7 +418,9 @@ export function RecycleView({
         setAnchor(entry.id);
     };
 
-    const selectAll = useCallback(() => setSelected(new Set(visibleRows.map((entry) => entry.id))), [visibleRows]);
+    const selectAll = useCallback(
+        () => setSelected(new Set(visibleRows.filter((entry) => !deletingIds.has(entry.id)).map((entry) => entry.id))),
+        [deletingIds, visibleRows]);
     const allSelected = visibleRows.length > 0 && visibleRows.every((entry) => selected.has(entry.id));
 
     const restoreSelected = useCallback(async () => {
@@ -419,6 +447,10 @@ export function RecycleView({
         setConfirm(null);
         if (ids.length === 0) return;
 
+        activeOperation.current = "delete";
+        setOperation("delete");
+        setDeletingIds(new Set(ids));
+        setProgress({done: 0, total: ids.length, id: null, name: null, filesDone: 0, filesTotal: 0});
         setBusy(true);
         try {
             const result = await deleteRecycleEntries(ids);
@@ -429,13 +461,25 @@ export function RecycleView({
                 }));
             setSelected(new Set());
             await reload();
+        } catch (cause) {
+            await showMessage(errorText(cause));
         } finally {
+            activeOperation.current = null;
+            setDeletingIds(new Set());
+            setProgress(null);
+            setOperation(null);
             setBusy(false);
         }
     }, [deletable, reload, t]);
 
     const empty = async () => {
         setConfirm(null);
+
+        const targets = emptyTargets.map((entry) => entry.id);
+        activeOperation.current = "empty";
+        setOperation("empty");
+        setDeletingIds(new Set(targets));
+        setProgress({done: 0, total: targets.length, id: null, name: null, filesDone: 0, filesTotal: 0});
         setBusy(true);
 
         try {
@@ -448,7 +492,13 @@ export function RecycleView({
 
             setSelected(new Set());
             await reload();
+        } catch (cause) {
+            await showMessage(errorText(cause));
         } finally {
+            activeOperation.current = null;
+            setDeletingIds(new Set());
+            setProgress(null);
+            setOperation(null);
             setBusy(false);
         }
     };
@@ -483,16 +533,41 @@ export function RecycleView({
     const purgeAll = async () => {
         if (!isWindows) return;
 
+        const orphanIds = rows.filter((entry) => entry.isOrphan).map((entry) => entry.id);
+        activeOperation.current = "purge";
+        setOperation("purge");
+        setDeletingIds(new Set(orphanIds));
+        setProgress(null);
         setBusy(true);
         setConfirm(null);
 
         try {
-            await purgeOrphansAsAdmin();
-            setAdminEntries([]);
-            setAdminLoaded(false);
-            setAdminNotice(null);
+            const result = await purgeOrphansAsAdmin();
+
+            if (result.cancelled) {
+                setAdminNotice("Elevation was declined — nothing was removed.");
+            } else if (result.failed) {
+                setAdminNotice("The elevated helper could not produce a report. Try again.");
+            } else if (!result.ok) {
+                setAdminEntries(result.remaining);
+                setAdminLoaded(result.remaining.length > 0);
+                setAdminNotice(result.remaining.length > 0
+                    ? `${t("some_items_could_not_be_deleted")}\n${result.remaining.map((entry) => entry.id || entry.originalPath).join("\n")}`
+                    : t("some_items_could_not_be_deleted"));
+            } else {
+                setAdminEntries([]);
+                setAdminLoaded(false);
+                setAdminNotice(null);
+            }
+
             await reload();
+        } catch (cause) {
+            setAdminNotice(errorText(cause));
         } finally {
+            activeOperation.current = null;
+            setDeletingIds(new Set());
+            setProgress(null);
+            setOperation(null);
             setBusy(false);
         }
     };
@@ -508,6 +583,7 @@ export function RecycleView({
 
     const openMenu = (event: ReactMouseEvent, entry?: RecycleEntry) => {
         event.preventDefault();
+        if (entry && deletingIds.has(entry.id)) return;
 
         if (entry && !selected.has(entry.id))
             setSelected(new Set([entry.id]));
@@ -523,6 +599,8 @@ export function RecycleView({
     // Keyboard handling only applies while this view is mounted. Text fields keep their keys.
     useEffect(() => {
         const onKey = (event: KeyboardEvent) => {
+            if (busy) return;
+
             const target = event.target as HTMLElement | null;
             if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable))
                 return;
@@ -544,20 +622,20 @@ export function RecycleView({
 
         window.addEventListener("keydown", onKey);
         return () => window.removeEventListener("keydown", onKey);
-    }, [deletable.length, removable.length, restoreSelected, selectAll]);
+    }, [busy, deletable.length, removable.length, restoreSelected, selectAll]);
 
     const menuItems: ContextMenuItem[] = [
         {
             label: t("restore"),
             icon: <RestoreSvg width={14} height={14}/>,
-            disabled: removable.length === 0,
+            disabled: busy || removable.length === 0,
             onSelect: () => void restoreSelected(),
         },
         {
             label: t("delete_permanently"),
             icon: <TrashIcon size={14}/>,
             danger: true,
-            disabled: deletable.length === 0,
+            disabled: busy || deletable.length === 0,
             onSelect: () => setConfirm("delete"),
         },
         {
@@ -565,7 +643,7 @@ export function RecycleView({
             icon: <GearIcon size={14}/>,
             // The shell sheet only exists on Windows. Elsewhere the app's own page opens the
             // stored content, so the entry stays useful instead of doing nothing.
-            disabled: selectedEntries.length !== 1
+            disabled: busy || selectedEntries.length !== 1
                 || (!isWindows && !selectedEntries[0]?.hasContent),
             separatorBefore: true,
             onSelect: () => {
@@ -579,7 +657,7 @@ export function RecycleView({
         {
             label: t("open_original_location"),
             icon: <FolderIcon size={14}/>,
-            disabled: selectedEntries.length !== 1,
+            disabled: busy || selectedEntries.length !== 1,
             onSelect: () => {
                 const [entry] = selectedEntries;
                 if (entry) openOriginal(entry);
@@ -588,7 +666,7 @@ export function RecycleView({
         {
             label: t("copy_original_path"),
             icon: <CopyIcon size={14}/>,
-            disabled: selectedEntries.length !== 1,
+            disabled: busy || selectedEntries.length !== 1,
             onSelect: () => {
                 const [entry] = selectedEntries;
                 if (entry) copyPath(entry);
@@ -597,6 +675,7 @@ export function RecycleView({
         {
             label: t("select_all"),
             separatorBefore: true,
+            disabled: busy,
             onSelect: selectAll,
         },
     ];
@@ -666,100 +745,130 @@ export function RecycleView({
         ? rows.slice(start, Math.min(rows.length, start + visibleCount + 8))
         : rows;
 
-    const renderRow = (entry: RecycleEntry) => (
-        <Row
-            $checked={selected.has(entry.id)}
-            $columns={template}
-            $height={rowHeight}
-            $orphan={entry.isOrphan}
-            data-search-block="true"
-            key={entry.id}
-            onClick={(event) => select(entry, event)}
-            onContextMenu={(event) => openMenu(event, entry)}
-            onDoubleClick={() => {
-                // A double click only reveals the details pane; restoring
-                // stays on the Restore button now.
-                setSelected(new Set([entry.id]));
-                setAnchor(entry.id);
-                onShowDetails?.();
-            }}
-            title={[entry.originalPath || entry.contentPath, entry.owner].filter(Boolean).join(" · ")}
-        >
-            <SelectionBox
+    const renderRow = (entry: RecycleEntry) => {
+        const deleting = deletingIds.has(entry.id);
+
+        return (
+            <Row
                 $checked={selected.has(entry.id)}
-                onClick={(event) => {
-                    event.stopPropagation();
-                    toggleIds([entry.id]);
+                $columns={template}
+                $deleting={deleting}
+                $height={rowHeight}
+                $orphan={entry.isOrphan}
+                data-search-block="true"
+                key={entry.id}
+                onClick={(event) => select(entry, event)}
+                onContextMenu={(event) => openMenu(event, entry)}
+                onDoubleClick={() => {
+                    if (deleting) return;
+
+                    // A double click only reveals the details pane; restoring
+                    // stays on the Restore button now.
+                    setSelected(new Set([entry.id]));
+                    setAnchor(entry.id);
+                    onShowDetails?.();
                 }}
-                onDoubleClick={(event) => event.stopPropagation()}
-                title={selected.has(entry.id) ? t("deselect") : t("select")}
-                type="button"
+                title={[entry.originalPath || entry.contentPath, entry.owner].filter(Boolean).join(" · ")}
             >
-                {selected.has(entry.id) && <CheckIcon size={10}/>}
-            </SelectionBox>
-            <NameCell>
-                <EntryIcon entry={entry} size={iconSize}/>
-                <span>{entry.name}</span>
-                {entry.isOrphan && (
-                    <MetaTag tone="amber">
-                        {t((entry.hasContent ? "record_missing" : "metadata_only") as LocalizationKey)}
-                    </MetaTag>
-                )}
-                {entry.owner && <MetaTag>{t("other_profile")}</MetaTag>}
-            </NameCell>
-            {columns.includes("original") && <Origin>{entry.originalPath || "—"}</Origin>}
-            {columns.includes("deleted") && <Deleted>{formatDate(entry.deleted)}</Deleted>}
-            {columns.includes("size") && <Size>{entry.isDirectory ? "—" : formatBytes(entry.size)}</Size>}
-            {columns.includes("type") && <Type>{t(typeOf(entry) as LocalizationKey)}</Type>}
-            <RowActions>
-                {entry.removable && !entry.isOrphan && (
-                    <RowButton
-                        onClick={(event) => {
-                            event.stopPropagation();
-                            void restoreRecycleEntries([entry.id]).then(reload);
-                        }}
-                        title={t("restore_to_its_original_folder")}
-                        type="button"
-                    >
-                        <RestoreSvg/>
-                    </RowButton>
-                )}
-                {entry.removable && (
-                    <RowButton
-                        $danger
-                        onClick={(event) => {
-                            event.stopPropagation();
-                            setSelected(new Set([entry.id]));
-                            setConfirm("delete");
-                        }}
-                        title={entry.isOrphan && !entry.hasContent
-                            ? t("remove_the_leftover_record")
-                            : t("delete_permanently")}
-                        type="button"
-                    >
-                        <TrashIcon size={13}/>
-                    </RowButton>
-                )}
-            </RowActions>
-        </Row>
-    );
+                <SelectionBox
+                    $checked={selected.has(entry.id)}
+                    disabled={deleting}
+                    onClick={(event) => {
+                        event.stopPropagation();
+                        if (!deleting) toggleIds([entry.id]);
+                    }}
+                    onDoubleClick={(event) => event.stopPropagation()}
+                    title={selected.has(entry.id) ? t("deselect") : t("select")}
+                    type="button"
+                >
+                    {selected.has(entry.id) && <CheckIcon size={10}/>}
+                </SelectionBox>
+                <NameCell>
+                    <EntryIcon entry={entry} size={iconSize}/>
+                    <span>{entry.name}</span>
+                    {deleting && (
+                        <>
+                            <Spinner duration={700} head="var(--accent-primary)" size={11}
+                                     track="rgba(var(--accent-rgb), 0.25)" width={1.5}/>
+                            <MetaTag tone="amber">{t("deleting")}</MetaTag>
+                        </>
+                    )}
+                    {entry.isOrphan && (
+                        <MetaTag tone="amber">
+                            {t((entry.hasContent ? "record_missing" : "metadata_only") as LocalizationKey)}
+                        </MetaTag>
+                    )}
+                    {entry.owner && <MetaTag>{t("other_profile")}</MetaTag>}
+                </NameCell>
+                {columns.includes("original") && <Origin>{entry.originalPath || "—"}</Origin>}
+                {columns.includes("deleted") && <Deleted>{formatDate(entry.deleted)}</Deleted>}
+                {columns.includes("size") && <Size>{entry.isDirectory ? "—" : formatBytes(entry.size)}</Size>}
+                {columns.includes("type") && <Type>{t(typeOf(entry) as LocalizationKey)}</Type>}
+                <RowActions>
+                    {entry.removable && !entry.isOrphan && (
+                        <RowButton
+                            disabled={deleting}
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                if (!deleting) void restoreRecycleEntries([entry.id]).then(reload);
+                            }}
+                            title={t("restore_to_its_original_folder")}
+                            type="button"
+                        >
+                            <RestoreSvg/>
+                        </RowButton>
+                    )}
+                    {entry.removable && (
+                        <RowButton
+                            $danger
+                            disabled={deleting}
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                if (deleting) return;
+                                setSelected(new Set([entry.id]));
+                                setConfirm("delete");
+                            }}
+                            title={entry.isOrphan && !entry.hasContent
+                                ? t("remove_the_leftover_record")
+                                : t("delete_permanently")}
+                            type="button"
+                        >
+                            <TrashIcon size={13}/>
+                        </RowButton>
+                    )}
+                </RowActions>
+            </Row>
+        );
+    };
 
     /** The same entry in the grid or in the strip: one tile, drawn like the folder list's. */
-    const renderTile = (entry: RecycleEntry) => (
-        <RecycleTile
-            entry={entry}
-            gridSize={gridSize}
-            key={entry.id}
-            onMenu={(event) => openMenu(event, entry)}
-            onSelect={(event) => select(entry, event)}
-            onShow={() => {
-                setSelected(new Set([entry.id]));
-                setAnchor(entry.id);
-                onShowDetails?.();
-            }}
-            selected={selected.has(entry.id)}
-        />
-    );
+    const renderTile = (entry: RecycleEntry) => {
+        const deleting = deletingIds.has(entry.id);
+
+        return (
+            <RecycleTile
+                deleting={deleting}
+                entry={entry}
+                gridSize={gridSize}
+                key={entry.id}
+                onMenu={(event) => openMenu(event, entry)}
+                onSelect={(event) => select(entry, event)}
+                onShow={() => {
+                    if (deleting) return;
+                    setSelected(new Set([entry.id]));
+                    setAnchor(entry.id);
+                    onShowDetails?.();
+                }}
+                selected={selected.has(entry.id)}
+            />
+        );
+    };
+
+    const fileProgress = Boolean(progress && progress.filesTotal && progress.filesTotal > 0);
+    const percent = fileProgress
+        ? Math.min(100, ((progress?.filesDone ?? 0) / (progress?.filesTotal ?? 1)) * 100)
+        : progress && progress.total > 0 ? Math.min(100, (progress.done / progress.total) * 100) : 0;
+    const indeterminate = operation === "purge" || !progress || (!fileProgress && progress.total === 0);
 
     return (
         <Page ref={root} onContextMenu={(event) => openMenu(event)}>
@@ -768,6 +877,7 @@ export function RecycleView({
                     <ToolbarSeparator/>
                     <ToggleButton
                         $on={showOrphans}
+                        disabled={busy}
                         onClick={() => setShowOrphans((current) => !current)}
                         title={t("show_metadata_records_whose_content_is_already_gone")}
                         type="button"
@@ -819,7 +929,7 @@ export function RecycleView({
                     </DangerButton>
 
                     <DangerButton
-                        disabled={busy || rows.length === 0}
+                        disabled={busy || emptyTargets.length === 0}
                         onClick={() => setConfirm("empty")}
                         title={t("empty")}
                         type="button"
@@ -838,6 +948,34 @@ export function RecycleView({
                     )}
                 </>,
                 toolbarSlot,
+            )}
+
+            {operation && (
+                <ProgressStrip>
+                    <Spinner duration={700} head="var(--accent-primary)" size={12}
+                             track="rgba(var(--accent-rgb), 0.25)" width={1.5}/>
+                    <ProgressBody>
+                        <ProgressLabel>
+                            <span>
+                                {operation === "purge"
+                                    ? t("purging_orphaned_recycle_bin_records")
+                                    : operation === "delete"
+                                        ? t("deleting_from_the_recycle_bin")
+                                        : t("emptying_the_recycle_bin")}
+                            </span>
+                            {progress && (
+                                <ProgressCount>
+                                    {`${progress.done} / ${progress.total}`}
+                                    {fileProgress ? ` · ${progress.filesDone ?? 0} / ${progress.filesTotal ?? 0}` : ""}
+                                </ProgressCount>
+                            )}
+                            {progress?.name && <ProgressName>{progress.name}</ProgressName>}
+                        </ProgressLabel>
+                        <ProgressTrack>
+                            <ProgressFill $indeterminate={indeterminate} $percent={percent}/>
+                        </ProgressTrack>
+                    </ProgressBody>
+                </ProgressStrip>
             )}
 
             {adminNotice && <Notice>{adminNotice}</Notice>}
@@ -1053,7 +1191,7 @@ export function RecycleView({
                     : confirm === "purge" ? t("delete_every_orphan") : t("delete")}
                 danger
                 message={confirm === "empty"
-                    ? plural(t, rows.length, "permanently_delete_1_item_this_cannot_be_undone", "permanently_delete_count_items_this_cannot_be_undone")
+                    ? plural(t, emptyTargets.length, "permanently_delete_1_item_this_cannot_be_undone", "permanently_delete_count_items_this_cannot_be_undone")
                     : confirm === "purge"
                         ? t("permanently_delete_every_leftover_record_including_the_ones_owned_by_other_profiles_this_cannot_be_undone")
                         : plural(t, deletable.length, "permanently_delete_1_selected_item_this_cannot_be_undone", "permanently_delete_count_selected_items_this_cannot_be_undone")}
@@ -1164,18 +1302,20 @@ function useNearScreen(node: RefObject<Element | null>) {
  * One entry in the bin's grid or in its strip, drawn with the folder list's own tile. The shell
  * reads the stored `$R` copy, so a deleted picture still shows what it looked like.
  */
-function RecycleTile({entry, gridSize, selected, onSelect, onShow, onMenu}: {
+function RecycleTile({entry, gridSize, selected, deleting, onSelect, onShow, onMenu}: {
     entry: RecycleEntry;
     gridSize: number;
     selected: boolean;
+    deleting: boolean;
     onSelect: (event: ReactMouseEvent) => void;
     onShow: () => void;
     onMenu: (event: ReactMouseEvent) => void;
 }) {
+    const t = useTranslation();
     const tile = useRef<HTMLDivElement | null>(null);
     const near = useNearScreen(tile);
     const [failed, setFailed] = useState(false);
-    const source = !entry.isDirectory && entry.hasContent && near
+    const source = !entry.isDirectory && entry.hasContent && !deleting && near
         ? entry.contentPath || entry.originalPath
         : null;
     const preview = useThumbnail(source, 192, entry.deleted);
@@ -1183,13 +1323,15 @@ function RecycleTile({entry, gridSize, selected, onSelect, onShow, onMenu}: {
 
     return (
         <Tile
-            $busy={false}
+            $busy={deleting}
             $current={false}
             $dim={false}
             $image={image}
             $selected={selected}
             data-search-block="true"
-            onClick={onSelect}
+            onClick={(event) => {
+                if (!deleting) onSelect(event);
+            }}
             onContextMenu={onMenu}
             onDoubleClick={onShow}
             ref={tile}
@@ -1214,6 +1356,12 @@ function RecycleTile({entry, gridSize, selected, onSelect, onShow, onMenu}: {
             </TileMedia>
             <Caption>
                 <TileName>{entry.name}</TileName>
+                {deleting && (
+                    <TileMeta>
+                        <Spinner duration={700} head="var(--accent-primary)" size={8}
+                                 track="rgba(var(--accent-rgb), 0.25)" width={1}/> {t("deleting")}
+                    </TileMeta>
+                )}
             </Caption>
         </Tile>
     );
@@ -1303,7 +1451,7 @@ const VirtualSlice = styled.div`
     flex-direction: column;
 `;
 
-const Row = styled.div<{ $orphan: boolean; $checked: boolean; $columns: string; $height: number }>`
+const Row = styled.div<{ $orphan: boolean; $checked: boolean; $deleting: boolean; $columns: string; $height: number }>`
     display: grid;
     grid-template-columns: ${({$columns}) => $columns};
     gap: 14px;
@@ -1315,14 +1463,16 @@ const Row = styled.div<{ $orphan: boolean; $checked: boolean; $columns: string; 
     background: ${({$checked}) => $checked ? "rgba(var(--accent-rgb), 0.1)" : "transparent"};
     font-size: 13px;
     color: var(--text-secondary);
-    opacity: ${({$orphan}) => $orphan ? 0.72 : 1};
+    opacity: ${({$orphan, $deleting}) => $deleting ? 0.55 : $orphan ? 0.72 : 1};
     cursor: default;
+    pointer-events: ${({$deleting}) => $deleting ? "none" : "auto"};
     user-select: none;
     box-sizing: border-box;
 
     &:hover {
-        border-color: var(--border-color);
-        background: var(--bg-card-hover);
+        border-color: ${({$deleting}) => $deleting ? "transparent" : "var(--border-color)"};
+        background: ${({$checked, $deleting}) => $deleting ? ($checked ? "rgba(var(--accent-rgb), 0.1)" : "transparent")
+            : "var(--bg-card-hover)"};
         color: var(--text-primary);
         opacity: 1;
     }
@@ -1422,9 +1572,14 @@ const RowButton = styled.button<{ $danger?: boolean }>`
         stroke-width: 1.7;
     }
 
-    &:hover {
+    &:hover:not(:disabled) {
         background: ${({$danger}) => $danger ? "rgba(248, 113, 113, 0.2)" : "rgba(148, 163, 184, 0.2)"};
         color: ${({$danger}) => $danger ? "#fca5a5" : "var(--text-primary)"};
+    }
+
+    &:disabled {
+        opacity: 0.3;
+        cursor: default;
     }
 `;
 
@@ -1435,11 +1590,77 @@ const SplitPane = styled.div`
 `;
 
 const Notice = styled.p`
+    max-height: 140px;
+    margin: 0;
     padding: 8px 22px;
+    overflow: auto;
     border-bottom: 1px solid var(--border-color);
     background: rgba(251, 191, 36, 0.08);
     font-size: 11px;
     color: #fcd34d;
+    white-space: pre-wrap;
+    word-break: break-all;
+    user-select: text;
+`;
+
+const ProgressStrip = styled.div`
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 22px;
+    border-bottom: 1px solid var(--border-color);
+    background: rgba(var(--accent-rgb), 0.08);
+`;
+
+const ProgressBody = styled.div`
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+`;
+
+const ProgressLabel = styled.div`
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+    font-size: 11px;
+    color: var(--text-primary);
+`;
+
+const ProgressCount = styled.span`
+    flex-shrink: 0;
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: 10px;
+`;
+
+const ProgressName = styled.span`
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-muted);
+    font-size: 10px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+`;
+
+const ProgressTrack = styled.span`
+    display: block;
+    height: 3px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: rgba(var(--accent-rgb), 0.16);
+`;
+
+const ProgressFill = styled.span<{ $percent: number; $indeterminate: boolean }>`
+    display: block;
+    width: ${({$indeterminate, $percent}) => $indeterminate ? "35%" : `${$percent}%`};
+    height: 100%;
+    border-radius: 999px;
+    background: var(--accent-primary);
+    opacity: ${({$indeterminate}) => $indeterminate ? 0.55 : 1};
+    transition: width 120ms linear;
 `;
 
 const Message = styled.p`

@@ -18,6 +18,15 @@ namespace YetAnotherFileManager.Services;
 ///     everything else follows the freedesktop.org trash specification, where
 ///     <c>info/*.trashinfo</c> describes the file stored in <c>files/</c>.
 /// </summary>
+/// <summary>What an emptying or batch delete is doing, including the entry being removed right now.</summary>
+internal sealed record RecycleProgress(
+    int Done,
+    int Total,
+    string? Id,
+    string? Name,
+    long FilesDone = 0,
+    long FilesTotal = 0);
+
 internal static class RecycleBin
 {
     private const int MaxPathChars = 32 * 1024;
@@ -468,37 +477,61 @@ internal static class RecycleBin
         Task.Run(() => Send(path), cancellationToken);
 
     /// <summary>Permanently removes every entry this account may delete; answers how many could not go.</summary>
-    public static int Empty(bool includeOrphans = false) => Empty(includeOrphans, null);
+    public static int Empty(bool includeOrphans = false) => Empty(includeOrphans, null, null, CancellationToken.None);
 
     public static int Empty(bool includeOrphans, Action<int, int>? progress) =>
-        Try.Run(() => EmptyEntries(List(includeOrphans).Where(entry => entry.Removable).ToList(), progress,
-                CancellationToken.None, null))
+        Empty(includeOrphans, progress, null, CancellationToken.None);
+
+    public static int Empty(bool includeOrphans, Action<int, int>? progress, Action<RecycleProgress>? detail,
+        CancellationToken cancellationToken = default) =>
+        Try.Run(() => EmptyEntries(EmptyTargets(includeOrphans), progress, cancellationToken, null, detail))
             .OnFailure(ex => Log.Warning(ex, "Could not empty the recycle bin"))
             .GetOrElse(_ => 0);
 
+    /// <summary>
+    ///     The rows a normal empty removes: every removable entry in the requested visibility. With
+    ///     orphans shown that includes this account's metadata-only and content-only leftovers.
+    /// </summary>
+    internal static IReadOnlyList<RecycleEntry> EmptyTargets(bool includeOrphans) =>
+        List(includeOrphans).Where(entry => entry.Removable).ToList();
+
     /// <summary>Empties the rows the caller already listed, so a large bin is not scanned twice.</summary>
     public static Task<int> EmptyAsync(IReadOnlyList<RecycleEntry> entries, Action<int, int>? progress,
-        CancellationToken cancellationToken = default, List<string>? failedIds = null) =>
+        CancellationToken cancellationToken = default, List<string>? failedIds = null,
+        Action<RecycleProgress>? detail = null) =>
         Task.Run(() => EmptyEntries(entries.Where(entry => entry.Removable).ToList(), progress,
-            cancellationToken, failedIds), cancellationToken);
+            cancellationToken, failedIds, detail), cancellationToken);
 
     private static int EmptyEntries(IReadOnlyList<RecycleEntry> entries, Action<int, int>? progress,
-        CancellationToken cancellationToken, List<string>? failedIds)
+        CancellationToken cancellationToken, List<string>? failedIds, Action<RecycleProgress>? detail)
     {
         var failed = 0;
         var done = 0;
+        var total = entries.Count;
 
         foreach (var entry in entries)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (!Delete(entry.Id, cancellationToken, entry.IsDirectory ? -1 : 1))
+            var at = done;
+            detail?.Invoke(new(at, total, entry.Id, entry.Name));
+
+            // Missing content needs no tree walk; an unknown directory is measured by the native
+            // deleter so its file progress can drive the view's progress line.
+            var files = entry.IsDirectory ? -1 : 1;
+            var id = entry.Id;
+            var name = entry.Name;
+
+            if (!Delete(id, cancellationToken, files,
+                    (filesDone, filesTotal) =>
+                        detail?.Invoke(new(at, total, id, name, filesDone, filesTotal))))
             {
                 failed++;
-                failedIds?.Add(entry.Id);
+                failedIds?.Add(id);
             }
 
-            progress?.Invoke(++done, entries.Count);
+            progress?.Invoke(++done, total);
+            detail?.Invoke(new(done, total, null, null));
         }
 
         return failed;
@@ -508,22 +541,24 @@ internal static class RecycleBin
         Task.Run(() => Empty(includeOrphans), cancellationToken);
 
     public static Task<int> EmptyAsync(bool includeOrphans, Action<int, int>? progress,
-        CancellationToken cancellationToken = default) =>
-        Task.Run(() => Empty(includeOrphans, progress), cancellationToken);
+        CancellationToken cancellationToken = default, Action<RecycleProgress>? detail = null) =>
+        Task.Run(() => Empty(includeOrphans, progress, detail, cancellationToken), cancellationToken);
 
     /// <summary>Deletes one entry's content and its metadata, permanently.</summary>
     /// <param name="files">
     ///     How many files the entry holds when the caller knows: an entry is either one file or a
     ///     whole tree, and only the first is worth unlinking directly.
     /// </param>
-    public static bool Delete(string id, CancellationToken cancellationToken = default, long files = -1)
+    /// <param name="progress">Reports how many files of the stored content are gone, when known.</param>
+    public static bool Delete(string id, CancellationToken cancellationToken = default, long files = -1,
+        Action<long, long>? progress = null)
     {
         var deleted = Try.Run(() =>
         {
             if (OperatingSystem.IsWindows())
-                DeleteWindows(id, cancellationToken, files);
+                DeleteWindows(id, cancellationToken, files, progress);
             else if (OperatingSystem.IsLinux())
-                DeleteUnix(id, cancellationToken, files);
+                DeleteUnix(id, cancellationToken, files, progress);
             else
                 throw new PlatformNotSupportedException("The recycle bin needs Windows or Linux.");
 
@@ -541,8 +576,9 @@ internal static class RecycleBin
         return deleted;
     }
 
-    public static Task<bool> DeleteAsync(string id, CancellationToken cancellationToken = default) =>
-        Task.Run(() => Delete(id, cancellationToken), cancellationToken);
+    public static Task<bool> DeleteAsync(string id, CancellationToken cancellationToken = default,
+        Action<long, long>? progress = null) =>
+        Task.Run(() => Delete(id, cancellationToken, -1, progress), cancellationToken);
 
     /// <summary>Restores several entries, one after the other; answers how many succeeded.</summary>
     public static Task<int> RestoreManyAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken = default) =>
@@ -550,33 +586,47 @@ internal static class RecycleBin
 
     public static Task<int> RestoreManyAsync(IReadOnlyList<string> ids, Action<int, int>? progress,
         CancellationToken cancellationToken = default) =>
-        Task.Run(() => RunMany(ids, Restore, progress, cancellationToken), cancellationToken);
+        Task.Run(() => RunMany(ids, (id, _) => (Restore(id), 0L, 0L), progress, cancellationToken, null, null),
+            cancellationToken);
 
     /// <summary>Permanently deletes several entries; answers how many succeeded.</summary>
     public static Task<int> DeleteManyAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken = default) =>
         DeleteManyAsync(ids, null, cancellationToken);
 
     public static Task<int> DeleteManyAsync(IReadOnlyList<string> ids, Action<int, int>? progress,
-        CancellationToken cancellationToken = default, List<string>? failedIds = null) =>
-        Task.Run(() => RunMany(ids, id => Delete(id, cancellationToken), progress, cancellationToken, failedIds),
-            cancellationToken);
+        CancellationToken cancellationToken = default, List<string>? failedIds = null,
+        Action<RecycleProgress>? detail = null) =>
+        Task.Run(() => RunMany(ids, (id, report) =>
+        {
+            var ok = Delete(id, cancellationToken, -1, report);
+            return (ok, 0L, 0L);
+        }, progress, cancellationToken, failedIds, detail), cancellationToken);
 
-    private static int RunMany(IReadOnlyList<string> ids, Func<string, bool> action, Action<int, int>? progress,
-        CancellationToken cancellationToken, List<string>? failedIds = null)
+    private static int RunMany(IReadOnlyList<string> ids,
+        Func<string, Action<long, long>, (bool Ok, long FilesDone, long FilesTotal)> action,
+        Action<int, int>? progress, CancellationToken cancellationToken, List<string>? failedIds,
+        Action<RecycleProgress>? detail)
     {
         var done = 0;
         var completed = 0;
+        var total = ids.Count;
 
         foreach (var id in ids)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (action(id))
+            var at = done;
+            detail?.Invoke(new(at, total, id, null));
+
+            var (ok, filesDone, filesTotal) = action(id,
+                (fd, ft) => detail?.Invoke(new(at, total, id, null, fd, ft)));
+            if (ok)
                 completed++;
             else
                 failedIds?.Add(id);
 
-            progress?.Invoke(++done, ids.Count);
+            progress?.Invoke(++done, total);
+            detail?.Invoke(new(done, total, null, null, filesDone, filesTotal));
         }
 
         return completed;
@@ -594,19 +644,27 @@ internal static class RecycleBin
     ///     is gone, or content whose record is gone. Used by the elevated helper, which has the
     ///     rights the normal window does not.
     /// </summary>
-    public static int PurgeOrphanMetadata(IEnumerable<RecycleEntry> entries)
+    public static int PurgeOrphanMetadata(IEnumerable<RecycleEntry> entries,
+        CancellationToken cancellationToken = default)
     {
         var removed = 0;
 
         foreach (var entry in entries.Where(entry => entry.IsOrphan))
-            if (Delete(entry.Id))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            // A directory tree needs the native walk; a missing-content record needs no walk at all.
+            var files = entry.HasContent && entry.IsDirectory ? -1 : 1;
+            if (Delete(entry.Id, cancellationToken, files))
                 removed++;
+        }
 
         return removed;
     }
 
     public static Task<int> PurgeOrphanMetadataAsync(IEnumerable<RecycleEntry> entries,
-        CancellationToken cancellationToken = default) => Task.Run(() => PurgeOrphanMetadata(entries), cancellationToken);
+        CancellationToken cancellationToken = default) =>
+        Task.Run(() => PurgeOrphanMetadata(entries, cancellationToken), cancellationToken);
 
     [SupportedOSPlatform("windows")]
     private static IEnumerable<RecycleEntry> ListWindows(bool includeOrphans, CancellationToken cancellationToken)
@@ -723,9 +781,13 @@ internal static class RecycleBin
                 {
                     cancellationToken.ThrowIfCancellationRequested();
 
-                    var entry = Try.Run(() => ReadWindowsRecord(info.FullName, includeOrphans, sid)).GetOrNull();
-                    if (entry is not null)
-                        entries.Add(entry);
+                    var read = Try.Run(() => ReadWindowsRecord(info.FullName, includeOrphans, sid))
+                        .GetOrNull();
+
+                    if (read?.Entry is not null)
+                        entries.Add(read.Entry);
+                    else if (read is { Corrupt: true } && includeOrphans)
+                        entries.Add(ReadWindowsCorruptRecord(info, sid));
                 });
 
                 if (!includeOrphans)
@@ -763,51 +825,118 @@ internal static class RecycleBin
             removable ? null : owner, removable, item.FullName, true);
     }
 
+    private sealed record RecordRead(RecycleEntry? Entry, bool Corrupt);
+
     [SupportedOSPlatform("windows")]
-    private static RecycleEntry? ReadWindowsRecord(string infoPath, bool includeOrphans, string currentSid)
+    private static RecordRead ReadWindowsRecord(string infoPath, bool includeOrphans, string currentSid)
     {
-        using var reader = new BinaryReader(File.OpenRead(infoPath));
+        FileStream stream;
 
-        var version = reader.ReadInt64();
-        var size = reader.ReadInt64();
-        var deleted = reader.ReadInt64();
-        var original = version >= 2 ? ReadVariablePath(reader) : ReadLegacyPath(reader);
+        try
+        {
+            stream = File.OpenRead(infoPath);
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException
+                                              or UnauthorizedAccessException or IOException)
+        {
+            // A record that cannot even be opened is not guessed at: treating it as corrupt could
+            // throw away the name of a restorable entry owned by another profile.
+            return new(null, false);
+        }
 
-        if (string.IsNullOrWhiteSpace(original))
-            return null;
+        using (stream)
+        {
+            string? original;
+            long size;
+            long deleted;
 
-        var content = ContentPath(infoPath);
+            try
+            {
+                using var reader = new BinaryReader(stream);
+                var version = reader.ReadInt64();
+                size = reader.ReadInt64();
+                deleted = reader.ReadInt64();
+
+                if (version is not (1 or 2))
+                    return new(null, true);
+
+                original = version >= 2 ? ReadVariablePath(reader) : ReadLegacyPath(reader);
+            }
+            catch (Exception exception) when (exception is IOException or ArgumentException
+                                                  or FormatException or OverflowException)
+            {
+                // A truncated or garbled record is a leftover nobody can restore; it is exposed in
+                // the orphan view so cleanup can remove it and its content instead of hiding both.
+                return new(null, true);
+            }
+
+            if (string.IsNullOrWhiteSpace(original))
+                return new(null, true);
+
+            var content = ContentPath(infoPath);
+            var state = Inspect(content);
+
+            // Content that cannot be inspected is not a leftover: refusing it keeps the original name of
+            // a file that may still be restorable from being thrown away.
+            if (state == ContentState.Unknown)
+                return new(null, false);
+
+            var isDirectory = state == ContentState.Directory;
+            var isOrphan = state == ContentState.Missing;
+
+            // A record without its $R content is a leftover (a partial delete, or another tool that
+            // removed one half). Explorer hides those; the interface can ask for them to clean up.
+            if (isOrphan && !includeOrphans)
+                return new(null, false);
+
+            var owner = Path.GetFileName(Path.GetDirectoryName(infoPath));
+            var removable = string.Equals(owner, currentSid, StringComparison.OrdinalIgnoreCase);
+
+            try
+            {
+                var deletedAt = new DateTimeOffset(DateTime.FromFileTimeUtc(deleted)).ToUnixTimeMilliseconds();
+
+                return new(new RecycleEntry(
+                    infoPath,
+                    Path.GetFileName(original.TrimEnd('\\', '/')),
+                    original,
+                    // The size is the one the record already carries; the file does not have to be stat'ed.
+                    state == ContentState.Directory ? 0 : size,
+                    deletedAt,
+                    isDirectory,
+                    isOrphan,
+                    removable ? null : owner,
+                    removable,
+                    content,
+                    !isOrphan), false);
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                return new(null, true);
+            }
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static RecycleEntry ReadWindowsCorruptRecord(FileSystemInfo info, string currentSid)
+    {
+        var owner = Path.GetFileName(Path.GetDirectoryName(info.FullName));
+        var removable = string.Equals(owner, currentSid, StringComparison.OrdinalIgnoreCase);
+        var content = ContentPath(info.FullName);
         var state = Inspect(content);
 
-        // Content that cannot be inspected is not a leftover: refusing it keeps the original name of
-        // a file that may still be restorable from being thrown away.
-        if (state == ContentState.Unknown)
-            return null;
-
-        var isDirectory = state == ContentState.Directory;
-        var isOrphan = state == ContentState.Missing;
-
-        // A record without its $R content is a leftover (a partial delete, or another tool that
-        // removed one half). Explorer hides those; the interface can ask for them to clean up.
-        if (isOrphan && !includeOrphans)
-            return null;
-
-        var owner = Path.GetFileName(Path.GetDirectoryName(infoPath));
-        var removable = string.Equals(owner, currentSid, StringComparison.OrdinalIgnoreCase);
-
         return new(
-            infoPath,
-            Path.GetFileName(original.TrimEnd('\\', '/')),
-            original,
-            // The size is the one the record already carries; the file does not have to be stat'ed.
-            state == ContentState.Directory ? 0 : size,
-            new DateTimeOffset(DateTime.FromFileTimeUtc(deleted)).ToUnixTimeMilliseconds(),
-            isDirectory,
-            isOrphan,
+            info.FullName,
+            info.Name,
+            "",
+            info is FileInfo file ? Try.Run(() => file.Length).GetOrElse(_ => 0L) : 0,
+            0,
+            state == ContentState.Directory,
+            true,
             removable ? null : owner,
             removable,
             content,
-            !isOrphan);
+            state is ContentState.File or ContentState.Directory);
     }
 
     /// <summary>
@@ -1019,29 +1148,38 @@ internal static class RecycleBin
     }
 
     [SupportedOSPlatform("windows")]
-    private static void DeleteWindows(string infoPath, CancellationToken cancellationToken, long files)
+    private static void DeleteWindows(string infoPath, CancellationToken cancellationToken, long files,
+        Action<long, long>? progress)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
         // A content-only leftover has no record to remove; its id is the $R path itself.
         if (Path.GetFileName(infoPath).StartsWith("$R", StringComparison.Ordinal))
         {
-            RequireGone(infoPath, cancellationToken, files);
+            DeletePathIfPresent(infoPath, cancellationToken, files, progress);
             return;
         }
 
-        RequireGone(ContentPath(infoPath), cancellationToken, files);
+        DeletePathIfPresent(ContentPath(infoPath), cancellationToken, files, progress);
         cancellationToken.ThrowIfCancellationRequested();
-        File.Delete(infoPath);
+
+        // Records carry hidden/system attributes and can be read-only; the serial remover clears
+        // them, and a record that vanished in the meantime is already gone.
+        if (!TreeRemoval.Run(infoPath, cancellationToken, 1))
+            throw new IOException($"{Path.GetFileName(infoPath)} could not be deleted");
     }
 
     /// <summary>
-    ///     Deletes the content and refuses to go on when something of it is still there: the record
-    ///     is what names the entry, so removing it would leave content nobody can restore.
+    ///     Only content that is actually there needs deleting. A metadata-only orphan has no $R
+    ///     content, so its record must still be removed instead of failing on the missing path.
     /// </summary>
-    private static void RequireGone(string path, CancellationToken cancellationToken, long files)
+    private static void DeletePathIfPresent(string path, CancellationToken cancellationToken, long files,
+        Action<long, long>? progress)
     {
-        if (!TreeRemoval.Run(path, cancellationToken, files))
+        if (Inspect(path) == ContentState.Missing)
+            return;
+
+        if (!TreeRemoval.Run(path, cancellationToken, files, progress))
             throw new IOException($"{Path.GetFileName(path)} could not be deleted completely");
     }
 
@@ -1070,7 +1208,8 @@ internal static class RecycleBin
         if (length is <= 0 or > MaxPathChars)
             return null;
 
-        return Encoding.Unicode.GetString(reader.ReadBytes(length * 2)).TrimEnd('\0');
+        var bytes = reader.ReadBytes(length * 2);
+        return bytes.Length == length * 2 ? Encoding.Unicode.GetString(bytes).TrimEnd('\0') : null;
     }
 
     /// <summary>The original layout reserved a fixed 260-character buffer for the path.</summary>
@@ -1120,21 +1259,44 @@ internal static class RecycleBin
         }
     }
 
+    /// <summary>Only this account's home and per-user volume trashes are removable here.</summary>
+    [SupportedOSPlatform("linux")]
+    private static bool IsOwnTrashRoot(string root)
+    {
+        var trimmed = root.TrimEnd('/');
+        var name = Path.GetFileName(trimmed);
+        var uid = geteuid().ToString();
+
+        if (name.StartsWith(".Trash-", StringComparison.Ordinal))
+            return name == ".Trash-" + uid;
+
+        return !string.Equals(Path.GetFileName(Path.GetDirectoryName(trimmed)), ".Trash", StringComparison.Ordinal)
+               || name == uid;
+    }
+
     [SupportedOSPlatform("linux")]
     private static IReadOnlyList<RecycleEntry> ListTrashRoot(string root, bool includeOrphans) =>
         Try.Run(() =>
         {
             var info = new DirectoryInfo(Path.Combine(root, "info"));
-            if (!info.Exists)
-                return [];
-
             var files = Path.Combine(root, "files");
+            var removable = IsOwnTrashRoot(root);
+            var owner = removable ? null : Path.GetFileName(root.TrimEnd('/'));
+            var infos = info.Exists
+                ? Try.Run(() => info.EnumerateFiles("*" + TrashInfoSuffix, Readable).ToList()).GetOrElse(_ => [])
+                : [];
+            var entries = new List<RecycleEntry>();
 
-            var infos = info.EnumerateFiles("*" + TrashInfoSuffix, Readable).ToList();
-            var entries = infos
-                .Select(file => Try.Run(() => ReadTrashInfo(file, files, includeOrphans)).GetOrNull())
-                .OfType<RecycleEntry>()
-                .ToList();
+            foreach (var file in infos)
+            {
+                var read = Try.Run(() => ReadTrashInfo(file, files, includeOrphans, removable, owner))
+                    .GetOrNull();
+
+                if (read?.Entry is not null)
+                    entries.Add(read.Entry);
+                else if (read is { Corrupt: true } && includeOrphans)
+                    entries.Add(ReadTrashCorruptRecord(file, files, removable, owner));
+            }
 
             if (!includeOrphans || !Directory.Exists(files))
                 return entries;
@@ -1151,44 +1313,103 @@ internal static class RecycleBin
 
                 var size = item is FileInfo file ? Try.Run(() => file.Length).GetOrElse(_ => 0L) : 0;
                 entries.Add(new(item.FullName, item.Name, "", size, 0, item is DirectoryInfo, true,
-                    null, true, item.FullName, true));
+                    owner, removable, item.FullName, true));
             }
 
             return entries;
         }).GetOrElse(_ => []);
 
+    private sealed record TrashRead(RecycleEntry? Entry, bool Corrupt);
+
     [SupportedOSPlatform("linux")]
-    private static RecycleEntry? ReadTrashInfo(FileInfo info, string filesRoot, bool includeOrphans)
+    private static TrashRead ReadTrashInfo(FileInfo info, string filesRoot, bool includeOrphans,
+        bool removable, string? owner)
     {
-        var original = ReadTrashInfoPath(info.FullName);
+        Dictionary<string, string> values;
+
+        try
+        {
+            values = ReadTrashInfoValues(info.FullName);
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException
+                                              or UnauthorizedAccessException)
+        {
+            return new(null, false);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
+                                              or ArgumentException)
+        {
+            return new(null, true);
+        }
+
+        if (values.GetValueOrDefault("Path") is not { Length: > 0 } path)
+            return new(null, true);
+
+        string original;
+        try
+        {
+            original = Uri.UnescapeDataString(path);
+        }
+        catch (UriFormatException)
+        {
+            return new(null, true);
+        }
+
         if (string.IsNullOrWhiteSpace(original))
-            return null;
+            return new(null, true);
 
         var stored = StoredPath(info, filesRoot);
         var state = Inspect(stored);
 
         // Same rule as on Windows: something that exists but cannot be inspected is not a leftover.
         if (state == ContentState.Unknown)
-            return null;
+            return new(null, false);
 
         var isDirectory = state == ContentState.Directory;
         var isOrphan = state == ContentState.Missing;
 
         if (isOrphan && !includeOrphans)
-            return null;
+            return new(null, false);
 
-        return new(
+        var deleted = values.GetValueOrDefault("DeletionDate") is { Length: > 0 } value
+                      && DateTime.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal,
+                          out var moment)
+            ? new DateTimeOffset(moment).ToUnixTimeMilliseconds()
+            : 0;
+
+        return new(new RecycleEntry(
             info.FullName,
             Path.GetFileName(original.TrimEnd('/')),
             original,
             state == ContentState.File ? new FileInfo(stored).Length : 0,
-            ReadTrashInfoDate(info.FullName),
+            deleted,
             isDirectory,
             isOrphan,
-            null,
-            true,
+            owner,
+            removable,
             stored,
-            !isOrphan);
+            !isOrphan), false);
+    }
+
+    [SupportedOSPlatform("linux")]
+    private static RecycleEntry ReadTrashCorruptRecord(FileInfo info, string filesRoot, bool removable,
+        string? owner)
+    {
+        var stored = StoredPath(info, filesRoot);
+        var state = Inspect(stored);
+
+        return new(
+            info.FullName,
+            info.Name[..^TrashInfoSuffix.Length],
+            "",
+            state == ContentState.File ? Try.Run(() => new FileInfo(stored).Length).GetOrElse(_ => 0L) : 0,
+            0,
+            state == ContentState.Directory,
+            true,
+            owner,
+            removable,
+            stored,
+            state is ContentState.File or ContentState.Directory);
     }
 
     [SupportedOSPlatform("linux")]
@@ -1220,20 +1441,24 @@ internal static class RecycleBin
     }
 
     [SupportedOSPlatform("linux")]
-    private static void DeleteUnix(string infoPath, CancellationToken cancellationToken, long files)
+    private static void DeleteUnix(string infoPath, CancellationToken cancellationToken, long files,
+        Action<long, long>? progress)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
         // Content-only leftovers carry the stored path as their id; records carry the .trashinfo path.
         if (IsUnixContent(infoPath))
         {
-            RequireGone(infoPath, cancellationToken, files);
+            DeletePathIfPresent(infoPath, cancellationToken, files, progress);
             return;
         }
 
-        RequireGone(StoredPath(new(infoPath), TrashFilesRoot(infoPath)), cancellationToken, files);
+        DeletePathIfPresent(StoredPath(new(infoPath), TrashFilesRoot(infoPath)), cancellationToken, files,
+            progress);
         cancellationToken.ThrowIfCancellationRequested();
-        File.Delete(infoPath);
+
+        if (!TreeRemoval.Run(infoPath, cancellationToken, 1))
+            throw new IOException($"{Path.GetFileName(infoPath)} could not be deleted");
     }
 
     /// <summary>Whether a recycle-bin id is stored content rather than a <c>.trashinfo</c> record.</summary>

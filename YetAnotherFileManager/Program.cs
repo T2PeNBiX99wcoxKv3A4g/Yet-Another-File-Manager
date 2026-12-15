@@ -766,13 +766,21 @@ internal static partial class Program
             var entries = await RecycleBin.ListAsync(true);
             var index = Array.IndexOf(args, Constants.OrphansReportArgument);
 
+            if (args.Contains(Constants.OrphansDeleteArgument))
+            {
+                var removed = await RecycleBin.PurgeOrphanMetadataAsync(entries);
+                Log.Information("Removed {Count} leftover recycle bin entries", removed);
+
+                // Report what is still there after the pass, so the window can name the exact paths
+                // that refused deletion instead of assuming success.
+                entries = await RecycleBin.ListAsync(true);
+                Log.Information("Remaining {Count} leftover recycle bin entries",
+                    entries.Count(entry => entry.IsOrphan));
+            }
+
             if (index >= 0 && index + 1 < args.Length)
                 await File.WriteAllTextAsync(args[index + 1],
                     JsonSerializer.Serialize([.. entries], AppJsonContext.Default.ListRecycleEntry));
-
-            if (args.Contains(Constants.OrphansDeleteArgument))
-                Log.Information("Removed {Count} leftover recycle bin entries",
-                    await RecycleBin.PurgeOrphanMetadataAsync(entries));
         }
         finally
         {

@@ -299,7 +299,8 @@ internal partial class FileSystemService : INativeMessageHandler
 
                     var failedIds = new List<string>();
                     var failed = await RecycleBin.EmptyAsync(removable,
-                        (done, _) => TaskCenter.Instance.Progress(taskId, done, 0), token, failedIds);
+                        (done, _) => TaskCenter.Instance.Progress(taskId, done, 0), token, failedIds,
+                        RecycleProgressReporter());
 
                     // A record this account may see but not write is finished by the elevated copy;
                     // Explorer's own "empty" asks for the same rights when one refuses.
@@ -313,6 +314,13 @@ internal partial class FileSystemService : INativeMessageHandler
 
                         if (elevated.Ok)
                             failed = 0;
+                        else
+                        {
+                            var remaining = await RecycleBin.ListAsync(includeOrphans, CancellationToken.None);
+                            var present = remaining.Select(entry => entry.Id)
+                                .ToHashSet(StringComparer.Ordinal);
+                            failed = failedIds.Count(present.Contains);
+                        }
                     }
 
                     if (failed == 0)
@@ -343,30 +351,38 @@ internal partial class FileSystemService : INativeMessageHandler
                 var request = context.Payload<RecycleRequest>();
                 var id = request?.Id ?? "";
                 var entries = await RecycleBin.ListAsync(false);
-                var originalPaths = entries.Where(entry => entry.Id == id).Select(entry => entry.OriginalPath).ToList();
+                var target = entries.FirstOrDefault(entry => entry.Id == id);
 
                 // A leftover record is only in the all-profiles listing; the ordinary case avoids it.
-                if (originalPaths.Count == 0)
+                if (target is null)
                 {
                     entries = await RecycleBin.ListAsync(true);
-                    originalPaths = entries.Where(entry => entry.Id == id).Select(entry => entry.OriginalPath).ToList();
+                    target = entries.FirstOrDefault(entry => entry.Id == id);
                 }
+
+                List<string> originalPaths = target is null ? [] : [target.OriginalPath];
 
                 if (GuardDelete(request?.Confirm, DeleteGuard.KeyForRecycle([id]), originalPaths) is { } blocked)
                     return context.Reply("fs.recycle.delete.result", blocked);
 
+                var name = target?.Name;
                 var taskId = TaskCenter.Instance.Start("delete",
-                    Localization.Get("deleting_from_the_recycle_bin"), cancellable: true);
+                    Localization.Get("deleting_from_the_recycle_bin"), 1, cancellable: true);
                 var token = TaskCenter.Instance.TokenFor(taskId);
+                var report = RecycleProgressReporter();
 
                 try
                 {
-                    var deleted = await RecycleBin.DeleteAsync(id, token);
+                    report(new RecycleProgress(0, 1, id, name));
+                    var deleted = await RecycleBin.DeleteAsync(id, token,
+                        (filesDone, filesTotal) => report(new RecycleProgress(0, 1, id, name, filesDone, filesTotal)));
 
                     // Content whose ACL only an administrator can change is removed by the elevated
                     // copy, with the same prompt every other protected operation shows.
                     if (!deleted && OperatingSystem.IsWindows() && !ElevatedOperation.IsHelper)
                         deleted = (await ElevatedOperation.DeleteRecycleAsync([id], null, token)).Ok;
+
+                    report(new RecycleProgress(deleted ? 1 : 0, 1, null, null));
 
                     if (deleted)
                         TaskCenter.Instance.Complete(taskId);
@@ -431,12 +447,23 @@ internal partial class FileSystemService : INativeMessageHandler
                 var taskId = TaskCenter.Instance.Start("delete",
                     Localization.Get("deleting_from_the_recycle_bin"), ids.Count, cancellable: true);
                 var token = TaskCenter.Instance.TokenFor(taskId);
+                var names = entries.Where(entry => ids.Contains(entry.Id))
+                    .GroupBy(entry => entry.Id, StringComparer.Ordinal)
+                    .ToDictionary(group => group.Key, group => group.First().Name, StringComparer.Ordinal);
+                var reporter = RecycleProgressReporter();
 
                 try
                 {
                     var failedIds = new List<string>();
                     var done = await RecycleBin.DeleteManyAsync(ids,
-                        (count, _) => TaskCenter.Instance.Progress(taskId, count, 0), token, failedIds);
+                        (count, _) => TaskCenter.Instance.Progress(taskId, count, 0), token, failedIds,
+                        progress => reporter(progress with
+                        {
+                            Name = progress.Name ?? (progress.Id is not null
+                                && names.TryGetValue(progress.Id, out var entryName)
+                                    ? entryName
+                                    : null)
+                        }));
 
                     if (failedIds.Count > 0 && OperatingSystem.IsWindows() && !ElevatedOperation.IsHelper)
                     {
@@ -448,6 +475,13 @@ internal partial class FileSystemService : INativeMessageHandler
 
                         if (elevated.Ok)
                             done = ids.Count;
+                        else
+                        {
+                            var remaining = await RecycleBin.ListAsync(true, CancellationToken.None);
+                            var present = remaining.Select(entry => entry.Id)
+                                .ToHashSet(StringComparer.Ordinal);
+                            done = ids.Count - failedIds.Count(present.Contains);
+                        }
                     }
 
                     if (done == ids.Count)
@@ -1566,6 +1600,43 @@ internal partial class FileSystemService : INativeMessageHandler
     }
 
     /// <summary>
+    ///     Turns entry and file progress into the ping the recycle view follows. Entry changes are
+    ///     always sent; file progress is paced so a huge tree cannot flood the ping journal.
+    /// </summary>
+    private static Action<RecycleProgress> RecycleProgressReporter()
+    {
+        var lastAt = 0L;
+        string? lastId = null;
+        var lastDone = -1;
+        var lastFilesDone = -1L;
+        var lastFilesTotal = -1L;
+
+        return progress =>
+        {
+            var now = Environment.TickCount64;
+            var entryChanged = !string.Equals(progress.Id, lastId, StringComparison.Ordinal)
+                               || progress.Done != lastDone;
+            var fileChanged = progress.FilesDone != lastFilesDone || progress.FilesTotal != lastFilesTotal;
+            var finished = progress.Done >= progress.Total
+                           || progress.FilesTotal > 0 && progress.FilesDone >= progress.FilesTotal;
+
+            if (!entryChanged && !(fileChanged && (finished || now >= lastAt + 100)))
+                return;
+
+            lastAt = now;
+            lastId = progress.Id;
+            lastDone = progress.Done;
+            lastFilesDone = progress.FilesDone;
+            lastFilesTotal = progress.FilesTotal;
+
+            var payload = new FsRecycleProgressPayload(progress.Done, progress.Total, progress.Id,
+                progress.Name, progress.FilesDone, progress.FilesTotal);
+            Try.Run(() => WindowManager.Instance.RunOnMainWindow(
+                () => WindowManager.Instance.Notify("fs.recycle.progress", payload)));
+        };
+    }
+
+    /// <summary>
     ///     Runs the app once with administrator rights and answers with every leftover record it can
     ///     see — including the profiles and folders this window may not read.
     /// </summary>
@@ -1652,14 +1723,39 @@ internal partial class FileSystemService : INativeMessageHandler
         var started = await RunElevatedAsync(Constants.OrphansReportArgument, report,
             Constants.OrphansDeleteArgument);
 
+        if (!started)
+        {
+            await RemoveFileAsync(report);
+            TaskCenter.Instance.Dismiss(taskId);
+            return context.Reply("fs.recycle.admin.purge.result",
+                new AdminPurgePayload(false, Cancelled: true, Failed: false, []));
+        }
+
+        var json = (await Try.Run(() => File.ReadAllTextAsync(report))).GetOrNull();
+        var entries = json is null
+            ? null
+            : Try.Run(() => JsonSerializer.Deserialize(json, AppJsonContext.Default.ListRecycleEntry))
+                .OnFailure(ex => Instance.Log.Warning(ex, "Could not read the elevated recycle report"))
+                .GetOrNull();
+
         await RemoveFileAsync(report);
 
-        if (started)
+        if (entries is null)
+        {
+            TaskCenter.Instance.Fail(taskId, Localization.Get("the_recycle_bin_could_not_be_read"));
+            return context.Reply("fs.recycle.admin.purge.result",
+                new AdminPurgePayload(false, Cancelled: false, Failed: true, []));
+        }
+
+        var remaining = entries.Where(entry => entry.IsOrphan).ToList();
+
+        if (remaining.Count == 0)
             TaskCenter.Instance.Complete(taskId);
         else
-            TaskCenter.Instance.Dismiss(taskId);
+            TaskCenter.Instance.Fail(taskId, Localization.Get("some_items_could_not_be_deleted"));
 
-        return context.Reply("fs.recycle.admin.purge.result", new OkPayload(started));
+        return context.Reply("fs.recycle.admin.purge.result",
+            new AdminPurgePayload(remaining.Count == 0, Cancelled: false, Failed: false, remaining));
     }
 
     private static Task RemoveFileAsync(string path) =>

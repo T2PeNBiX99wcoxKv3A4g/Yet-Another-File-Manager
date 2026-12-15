@@ -233,6 +233,15 @@ internal sealed record PickOpenRequest(string Mode, List<string>? Extensions, st
 /// <summary>Body for <c>pick.open</c>: the chosen paths, empty when the window was cancelled.</summary>
 internal sealed record PickOpenPayload(List<string> Paths);
 
+/// <summary>Ping for <c>fs.recycle.progress</c>: which entry is being deleted and how far it got.</summary>
+internal sealed record FsRecycleProgressPayload(
+    int Done,
+    int Total,
+    string? Id = null,
+    string? Name = null,
+    long FilesDone = 0,
+    long FilesTotal = 0);
+
 /// <summary>Body for <c>fs.recycle.admin.list</c>: what the elevated helper could see.</summary>
 /// <param name="Cancelled">True when the user declined the elevation prompt.</param>
 /// <param name="Failed">True when the helper ran but its report could not be read.</param>
@@ -240,6 +249,13 @@ internal sealed record AdminOrphansPayload(
     IReadOnlyList<RecycleEntry> Entries,
     bool Cancelled,
     bool Failed);
+
+/// <summary>Body for <c>fs.recycle.admin.purge</c>: leftovers that remained after the elevated pass.</summary>
+internal sealed record AdminPurgePayload(
+    bool Ok,
+    bool Cancelled,
+    bool Failed,
+    IReadOnlyList<RecycleEntry> Remaining);
 
 /// <summary>Body for <c>fs.gallery</c>: a slice of the pictures, newest first, plus the total.</summary>
 internal sealed record FsGalleryPayload(IReadOnlyList<GalleryEntry> Entries, int Total);
