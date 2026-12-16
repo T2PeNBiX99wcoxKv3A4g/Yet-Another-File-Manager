@@ -1,9 +1,10 @@
 namespace YetAnotherFileManager.Services;
 
 /// <summary>
-///     Whether the main window is in the foreground. Native background work follows this: paused
-///     while another app is in front, resumed as soon as the window is active again. It stays true
-///     until a window reports otherwise, so tests and headless runs keep their normal pace.
+///     Whether the main window is in view. Native background work stays at full pace while the
+///     window is visible; it pauses only when the window is covered, minimized or hidden, and
+///     resumes as soon as it can be seen again. It stays true until a window reports otherwise, so
+///     tests and headless runs keep their normal pace.
 /// </summary>
 [Singleton]
 internal partial class AppActivity

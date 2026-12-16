@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Photino.NET;
 using PhotinoNetUtils.Extensions;
@@ -434,12 +435,21 @@ internal partial class WindowManager
                 !session.Completed && session.Focused && !session.Minimized);
 
             foreach (var pair in _pickerWindows)
-                pickers.Add((pair.Key, pair.Value,
-                    !enabled || (!pair.Value.Minimized && pair.Value.Focused)));
+            {
+                var active = !enabled
+                             || (!pair.Value.Minimized
+                                 && (pair.Value.Focused || !IsCoveredByOtherApp(pair.Key)));
+                pickers.Add((pair.Key, pair.Value, active));
+            }
         }
 
+        // Animations pause only when the window really cannot be seen: hidden, minimized, or
+        // completely covered by another app's window. An unfocused window still visible beside
+        // another app keeps running, and an open picker counts as the app still being in view.
         var mainActive = !enabled
-                         || (!_mainHidden && !_mainMinimized && (_mainFocused || anyPickerFocused));
+                         || (!_mainHidden && !_mainMinimized
+                             && (_mainFocused || anyPickerFocused
+                                 || !IsCoveredByOtherApp(_mainWindow)));
 
         if (!enabled && _minimizeSuspended && !_mainHidden)
         {
@@ -497,6 +507,57 @@ internal partial class WindowManager
 
         UpdateActivity();
     }
+
+    /// <summary>
+    ///     Whether another app's foreground window completely covers this window. Side-by-side or
+    ///     partly visible windows stay visible, so their animations keep running.
+    /// </summary>
+    private bool IsCoveredByOtherApp(PhotinoWindow window)
+    {
+        if (!OperatingSystem.IsWindows())
+            return false;
+
+        var foreground = GetForegroundWindow();
+        if (foreground == IntPtr.Zero
+            || foreground == GetDesktopWindow()
+            || foreground == GetShellWindow())
+            return false;
+
+        _ = GetWindowThreadProcessId(foreground, out var processId);
+        if (processId == (uint)Environment.ProcessId)
+            return false;
+
+        if (!GetWindowRect(foreground, out var front) || !GetWindowRect(window.WindowHandle, out var own))
+            return false;
+
+        return front.Left <= own.Left && front.Top <= own.Top
+                                         && front.Right >= own.Right && front.Bottom >= own.Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowRect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [LibraryImport("user32.dll")]
+    private static partial IntPtr GetForegroundWindow();
+
+    [LibraryImport("user32.dll")]
+    private static partial IntPtr GetDesktopWindow();
+
+    [LibraryImport("user32.dll")]
+    private static partial IntPtr GetShellWindow();
+
+    [LibraryImport("user32.dll")]
+    private static partial uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetWindowRect(IntPtr window, out WindowRect rect);
 
     /// <summary>
     ///     Where the main and this picker window sit, so the picker can line its wallpaper up with
