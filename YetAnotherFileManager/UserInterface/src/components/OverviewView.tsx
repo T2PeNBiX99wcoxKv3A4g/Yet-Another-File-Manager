@@ -309,12 +309,15 @@ const Page = styled.div<{ $flush?: boolean }>`
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: ${({$flush}) => $flush ? "0 26px 34px" : "14px 26px 34px"};
+    /* With a banner, the page starts at the window edge so the artwork also fills the gutter the
+       floating sidebar rail leaves on the left; the extra padding keeps the panels where they are. */
+    margin-left: ${({$flush}) => $flush ? "-68px" : "0"};
+    padding: ${({$flush}) => $flush ? "0 26px 34px 94px" : "14px 26px 34px"};
 `;
 
 const Banner = styled.div`
     position: relative;
-    margin: 0 -26px 0;
+    margin: 0 -26px 0 -94px;
     /* The artwork continues past the frame and dissolves there, so nothing is clipped at the
        bottom edge and there is no line where the picture ends and the page begins. */
     overflow: visible;

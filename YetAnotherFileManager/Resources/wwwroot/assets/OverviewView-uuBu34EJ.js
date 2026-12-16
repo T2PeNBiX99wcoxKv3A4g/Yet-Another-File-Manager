@@ -3,10 +3,13 @@ import{$ as e,D as t,Et as n,F as r,H as i,Ot as a,Rt as o,St as s,_n as c,a as 
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: ${({$flush:e})=>e?`0 26px 34px`:`14px 26px 34px`};
+    /* With a banner, the page starts at the window edge so the artwork also fills the gutter the
+       floating sidebar rail leaves on the left; the extra padding keeps the panels where they are. */
+    margin-left: ${({$flush:e})=>e?`-68px`:`0`};
+    padding: ${({$flush:e})=>e?`0 26px 34px 94px`:`14px 26px 34px`};
 `,Dt=m.div`
     position: relative;
-    margin: 0 -26px 0;
+    margin: 0 -26px 0 -94px;
     /* The artwork continues past the frame and dissolves there, so nothing is clipped at the
        bottom edge and there is no line where the picture ends and the page begins. */
     overflow: visible;
