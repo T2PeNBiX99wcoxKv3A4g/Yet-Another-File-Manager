@@ -278,7 +278,7 @@ export function ViewMenu({
                                 <Check>
                                     <input
                                         checked={showImages}
-                                        onChange={() => onShowImages(!showImages)}
+                                        onChange={(event) => onShowImages(event.currentTarget.checked)}
                                         type="checkbox"
                                     />
                                     <span>{t("preview_under_the_list")}</span>

@@ -47,7 +47,7 @@ import {type PageFind, useTextSearch} from "../ui/textSearch";
 import {formatBytes, formatDate, errorText, plural} from "../utils/format";
 import {copyText} from "../utils/clipboard";
 import {groupEntries, GridRules, PreviewKindRules} from "../ui/grouping";
-import {useImageStrip} from "../ui/imageStrip";
+import {useImageStrip, useStripPresence} from "../ui/imageStrip";
 import {readStoredJson, writeStoredJson} from "../storage";
 import {
     CheckIcon,
@@ -340,11 +340,16 @@ export function RecycleView({
     };
 
     /** What the strip can draw: files whose stored copy is still there and whose kind has a picture. */
+    const hasPreviewable = useMemo(
+        () => rows.some((entry) => !entry.isDirectory && entry.hasContent && canPreview(entry.name)),
+        [rows],
+    );
+    const stripPresence = useStripPresence(showPreview && mode === "list" && hasPreviewable);
     const previewable = useMemo(
-        () => showPreview
+        () => showPreview || stripPresence.mounted
             ? rows.filter((entry) => !entry.isDirectory && entry.hasContent && canPreview(entry.name))
             : [],
-        [rows, showPreview],
+        [rows, showPreview, stripPresence.mounted],
     );
 
     /** The grid's sections, and the strip's, each drawn with the folder list's own tiles. */
@@ -1119,16 +1124,25 @@ export function RecycleView({
                         )}
                     </SplitPane>
 
-                    {showPreview && mode === "list" && previewable.length > 0 && (
+                    {stripPresence.mounted && previewable.length > 0 && (
                         <>
                             <Splitter
+                                $open={stripPresence.expanded}
                                 onDoubleClick={strip.reset}
                                 onPointerDown={strip.onPointerDown}
                                 onPointerMove={strip.onPointerMove}
                                 onPointerUp={strip.onPointerUp}
                                 title={t("drag_to_resize_double_click_to_reset")}
                             />
-                            <Strip data-preview-strip="" style={{height: strip.height}}>
+                            <Strip
+                                $dragging={strip.dragging}
+                                $open={stripPresence.expanded}
+                                data-preview-strip=""
+                                data-strip-dragging={strip.dragging ? "" : undefined}
+                                data-strip-motion={stripPresence.animating ? "" : undefined}
+                                onTransitionEnd={stripPresence.onTransitionEnd}
+                                style={{height: stripPresence.expanded ? strip.height : 0}}
+                            >
                                 <StripHead>
                                     {previewIds.length > 0 && (
                                         <SelectAll

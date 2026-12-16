@@ -1,1 +1,0 @@
-import{vn as e,xn as t}from"./panel-C2XFgkgh.js";import{t as n}from"./dragResize-_pll8EAd.js";var r=t(e(),1);function i(e,t){let[i,a]=(0,r.useState)(e);(0,r.useEffect)(()=>{a(e)},[e]);let o=n({axis:`y`,inverted:!0,min:120,max:Math.max(120,Math.round(window.innerHeight*.7)),value:i,onChange:a,onCommit:t}),s=()=>{a(190),t?.(190)};return{...o,height:i,reset:s}}export{i as t};

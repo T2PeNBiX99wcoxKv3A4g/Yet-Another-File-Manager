@@ -1,5 +1,6 @@
 import styled from "styled-components";
 import {sectionLabel} from "../ui/atoms";
+import {StripMotionDuration, StripMotionEasing} from "../ui/imageStrip";
 import {paneSurface} from "../ui/panel";
 
 /**
@@ -17,13 +18,19 @@ import {paneSurface} from "../ui/panel";
  * handle becomes visible only while it is hovered, the way the details pane's handle does, so the
  * gap between the list and the strip is what the eye reads until the pointer asks to resize.
  */
-export const Splitter = styled.div`
-    height: 6px;
+export const Splitter = styled.div<{ $open?: boolean }>`
+    height: ${({$open = true}) => $open ? 6 : 0}px;
     flex-shrink: 0;
+    overflow: hidden;
+    opacity: ${({$open = true}) => $open ? 1 : 0};
+    pointer-events: ${({$open = true}) => $open ? "auto" : "none"};
     cursor: row-resize;
     /* The accent hint only exists while the pointer is on the handle, so it fades instead of
        appearing at once; the gap should swell into a grab target, not blink. */
-    transition: background 130ms ease;
+    transition:
+        height ${StripMotionDuration}ms ${StripMotionEasing},
+        opacity ${StripMotionDuration}ms ${StripMotionEasing},
+        background 130ms ease;
 
     &:hover {
         background: linear-gradient(
@@ -47,7 +54,7 @@ export const Splitter = styled.div`
  * reachable instead of disappearing under the strip. The height the divider drags out is the
  * strip's own height, so the value the setting remembers keeps its meaning.
  */
-export const Strip = styled.div`
+export const Strip = styled.div<{ $open?: boolean; $dragging?: boolean }>`
     display: flex;
     flex-direction: column;
     flex-shrink: 0;
@@ -55,7 +62,21 @@ export const Strip = styled.div`
     /* The rounded corners clip the scrolling grid inside, which would square them off again. */
     overflow: hidden;
     ${paneSurface}
-    margin: 6px 10px 8px;
+    margin-top: ${({$open = true}) => $open ? 6 : 0}px;
+    margin-right: 10px;
+    margin-bottom: ${({$open = true}) => $open ? 8 : 0}px;
+    margin-left: 10px;
+    border-width: ${({$open = true}) => $open ? "1px" : "0"};
+    opacity: ${({$open = true}) => $open ? 1 : 0};
+    pointer-events: ${({$open = true}) => $open ? "auto" : "none"};
+    /* The drag writes the height on every frame, so it must land at once; the open and close
+       moves keep the same curve as the details pane so the two cards travel alike. */
+    transition:
+        height ${({$dragging}) => $dragging ? 0 : StripMotionDuration}ms ${StripMotionEasing},
+        margin-top ${StripMotionDuration}ms ${StripMotionEasing},
+        margin-bottom ${StripMotionDuration}ms ${StripMotionEasing},
+        border-width ${StripMotionDuration}ms ${StripMotionEasing},
+        opacity ${StripMotionDuration}ms ${StripMotionEasing};
 `;
 
 export const StripHead = styled.div`

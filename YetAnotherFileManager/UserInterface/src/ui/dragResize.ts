@@ -1,4 +1,4 @@
-import {type PointerEvent as ReactPointerEvent, useEffect, useRef} from "react";
+import {type PointerEvent as ReactPointerEvent, useEffect, useRef, useState} from "react";
 
 /** What a drag changes: one value that the pointer pushes between a floor and a ceiling. */
 export interface DragResizeOptions {
@@ -17,6 +17,8 @@ export interface DragResizeOptions {
 
 /** The pointer handlers a resizable divider puts on its own element. */
 export interface DragResizeHandlers {
+    /** True while a drag is active, so a value being pushed can skip its easing. */
+    dragging: boolean;
     onPointerDown: (event: ReactPointerEvent<Element>) => void;
     onPointerMove: (event: ReactPointerEvent<Element>) => void;
     onPointerUp: (event: ReactPointerEvent<Element>) => void;
@@ -48,6 +50,7 @@ export function useDragResize({
                                  onCommit,
                              }: DragResizeOptions): DragResizeHandlers {
     const drag = useRef<ActiveDrag | null>(null);
+    const [dragging, setDragging] = useState(false);
     // The callbacks can change between renders while a drag is running; frame callbacks read the latest.
     const onChangeRef = useRef(onChange);
     onChangeRef.current = onChange;
@@ -79,6 +82,7 @@ export function useDragResize({
             applied: value,
             frame: 0,
         };
+        setDragging(true);
         event.currentTarget.setPointerCapture(event.pointerId);
     };
 
@@ -98,6 +102,7 @@ export function useDragResize({
         if (!active) return;
 
         drag.current = null;
+        setDragging(false);
         if (active.frame !== 0) {
             cancelAnimationFrame(active.frame);
             active.frame = 0;
@@ -116,6 +121,7 @@ export function useDragResize({
     };
 
     return {
+        dragging,
         onPointerDown,
         onPointerMove,
         onPointerUp: (event) => release(event, true),

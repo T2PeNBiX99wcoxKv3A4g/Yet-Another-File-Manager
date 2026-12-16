@@ -5658,6 +5658,15 @@ const Main = styled.main`
     min-width: 0;
     /* The floating rail sits 8px from the edge and is 52px wide; leave the same gap on its right. */
     margin-left: 68px;
+
+    /* Dragging the preview strip's divider moves its top on every frame, and the strip's own open
+       and close already moves its top smoothly; the status card has to stay glued to it instead
+       of easing behind it. Only moves with no strip motion of their own (the details pane opening
+       or closing, the window resizing) use the ease. */
+    &:has([data-preview-strip][data-strip-dragging]),
+    &:has([data-preview-strip][data-strip-motion]) {
+        --status-dock-transition: 0ms;
+    }
 `;
 
 /** The page a tab shows; re-keyed by kind, so a different page slides in instead of snapping. */
@@ -5840,6 +5849,7 @@ const StatusDock = styled.div`
     justify-content: flex-end;
     gap: 12px;
     pointer-events: none;
+    transition: bottom var(--status-dock-transition, 180ms) cubic-bezier(0.22, 1, 0.36, 1);
 `;
 
 const StatusCard = styled.div<{ $right?: boolean }>`

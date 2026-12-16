@@ -81,7 +81,7 @@ import {setSelectionMenu} from "../ui/selectionMenu";
 import {Pill, Spinner} from "../ui/atoms";
 import {type LocalizationKey, type Translate, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {type EntryGroup, groupEntries, GridRules, PreviewKindRules} from "../ui/grouping";
-import {DefaultStripHeight, useImageStrip} from "../ui/imageStrip";
+import {DefaultStripHeight, useImageStrip, useStripPresence} from "../ui/imageStrip";
 import {ResetColumnWidthsEvent, ViewColumns} from "../ui/viewColumns";
 import {elevatedPanel} from "../ui/panel";
 import {
@@ -1319,19 +1319,27 @@ export function FileList({
     }, [find.currentPath, scrollGridToPath, view.mode]);
 
     // The panel repeats what the rows already show; only types the shell can preview belong in it.
+    // While the panel is closing its rows stay available for the move, then the filter lets go.
+    const hasPreviewable = useMemo(
+        () => rows.some((row) => !row.entry.isDirectory && canPreview(row.entry.name)),
+        [rows],
+    );
+    const stripPresence = useStripPresence(showImages && view.mode === "list" && hasPreviewable);
     const previews = useMemo(
-        () => showImages
+        () => showImages || stripPresence.mounted
             ? rows.filter((row) => !row.entry.isDirectory && canPreview(row.entry.name))
             : [],
-        [rows, showImages]
+        [rows, showImages, stripPresence.mounted]
     );
     const previewTotal = previews.length;
     /** Every previewable file, drawn or not: the strip's checkbox and Ctrl+A take this whole set. */
     const previewPaths = useMemo(() => previews.map((row) => row.entry.fullPath), [previews]);
     const shownPreviews = useMemo(() => previews.slice(0, previewLimit), [previews, previewLimit]);
     const previewGroups = useMemo(
-        () => showImages ? groupEntries(shownPreviews, PreviewKindRules, (row) => row.entry) : [],
-        [shownPreviews, showImages]
+        () => showImages || stripPresence.mounted
+            ? groupEntries(shownPreviews, PreviewKindRules, (row) => row.entry)
+            : [],
+        [shownPreviews, showImages, stripPresence.mounted]
     );
     const stripPaths = useMemo(
         () => previewGroups.flatMap((group) => group.items.map((row) => row.entry.fullPath)),
@@ -2604,9 +2612,10 @@ export function FileList({
                     )}
                 </Body>
 
-                {showImages && previews.length > 0 && (
+                {stripPresence.mounted && previews.length > 0 && (
                     <>
                         <Splitter
+                            $open={stripPresence.expanded}
                             onDoubleClick={strip.reset}
                             onPointerDown={strip.onPointerDown}
                             onPointerMove={strip.onPointerMove}
@@ -2614,14 +2623,19 @@ export function FileList({
                             title={t("drag_to_resize_double_click_to_reset")}
                         />
                         <Strip
+                            $dragging={strip.dragging}
+                            $open={stripPresence.expanded}
                             data-preview-strip=""
+                            data-strip-dragging={strip.dragging ? "" : undefined}
+                            data-strip-motion={stripPresence.animating ? "" : undefined}
                             onPointerEnter={() => {
                                 stripHover.current = true;
                             }}
                             onPointerLeave={() => {
                                 stripHover.current = false;
                             }}
-                            style={{height: strip.height}}
+                            onTransitionEnd={stripPresence.onTransitionEnd}
+                            style={{height: stripPresence.expanded ? strip.height : 0}}
                         >
                             <StripHead>
                                 {showCheckboxes && !singleSelect && previewPaths.length > 0 && (
