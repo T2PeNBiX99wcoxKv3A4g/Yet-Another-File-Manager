@@ -1128,7 +1128,7 @@ export function RecycleView({
                                 onPointerUp={strip.onPointerUp}
                                 title={t("drag_to_resize_double_click_to_reset")}
                             />
-                            <Strip style={{height: strip.height}}>
+                            <Strip data-preview-strip="" style={{height: strip.height}}>
                                 <StripHead>
                                     {previewIds.length > 0 && (
                                         <SelectAll

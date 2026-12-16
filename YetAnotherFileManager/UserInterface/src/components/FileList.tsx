@@ -2614,6 +2614,7 @@ export function FileList({
                             title={t("drag_to_resize_double_click_to_reset")}
                         />
                         <Strip
+                            data-preview-strip=""
                             onPointerEnter={() => {
                                 stripHover.current = true;
                             }}

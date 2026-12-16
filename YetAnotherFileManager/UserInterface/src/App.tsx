@@ -2,9 +2,11 @@ import {
     Suspense,
     lazy,
     type MouseEvent as ReactMouseEvent,
+    type RefObject,
     useCallback,
     useDeferredValue,
     useEffect,
+    useLayoutEffect,
     useMemo,
     useRef,
     useState,
@@ -100,6 +102,7 @@ import type {PageFind} from "./ui/textSearch";
 import {FindBar} from "./components/FindBar";
 import {EmptyFind, type FindState} from "./find";
 import {listingQueryKey, matchesListingLabel, type ListingQuerySpec} from "./ui/listingKeys";
+import {StatusDockBottom, statusDockBottom} from "./ui/statusDock";
 import {appendListingLabels, buildListingLabels, listingLabel} from "./ui/listingSnapshot";
 import {
     createListingWorkerClient,
@@ -575,6 +578,89 @@ interface FindWorkerReply {
     request: number;
     specKey: string;
     matched: Uint8Array;
+}
+
+/**
+ * Keeps the status card in the bottom-right corner unless that spot would cover a preview strip.
+ * The strips are observed for size changes and for mounting, so dragging the strip's divider or
+ * opening and closing the details pane re-evaluates the spot without a resize of the window.
+ */
+function useStatusDock(mainRef: RefObject<HTMLElement | null>) {
+    const [card, setCard] = useState<HTMLDivElement | null>(null);
+    const [bottom, setBottom] = useState(StatusDockBottom);
+
+    useLayoutEffect(() => {
+        const main = mainRef.current;
+        if (!main || !card) {
+            setBottom(StatusDockBottom);
+            return;
+        }
+
+        let frame = 0;
+        const observed = new Set<HTMLElement>();
+        const measure = () => {
+            const box = main.getBoundingClientRect();
+            const cardBox = card.getBoundingClientRect();
+            if (cardBox.width <= 0 || cardBox.height <= 0)
+                return;
+
+            const strips = Array.from(
+                main.querySelectorAll<HTMLElement>("[data-preview-strip]"),
+                (strip) => strip.getBoundingClientRect(),
+            );
+            const next = statusDockBottom(box, cardBox.width, cardBox.height, strips);
+            setBottom((current) => current === next ? current : next);
+        };
+        const schedule = () => {
+            if (frame !== 0)
+                return;
+
+            frame = requestAnimationFrame(() => {
+                frame = 0;
+                measure();
+            });
+        };
+        const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
+        resize?.observe(main);
+        resize?.observe(card);
+
+        const sync = () => {
+            const strips = new Set(main.querySelectorAll<HTMLElement>("[data-preview-strip]"));
+            let changed = false;
+            for (const strip of observed) {
+                if (strips.has(strip))
+                    continue;
+
+                resize?.unobserve(strip);
+                observed.delete(strip);
+                changed = true;
+            }
+            for (const strip of strips) {
+                if (observed.has(strip))
+                    continue;
+
+                resize?.observe(strip);
+                observed.add(strip);
+                changed = true;
+            }
+            if (changed)
+                schedule();
+        };
+        const mutation = typeof MutationObserver === "undefined" ? null : new MutationObserver(sync);
+        mutation?.observe(main, {childList: true, subtree: true});
+        window.addEventListener("resize", schedule);
+        sync();
+        measure();
+
+        return () => {
+            cancelAnimationFrame(frame);
+            mutation?.disconnect();
+            resize?.disconnect();
+            window.removeEventListener("resize", schedule);
+        };
+    }, [mainRef, card]);
+
+    return {setCard, bottom};
 }
 
 export default function App() {
@@ -1137,6 +1223,7 @@ export default function App() {
     // A tab's page is unmounted when another tab is shown, so the view forgets where it was
     // scrolled. The scrollers are recorded as they move and put back when the tab returns.
     const mainRef = useRef<HTMLElement | null>(null);
+    const statusDock = useStatusDock(mainRef);
     const scrollTab = useRef(focusedTab.id);
     scrollTab.current = focusedTab.id;
 
@@ -5188,9 +5275,9 @@ export default function App() {
                             )}
                         </FileArea>
 
-                        <StatusDock>
+                        <StatusDock style={{bottom: statusDock.bottom}}>
                             {(statusText || desktopInfo || browserPreview || activeGit) && (
-                                <StatusCard $right>
+                                <StatusCard $right ref={statusDock.setCard}>
                                     {statusText && <StatusLine title={statusText}>{statusText}</StatusLine>}
                                     {!browserPreview && <BackgroundTasksButton/>}
                                     {activeGit && <GitStatusButton git={activeGit}/>}
