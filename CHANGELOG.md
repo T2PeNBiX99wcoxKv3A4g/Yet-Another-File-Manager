@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.88.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.87.0..v0.88.0) - 2026-12-16
+
+### ⛰️  Features
+
+- *(ui)* Animate status card and preview strip transitions - ([f047910](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/f0479107bc7ea8759b81be6f569697946f1b04b3))
+
+### 🐛 Bug Fixes
+
+- *(dev)* Isolate self-contained debug publish from plain build output - ([b4cd267](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/b4cd267ecd995ebefbc8af6d49c7aa7f2916d286))
+- *(ui)* Stop settings reload loop from toggling panel twice - ([5851ea2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/5851ea285f84db01e314209d96e2ee31ba97b12b))
+- *(ui)* Lift status card above preview strip when it overlaps - ([d36ab7d](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/d36ab7d26896613be5aec8aaa0ff44ef9c49829a))
+- Align picker backdrop with main window and speed up search scroll - ([a8949f2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/a8949f291918f7981f54303869f8c244537916e8))
+
+### 🎨 Styling
+
+- *(picker)* Unify picker toolbar and footer with floating surfaces - ([0512972](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/05129724e8642b53b80839e6272611146da8f46c))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([8e4b97b](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/8e4b97ba257b2478a9cc04e9bc80a80179ee8da9))
+
+
 ## [0.87.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.86.2..v0.87.0) - 2026-12-15
 
 ### ⛰️  Features
