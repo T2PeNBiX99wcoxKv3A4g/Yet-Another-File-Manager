@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.89.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.88.1..v0.89.0) - 2026-12-16
+
+### ⛰️  Features
+
+- Reduce background resource usage when unfocused or hidden - ([e87f8e4](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/e87f8e4d112b2ea00b2b5da6967110958cad46ed))
+
+### 🐛 Bug Fixes
+
+- Pause background work only when the window is not visible - ([a810013](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/a810013e21d7f24eddefd3220a7f2dd0b5ce3e40))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([05e4068](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/05e4068dc86308b6d3929941167d032b6557255a))
+
+
 ## [0.88.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.88.0..v0.88.1) - 2026-12-16
 
 ### 🐛 Bug Fixes
