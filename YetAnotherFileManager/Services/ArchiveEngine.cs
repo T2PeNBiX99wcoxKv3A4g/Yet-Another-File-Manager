@@ -86,27 +86,9 @@ internal static class ArchiveEngine
     private static long Modified(FileInfo info) =>
         new DateTimeOffset(info.LastWriteTimeUtc).ToUnixTimeMilliseconds();
 
-    /// <summary>The containers this engine reads.</summary>
-    private static readonly HashSet<string> Extensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".zip", ".zipx", ".jar", ".war", ".apk", ".xpi", ".ipa",
-        ".7z",
-        ".rar",
-        ".tar", ".gz", ".tgz", ".bz2", ".tbz", ".tbz2", ".xz", ".txz", ".zst", ".tzst",
-        ".lzma", ".lzma86", ".z",
-        ".iso", ".udf",
-        ".cpio",
-        ".ar", ".deb", ".rpm",
-        ".lzh", ".lha",
-        ".cab",
-        ".wim", ".swm", ".esd",
-        ".chm",
-        ".dmg", ".vhd", ".vmdk", ".qcow2", ".vdi",
-        ".squashfs", ".cramfs",
-        ".xar",
-        ".nsis",
-        ".arj"
-    };
+    /// <summary>The containers this engine reads; the same list file associations are built from.</summary>
+    private static readonly HashSet<string> Extensions =
+        new(ArchiveFormats.Extensions, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>7-Zip names the parts of a set <c>name.7z.001</c>, <c>.002</c> and so on.</summary>
     private static readonly Regex Volume = new(@"^(?<stem>.+)\.(?<number>\d{3})$", RegexOptions.IgnoreCase);

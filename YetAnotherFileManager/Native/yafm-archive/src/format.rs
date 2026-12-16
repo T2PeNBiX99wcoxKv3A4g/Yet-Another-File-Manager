@@ -41,9 +41,15 @@ pub enum Format {
     Ace,
     Dmg,
     Vhd,
+    Vhdx,
     Vmdk,
     Qcow2,
     Vdi,
+    Fat,
+    Ext,
+    Gpt,
+    Mbr,
+    Apm,
     Udf,
     Split,
     Unknown(String),
@@ -80,9 +86,15 @@ impl Format {
             ".ace" => Format::Ace,
             ".dmg" => Format::Dmg,
             ".vhd" => Format::Vhd,
+            ".vhdx" | ".avhdx" => Format::Vhdx,
             ".vmdk" => Format::Vmdk,
             ".qcow2" => Format::Qcow2,
             ".vdi" => Format::Vdi,
+            ".fat" => Format::Fat,
+            ".ext" | ".ext2" | ".ext3" | ".ext4" => Format::Ext,
+            ".gpt" => Format::Gpt,
+            ".mbr" => Format::Mbr,
+            ".apm" => Format::Apm,
             ".udf" => Format::Udf,
             ".001" => Format::Split,
             _ => return None,
@@ -240,6 +252,18 @@ fn signature(head: &[u8]) -> Option<Format> {
         return Some(Format::Qcow2);
     }
 
+    if head.starts_with(b"vhdxfile") {
+        return Some(Format::Vhdx);
+    }
+
+    if crate::container::fat::looks_like(head) {
+        return Some(Format::Fat);
+    }
+
+    if crate::container::ext::looks_like(head) {
+        return Some(Format::Ext);
+    }
+
     if at(0x40, b"<<< Oracle VM VirtualBox Disk Image >>>") {
         return Some(Format::Vdi);
     }
@@ -261,5 +285,5 @@ fn signature(head: &[u8]) -> Option<Format> {
         return Some(Format::Lzh);
     }
 
-    None
+    crate::container::partition::signature(head)
 }

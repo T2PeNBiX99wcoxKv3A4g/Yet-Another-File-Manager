@@ -12,6 +12,11 @@
 //! * **VHD** — the 512-byte `conectix` footer at the end of the file (with a copy at the start of a
 //!   dynamic one), the checksum it carries, and either a fixed disk or the block allocation table
 //!   of a dynamic one, whose sector bitmaps say which parts of an allocated block are really there.
+//! * **VHDX** — the `vhdxfile` identifier, two CRC-32C headers and region tables, the metadata
+//!   region with its block and sector sizes, and the interleaved BAT whose entries resolve payload
+//!   blocks as absent, zeroed, fully present or partially present through a sector bitmap. A
+//!   differencing image or an unreplayed log is refused, since neither can be resolved from this
+//!   file alone.
 //! * **VDI** — the VirtualBox pre-header, the header at 0x48 that follows it (a block map whose
 //!   entries are file offsets, with the two sentinels that mean "free" and "zero"), and the fixed
 //!   layout where the data simply follows the header.
@@ -166,6 +171,9 @@ fn detect(file: &mut File, length: u64, flat_vmdk: bool) -> Result<(Format, Imag
     if head.starts_with(b"QFI\xFB") {
         return Ok((Format::Qcow2, Image::Qcow(Qcow::open(file, length)?)));
     }
+    if head.starts_with(b"vhdxfile") {
+        return Ok((Format::Vhdx, Image::Vhdx(Vhdx::open(file, length)?)));
+    }
     if head.starts_with(b"KDMV") {
         return Ok((Format::Vmdk, Image::Vmdk(Vmdk::open(file, length)?)));
     }
@@ -207,8 +215,8 @@ fn detect(file: &mut File, length: u64, flat_vmdk: bool) -> Result<(Format, Imag
     }
 
     Err(Error::Damaged(
-        "this file is not a disk image this reader knows: it carries no VHD, VDI, QCOW2, VMDK or \
-         DMG header"
+        "this file is not a disk image this reader knows: it carries no VHD, VHDX, VDI, QCOW2, \
+         VMDK or DMG header"
             .to_string(),
     ))
 }
@@ -218,6 +226,7 @@ enum Image {
     /// The file's bytes are the disk's, from `base`.
     Raw { base: u64, size: u64 },
     Vhd(Vhd),
+    Vhdx(Vhdx),
     Vdi(Vdi),
     Qcow(Qcow),
     Vmdk(Vmdk),
@@ -229,6 +238,7 @@ impl Image {
         match self {
             Self::Raw { size, .. } => *size,
             Self::Vhd(image) => image.size,
+            Self::Vhdx(image) => image.size,
             Self::Vdi(image) => image.size,
             Self::Qcow(image) => image.size,
             Self::Vmdk(image) => image.size,
@@ -264,6 +274,7 @@ impl Image {
                 Ok(want)
             }
             Self::Vhd(image) => image.read_at(file, length, offset, &mut out[..want]),
+            Self::Vhdx(image) => image.read_at(file, length, offset, &mut out[..want]),
             Self::Vdi(image) => image.read_at(file, length, offset, &mut out[..want]),
             Self::Qcow(image) => image.read_at(file, length, offset, &mut out[..want]),
             Self::Vmdk(image) => image.read_at(file, length, offset, &mut out[..want]),
@@ -506,6 +517,833 @@ fn check_footer(footer: &[u8]) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// VHDX
+// ---------------------------------------------------------------------------------------------
+
+/// Where a VHDX data block lives in the file, in 1 MiB units. The low twenty bits of a BAT entry
+/// hold the block state instead.
+const VHDX_BAT_OFFSET: u64 = 0xFFFF_FFFF_FFF0_0000;
+/// The three state bits at the bottom of a BAT entry.
+const VHDX_BAT_STATE: u64 = 7;
+/// The first megabyte of a VHDX is its header section; a payload block can never start there.
+const VHDX_HEAD: u64 = 1 << 20;
+/// The 4 KiB header block that each header's CRC-32C covers.
+const VHDX_HEADER_SIZE: usize = 4 * 1024;
+/// The 64 KiB region table block that its CRC-32C covers.
+const VHDX_REGION_SIZE: usize = 64 * 1024;
+/// The metadata table is the first 64 KiB of the metadata region.
+const VHDX_METADATA_TABLE: usize = 64 * 1024;
+/// The fixed positions inside the first megabyte of the two headers and region tables.
+const VHDX_HEADER1_AT: u64 = 64 * 1024;
+const VHDX_HEADER2_AT: u64 = 128 * 1024;
+const VHDX_REGION1_AT: u64 = 192 * 1024;
+const VHDX_REGION2_AT: u64 = 256 * 1024;
+/// Valid VHDX block sizes run from 1 MiB to 256 MiB and are powers of two.
+const VHDX_BLOCK_MIN: u64 = 1 << 20;
+const VHDX_BLOCK_MAX: u64 = 256 << 20;
+/// A VHDX describes at most a 64 TiB virtual disk.
+const VHDX_SIZE_MAX: u64 = 64 << 40;
+/// File parameters: the payload blocks are allocated at startup (a fixed VHDX).
+const VHDX_LEAVE_BLOCKS_ALLOCATED: u32 = 0x01;
+/// File parameters: the image is a differencing disk whose bytes come from a parent file.
+const VHDX_HAS_PARENT: u32 = 0x02;
+/// Metadata flags: the reader must understand the item to open the file.
+const VHDX_META_REQUIRED: u32 = 0x04;
+/// The reflected CRC-32C (Castagnoli) polynomial VHDX checksums use.
+const VHDX_CRC32C_POLY: u32 = 0x82F6_3B78;
+
+/// MS GUIDs are stored with their first three fields little-endian; these are the bytes on disk.
+const VHDX_BAT_GUID: [u8; 16] = [
+    0x66, 0x77, 0xC2, 0x2D, 0x23, 0xF6, 0x00, 0x42, 0x9D, 0x64, 0x11, 0x5E, 0x9B, 0xFD, 0x4A,
+    0x08,
+];
+const VHDX_METADATA_GUID: [u8; 16] = [
+    0x06, 0xA2, 0x7C, 0x8B, 0x90, 0x47, 0x9A, 0x4B, 0xB8, 0xFE, 0x57, 0x5F, 0x05, 0x0F, 0x88,
+    0x6E,
+];
+const VHDX_FILE_PARAMETERS_GUID: [u8; 16] = [
+    0x37, 0x67, 0xA1, 0xCA, 0x36, 0xFA, 0x43, 0x4D, 0xB3, 0xB6, 0x33, 0xF0, 0xAA, 0x44, 0xE7,
+    0x6B,
+];
+const VHDX_VIRTUAL_SIZE_GUID: [u8; 16] = [
+    0x24, 0x42, 0xA5, 0x2F, 0x1B, 0xCD, 0x76, 0x48, 0xB2, 0x11, 0x5D, 0xBE, 0xD8, 0x3B, 0xF4,
+    0xB8,
+];
+const VHDX_PAGE83_GUID: [u8; 16] = [
+    0xAB, 0x12, 0xCA, 0xBE, 0xE6, 0xB2, 0x23, 0x45, 0x93, 0xEF, 0xC3, 0x09, 0xE0, 0x00, 0xC7,
+    0x46,
+];
+const VHDX_LOGICAL_SECTOR_GUID: [u8; 16] = [
+    0x1D, 0xBF, 0x41, 0x81, 0x6F, 0xA9, 0x09, 0x47, 0xBA, 0x47, 0xF2, 0x33, 0xA8, 0xFA, 0xAB,
+    0x5F,
+];
+const VHDX_PHYSICAL_SECTOR_GUID: [u8; 16] = [
+    0xC7, 0x48, 0xA3, 0xCD, 0x5D, 0x44, 0x71, 0x44, 0x9C, 0xC9, 0xE9, 0x88, 0x52, 0x51, 0xC5,
+    0x56,
+];
+const VHDX_PARENT_LOCATOR_GUID: [u8; 16] = [
+    0x2D, 0x5F, 0xD3, 0xA8, 0x0B, 0xB3, 0x4D, 0x45, 0xAB, 0xF7, 0xD3, 0xD8, 0x48, 0x34, 0xAB,
+    0x0C,
+];
+
+/// Fixed and dynamic VHDX images, both read through an interleaved block allocation table.
+struct Vhdx {
+    size: u64,
+    block_size: u64,
+    /// The logical sector size: the unit of BAT entries and sector bitmap bits.
+    sector: u64,
+    /// Payload blocks per chunk, followed by one sector bitmap BAT entry.
+    chunk_ratio: u64,
+    /// The sector bitmap bytes one payload block owns inside a sector bitmap block.
+    bitmap_size: u64,
+    data_blocks: u64,
+    bat_at: u64,
+    bat_len: u64,
+    metadata_at: u64,
+    metadata_len: u64,
+    /// How many BAT entries the payload blocks themselves need.
+    bat_entries: u64,
+    /// How many entries fit in the BAT region, padding included.
+    bat_region_entries: u64,
+    /// The payload block resolved last, so sequential reads do not re-read the BAT.
+    cache: Option<VhdxBlock>,
+}
+
+struct VhdxBlock {
+    index: u64,
+    state: u8,
+    file_offset: u64,
+    /// The sector bitmap slice of a partially present block, one bit per logical sector.
+    bitmap: Option<Vec<u8>>,
+}
+
+struct VhdxHeader {
+    sequence: u64,
+    log_guid: [u8; 16],
+}
+
+struct VhdxRegions {
+    bat_at: u64,
+    bat_len: u64,
+    metadata_at: u64,
+    metadata_len: u64,
+}
+
+struct VhdxMetadata {
+    block_size: u32,
+    size: u64,
+    logical_sector: u32,
+    physical_sector: u32,
+}
+
+impl Vhdx {
+    fn open(file: &mut File, length: u64) -> Result<Self> {
+        if length < VHDX_HEAD {
+            return Err(Error::Damaged(format!(
+                "the file is {length} bytes, too short for the 1 MiB header section of a VHDX"
+            )));
+        }
+
+        // The active header is the one with a valid checksum and the highest sequence number.
+        let first = read_at(file, VHDX_HEADER1_AT, VHDX_HEADER_SIZE, length)?;
+        let second = read_at(file, VHDX_HEADER2_AT, VHDX_HEADER_SIZE, length)?;
+        let first_header = vhdx_header(&first)?;
+        let second_header = vhdx_header(&second)?;
+        let header = match (first_header, second_header) {
+            (Some(a), Some(b)) => {
+                if a.sequence > b.sequence {
+                    a
+                } else if b.sequence > a.sequence {
+                    b
+                } else if first[..80] == second[..80] {
+                    // Some writers leave two identical headers after an interrupted update.
+                    a
+                } else {
+                    return Err(Error::Damaged(
+                        "the two VHDX headers carry the same sequence number but differ"
+                            .to_string(),
+                    ));
+                }
+            }
+            (Some(a), None) => a,
+            (None, Some(b)) => b,
+            (None, None) => {
+                return Err(Error::Damaged(
+                    "the VHDX has no header with a valid checksum".to_string(),
+                ));
+            }
+        };
+        // A non-zero log GUID marks an un-flushed log that has to be replayed before the disk is
+        // consistent. Reading the BAT and data without that replay could hand back old bytes.
+        if header.log_guid.iter().any(|byte| *byte != 0) {
+            return Err(Error::Unsupported(
+                "this VHDX has a dirty log (a non-zero log GUID), which this reader does not replay"
+                    .to_string(),
+            ));
+        }
+
+        let regions = vhdx_regions(file, length)?;
+        let metadata = vhdx_metadata(file, length, &regions)?;
+
+        let block_size = u64::from(metadata.block_size);
+        if !block_size.is_power_of_two()
+            || !(VHDX_BLOCK_MIN..=VHDX_BLOCK_MAX).contains(&block_size)
+        {
+            return Err(Error::Damaged(format!(
+                "the VHDX block size is {block_size} bytes"
+            )));
+        }
+        let sector = u64::from(metadata.logical_sector);
+        if sector != 512 && sector != 4096 {
+            return Err(Error::Damaged(format!(
+                "the VHDX logical sector size is {sector} bytes"
+            )));
+        }
+        let physical = u64::from(metadata.physical_sector);
+        if physical != 512 && physical != 4096 {
+            return Err(Error::Damaged(format!(
+                "the VHDX physical sector size is {physical} bytes"
+            )));
+        }
+        let size = metadata.size;
+        if size == 0 || size > VHDX_SIZE_MAX {
+            return Err(Error::Damaged(format!(
+                "the VHDX virtual disk size is {size} bytes"
+            )));
+        }
+        if size % sector != 0 {
+            return Err(Error::Damaged(format!(
+                "the VHDX virtual disk size {size} is not a multiple of its {sector}-byte sectors"
+            )));
+        }
+        if block_size % (8 * sector) != 0 {
+            return Err(Error::Damaged(format!(
+                "a {block_size}-byte VHDX block cannot hold a sector bitmap for {sector}-byte sectors"
+            )));
+        }
+        let bitmap_size = block_size / (8 * sector);
+        // One chunk covers 2^23 logical sectors; its payload blocks are interleaved with a single
+        // sector bitmap entry in the BAT.
+        let numerator = (1u64 << 23) * sector;
+        if numerator % block_size != 0 {
+            return Err(Error::Damaged(format!(
+                "a {block_size}-byte VHDX block does not divide the {numerator}-byte sector chunk"
+            )));
+        }
+        let chunk_ratio = numerator / block_size;
+        if chunk_ratio == 0 {
+            return Err(Error::Damaged(
+                "the VHDX chunk ratio works out to zero blocks".to_string(),
+            ));
+        }
+
+        let data_blocks = size.div_ceil(block_size);
+        // Each chunk's payload entries are followed by one bitmap entry; the last chunk needs one
+        // only if a partially present block in it is actually read.
+        let bat_entries = data_blocks
+            .checked_add((data_blocks - 1) / chunk_ratio)
+            .ok_or_else(|| Error::Damaged("the VHDX BAT entry count overflows".to_string()))?;
+        let bat_region_entries = regions.bat_len / 8;
+        if bat_entries > bat_region_entries {
+            return Err(Error::Damaged(format!(
+                "the VHDX BAT needs {bat_entries} entries but its region holds only \
+                 {bat_region_entries}"
+            )));
+        }
+
+        Ok(Self {
+            size,
+            block_size,
+            sector,
+            chunk_ratio,
+            bitmap_size,
+            data_blocks,
+            bat_at: regions.bat_at,
+            bat_len: regions.bat_len,
+            metadata_at: regions.metadata_at,
+            metadata_len: regions.metadata_len,
+            bat_entries,
+            bat_region_entries,
+            cache: None,
+        })
+    }
+
+    /// Whether a payload or bitmap block range lands on one of the structural regions.
+    fn overlaps_region(&self, start: u64, end: u64) -> bool {
+        let hits = |at: u64, len: u64| start < at.saturating_add(len) && at < end;
+        hits(self.bat_at, self.bat_len) || hits(self.metadata_at, self.metadata_len)
+    }
+
+    /// Reads one BAT entry, checking it lies inside the BAT region.
+    fn bat_entry(&self, file: &mut File, length: u64, index: u64) -> Result<u64> {
+        if index >= self.bat_region_entries {
+            return Err(Error::Damaged(format!(
+                "the VHDX BAT has no entry {index} of {}",
+                self.bat_region_entries
+            )));
+        }
+        let at = index
+            .checked_mul(8)
+            .and_then(|offset| self.bat_at.checked_add(offset))
+            .ok_or_else(|| Error::Damaged("the VHDX BAT entry offset overflows".to_string()))?;
+        let bytes = read_at(file, at, 8, length)?;
+        Ok(read_u64(&bytes, 0))
+    }
+
+    /// Resolves a payload block's state and location, keeping the last one for the next read.
+    fn load_block(&mut self, file: &mut File, length: u64, index: u64) -> Result<()> {
+        if self.cache.as_ref().is_some_and(|cached| cached.index == index) {
+            return Ok(());
+        }
+        if index >= self.data_blocks {
+            return Err(Error::Damaged(format!(
+                "the VHDX has no payload block {index} of {}",
+                self.data_blocks
+            )));
+        }
+        // Payload blocks of each chunk are followed by the chunk's sector bitmap entry.
+        let bat_index = index
+            .checked_add(index / self.chunk_ratio)
+            .ok_or_else(|| {
+                Error::Damaged(format!("the VHDX BAT index for block {index} overflows"))
+            })?;
+        if bat_index >= self.bat_entries {
+            return Err(Error::Damaged(format!(
+                "the VHDX BAT has no entry {bat_index} for payload block {index}"
+            )));
+        }
+        let entry = self.bat_entry(file, length, bat_index)?;
+        let state = (entry & VHDX_BAT_STATE) as u8;
+        let file_offset = entry & VHDX_BAT_OFFSET;
+        let mut bitmap = None;
+
+        match state {
+            // Not present, undefined, zeroed and unmapped blocks all read as zeros. State 5 is the
+            // pre-release spelling of unmapped that old writers may still contain.
+            0 | 1 | 2 | 3 | 5 => {}
+            6 | 7 => {
+                let block_start = index
+                    .checked_mul(self.block_size)
+                    .ok_or_else(|| {
+                        Error::Damaged(format!("the VHDX block {index} start offset overflows"))
+                    })?;
+                let needed = self.block_size.min(self.size.saturating_sub(block_start));
+                if file_offset < VHDX_HEAD {
+                    return Err(Error::Damaged(format!(
+                        "the VHDX block {index} points at {file_offset}, inside the header section"
+                    )));
+                }
+                let end = file_offset.checked_add(needed).ok_or_else(|| {
+                    Error::Damaged(format!(
+                        "the VHDX block {index} at {file_offset} overflows the file"
+                    ))
+                })?;
+                if end > length {
+                    return Err(Error::Damaged(format!(
+                        "the VHDX block {index} at {file_offset} needs {needed} bytes, past the end \
+                         of the {length}-byte file"
+                    )));
+                }
+                if self.overlaps_region(file_offset, end) {
+                    return Err(Error::Damaged(format!(
+                        "the VHDX block {index} at {file_offset} overlaps the BAT or metadata region"
+                    )));
+                }
+                if state == 7 {
+                    // A partially present block's data block is overlayed with the sector bitmap
+                    // block of its chunk: the bitmap entry is the one after the chunk's payload
+                    // entries, and the block's share starts in_chunk bitmap slices into that block.
+                    let chunk = index / self.chunk_ratio;
+                    let in_chunk = index % self.chunk_ratio;
+                    let bitmap_index = chunk
+                        .checked_mul(self.chunk_ratio + 1)
+                        .and_then(|value| value.checked_add(self.chunk_ratio))
+                        .ok_or_else(|| {
+                            Error::Damaged(format!(
+                                "the VHDX sector bitmap index for block {index} overflows"
+                            ))
+                        })?;
+                    let bitmap_entry = self.bat_entry(file, length, bitmap_index)?;
+                    let bitmap_state = (bitmap_entry & VHDX_BAT_STATE) as u8;
+                    if bitmap_state != 6 {
+                        return Err(Error::Damaged(format!(
+                            "the VHDX sector bitmap for block {index} has state {bitmap_state}"
+                        )));
+                    }
+                    let bitmap_base = bitmap_entry & VHDX_BAT_OFFSET;
+                    if bitmap_base < VHDX_HEAD {
+                        return Err(Error::Damaged(format!(
+                            "the VHDX sector bitmap for block {index} points at {bitmap_base}, \
+                             inside the header section"
+                        )));
+                    }
+                    let skip = in_chunk.checked_mul(self.bitmap_size).ok_or_else(|| {
+                        Error::Damaged(format!(
+                            "the VHDX sector bitmap offset for block {index} overflows"
+                        ))
+                    })?;
+                    let at = bitmap_base.checked_add(skip).ok_or_else(|| {
+                        Error::Damaged(format!(
+                            "the VHDX sector bitmap offset for block {index} overflows"
+                        ))
+                    })?;
+                    let bitmap_end = at.checked_add(self.bitmap_size).ok_or_else(|| {
+                        Error::Damaged(format!(
+                            "the VHDX sector bitmap range for block {index} overflows"
+                        ))
+                    })?;
+                    if self.overlaps_region(at, bitmap_end) {
+                        return Err(Error::Damaged(format!(
+                            "the VHDX sector bitmap for block {index} overlaps the BAT or metadata \
+                             region"
+                        )));
+                    }
+                    let len = usize::try_from(self.bitmap_size).map_err(|_| {
+                        Error::Damaged(format!(
+                            "the VHDX sector bitmap for block {index} is {} bytes",
+                            self.bitmap_size
+                        ))
+                    })?;
+                    bitmap = Some(read_at(file, at, len, length)?);
+                }
+            }
+            other => {
+                return Err(Error::Damaged(format!(
+                    "the VHDX block {index} has the unknown state {other}"
+                )));
+            }
+        }
+
+        self.cache = Some(VhdxBlock {
+            index,
+            state,
+            file_offset,
+            bitmap,
+        });
+        Ok(())
+    }
+
+    fn read_at(
+        &mut self,
+        file: &mut File,
+        length: u64,
+        offset: u64,
+        out: &mut [u8],
+    ) -> Result<usize> {
+        let mut written = 0usize;
+        while written < out.len() {
+            let at = offset + written as u64;
+            let block_index = at / self.block_size;
+            let in_block = at % self.block_size;
+            let count = usize::try_from(
+                (self.block_size - in_block).min((out.len() - written) as u64),
+            )
+            .expect("bounded");
+            self.load_block(file, length, block_index)?;
+
+            let block = self.cache.as_ref().expect("just loaded");
+            match block.state {
+                0 | 1 | 2 | 3 | 5 => out[written..written + count].fill(0),
+                6 => {
+                    let file_at = block.file_offset.checked_add(in_block).ok_or_else(|| {
+                        Error::Damaged(format!(
+                            "the VHDX block {block_index} file offset overflows"
+                        ))
+                    })?;
+                    read_slice_at(
+                        file,
+                        file_at,
+                        &mut out[written..written + count],
+                        length,
+                    )?;
+                }
+                7 => {
+                    let bitmap = block.bitmap.as_ref().expect("partially present has a bitmap");
+                    let mut done = 0usize;
+                    while done < count {
+                        let within = in_block + done as u64;
+                        let sector_index = within / self.sector;
+                        let in_sector = within % self.sector;
+                        let take = usize::try_from(
+                            (self.sector - in_sector).min((count - done) as u64),
+                        )
+                        .expect("bounded");
+                        // Sector bitmaps are little-endian bitmaps: bit 0 of byte 0 is the
+                        // block's first logical sector.
+                        let bit = usize::try_from(sector_index)
+                            .map_err(|_| Error::Damaged("the VHDX sector index overflows".to_string()))?;
+                        let byte = bitmap.get(bit / 8).copied().ok_or_else(|| {
+                            Error::Damaged(format!(
+                                "the VHDX sector bitmap of block {block_index} has no bit for \
+                                 sector {sector_index}"
+                            ))
+                        })?;
+                        if byte & (1 << (bit % 8)) != 0 {
+                            let file_at =
+                                block.file_offset.checked_add(within).ok_or_else(|| {
+                                    Error::Damaged(format!(
+                                        "the VHDX block {block_index} file offset overflows"
+                                    ))
+                                })?;
+                            read_slice_at(
+                                file,
+                                file_at,
+                                &mut out[written + done..written + done + take],
+                                length,
+                            )?;
+                        } else {
+                            out[written + done..written + done + take].fill(0);
+                        }
+                        done += take;
+                    }
+                }
+                other => {
+                    return Err(Error::Damaged(format!(
+                        "the VHDX block {block_index} has the unknown state {other}"
+                    )));
+                }
+            }
+            written += count;
+        }
+        Ok(written)
+    }
+}
+
+/// Parses one CRC-32C-protected VHDX header block.
+fn vhdx_header(block: &[u8]) -> Result<Option<VhdxHeader>> {
+    if block.len() < VHDX_HEADER_SIZE || &block[..4] != b"head" || !vhdx_checksum_valid(block, 4) {
+        return Ok(None);
+    }
+    let version = read_u16(block, 66);
+    if version != 1 {
+        return Err(Error::Unsupported(format!("a VHDX of version {version}")));
+    }
+    let log_version = read_u16(block, 64);
+    if log_version != 0 {
+        return Err(Error::Unsupported(format!(
+            "a VHDX carrying a version {log_version} log, which this reader does not replay"
+        )));
+    }
+    let mut log_guid = [0u8; 16];
+    log_guid.copy_from_slice(&block[48..64]);
+    Ok(Some(VhdxHeader {
+        sequence: read_u64(block, 8),
+        log_guid,
+    }))
+}
+
+/// The active region table: the primary copy at 192 KiB, or its backup at 256 KiB when the primary
+/// is damaged.
+fn vhdx_regions(file: &mut File, length: u64) -> Result<VhdxRegions> {
+    let mut last = None;
+    for at in [VHDX_REGION1_AT, VHDX_REGION2_AT] {
+        let block = read_at(file, at, VHDX_REGION_SIZE, length)?;
+        match vhdx_region_table(&block, length) {
+            Ok(regions) => return Ok(regions),
+            Err(error) => last = Some(error),
+        }
+    }
+    Err(last.unwrap_or_else(|| Error::Damaged("the VHDX has no region table".to_string())))
+}
+
+fn vhdx_region_table(block: &[u8], length: u64) -> Result<VhdxRegions> {
+    if block.len() < VHDX_REGION_SIZE || &block[..4] != b"regi" {
+        return Err(Error::Damaged(
+            "a VHDX region table does not start with its regi signature".to_string(),
+        ));
+    }
+    if !vhdx_checksum_valid(block, 4) {
+        return Err(Error::Damaged(
+            "a VHDX region table does not match its checksum".to_string(),
+        ));
+    }
+    let count = read_u32(block, 8);
+    if count > 2047 {
+        return Err(Error::Damaged(format!(
+            "a VHDX region table claims {count} entries"
+        )));
+    }
+    let needed = 16 + count as usize * 32;
+    if needed > block.len() {
+        return Err(Error::Damaged(
+            "a VHDX region table runs past its 64 KiB block".to_string(),
+        ));
+    }
+
+    let mut bat = None;
+    let mut metadata = None;
+    let mut ranges: Vec<(u64, u64)> = Vec::new();
+    for index in 0..count as usize {
+        let entry = &block[16 + index * 32..16 + (index + 1) * 32];
+        let file_offset = read_u64(entry, 16);
+        let len = u64::from(read_u32(entry, 24));
+        let flags = read_u32(entry, 28);
+        if file_offset == 0
+            || file_offset % VHDX_HEAD != 0
+            || len == 0
+            || len % VHDX_HEAD != 0
+        {
+            return Err(Error::Damaged(format!(
+                "the VHDX region {index} has offset {file_offset} and length {len}, which are not \
+                 1 MiB aligned"
+            )));
+        }
+        let end = file_offset.checked_add(len).ok_or_else(|| {
+            Error::Damaged(format!("the VHDX region {index} overflows a 64-bit offset"))
+        })?;
+        if end > length {
+            return Err(Error::Damaged(format!(
+                "the VHDX region at {file_offset} needs {len} bytes, past the end of the \
+                 {length}-byte file"
+            )));
+        }
+        for (start, stop) in &ranges {
+            if file_offset < *stop && *start < end {
+                return Err(Error::Damaged(format!(
+                    "the VHDX regions at {file_offset} and {start} overlap"
+                )));
+            }
+        }
+        ranges.push((file_offset, end));
+
+        if vhdx_guid(entry, &VHDX_BAT_GUID) {
+            if bat.is_some() {
+                return Err(Error::Damaged(
+                    "the VHDX region table names the BAT twice".to_string(),
+                ));
+            }
+            bat = Some((file_offset, len));
+        } else if vhdx_guid(entry, &VHDX_METADATA_GUID) {
+            if metadata.is_some() {
+                return Err(Error::Damaged(
+                    "the VHDX region table names the metadata twice".to_string(),
+                ));
+            }
+            metadata = Some((file_offset, len));
+        } else if flags & 1 != 0 {
+            return Err(Error::Unsupported(
+                "this VHDX has a required region that this reader does not understand".to_string(),
+            ));
+        }
+    }
+
+    let Some((bat_at, bat_len)) = bat else {
+        return Err(Error::Damaged(
+            "the VHDX region table names no BAT region".to_string(),
+        ));
+    };
+    let Some((metadata_at, metadata_len)) = metadata else {
+        return Err(Error::Damaged(
+            "the VHDX region table names no metadata region".to_string(),
+        ));
+    };
+    Ok(VhdxRegions {
+        bat_at,
+        bat_len,
+        metadata_at,
+        metadata_len,
+    })
+}
+
+/// Reads the metadata table and the file parameters, disk size and sector sizes from it.
+fn vhdx_metadata(file: &mut File, length: u64, regions: &VhdxRegions) -> Result<VhdxMetadata> {
+    if regions.metadata_len < VHDX_METADATA_TABLE as u64 {
+        return Err(Error::Damaged(format!(
+            "the VHDX metadata region is only {} bytes, shorter than its 64 KiB table",
+            regions.metadata_len
+        )));
+    }
+    let table = read_at(file, regions.metadata_at, VHDX_METADATA_TABLE, length)?;
+    if &table[..8] != b"metadata" {
+        return Err(Error::Damaged(
+            "the VHDX metadata table does not start with its metadata signature".to_string(),
+        ));
+    }
+    let count = read_u16(&table, 10);
+    if count > 2047 {
+        return Err(Error::Damaged(format!(
+            "the VHDX metadata table claims {count} entries"
+        )));
+    }
+    let needed = 32 + usize::from(count) * 32;
+    if needed > table.len() {
+        return Err(Error::Damaged(
+            "the VHDX metadata table runs past its 64 KiB header area".to_string(),
+        ));
+    }
+
+    let mut params: Option<(u32, u32)> = None;
+    let mut size: Option<u64> = None;
+    let mut logical: Option<u32> = None;
+    let mut physical: Option<u32> = None;
+
+    for index in 0..usize::from(count) {
+        let entry = &table[32 + index * 32..32 + (index + 1) * 32];
+        let offset = read_u32(entry, 16);
+        let len = read_u32(entry, 20);
+        let flags = read_u32(entry, 24);
+        if len > 0 {
+            if offset < VHDX_METADATA_TABLE as u32 {
+                return Err(Error::Damaged(format!(
+                    "the VHDX metadata item {index} starts at {offset}, inside the metadata table"
+                )));
+            }
+            let end = u64::from(offset)
+                .checked_add(u64::from(len))
+                .ok_or_else(|| {
+                    Error::Damaged(format!("the VHDX metadata item {index} offset overflows"))
+                })?;
+            if end > regions.metadata_len {
+                return Err(Error::Damaged(format!(
+                    "the VHDX metadata item {index} at {offset} needs {len} bytes, past the end of \
+                     its {}-byte region",
+                    regions.metadata_len
+                )));
+            }
+        }
+        let item_at = regions.metadata_at + u64::from(offset);
+        if vhdx_guid(entry, &VHDX_FILE_PARAMETERS_GUID) {
+            if params.is_some() {
+                return Err(Error::Damaged(
+                    "the VHDX metadata names its file parameters twice".to_string(),
+                ));
+            }
+            if len != 8 {
+                return Err(Error::Damaged(format!(
+                    "the VHDX file parameters are {len} bytes, not 8"
+                )));
+            }
+            let bytes = read_at(file, item_at, 8, length)?;
+            let block_size = read_u32(&bytes, 0);
+            let file_flags = read_u32(&bytes, 4);
+            if file_flags & VHDX_HAS_PARENT != 0 {
+                return Err(Error::Unsupported(
+                    "this VHDX is a differencing disk: its bytes are the difference from a parent \
+                     image in another file, which this reader does not follow"
+                        .to_string(),
+                ));
+            }
+            if file_flags & !(VHDX_LEAVE_BLOCKS_ALLOCATED | VHDX_HAS_PARENT) != 0 {
+                return Err(Error::Damaged(format!(
+                    "the VHDX file parameters carry the reserved flags {file_flags:#x}"
+                )));
+            }
+            params = Some((block_size, file_flags));
+        } else if vhdx_guid(entry, &VHDX_VIRTUAL_SIZE_GUID) {
+            if size.is_some() {
+                return Err(Error::Damaged(
+                    "the VHDX metadata names its virtual disk size twice".to_string(),
+                ));
+            }
+            if len != 8 {
+                return Err(Error::Damaged(format!(
+                    "the VHDX virtual disk size is {len} bytes, not 8"
+                )));
+            }
+            let bytes = read_at(file, item_at, 8, length)?;
+            size = Some(read_u64(&bytes, 0));
+        } else if vhdx_guid(entry, &VHDX_PAGE83_GUID) {
+            if len != 16 {
+                return Err(Error::Damaged(format!(
+                    "the VHDX page 83 identifier is {len} bytes, not 16"
+                )));
+            }
+        } else if vhdx_guid(entry, &VHDX_LOGICAL_SECTOR_GUID) {
+            if logical.is_some() {
+                return Err(Error::Damaged(
+                    "the VHDX metadata names its logical sector size twice".to_string(),
+                ));
+            }
+            if len != 4 {
+                return Err(Error::Damaged(format!(
+                    "the VHDX logical sector size is {len} bytes, not 4"
+                )));
+            }
+            let bytes = read_at(file, item_at, 4, length)?;
+            logical = Some(read_u32(&bytes, 0));
+        } else if vhdx_guid(entry, &VHDX_PHYSICAL_SECTOR_GUID) {
+            if physical.is_some() {
+                return Err(Error::Damaged(
+                    "the VHDX metadata names its physical sector size twice".to_string(),
+                ));
+            }
+            if len != 4 {
+                return Err(Error::Damaged(format!(
+                    "the VHDX physical sector size is {len} bytes, not 4"
+                )));
+            }
+            let bytes = read_at(file, item_at, 4, length)?;
+            physical = Some(read_u32(&bytes, 0));
+        } else if vhdx_guid(entry, &VHDX_PARENT_LOCATOR_GUID) {
+            // Only meaningful on a differencing disk, which file parameters already refuse.
+        } else if flags & VHDX_META_REQUIRED != 0 {
+            return Err(Error::Unsupported(
+                "this VHDX carries a required metadata item that this reader does not understand"
+                    .to_string(),
+            ));
+        }
+    }
+
+    let Some((block_size, _)) = params else {
+        return Err(Error::Damaged(
+            "the VHDX metadata has no file parameters".to_string(),
+        ));
+    };
+    let Some(size) = size else {
+        return Err(Error::Damaged(
+            "the VHDX metadata has no virtual disk size".to_string(),
+        ));
+    };
+    let Some(logical) = logical else {
+        return Err(Error::Damaged(
+            "the VHDX metadata has no logical sector size".to_string(),
+        ));
+    };
+    let Some(physical) = physical else {
+        return Err(Error::Damaged(
+            "the VHDX metadata has no physical sector size".to_string(),
+        ));
+    };
+    // The physical sector size is geometry the guest sees; the raw bytes do not depend on it, but
+    // it still has to be one of the two values the specification allows.
+    Ok(VhdxMetadata {
+        block_size,
+        size,
+        logical_sector: logical,
+        physical_sector: physical,
+    })
+}
+
+fn vhdx_guid(bytes: &[u8], guid: &[u8; 16]) -> bool {
+    bytes.starts_with(guid)
+}
+
+/// CRC-32C over `bytes`, with an optional four-byte checksum field counted as zero.
+fn vhdx_crc32c(bytes: &[u8], zero_at: Option<usize>) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for (index, &byte) in bytes.iter().enumerate() {
+        let value = match zero_at {
+            Some(at) if (at..at + 4).contains(&index) => 0,
+            _ => byte,
+        };
+        crc ^= u32::from(value);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ VHDX_CRC32C_POLY
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+fn vhdx_checksum_valid(block: &[u8], checksum_at: usize) -> bool {
+    block.len() >= checksum_at + 4
+        && read_u32(block, checksum_at) == vhdx_crc32c(block, Some(checksum_at))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1556,6 +2394,22 @@ fn read_at(file: &mut File, offset: u64, len: usize, length: u64) -> Result<Vec<
     file.seek(SeekFrom::Start(offset))?;
     file.read_exact(&mut buffer)?;
     Ok(buffer)
+}
+
+/// Reads exactly `out.len()` bytes at `offset` into `out`, or says where the file ran out.
+fn read_slice_at(file: &mut File, offset: u64, out: &mut [u8], length: u64) -> Result<()> {
+    let end = offset
+        .checked_add(out.len() as u64)
+        .ok_or_else(|| Error::Damaged(format!("the image offset {offset} overflows")))?;
+    if end > length {
+        return Err(Error::Damaged(format!(
+            "the image ends at {length} bytes, before the {} bytes it points at ({offset})",
+            out.len()
+        )));
+    }
+    file.seek(SeekFrom::Start(offset))?;
+    file.read_exact(out)?;
+    Ok(())
 }
 
 fn read_u16(bytes: &[u8], offset: usize) -> u16 {

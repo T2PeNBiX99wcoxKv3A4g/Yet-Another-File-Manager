@@ -11,10 +11,13 @@ pub mod chm;
 pub mod cpio;
 pub mod cramfs;
 pub mod disk;
+pub mod ext;
+pub mod fat;
 pub mod inplace;
 pub mod iso;
 pub mod lzh;
 pub mod nsis;
+pub mod partition;
 pub mod rar;
 pub mod sevenz;
 pub mod squashfs;
@@ -181,9 +184,12 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
         Format::Nsis => nsis::open(path, options),
         Format::Arj => arj::open(path, options),
         Format::Rar => rar::open(path, options),
-        Format::Dmg | Format::Vhd | Format::Vmdk | Format::Qcow2 | Format::Vdi => {
+        Format::Dmg | Format::Vhd | Format::Vhdx | Format::Vmdk | Format::Qcow2 | Format::Vdi => {
             disk::open(path, options)
         }
+        Format::Fat => fat::open(path, options),
+        Format::Ext => ext::open(path, options),
+        Format::Gpt | Format::Mbr | Format::Apm => partition::open(path, options),
         other => Err(Error::Unsupported(format!("{other:?}"))),
     }
 }

@@ -401,8 +401,9 @@ const archiveExtensions = [
     ".7z", ".rar",
     ".tar", ".gz", ".tgz", ".bz2", ".tbz", ".tbz2", ".xz", ".txz", ".zst", ".tzst",
     ".arj", ".lzh", ".lha", ".cab", ".iso", ".wim", ".swm", ".esd", ".chm",
-    ".udf", ".dmg", ".vhd", ".vmdk", ".xar", ".z", ".lzma", ".lzma86", ".cpio",
+    ".udf", ".dmg", ".vhd", ".vhdx", ".vmdk", ".xar", ".z", ".lzma", ".lzma86", ".cpio",
     ".cramfs", ".rpm", ".deb", ".ar", ".nsis", ".squashfs", ".qcow2", ".vdi",
+    ".fat", ".ext", ".ext2", ".ext3", ".ext4", ".gpt", ".mbr", ".apm", ".img",
     ".001",
 ];
 

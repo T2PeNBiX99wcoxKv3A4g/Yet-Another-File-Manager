@@ -13,6 +13,11 @@ describe("archive paths", () => {
         "N:\\archive.wim",
         "N:\\archive.arj",
         "N:\\archive.nsis",
+        "N:\\archive.vhdx",
+        "N:\\archive.fat",
+        "N:\\archive.ext4",
+        "N:\\archive.gpt",
+        "N:\\archive.img",
     ])("recognizes %s as an archive", (path) => {
         expect(isArchivePath(path)).toBe(true);
         expect(isArchiveLocation(path)).toBe(true);
