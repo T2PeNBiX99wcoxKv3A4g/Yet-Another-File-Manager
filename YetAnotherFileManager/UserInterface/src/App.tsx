@@ -911,6 +911,11 @@ export default function App() {
     // The directory's own mode/size/sort sit on top of the window-wide defaults; columns are global.
     const viewDefaults = settings?.defaultView ?? defaultViewSettings();
     const view: ResolvedView = resolveView(focusedTab, viewDefaults);
+    // The reads below use the latest defaults but must keep a stable identity: a callback that
+    // changes when settings arrive makes the mount effect reload settings in a loop, and a slow
+    // reply from that loop can then overwrite a setting the user just toggled.
+    const viewDefaultsRef = useRef(viewDefaults);
+    viewDefaultsRef.current = viewDefaults;
 
     useEffect(() => {
         applyTheme(settings?.accentColor, settings?.secondaryColor, theme);
@@ -965,6 +970,8 @@ export default function App() {
     }, [viewFindTotal]);
     // Hard-link counts open a handle per file, so they are only read while the column is visible.
     const includeLinks = view.columns.includes("linkCount");
+    const includeLinksRef = useRef(includeLinks);
+    includeLinksRef.current = includeLinks;
 
     /**
      * Every folder that lives in a Quick access panel, with the name and icon that panel shows.
@@ -1468,7 +1475,7 @@ export default function App() {
                 ? await listSharedDirectory(path, keepFresh
                     ? stateRef.current.tabs.find((tab) => tab.id === id)?.listing?.signature ?? 0
                     : 0)
-                : await listDirectory(path, true, includeLinks, archiveEncodingRef.current,
+                : await listDirectory(path, true, includeLinksRef.current, archiveEncodingRef.current,
                     path ? archivePasswordFor(path) : undefined, id, keepFresh);
             if (!current()) return;
 
@@ -1481,7 +1488,7 @@ export default function App() {
             patch(id, (tab) => ({
                 // A refresh keeps the pages the user already fetched; only a new folder starts over.
                 listing: withMeasurements(keepFresh && tab.listing
-                    ? mergeListing(tab.listing, listing, resolveView(tab, viewDefaults))
+                    ? mergeListing(tab.listing, listing, resolveView(tab, viewDefaultsRef.current))
                     : listing),
                 view: listing.view ?? null,
                 loading: false,
@@ -1541,7 +1548,7 @@ export default function App() {
                     }),
             }));
         }
-    }, [beginLoad, includeLinks, patch, reportFocus, resetFind, showCached, viewDefaults, withMeasurements]);
+    }, [beginLoad, patch, reportFocus, resetFind, showCached, withMeasurements]);
 
     /**
      * The same read, kept per tab. A change that arrives while a folder is still being read has to
