@@ -27,7 +27,7 @@ import {TransferConflictDialog} from "./TransferConflictDialog";
 import {ContextMenu} from "./ContextMenu";
 import {LocationGlyph, useLocationName} from "./LocationGlyph";
 import {EmptyFind, type FindState, matchesName} from "../find";
-import {elevatedPanel} from "../ui/panel";
+import {elevatedPanel, toolbarSurface} from "../ui/panel";
 import {CloseButton, GhostButton, PrimaryButton} from "../ui/buttons";
 import {DialogActions, DialogOverlay} from "../ui/dialog";
 import {Field} from "../ui/inputs";
@@ -1228,18 +1228,17 @@ const Main = styled.div`
     flex-direction: column;
     min-width: 0;
     min-height: 0;
-    margin-left: 56px;
+    /* Match the main window: the floating rail sits 8px from the edge and is 52px wide. */
+    margin-left: 68px;
 `;
 
 const Toolbar = styled.header`
     display: flex;
     align-items: center;
     gap: 7px;
-    padding: 12px 18px;
-    border-bottom: 1px solid var(--border-color);
-    background: rgba(var(--bg-rgb), 0.58);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
+    margin: 8px 10px;
+    padding: 8px 10px;
+    ${toolbarSurface}
 `;
 
 const IconButton = styled.button`
@@ -1277,13 +1276,14 @@ const IconButton = styled.button`
     }
 `;
 
-/** The picker's name box and buttons. */
-const Footer = styled.footer`    display: flex;
+/** The picker's name box and buttons: a floating card in style, still in layout flow. */
+const Footer = styled.footer`
+    display: flex;
     flex-direction: column;
     gap: 10px;
-    padding: 12px 16px;
-    border-top: 1px solid var(--border-color);
-    background: rgba(var(--bg-rgb), 0.58);
+    margin: 8px 10px 10px;
+    padding: 10px 12px;
+    ${elevatedPanel}
 `;
 
 const SelectionGrid = styled.div`
