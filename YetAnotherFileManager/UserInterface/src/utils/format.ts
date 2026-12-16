@@ -394,9 +394,17 @@ export function isVideoPath(path: string): boolean {
     return VideoExtensions.some((extension) => lower.endsWith(extension));
 }
 
-// `.001` covers every split archive (`name.7z.001`, `name.zip.001`, ...), which the engine opens
-// from its first part.
-const archiveExtensions = [".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".001"];
+// Mirrors ArchiveFormats.Extensions, the containers the Rust engine can open. `.001` covers every
+// split archive (`name.7z.001`, `name.zip.001`, ...), which the engine opens from its first part.
+const archiveExtensions = [
+    ".zip", ".zipx", ".jar", ".war", ".apk", ".xpi", ".ipa",
+    ".7z", ".rar",
+    ".tar", ".gz", ".tgz", ".bz2", ".tbz", ".tbz2", ".xz", ".txz", ".zst", ".tzst",
+    ".arj", ".lzh", ".lha", ".cab", ".iso", ".wim", ".swm", ".esd", ".chm",
+    ".udf", ".dmg", ".vhd", ".vmdk", ".xar", ".z", ".lzma", ".lzma86", ".cpio",
+    ".cramfs", ".rpm", ".deb", ".ar", ".nsis", ".squashfs", ".qcow2", ".vdi",
+    ".001",
+];
 
 /**
  * Files the user chose "open as archive" for. They may not carry an archive extension, so the
