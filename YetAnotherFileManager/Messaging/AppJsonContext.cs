@@ -208,6 +208,8 @@ namespace YetAnotherFileManager.Messaging;
 [JsonSerializable(typeof(List<EntryTagChoice>))]
 [JsonSerializable(typeof(PickOpenRequest))]
 [JsonSerializable(typeof(PickOpenPayload))]
+[JsonSerializable(typeof(WindowBoundsPayload))]
+[JsonSerializable(typeof(PickerBackdropPayload))]
 [JsonSerializable(typeof(Dictionary<string, long>))]
 [JsonSerializable(typeof(Dictionary<string, string>))]
 [JsonSerializable(typeof(Dictionary<string, List<string>>))]

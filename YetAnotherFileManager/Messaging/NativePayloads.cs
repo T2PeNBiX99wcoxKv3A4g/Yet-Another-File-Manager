@@ -234,6 +234,12 @@ internal sealed record PickOpenRequest(string Mode, List<string>? Extensions, st
 /// <summary>Body for <c>pick.open</c>: the chosen paths, empty when the window was cancelled.</summary>
 internal sealed record PickOpenPayload(List<string> Paths);
 
+/// <summary>A native window's outer rectangle, in the platform's pixels.</summary>
+internal sealed record WindowBoundsPayload(int Left, int Top, int Width, int Height);
+
+/// <summary>Body for <c>window.backdrop</c>: where the main and picker windows sit.</summary>
+internal sealed record PickerBackdropPayload(WindowBoundsPayload Main, WindowBoundsPayload Picker);
+
 /// <summary>Ping for <c>fs.recycle.progress</c>: which entry is being deleted and how far it got.</summary>
 internal sealed record FsRecycleProgressPayload(
     int Done,

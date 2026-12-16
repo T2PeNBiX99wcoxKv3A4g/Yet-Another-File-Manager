@@ -2,11 +2,15 @@ import type {ResolvedTheme} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {useMediaUrl} from "../api/icons";
 import {type AppSettings, configDefaults} from "../api/settings";
 import {builtInUrl, isBuiltInVideo} from "../backgrounds/concepts";
-import {WallpaperLayer} from "../ui/wallpaper";
+import {WallpaperLayer, type WallpaperBounds} from "../ui/wallpaper";
 import {isRemoteUrl, isVideoPath} from "../utils/format";
 
 /** The wallpaper behind the whole window, including the title bar. */
-export function Wallpaper({settings, theme}: { settings: AppSettings | null; theme: ResolvedTheme }) {
+export function Wallpaper({settings, theme, bounds = null}: {
+    settings: AppSettings | null;
+    theme: ResolvedTheme;
+    bounds?: WallpaperBounds | null;
+}) {
     const source = settings?.backgroundSource ?? null;
     const remote = source?.startsWith("url:") ? source.slice(4) : isRemoteUrl(source) ? source : null;
     const customPath = source?.startsWith("file:") ? source.slice(5) : null;
@@ -26,6 +30,7 @@ export function Wallpaper({settings, theme}: { settings: AppSettings | null; the
     return (
         <WallpaperLayer
             blur={blur}
+            bounds={bounds}
             brightness={brightness}
             saturation={saturation}
             url={url}

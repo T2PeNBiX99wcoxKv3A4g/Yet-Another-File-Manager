@@ -81,6 +81,7 @@ import {setSelectionMenu} from "../ui/selectionMenu";
 import {Pill, Spinner} from "../ui/atoms";
 import {type LocalizationKey, type Translate, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {type EntryGroup, groupEntries, GridRules, PreviewKindRules} from "../ui/grouping";
+import {smoothScrollTo} from "../ui/smoothScroll";
 import {DefaultStripHeight, useImageStrip, useStripPresence} from "../ui/imageStrip";
 import {ResetColumnWidthsEvent, ViewColumns} from "../ui/viewColumns";
 import {elevatedPanel} from "../ui/panel";
@@ -990,7 +991,7 @@ export function FileList({
 
             const top = index * rowHeight;
             if (top < node.scrollTop || top + rowHeight > node.scrollTop + node.clientHeight)
-                node.scrollTop = Math.max(0, top - node.clientHeight / 2);
+                smoothScrollTo(node, Math.max(0, top - node.clientHeight / 2));
             return;
         }
 

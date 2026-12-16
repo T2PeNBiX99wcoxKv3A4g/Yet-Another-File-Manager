@@ -352,6 +352,28 @@ internal partial class WindowManager
         return null;
     }
 
+    /// <summary>
+    ///     Where the main and this picker window sit, so the picker can line its wallpaper up with
+    ///     the main window's. A command-line picker has no main window and gets null.
+    /// </summary>
+    [NativeMessage("window.backdrop")]
+    private NativeResponse? Backdrop(NativeContext context)
+    {
+        if (_mainWindow is not { } main || context.Window is not { } picker || SessionOf(picker) is null)
+            return context.Reply("window.backdrop.result", null);
+
+        return context.Reply("window.backdrop.result",
+            new PickerBackdropPayload(BoundsOf(main), BoundsOf(picker)));
+    }
+
+    private static WindowBoundsPayload BoundsOf(PhotinoWindow window)
+    {
+        var location = window.Location;
+        var size = window.Size;
+
+        return new WindowBoundsPayload(location.X, location.Y, size.Width, size.Height);
+    }
+
     /// <summary>The window's answer to the "run as administrator?" question.</summary>
     [NativeMessage("fs.elevation.answer")]
     private NativeResponse? AnswerElevation(NativeContext context)

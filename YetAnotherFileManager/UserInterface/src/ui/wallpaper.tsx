@@ -1,21 +1,32 @@
 import styled from "styled-components";
 
+/** A rectangle the wallpaper has to cover, in the page's own coordinates. */
+export interface WallpaperBounds {
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+}
+
 /**
  * The cover picture or loop a page draws behind its own surfaces: the image, the filter the user
  * set and the veil that keeps text readable on a bright one. The window and the share page render
- * this one layer, so a backdrop can never end up looking like two different backdrops.
+ * this one layer, so a backdrop can never end up looking like two different backdrops. When
+ * `bounds` is given the cover fills that rectangle instead of the page, which lets a picker line
+ * its copy up with the main window behind it.
  */
-export function WallpaperLayer({url, video, blur, saturation, brightness}: {
+export function WallpaperLayer({url, video, blur, saturation, brightness, bounds = null}: {
     url: string;
     video: boolean;
     blur: number;
     saturation: number;
     brightness: number;
+    bounds?: WallpaperBounds | null;
 }) {
     const filter = `blur(${blur}px) saturate(${saturation}%) brightness(${brightness}%)`;
 
     return (
-        <Layer aria-hidden>
+        <Layer $bounds={bounds} aria-hidden>
             {video
                 ? <Video autoPlay loop muted playsInline src={url} style={{filter}}/>
                 : <Image src={url} style={{filter}}/>}
@@ -24,12 +35,14 @@ export function WallpaperLayer({url, video, blur, saturation, brightness}: {
     );
 }
 
-const Layer = styled.div`
+const Layer = styled.div<{ $bounds: WallpaperBounds | null }>`
     position: absolute;
-    inset: 0;
     z-index: 0;
     overflow: hidden;
     pointer-events: none;
+    ${({$bounds}) => $bounds
+        ? `left: ${$bounds.left}px; top: ${$bounds.top}px; width: ${$bounds.width}px; height: ${$bounds.height}px;`
+        : "inset: 0;"}
 `;
 
 const Image = styled.img`

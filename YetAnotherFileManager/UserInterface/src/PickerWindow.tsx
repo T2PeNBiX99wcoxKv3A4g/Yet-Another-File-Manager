@@ -1,15 +1,18 @@
 import {useEffect, useRef, useState} from "react";
 import styled from "styled-components";
-import {Native, ResizeHandles, useTheme, useWindowDrag, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
+import {Native, ResizeHandles, useTheme, useWindowCorners, useWindowDrag, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {type AppSettings, getSettings} from "./api/settings";
 import {getAppInfo} from "./api/system";
 import {defaultViewSettings, type DirectoryView, type ResolvedView} from "./api/files";
 import {type ProtectedPrompt, setProtectedAsker} from "./api/safety";
 import {applyTheme, normalizeThemeMode} from "./theme";
+import {applyFonts} from "./fonts";
 import {applyRelativeTime, applyTimeFormat} from "./utils/format";
 import type {PickerFileType} from "./components/FolderPicker";
 import {FolderPicker} from "./components/FolderPicker";
 import {ViewMenu} from "./components/ViewMenu";
+import {Wallpaper} from "./components/Wallpaper";
+import {useMainWindowBackdrop} from "./ui/windowBounds";
 import {ProtectedDeleteDialog} from "./components/ProtectedDeleteDialog";
 import {MessageDialog} from "./components/MessageDialog";
 import {ElevationDialog} from "./components/ElevationDialog";
@@ -80,6 +83,8 @@ export function PickerWindow({mode, save = false, multiple, extensions, types, t
                              initialName = "", defaultExtension = "", lastExtension = ""}: PickerWindowProps) {
     const t = useTranslation();
     const drag = useWindowDrag();
+    const corners = useWindowCorners();
+    const backdrop = useMainWindowBackdrop();
     const [settings, setSettings] = useState<AppSettings | null>(null);
     // The picker is a second window of the same host, so its menus need the same platform.
     const [platform, setPlatform] = useState<string | undefined>(undefined);
@@ -118,6 +123,16 @@ export function PickerWindow({mode, save = false, multiple, extensions, types, t
         applyTheme(settings?.accentColor, settings?.secondaryColor, theme);
     }, [settings?.accentColor, settings?.secondaryColor, theme]);
 
+    useEffect(() => {
+        applyFonts(settings?.fonts);
+    }, [settings?.fonts]);
+
+    // The picker follows the main window's wallpaper, so the same translucent surfaces apply.
+    useEffect(() => {
+        document.documentElement.classList.toggle("has-wallpaper", Boolean(settings?.backgroundSource));
+        return () => document.documentElement.classList.remove("has-wallpaper");
+    }, [settings?.backgroundSource]);
+
     // Times in the picker's list follow the same settings as the main window.
     useEffect(() => {
         applyTimeFormat(settings?.timeFormat, settings?.timeFormatPattern);
@@ -138,7 +153,8 @@ export function PickerWindow({mode, save = false, multiple, extensions, types, t
         setViewOverrides((current) => ({...current, ...change}));
 
     return (
-        <Host>
+        <Host $rounded={corners}>
+            <Wallpaper bounds={backdrop} settings={settings} theme={theme}/>
             <Bar>
                 <Mark><AppIcon size={17}/></Mark>
                 {/* Only the title drags; a bar-wide handler would swallow the view menu's clicks. */}
@@ -211,15 +227,23 @@ export function PickerWindow({mode, save = false, multiple, extensions, types, t
     );
 }
 
-const Host = styled.div`
+const Host = styled.div<{ $rounded: boolean }>`
     display: flex;
     flex-direction: column;
     position: fixed;
     inset: 0;
+    isolation: isolate;
+    overflow: hidden;
     background: var(--bg-primary);
+    border-radius: ${({$rounded}) => ($rounded ? "12px" : "0")};
+    box-shadow: ${({$rounded}) => ($rounded
+            ? "inset 0 0 0 1px var(--border-color), 0 24px 70px rgba(0, 0, 0, 0.38)"
+            : "none")};
 `;
 
 const Bar = styled.header`
+    position: relative;
+    z-index: 2;
     display: flex;
     align-items: center;
     height: 44px;
@@ -227,8 +251,25 @@ const Bar = styled.header`
     padding-left: 12px;
     background: rgba(var(--bg-rgb), 0.96);
     border-bottom: 1px solid var(--border-color);
+    font-family: var(--font-title), var(--font-cjk);
     user-select: none;
     -webkit-user-select: none;
+
+    html.has-wallpaper & {
+        background: transparent;
+        isolation: isolate;
+
+        &::before {
+            content: "";
+            position: absolute;
+            inset: 0;
+            z-index: -1;
+            background: rgba(var(--bg-rgb), 0.5);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            pointer-events: none;
+        }
+    }
 `;
 
 const Mark = styled.span`
@@ -278,7 +319,20 @@ const Close = styled.button`
 `;
 
 const Content = styled.div`
+    position: relative;
+    z-index: 1;
     display: flex;
     flex: 1;
     min-height: 0;
+    background: radial-gradient(1200px 650px at 12% -10%, rgba(var(--accent-secondary-rgb), 0.12), transparent 60%),
+    radial-gradient(900px 520px at 110% 18%, rgba(var(--accent-rgb), 0.09), transparent 55%),
+    linear-gradient(180deg, var(--bg-primary) 0%, var(--bg-media) 100%);
+
+    html.has-wallpaper & {
+        background: linear-gradient(180deg, rgba(var(--bg-rgb), 0.12), rgba(var(--bg-rgb), 0.3));
+    }
+
+    html.has-wallpaper[data-theme="light"] & {
+        background: transparent;
+    }
 `;

@@ -1342,12 +1342,12 @@ const Primary = styled(PrimaryButton)`
     padding: 7px 12px;
     border-color: transparent;
     background: var(--accent-gradient);
-    color: #fff;
+    color: var(--selection-ink, #fff);
     font-size: 11px;
 
     &:hover:not(:disabled) {
         border-color: transparent;
-        color: #fff;
+        color: var(--selection-ink, #fff);
         filter: brightness(1.08);
     }
 

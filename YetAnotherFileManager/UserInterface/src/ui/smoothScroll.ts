@@ -35,6 +35,9 @@ const TAU_NOTCH = 110;
  */
 const TAU_TRACKPAD = 55;
 
+/** A jump to an absolute offset: half the notch constant, so it only takes half as long. */
+const TAU_JUMP = 55;
+
 /** The largest pixel delta still read as a trackpad's fine-grained stream rather than a notch. */
 const TRACKPAD_STEP = 24;
 
@@ -92,6 +95,7 @@ interface Glide {
 interface Controller {
     install(): void;
     by(element: HTMLElement, deltaX: number, deltaY: number, mode: number): void;
+    to(element: HTMLElement, top: number): void;
     cancel(element?: HTMLElement): void;
 }
 
@@ -320,6 +324,35 @@ function createController(): Controller {
         glide.frame = window.requestAnimationFrame((now) => step(element, glide, now));
     };
 
+    /**
+     * Eases a scroller to an absolute offset. Jumps such as a search hit retarget any running glide,
+     * and use the shorter trackpad constant so they stay smooth without taking half a second.
+     */
+    const to = (element: HTMLElement, top: number) => {
+        const target = Math.min(Math.max(top, 0), rangeOf(element, "y"));
+
+        if (query?.matches === true) {
+            const running = glides.get(element);
+            if (running) stop(element, running);
+            write(element, "y", target);
+
+            return;
+        }
+
+        const glide = glides.get(element) ?? begin(element);
+        glide.tau = TAU_JUMP;
+
+        const leg = glide.y;
+        leg.moving = true;
+        leg.target = target;
+        leg.written = read(element, "y");
+
+        if (glide.frame !== 0) return;
+
+        glide.at = performance.now();
+        glide.frame = window.requestAnimationFrame((now) => step(element, glide, now));
+    };
+
     const cancel = (element?: HTMLElement) => {
         if (element === undefined) {
             cancelAll();
@@ -387,7 +420,7 @@ function createController(): Controller {
         sync();
     };
 
-    return {install, by, cancel};
+    return {install, by, to, cancel};
 }
 
 /** The one controller of this page, created on first use and kept across a hot reload. */
@@ -423,7 +456,14 @@ export function smoothScrollBy(element: HTMLElement, deltaX: number, deltaY: num
 }
 
 /**
- * Ends the glide of one scroller, or of every scroller when no element is named: a drag of the
+ * Eases `element` to an absolute scroll offset, without waiting for the stylesheet's slower native
+ * smooth scroll. Used by jumps to a result or a row; wheel movement goes through `smoothScrollBy`.
+ */
+export function smoothScrollTo(element: HTMLElement, top: number) {
+    shared().to(element, top);
+}
+
+/** Ends the glide of one scroller, or of every scroller when no element is named: a drag of the
  * overlay thumb, or any other movement that the glide would otherwise fight, calls this.
  */
 export function cancelSmoothScroll(element?: HTMLElement) {
