@@ -41,6 +41,24 @@ internal partial class WindowManager
 
     private bool _allowClose;
 
+    /// <summary>Whether the main page reported keyboard focus; the host combines it with the pickers.</summary>
+    private bool _mainFocused = true;
+
+    /// <summary>Whether the main window is hidden to the tray or waiting to be shown.</summary>
+    private bool _mainHidden;
+
+    /// <summary>Whether the main window is minimized.</summary>
+    private bool _mainMinimized;
+
+    /// <summary>Set once minimizing asked the page suspension to drop the hidden page.</summary>
+    private bool _minimizeSuspended;
+
+    /// <summary>Whether the page has reported ready at least once; later gaps mean suspension/reload.</summary>
+    private bool _everReady;
+
+    /// <summary>The activity last pushed to the main page and native services.</summary>
+    private bool? _lastMainActivity;
+
     /// <summary>Set once the interface has reported ready, so the startup timing is logged once.</summary>
     private bool _readyLogged;
 
@@ -87,11 +105,21 @@ internal partial class WindowManager
 
         /// <summary>Set once the picker page reports ready; a push cannot be sent before that.</summary>
         public bool Ready { get; set; }
+
+        /// <summary>Whether this picker page has keyboard focus; never throttles the main window while true.</summary>
+        public bool Focused { get; set; } = true;
+
+        /// <summary>Whether the picker window is minimized.</summary>
+        public bool Minimized { get; set; }
+
+        /// <summary>The activity last pushed to this picker page.</summary>
+        public bool? SentActivity { get; set; }
     }
 
     private WindowManager()
     {
         WebViewEvents.Ready += OnWebViewReady;
+        SettingsService.Instance.Changed += _ => UpdateActivity();
     }
 
     /// <summary>
@@ -210,6 +238,7 @@ internal partial class WindowManager
     /// </summary>
     private void OnWebViewReady()
     {
+        _everReady = true;
         _mainWindowReady = true;
 
         // The recycle bin changes outside the app; the watcher lets its page refresh on a ping.
@@ -233,6 +262,9 @@ internal partial class WindowManager
             RunOnMainWindow(() => Show(_mainWindow!));
         else
             HideWhenRendered();
+
+        // A reloaded or resumed page needs the current state even when it did not change.
+        UpdateActivity(force: true);
     }
 
     /// <summary>
@@ -347,9 +379,123 @@ internal partial class WindowManager
     private NativeResponse? PickerReady(NativeContext context)
     {
         if (SessionOf(context.Window) is { } session)
+        {
             session.Ready = true;
+            session.SentActivity = null;
+            UpdateActivity();
+        }
 
         return null;
+    }
+
+    /// <summary>Whether the page has keyboard focus; focus from a picker keeps the main window active.</summary>
+    [NativeMessage("app.focus")]
+    private NativeResponse? PageFocus(NativeContext context)
+    {
+        var focused = context.Payload<AppFocusPayload>()?.Focused ?? false;
+
+        if (SessionOf(context.Window) is { } session)
+        {
+            if (session.Focused == focused)
+                return null;
+
+            session.Focused = focused;
+        }
+        else if (ReferenceEquals(context.Window, _mainWindow))
+        {
+            if (_mainFocused == focused)
+                return null;
+
+            _mainFocused = focused;
+        }
+        else
+            return null;
+
+        UpdateActivity();
+        return null;
+    }
+
+    /// <summary>
+    ///     Whether the main window is active, updates native background work and tells the pages.
+    ///     A focused in-process picker keeps the main window active: opening it is not losing focus.
+    /// </summary>
+    private void UpdateActivity(bool force = false)
+    {
+        if (_mainWindow is null)
+            return;
+
+        var enabled = SettingsService.Instance.Current.ReducesUsageInBackground;
+        bool anyPickerFocused;
+        List<(PhotinoWindow Window, PickerSession Session, bool Active)> pickers = [];
+
+        lock (_pickerGate)
+        {
+            anyPickerFocused = _pickerWindows.Values.Any(session =>
+                !session.Completed && session.Focused && !session.Minimized);
+
+            foreach (var pair in _pickerWindows)
+                pickers.Add((pair.Key, pair.Value,
+                    !enabled || (!pair.Value.Minimized && pair.Value.Focused)));
+        }
+
+        var mainActive = !enabled
+                         || (!_mainHidden && !_mainMinimized && (_mainFocused || anyPickerFocused));
+
+        if (!enabled && _minimizeSuspended && !_mainHidden)
+        {
+            _minimizeSuspended = false;
+            RunOnMainWindow(() => Try.Run(() => _pageSuspension?.Shown()));
+        }
+        else if (enabled && _mainMinimized && !_mainHidden && !_minimizeSuspended)
+        {
+            _minimizeSuspended = true;
+            RunOnMainWindow(() => Try.Run(() => _pageSuspension?.Hidden()));
+        }
+
+        if (force || _lastMainActivity != mainActive)
+        {
+            _lastMainActivity = mainActive;
+            AppActivity.Instance.SetActive(mainActive);
+            Notify("app.activity", new AppActivityPayload(mainActive));
+        }
+
+        foreach (var (window, session, active) in pickers)
+        {
+            if (!session.Ready || session.SentActivity == active)
+                continue;
+
+            session.SentActivity = active;
+            Try.Run(() => SendPing(window, "app.activity", new AppActivityPayload(active)))
+                .OnFailure(ex => Log.Debug(ex, "Could not send the picker activity"));
+        }
+    }
+
+    private void OnMainMinimized()
+    {
+        _mainMinimized = true;
+
+        if (SettingsService.Instance.Current.ReducesUsageInBackground && !_mainHidden)
+        {
+            _minimizeSuspended = true;
+            RunOnMainWindow(() => Try.Run(() => _pageSuspension?.Hidden()));
+        }
+
+        UpdateActivity();
+    }
+
+    private void OnMainRestored()
+    {
+        _mainMinimized = false;
+        _mainHidden = false;
+        _mainFocused = true;
+
+        if (_minimizeSuspended)
+        {
+            _minimizeSuspended = false;
+            RunOnMainWindow(() => Try.Run(() => _pageSuspension?.Shown()));
+        }
+
+        UpdateActivity();
     }
 
     /// <summary>
@@ -568,7 +714,9 @@ internal partial class WindowManager
                 Log.Information("Main window closing -> hiding to the tray");
                 HideMainWindow();
                 return true;
-            });
+            })
+            .RegisterMinimizedHandler((_, _) => OnMainMinimized())
+            .RegisterRestoredHandler((_, _) => OnMainRestored());
 
         if (IconPath is { Length: > 0 } icon)
             window.SetIconFile(icon);
@@ -626,6 +774,8 @@ internal partial class WindowManager
         WebViewEvents.Attach(window);
         window.Load(AppUrl);
         _mainWindow = window;
+        _mainHidden = Picker is null && !ShowMainWindowOnStartup;
+        _mainMinimized = _mainHidden;
 
         if (Picker is null)
         {
@@ -675,8 +825,11 @@ internal partial class WindowManager
     public void HideMainWindow()
     {
         Log.Information("Hiding the main window");
+        _mainHidden = true;
+        _minimizeSuspended = false;
         RunOnMainWindow(() => Hide(_mainWindow!));
         _pageSuspension?.Hidden();
+        UpdateActivity();
 
         // A hidden window has nothing to draw, so it is a good moment to hand the heap back.
         if (SettingsService.Instance.Current.TrimOnTray)
@@ -703,8 +856,9 @@ internal partial class WindowManager
             _startupPaths.Add(path);
 
         // Before the first render there is no UI thread to invoke on yet: the window is about to be
-        // shown anyway, and the pending paths are flushed when the interface reports ready.
-        if (!_mainWindowReady)
+        // shown anyway, and the pending paths are flushed when the interface reports ready. Once
+        // the page has loaded, a hidden or suspended window has to be shown and resumed first.
+        if (!_everReady)
         {
             _pendingPaths.Add((path, startup));
             return;
@@ -744,8 +898,11 @@ internal partial class WindowManager
             return;
 
         _hideWhenRendered = false;
+        _mainHidden = true;
+        _minimizeSuspended = false;
         RunOnMainWindow(() => Hide(window));
         _pageSuspension?.Hidden();
+        UpdateActivity();
     }
 
     private void FlushPendingPaths()
@@ -888,6 +1045,17 @@ internal partial class WindowManager
                 // Closing the window is the same answer as cancelling.
                 CompletePicker(session, []);
                 return false;
+            })
+            .RegisterMinimizedHandler((_, _) =>
+            {
+                session.Minimized = true;
+                UpdateActivity();
+            })
+            .RegisterRestoredHandler((_, _) =>
+            {
+                session.Minimized = false;
+                session.Focused = true;
+                UpdateActivity();
             });
 
         if (IconPath is { Length: > 0 } icon)
@@ -941,12 +1109,27 @@ internal partial class WindowManager
         session.Completed = true;
         session.Result.TrySetResult(new PickOpenPayload([.. paths]));
 
+        PhotinoWindow? window;
+        bool last;
         lock (_pickerGate)
         {
-            var window = _pickerWindows.FirstOrDefault(pair => ReferenceEquals(pair.Value, session)).Key;
+            window = _pickerWindows.FirstOrDefault(pair => ReferenceEquals(pair.Value, session)).Key;
+            last = false;
 
             if (window is not null)
+            {
                 _pickerWindows.Remove(window);
+                last = _pickerWindows.Count == 0;
+            }
+        }
+
+        if (window is not null)
+        {
+            // Closing the last picker hands focus back to the main window; do not flash it inactive.
+            if (last && _mainWindow is not null)
+                _mainFocused = true;
+
+            UpdateActivity();
         }
     }
 
@@ -971,6 +1154,21 @@ internal partial class WindowManager
         // Showing the window cancels a pending hide-to-tray start, so a tray that failed after the
         // window was told to start hidden cannot hide it again once the interface reports in.
         _hideWhenRendered = false;
+
+        if (ReferenceEquals(window, _mainWindow))
+        {
+            _mainHidden = false;
+            _mainMinimized = false;
+            _mainFocused = true;
+
+            if (_minimizeSuspended)
+            {
+                _minimizeSuspended = false;
+                Try.Run(() => _pageSuspension?.Shown());
+            }
+
+            UpdateActivity();
+        }
 
         if (OperatingSystem.IsWindows())
         {

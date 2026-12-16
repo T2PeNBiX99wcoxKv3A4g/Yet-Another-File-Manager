@@ -1049,6 +1049,8 @@
   "opens_the_undo_history_of_this_session": "開啟本次工作階段的操作記錄。",
   "heap_threshold_mb": "堆積門檻 (MB)",
   "automatic_trim": "自動整理",
+  "reduce_usage_in_background": "在背景減少資源使用",
+  "pauses_rendering_media_and_background_work_while_unfocused_covered_minimized_or_hidden": "視窗失去焦點、被遮擋、最小化或隱藏時，暫停渲染、媒體預覽與背景工作。",
   "opens_the_recycle_bin_page": "開啟資源回收筒頁面。",
   "seconds_between_background_memory_checks": "背景檢查之間隔秒數。",
   "opens_the_settings_page": "開啟設定頁面。",

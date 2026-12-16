@@ -137,9 +137,15 @@ internal partial class FolderMeasureService
 
     private bool _flushScheduled;
     private Timer? _flushTimer;
+    private TaskCompletionSource _activityGate;
 
     private FolderMeasureService()
     {
+        _activityGate = AppActivity.Instance.IsActive
+            ? CompletedActivity()
+            : new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        AppActivity.Instance.Changed += OnActivityChanged;
+
         for (var index = 0; index < Workers; index++)
             _ = Task.Run(() => WorkAsync(slow: false));
 
@@ -148,6 +154,32 @@ internal partial class FolderMeasureService
 
         for (var index = 0; index < WalkWorkers; index++)
             _ = Task.Run(WalkWorkerAsync);
+    }
+
+    private static TaskCompletionSource CompletedActivity()
+    {
+        var source = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        source.SetResult();
+        return source;
+    }
+
+    /// <summary>Wakes the walkers on return; a new gate holds them again while inactive.</summary>
+    private void OnActivityChanged(bool active)
+    {
+        if (active)
+        {
+            Volatile.Read(ref _activityGate).TrySetResult();
+            return;
+        }
+
+        if (Volatile.Read(ref _activityGate).Task.IsCompleted)
+            Interlocked.Exchange(ref _activityGate, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+    }
+
+    private async Task WaitForActivityAsync()
+    {
+        while (!AppActivity.Instance.IsActive)
+            await Volatile.Read(ref _activityGate).Task.ConfigureAwait(false);
     }
 
     /// <summary>
@@ -376,6 +408,7 @@ internal partial class FolderMeasureService
     {
         while (true)
         {
+            await WaitForActivityAsync().ConfigureAwait(false);
             Measurement item;
 
             try
@@ -446,7 +479,9 @@ internal partial class FolderMeasureService
     {
         while (true)
         {
-            await _jobSignal.WaitAsync();
+            await WaitForActivityAsync().ConfigureAwait(false);
+            await _jobSignal.WaitAsync().ConfigureAwait(false);
+            await WaitForActivityAsync().ConfigureAwait(false);
 
             lock (_jobsGate)
             {
@@ -562,6 +597,7 @@ internal partial class FolderMeasureService
     {
         while (true)
         {
+            await WaitForActivityAsync().ConfigureAwait(false);
             WalkNode node;
 
             try

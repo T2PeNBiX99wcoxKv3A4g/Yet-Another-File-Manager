@@ -79,6 +79,32 @@ internal partial class DirectoryWatcher
     private int _focusAuditing;
     private int _polling;
 
+    private DirectoryWatcher()
+    {
+        AppActivity.Instance.Changed += OnActivityChanged;
+    }
+
+    /// <summary>Stops the idle timers while the window is in the background and wakes them on return.</summary>
+    private void OnActivityChanged(bool active)
+    {
+        lock (_gate)
+        {
+            if (_audit is null && _focusAudit is null && _poll is null)
+                return;
+
+            ApplyTimerStateLocked(active);
+        }
+    }
+
+    private void ApplyTimerStateLocked(bool active)
+    {
+        var soon = TimeSpan.FromMilliseconds(1);
+
+        _audit?.Change(active ? soon : Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        _focusAudit?.Change(active ? soon : Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        _poll?.Change(active ? soon : Timeout.InfiniteTimeSpan, active ? PollInterval : Timeout.InfiniteTimeSpan);
+    }
+
     /// <summary>Replaces one surface's list; the watched set becomes the union of all surfaces.</summary>
     public void Watch(IReadOnlyList<string> paths, string? owner = null)
     {
@@ -131,6 +157,9 @@ internal partial class DirectoryWatcher
                 _audit ??= new(_ => Audit(), null, AuditInterval, Timeout.InfiniteTimeSpan);
                 _focusAudit ??= new(_ => AuditFocus(), null, FocusAuditInterval, Timeout.InfiniteTimeSpan);
                 _poll ??= new(_ => Poll(), null, PollInterval, PollInterval);
+
+                if (!AppActivity.Instance.IsActive)
+                    ApplyTimerStateLocked(false);
             }
             else
             {
@@ -174,7 +203,7 @@ internal partial class DirectoryWatcher
     /// </summary>
     private void Audit()
     {
-        if (Interlocked.Exchange(ref _auditing, 1) == 1)
+        if (!AppActivity.Instance.IsActive || Interlocked.Exchange(ref _auditing, 1) == 1)
             return;
 
         _ = Task.Run(async () =>
@@ -211,7 +240,8 @@ internal partial class DirectoryWatcher
                 var next = TimeSpan.FromMilliseconds(Math.Max(AuditInterval.TotalMilliseconds, elapsed * 4));
 
                 lock (_gate)
-                    _audit?.Change(next, Timeout.InfiniteTimeSpan);
+                    _audit?.Change(AppActivity.Instance.IsActive ? next : Timeout.InfiniteTimeSpan,
+                        Timeout.InfiniteTimeSpan);
             }
         });
     }
@@ -223,7 +253,7 @@ internal partial class DirectoryWatcher
     /// </summary>
     private void AuditFocus()
     {
-        if (Interlocked.Exchange(ref _focusAuditing, 1) == 1)
+        if (!AppActivity.Instance.IsActive || Interlocked.Exchange(ref _focusAuditing, 1) == 1)
             return;
 
         _ = Task.Run(async () =>
@@ -254,7 +284,8 @@ internal partial class DirectoryWatcher
                 var next = TimeSpan.FromMilliseconds(Math.Max(FocusAuditInterval.TotalMilliseconds, elapsed * 10));
 
                 lock (_gate)
-                    _focusAudit?.Change(next, Timeout.InfiniteTimeSpan);
+                    _focusAudit?.Change(AppActivity.Instance.IsActive ? next : Timeout.InfiniteTimeSpan,
+                        Timeout.InfiniteTimeSpan);
             }
         });
     }
@@ -293,7 +324,7 @@ internal partial class DirectoryWatcher
     /// </summary>
     private void Poll()
     {
-        if (Interlocked.Exchange(ref _polling, 1) == 1)
+        if (!AppActivity.Instance.IsActive || Interlocked.Exchange(ref _polling, 1) == 1)
             return;
 
         try

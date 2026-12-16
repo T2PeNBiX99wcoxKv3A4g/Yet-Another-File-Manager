@@ -1,3 +1,4 @@
+import {isActive, subscribeActivity} from "../ui/activity";
 import {useEffect, useLayoutEffect, useRef, useState} from "react";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {liveVideoBase} from "../api/files";
@@ -91,6 +92,9 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
     const durationRef = useRef(0);
     const autoplayRef = useRef(videoAutoplay);
     const volumeRef = useRef(volume);
+    const statusRef = useRef(status);
+    const playingRef = useRef(playing);
+    const resumeOnActiveRef = useRef(false);
     const audioContextRef = useRef<AudioContext | null>(null);
     const gainNodeRef = useRef<GainNode | null>(null);
     const sourcesRef = useRef<AudioBufferSourceNode[]>([]);
@@ -111,6 +115,8 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
 
     autoplayRef.current = videoAutoplay;
     volumeRef.current = volume;
+    statusRef.current = status;
+    playingRef.current = playing;
 
     /** Stops and forgets every queued audio chunk; called on pause, seek and close. */
     const stopAudio = () => {
@@ -360,6 +366,51 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
         fade.fadeTo(volume);
     }, [volume]);
 
+    /** Pauses the decoder and audio when the window goes to the background; resumes if it was playing. */
+    useEffect(() => subscribeActivity((nowActive) => {
+        if (!nowActive) {
+            if (pausingRef.current) {
+                pausingRef.current = false;
+                sendCommand({type: "pause"});
+                stopAudio();
+                fade.cancel();
+                fade.snap(volumeRef.current);
+                setPlaying(false);
+                return;
+            }
+
+            if (!playingRef.current)
+                return;
+
+            resumeOnActiveRef.current = true;
+            acceptAudioRef.current = false;
+            fade.cancel();
+            sendCommand({type: "pause"});
+            stopAudio();
+            fade.snap(volumeRef.current);
+            setPlaying(false);
+            return;
+        }
+
+        if (!resumeOnActiveRef.current)
+            return;
+
+        resumeOnActiveRef.current = false;
+
+        if (statusRef.current !== "ready" || endedRef.current)
+            return;
+
+        pausingRef.current = false;
+        fade.snap(0);
+        acceptAudioRef.current = true;
+        if (volumeRef.current > 0)
+            ensureAudio();
+        sendCommand({type: "play"});
+        setPlaying(true);
+        if (volumeRef.current > 0)
+            fade.fadeTo(volumeRef.current);
+    }), []);
+
     useEffect(() => () => {
         // One worker per mounted player: tear it down with the component, not on path changes.
         pausingRef.current = false;
@@ -509,7 +560,7 @@ export function NativeVideoStage({path, poster, videoAudio, videoAutoplay}: Nati
                     setDuration(total);
                     setStatus("ready");
 
-                    if (autoplayRef.current) {
+                    if (autoplayRef.current && isActive()) {
                         endedRef.current = false;
                         pausingRef.current = false;
                         fade.snap(0);

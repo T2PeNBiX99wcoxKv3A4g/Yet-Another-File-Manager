@@ -163,6 +163,8 @@ public sealed record AppSettings(
     int? MemoryTrimIntervalSeconds = null,
     [property: Setting(Comment = "Collect the heap once the window is hidden to the tray.")]
     bool? MemoryTrimOnTray = null,
+    [property: Setting(Comment = "Reduce CPU, GPU and memory use while the window is unfocused, covered, minimized or hidden.")]
+    bool? ReduceUsageInBackground = null,
     [property: Setting(Comment = "Pinned tabs, by their place in the saved open tabs; they reopen even when restoring tabs is off.")]
     List<int>? PinnedTabs = null,
     [property: Setting(Comment = "Groups of the saved open tabs: name, colour, collapse state and member places.")]
@@ -259,6 +261,7 @@ public sealed record AppSettings(
             MemoryTrimThresholdMb = 256,
             MemoryTrimIntervalSeconds = 15,
             MemoryTrimOnTray = false,
+            ReduceUsageInBackground = true,
             DirectoryIndexSizeDays = 1,
             ContextMenuHidden = [],
             ExtractNestedArchives = false,
@@ -296,6 +299,10 @@ public sealed record AppSettings(
 
     [JsonIgnore]
     public bool TrimOnTray => MemoryTrimOnTray ?? false;
+
+    /// <summary>Pauses rendering, media and background work while the window is not in front.</summary>
+    [JsonIgnore]
+    public bool ReducesUsageInBackground => ReduceUsageInBackground ?? true;
 
     [JsonIgnore]
     public Dictionary<string, string> Overrides => ExtensionIcons ?? [];

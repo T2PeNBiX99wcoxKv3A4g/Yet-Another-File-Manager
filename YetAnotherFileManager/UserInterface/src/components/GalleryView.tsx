@@ -86,6 +86,8 @@ interface GalleryViewProps {
  * A wall of thumbnails from the configured folders, newest first, grouped by day. Selection,
  * keyboard handling and the context menu are the file browser's own grid, not a copy of it.
  */
+import {isActive, useActivity} from "../ui/activity";
+
 export function GalleryView({
                                 openOnSingleClick = false,
                                 showCheckboxes = true,
@@ -110,6 +112,7 @@ export function GalleryView({
                                 onStatusChange,
                             }: GalleryViewProps) {
     const t = useTranslation();
+    const active = useActivity();
     const selectionMenu = useSelectionMenu("gallery");
     const [entries, setEntries] = useState<GalleryEntry[]>([]);
     const [total, setTotal] = useState(0);
@@ -175,7 +178,7 @@ export function GalleryView({
      * filling while the user is still looking at pictures that are already there.
      */
     const loadMore = useCallback(async () => {
-        if (loadingRef.current || loadingMore.current || entriesRef.current.length >= totalRef.current)
+        if (!isActive() || loadingRef.current || loadingMore.current || entriesRef.current.length >= totalRef.current)
             return;
 
         const token = generation.current;
@@ -258,12 +261,12 @@ export function GalleryView({
     // appended in a transition, so the wall stays scrollable while they arrive. A library too big to
     // hold at once keeps its pages on demand.
     useEffect(() => {
-        if (entries.length >= total || entries.length >= EagerLimit)
+        if (!active || entries.length >= total || entries.length >= EagerLimit)
             return;
 
         const timer = window.setTimeout(() => void loadMore(), entries.length === 0 ? 0 : 180);
         return () => window.clearTimeout(timer);
-    }, [entries.length, total, loadMore]);
+    }, [active, entries.length, total, loadMore]);
 
     const listing = useMemo<DirectoryListing>(() => ({
         path: "",

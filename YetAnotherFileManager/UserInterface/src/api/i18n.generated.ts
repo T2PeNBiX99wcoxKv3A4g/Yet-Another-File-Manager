@@ -686,6 +686,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "path": true;
         "pattern": true;
         "pause": true;
+        "pauses_rendering_media_and_background_work_while_unfocused_covered_minimized_or_hidden": true;
         "pdf": true;
         "permanently_delete_1_item": true;
         "permanently_delete_1_item_this_cannot_be_undone": true;
@@ -761,6 +762,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "recycle_bin": true;
         "red": true;
         "redo": true;
+        "reduce_usage_in_background": true;
         "refresh": true;
         "register": true;
         "registers_this_app_for_folder_opens_on_this_account_explorer_stays_available_from_the_context_menu_on_linux_this_sets_the_inode_directory_default": true;

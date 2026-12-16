@@ -1049,6 +1049,8 @@
   "opens_the_undo_history_of_this_session": "Opens the undo history of this session.",
   "heap_threshold_mb": "Heap threshold (MB)",
   "automatic_trim": "Automatic trim",
+  "reduce_usage_in_background": "Reduce usage in the background",
+  "pauses_rendering_media_and_background_work_while_unfocused_covered_minimized_or_hidden": "Pauses rendering, media previews and background work while the window is unfocused, covered, minimized or hidden.",
   "opens_the_recycle_bin_page": "Opens the Recycle Bin page.",
   "seconds_between_background_memory_checks": "Seconds between background checks.",
   "opens_the_settings_page": "Opens the Settings page.",

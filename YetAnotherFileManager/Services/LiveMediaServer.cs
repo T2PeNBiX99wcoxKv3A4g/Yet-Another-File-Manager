@@ -35,6 +35,37 @@ internal static class LiveMediaServer
     private static string? _baseUrl;
     private static string? _token;
     private static int _sessions;
+    private static readonly Lock SessionGate = new();
+    private static readonly HashSet<NativeVideoSession> ActiveSessions = [];
+
+    /// <summary>Stops every active decoder while the window is in the background.</summary>
+    private static void PauseSessions()
+    {
+        List<NativeVideoSession> sessions;
+
+        lock (SessionGate)
+            sessions = [.. ActiveSessions];
+
+        foreach (var session in sessions)
+            session.Pause();
+    }
+
+    private static void RegisterSession(NativeVideoSession session)
+    {
+        lock (SessionGate)
+        {
+            ActiveSessions.Add(session);
+
+            if (!AppActivity.Instance.IsActive)
+                session.Pause();
+        }
+    }
+
+    private static void UnregisterSession(NativeVideoSession session)
+    {
+        lock (SessionGate)
+            ActiveSessions.Remove(session);
+    }
 
     /// <summary>Whether the loopback server has been started.</summary>
     public static bool Running => _app is not null;
@@ -111,6 +142,11 @@ internal static class LiveMediaServer
         _token = token;
         _app = app;
         Volatile.Write(ref _baseUrl, $"ws://127.0.0.1:{port}/{token}");
+        AppActivity.Instance.Changed += active =>
+        {
+            if (!active)
+                PauseSessions();
+        };
         Log.Information("Live video server listening on loopback port {Port}", port);
     }
 
@@ -204,6 +240,8 @@ internal static class LiveMediaServer
                 message => SendText(queue.Writer,
                     "{\"type\":\"error\",\"message\":\"" + JsonEncodedText.Encode(message).ToString() + "\"}"));
 
+            RegisterSession(session);
+
             while (socket.State == WebSocketState.Open)
             {
                 var result = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), token);
@@ -234,7 +272,11 @@ internal static class LiveMediaServer
         }
         finally
         {
-            session?.Dispose();
+            if (session is not null)
+            {
+                UnregisterSession(session);
+                session.Dispose();
+            }
 
             // Let the writer send what the decoder already handed over, in order, before closing.
             queue.Writer.TryComplete();

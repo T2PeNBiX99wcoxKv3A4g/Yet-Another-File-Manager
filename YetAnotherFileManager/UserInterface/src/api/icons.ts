@@ -380,7 +380,14 @@ interface ThumbnailJob {
 
 const thumbnailJobs = new Map<string, ThumbnailJob>();
 const thumbnailQueue: ThumbnailJob[] = [];
+import {isActive, subscribeActivity} from "../ui/activity";
+
 let thumbnailActive = 0;
+
+/** Wake queued thumbnail loads again once the window is back in front. */
+subscribeActivity(() => {
+    if (isActive()) pumpThumbnails();
+});
 
 /** Stores a loaded URL and drops the least recently used one past the budget. */
 function rememberThumbnail(url: string) {
@@ -398,6 +405,9 @@ function rememberThumbnail(url: string) {
 
 /** Starts queued thumbnails while a load slot is free, visible ones before the preload margin. */
 function pumpThumbnails() {
+    if (!isActive())
+        return;
+
     while (thumbnailActive < ThumbnailLoads && thumbnailQueue.length > 0) {
         let best = 0;
 

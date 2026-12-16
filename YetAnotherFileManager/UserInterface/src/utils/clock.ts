@@ -1,3 +1,5 @@
+import {isActive, subscribeActivity} from "../ui/activity";
+
 /**
  * One clock for every timestamp on screen. A relative time ("3 minutes ago") only stays right if
  * something re-renders it, so the components that show one subscribe here and the interval runs
@@ -9,11 +11,17 @@ const listeners = new Set<() => void>();
 let timer: number | null = null;
 
 const tick = () => {
+    if (!isActive()) return;
+
     now = Date.now();
 
     for (const listener of listeners)
         listener();
 };
+
+subscribeActivity((active) => {
+    if (active) tick();
+});
 
 export function subscribeClock(listener: () => void): () => void {
     listeners.add(listener);

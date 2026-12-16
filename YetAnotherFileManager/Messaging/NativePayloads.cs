@@ -234,6 +234,12 @@ internal sealed record PickOpenRequest(string Mode, List<string>? Extensions, st
 /// <summary>Body for <c>pick.open</c>: the chosen paths, empty when the window was cancelled.</summary>
 internal sealed record PickOpenPayload(List<string> Paths);
 
+/// <summary>Body for <c>app.activity</c>: whether the window should render at full pace.</summary>
+internal sealed record AppActivityPayload(bool Active);
+
+/// <summary>Body for <c>app.focus</c>: whether the page has keyboard focus.</summary>
+internal sealed record AppFocusPayload(bool Focused);
+
 /// <summary>A native window's outer rectangle, in the platform's pixels.</summary>
 internal sealed record WindowBoundsPayload(int Left, int Top, int Width, int Height);
 

@@ -607,6 +607,13 @@
       ],
       "description": "Collect the heap once the window is hidden to the tray."
     },
+    "reduceUsageInBackground": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "Reduce CPU, GPU and memory use while the window is unfocused, covered, minimized or hidden."
+    },
     "pinnedTabs": {
       "type": [
         "array",

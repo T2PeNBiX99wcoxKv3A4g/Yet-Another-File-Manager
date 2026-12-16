@@ -435,6 +435,8 @@ function shared(): Controller {
     return controller;
 }
 
+import {subscribeActivity} from "./activity";
+
 /**
  * Installs the wheel handling once per page; calling it again does nothing. With
  * `prefers-reduced-motion: reduce` the listener is not added at all, and it is removed again if the
@@ -442,6 +444,8 @@ function shared(): Controller {
  */
 export function installSmoothScroll() {
     shared().install();
+
+    subscribeActivity(() => shared().cancel());
 }
 
 /**

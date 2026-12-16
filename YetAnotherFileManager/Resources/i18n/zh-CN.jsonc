@@ -1049,6 +1049,8 @@
   "opens_the_undo_history_of_this_session": "打开本次会话的操作记录。",
   "heap_threshold_mb": "堆阈值 (MB)",
   "automatic_trim": "自动整理",
+  "reduce_usage_in_background": "在后台减少资源占用",
+  "pauses_rendering_media_and_background_work_while_unfocused_covered_minimized_or_hidden": "窗口失去焦点、被遮挡、最小化或隐藏时，暂停渲染、媒体预览和后台工作。",
   "opens_the_recycle_bin_page": "打开回收站页面。",
   "seconds_between_background_memory_checks": "后台检查之间的秒数。",
   "opens_the_settings_page": "打开设置页面。",

@@ -192,6 +192,8 @@ export interface AppSettings {
     memoryTrimIntervalSeconds: number;
     /** Collect the heap once the window is hidden to the tray. */
     memoryTrimOnTray: boolean;
+    /** Reduce CPU, GPU and memory use while the window is unfocused, covered, minimized or hidden. */
+    reduceUsageInBackground: boolean;
     /** Also extract the archives an extraction left behind, one level deep. Off by default. */
     extractNestedArchives: boolean;
     /** Delete an inner archive once it has been extracted. */

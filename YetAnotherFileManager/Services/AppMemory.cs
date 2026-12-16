@@ -23,6 +23,58 @@ internal static partial class AppMemory
 
     private static int _bloated;
 
+    private static readonly Lock TrimGate = new();
+    private static CancellationTokenSource? _pendingTrim;
+
+    /// <summary>Schedules one background trim per inactive episode, cancelled on return.</summary>
+    private static void OnActivityChanged(bool active)
+    {
+        CancellationTokenSource? previous;
+
+        lock (TrimGate)
+        {
+            previous = _pendingTrim;
+            _pendingTrim = null;
+        }
+
+        previous?.Cancel();
+
+        if (active || !SettingsService.Instance.Current.ReducesUsageInBackground)
+            return;
+
+        var current = new CancellationTokenSource();
+
+        lock (TrimGate)
+            _pendingTrim = current;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(10), current.Token).ConfigureAwait(false);
+
+                if (!AppActivity.Instance.IsActive || !SettingsService.Instance.Current.ReducesUsageInBackground)
+                    return;
+
+                Trim();
+            }
+            catch (OperationCanceledException)
+            {
+                // The window came back before the delay ended.
+            }
+            finally
+            {
+                lock (TrimGate)
+                {
+                    if (ReferenceEquals(_pendingTrim, current))
+                        _pendingTrim = null;
+                }
+
+                current.Dispose();
+            }
+        });
+    }
+
     public static MemoryPayload Report()
     {
         using var process = Process.GetCurrentProcess();
@@ -99,6 +151,8 @@ internal static partial class AppMemory
     /// </summary>
     public static void Start()
     {
+        AppActivity.Instance.Changed += OnActivityChanged;
+
         _ = Task.Run(async () =>
         {
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
@@ -108,7 +162,7 @@ internal static partial class AppMemory
             {
                 var settings = SettingsService.Instance.Current;
 
-                if (!settings.AutoTrimMemory)
+                if (!settings.AutoTrimMemory || !AppActivity.Instance.IsActive)
                 {
                     _bloated = 0;
                     waited = 0;

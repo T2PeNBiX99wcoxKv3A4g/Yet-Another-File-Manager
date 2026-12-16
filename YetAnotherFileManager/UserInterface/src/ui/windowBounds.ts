@@ -1,5 +1,6 @@
 import {useEffect, useState} from "react";
 import {Native} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
+import {useActivity} from "./activity";
 
 /** A viewport's rectangle in desktop CSS pixels. */
 export interface WindowRect {
@@ -36,9 +37,10 @@ const near = (first: WindowRect, second: WindowRect) =>
  */
 export function useMainWindowBackdrop(): WindowRect | null {
     const [bounds, setBounds] = useState<WindowRect | null>(null);
+    const active = useActivity();
 
     useEffect(() => {
-        if (!Native.available)
+        if (!active || !Native.available)
             return;
 
         let frame = 0;
@@ -102,7 +104,7 @@ export function useMainWindowBackdrop(): WindowRect | null {
             gone = true;
             cancelAnimationFrame(frame);
         };
-    }, []);
+    }, [active]);
 
     return bounds;
 }

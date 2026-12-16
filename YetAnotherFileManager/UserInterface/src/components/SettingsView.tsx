@@ -3591,6 +3591,26 @@ export function SettingsView({
 
                         <Row>
                             <RowText>
+                                <Label>{t("reduce_usage_in_background")}</Label>
+                                <Note>{t("pauses_rendering_media_and_background_work_while_unfocused_covered_minimized_or_hidden")}</Note>
+                            </RowText>
+                            <RowEnd>
+                                <Toggle
+                                    $on={settings?.reduceUsageInBackground ?? configDefaults().reduceUsageInBackground}
+                                    disabled={!settings}
+                                    onClick={() => void update({
+                                        reduceUsageInBackground: !(settings?.reduceUsageInBackground
+                                            ?? configDefaults().reduceUsageInBackground)
+                                    })}
+                                    type="button"
+                                >
+                                    <Knob/>
+                                </Toggle>
+                            </RowEnd>
+                        </Row>
+
+                        <Row>
+                            <RowText>
                                 <Label>{t("automatic_trim")}</Label>
                                 <Note>{t("gives_the_heap_back_in_the_background_when_it_stays_above_the_threshold")}</Note>
                             </RowText>
