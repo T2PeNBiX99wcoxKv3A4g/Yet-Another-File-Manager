@@ -44,19 +44,27 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $ui = Join-Path $root 'YetAnotherFileManager/UserInterface'
 $project = Join-Path $root 'YetAnotherFileManager/YetAnotherFileManager.csproj'
-$exe = Join-Path $root 'YetAnotherFileManager/bin/Debug/net11.0/YetAnotherFileManager.exe'
+# This folder is deliberately separate from bin/Debug/net11.0. That plain build output stays
+# framework-dependent and uses the installed .NET runtime; publishing this self-contained copy
+# into the same folder used to leave its app-local hostfxr/coreclr beside a framework-dependent
+# runtimeconfig.json, so the apphost looked for the shared framework only in its own folder and
+# prompted to install .NET even though the runtime was already installed.
+$debugOutput = Join-Path $root 'YetAnotherFileManager/bin/Debug/run'
+$exe = Join-Path $debugOutput 'YetAnotherFileManager.exe'
 
 # ---- Build ------------------------------------------------------------------------------------
 
 if ($Build) {
     Write-Host 'Building the debug configuration...'
 
-    # Debug is not self-contained in the project, but the apphost beside the exe looks for the
-    # runtime in its own folder (the debug output is not the shared framework). A plain build leaves
-    # the folder without those files, and switching between a RID build and a plain one deletes
-    # them, so the debug build is published with its runtime instead.
+    # Debug is not self-contained in the project, but this launch needs its runtime beside the
+    # apphost so the window does not depend on a machine-wide install. Keep that publish in its own
+    # folder; mixing it with the plain bin/Debug/net11.0 output breaks the latter.
+    if (Test-Path $debugOutput) {
+        Remove-Item -Recurse -Force $debugOutput
+    }
     & dotnet publish $project -c Debug -r win-x64 -p:SelfContained=true -p:PublishSingleFile=false `
-        -p:PublishTrimmed=false -o (Split-Path $exe -Parent)
+        -p:PublishTrimmed=false -o $debugOutput
     if ($LASTEXITCODE -ne 0) {
         throw "dotnet publish failed with $LASTEXITCODE"
     }
