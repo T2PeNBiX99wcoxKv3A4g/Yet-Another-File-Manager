@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.88.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.88.0..v0.88.1) - 2026-12-16
+
+### 🐛 Bug Fixes
+
+- Fill overview banner behind sidebar and refresh screenshots - ([ffdc1b0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/ffdc1b00446f0834a81a243daab0f3ae60a2d4cc))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([c6e76de](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/c6e76dec52ae28eb4cb27f49db86948184cbe216))
+
+
 ## [0.88.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.87.0..v0.88.0) - 2026-12-16
 
 ### ⛰️  Features
