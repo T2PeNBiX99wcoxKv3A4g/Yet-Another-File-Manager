@@ -39,6 +39,8 @@ A desktop file manager with tabs, archives, tags and a gallery in one window.
 - **Gallery** — the folders you point it at, grouped by day, opened at full size on double click.
 - **Archives** — open ZIP, 7z, RAR, TAR and the formats 7-Zip reads as folders, split volumes and
   passwords included; create ZIP, 7z or TAR, with AES and volumes, and a method of your choice for ZIP.
+  Unity `.unitypackage` files open as the original project tree from each asset's `pathname` (files
+  with their `.meta`, folder entries as folders), with the package `preview.png` hidden.
 - **Sharing** — offer a folder to paired devices in this app, or to any browser on the network.
 - **Recycle bin** — restore, delete for good, and see the leftovers of every profile, not just yours.
 - **Undo history** — the status center lists what this session did, and any entry can be undone.

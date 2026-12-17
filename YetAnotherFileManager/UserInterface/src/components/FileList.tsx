@@ -173,6 +173,8 @@ interface FileListProps {
     favoritePaths?: string[];
     /** Extracts the archives selected in the list to the chosen place. */
     onExtractArchive?: (paths: string[], options: ArchiveExtractOptions) => void;
+    /** Extracts selected entries from inside an archive view into a folder on disk. */
+    onExtractArchiveEntries?: (paths: string[], base: "here" | "choose") => void;
     onOpenAsArchive?: (path: string) => void;
     onAddToStartMenu?: (path: string, scope: "user" | "machine", pin: boolean) => void;
     /** Called after a paste, so the tray can drop entries the move consumed. */
@@ -359,6 +361,7 @@ export function FileList({
                              onRemoveFavorite,
                              favoritePaths,
                              onExtractArchive,
+                             onExtractArchiveEntries,
                              onOpenAsArchive,
                              onAddToStartMenu,
                              onPaste,
@@ -2557,6 +2560,7 @@ export function FileList({
                             onRemoveFavorite={onRemoveFavorite}
                             favoritePaths={favoritePaths}
                             onExtractArchive={onExtractArchive}
+                            onExtractArchiveEntries={onExtractArchiveEntries}
                             onOpenAsArchive={onOpenAsArchive}
                             onAddToStartMenu={onAddToStartMenu}
                             onArchiveCreated={archiveCreated}
@@ -2875,6 +2879,7 @@ export function FileList({
                         onRemoveFavorite={onRemoveFavorite}
                         favoritePaths={favoritePaths}
                         onExtractArchive={onExtractArchive}
+                        onExtractArchiveEntries={onExtractArchiveEntries}
                             onOpenAsArchive={onOpenAsArchive}
                             onAddToStartMenu={onAddToStartMenu}
                         onArchiveCreated={archiveCreated}

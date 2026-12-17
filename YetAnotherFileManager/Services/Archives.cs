@@ -621,6 +621,170 @@ internal static class Archives
     }
 
     /// <summary>
+    ///     Extracts only the selected entries of an archive into <paramref name="target" />, keeping
+    ///     each entry's path from the archive root. Folders carry their children and empty directories
+    ///     are created; files that already exist in the target are left alone. The archive is only read.
+    /// </summary>
+    public static IReadOnlyList<string> ExtractEntries(string archivePath, IReadOnlyList<string> virtualPaths,
+        string target, int codePage = 0, string? password = null,
+        Action<long, long, string>? progress = null, CancellationToken cancellationToken = default)
+    {
+        var archive = Path.GetFullPath(archivePath);
+        var root = Path.GetFullPath(target).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+
+        var selected = new List<(string VirtualPath, string Relative)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var virtualPath in virtualPaths ?? [])
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (string.IsNullOrWhiteSpace(virtualPath) || !TrySplit(virtualPath, out var pathArchive, out var inner)
+                || inner.Length == 0
+                || !string.Equals(Path.GetFullPath(pathArchive), archive, PathComparison.Comparison))
+                throw new FileNotFoundException(Localization.Get("the_path_is_not_inside_an_archive"), virtualPath);
+
+            var relative = RelativeInnerPath(inner);
+
+            if (seen.Add(relative))
+                selected.Add((virtualPath, relative));
+        }
+
+        if (selected.Count == 0)
+            return [];
+
+        EnsureReadable(archive);
+        var listings = new Dictionary<string, FsListPayload>(StringComparer.OrdinalIgnoreCase);
+
+        FsListPayload Listing(string directory)
+        {
+            var key = NormalizeKey(directory);
+
+            if (!listings.TryGetValue(key, out var listing))
+                listings[key] = listing = List(archive, directory, codePage, password);
+
+            return listing;
+        }
+
+        static string InnerOf(string virtualPath) =>
+            TrySplit(virtualPath, out _, out var inner) ? inner : "";
+
+        FileEntry? FindEntry(string virtualPath)
+        {
+            if (!TrySplit(virtualPath, out _, out var inner) || inner.Length == 0)
+                return null;
+
+            var parent = Path.GetDirectoryName(inner) ?? "";
+            var name = Path.GetFileName(inner);
+
+            return Listing(parent).Entries.FirstOrDefault(entry =>
+                string.Equals(entry.Name, name, StringComparison.OrdinalIgnoreCase));
+        }
+
+        var items = new List<(string VirtualPath, string Relative, bool IsDirectory, long Size, long Modified)>();
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void AddItem(string virtualPath, string relative, bool isDirectory, long size, long modified)
+        {
+            if (known.Add(relative))
+                items.Add((virtualPath, relative, isDirectory, size, modified));
+        }
+
+        void WalkFolder(string virtualPath, string relative)
+        {
+            foreach (var child in Listing(InnerOf(virtualPath)).Entries)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var childRelative = Path.Combine(relative, child.Name);
+                SafeDestination(root, childRelative);
+
+                if (!child.IsDirectory)
+                {
+                    AddItem(child.FullPath, childRelative, false, child.Size, child.Modified);
+                    continue;
+                }
+
+                AddItem(child.FullPath, childRelative, true, 0, child.Modified);
+                WalkFolder(child.FullPath, childRelative);
+            }
+        }
+
+        foreach (var (virtualPath, relative) in selected)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var entry = FindEntry(virtualPath)
+                        ?? throw new FileNotFoundException(
+                            Localization.Get("the_file_is_no_longer_in_the_archive"), virtualPath);
+
+            if (!entry.IsDirectory)
+            {
+                AddItem(entry.FullPath, relative, false, entry.Size, entry.Modified);
+                continue;
+            }
+
+            AddItem(entry.FullPath, relative, true, 0, entry.Modified);
+            WalkFolder(entry.FullPath, relative);
+        }
+
+        Directory.CreateDirectory(root);
+        var written = new List<string>();
+        var total = items.Sum(item => item.IsDirectory ? 0 : Math.Max(item.Size, 0));
+        var done = 0L;
+
+        foreach (var item in items)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var destination = SafeDestination(root, item.Relative);
+
+            if (item.IsDirectory)
+            {
+                if (!File.Exists(destination))
+                    Directory.CreateDirectory(destination);
+
+                continue;
+            }
+
+            if (File.Exists(destination) || Directory.Exists(destination))
+            {
+                done += Math.Max(item.Size, 0);
+                progress?.Invoke(done, total, destination);
+                continue;
+            }
+
+            var extracted = ExtractEntry(item.VirtualPath, codePage, password);
+
+            if (Path.GetDirectoryName(destination) is { Length: > 0 } parent)
+                Directory.CreateDirectory(parent);
+
+            using (var input = new FileStream(extracted, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                input.CopyTo(output);
+
+            if (item.Modified > 0)
+                File.SetLastWriteTime(destination, DateTimeOffset.FromUnixTimeMilliseconds(item.Modified).LocalDateTime);
+
+            written.Add(destination);
+            done += Math.Max(item.Size, 0);
+            progress?.Invoke(done, total, destination);
+        }
+
+        return written;
+    }
+
+    /// <summary>The archive-root-relative path of an entry, rejecting traversal and rooted pieces.</summary>
+    private static string RelativeInnerPath(string inner)
+    {
+        var segments = inner.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+            StringSplitOptions.RemoveEmptyEntries);
+
+        if (segments.Length == 0
+            || segments.Any(part => part is "." or ".." || Path.IsPathRooted(part)))
+            throw new IOException(Localization.Get("the_archive_contains_an_unsafe_path"));
+
+        return string.Join(Path.DirectorySeparatorChar, segments);
+    }
+
+    /// <summary>
     ///     Extracts the whole archive by emptying it: the members come out from the back of the file
     ///     and it is cut down behind each one, so the run needs room for one member rather than for the
     ///     archive and everything inside it at once. The archive is gone when this returns, and the

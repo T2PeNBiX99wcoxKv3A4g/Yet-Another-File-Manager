@@ -230,6 +230,8 @@ namespace YetAnotherFileManager.Messaging;
 [JsonSerializable(typeof(ProtectedHit))]
 [JsonSerializable(typeof(ArchiveExtractRequest))]
 [JsonSerializable(typeof(ArchiveExtractPayload))]
+[JsonSerializable(typeof(ArchiveExtractEntriesRequest))]
+[JsonSerializable(typeof(ArchiveExtractEntriesPayload))]
 [JsonSerializable(typeof(ArchivePathRequest))]
 [JsonSerializable(typeof(ArchiveApplyPayload))]
 [JsonSerializable(typeof(ArchiveStatusPayload))]

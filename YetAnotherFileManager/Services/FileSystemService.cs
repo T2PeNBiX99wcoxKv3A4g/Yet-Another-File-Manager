@@ -836,6 +836,56 @@ internal partial class FileSystemService : INativeMessageHandler
                 return context.Reply("fs.archive.extract.result", extracted);
             }
 
+            case "fs.archive.extractEntries":
+            {
+                var request = context.Payload<ArchiveExtractEntriesRequest>();
+                var paths = request?.Paths ?? [];
+                var target = request?.Target ?? "";
+
+                if (request is null || paths.Count == 0 || target.Length == 0
+                    || !Archives.TrySplit(paths[0], out var archive, out _))
+                    return context.Reply("fs.archive.extractEntries.result",
+                        new ArchiveExtractEntriesPayload(false,
+                            Localization.Get("the_path_is_not_inside_an_archive")));
+
+                // Extracting writes into the target and may replace what is already there.
+                if (GuardChange(request.Confirm, DeleteGuard.KeyFor("extract", [target]), [], target)
+                    is { } blocked)
+                    return context.Reply("fs.archive.extractEntries.result",
+                        new ArchiveExtractEntriesPayload(false, null, true, blocked.Token, blocked.Hits,
+                            blocked.DelaySeconds));
+
+                var taskId = TaskCenter.Instance.Start("extract",
+                    string.Format(Localization.Get("extract_named_item"), Path.GetFileName(archive)),
+                    cancellable: true);
+                var token = TaskCenter.Instance.TokenFor(taskId);
+
+                try
+                {
+                    await Task.Run(() => Archives.ExtractEntries(archive, paths, target,
+                        request.CodePage ?? 0, request.Password, (done, total, _) =>
+                        {
+                            TaskCenter.Instance.UpdateTotal(taskId, 0, Math.Max(total, 0));
+                            TaskCenter.Instance.Progress(taskId, 0, Math.Max(done, 0));
+                        }, token), token);
+                    TaskCenter.Instance.Complete(taskId);
+                    return context.Reply("fs.archive.extractEntries.result",
+                        new ArchiveExtractEntriesPayload(true));
+                }
+                catch (OperationCanceledException)
+                {
+                    TaskCenter.Instance.Dismiss(taskId);
+                    return context.Reply("fs.archive.extractEntries.result",
+                        new ArchiveExtractEntriesPayload(false, Localization.Get("cancelled"), Cancelled: true));
+                }
+                catch (Exception ex)
+                {
+                    FailExtraction(taskId, ex.Message);
+                    return context.Reply("fs.archive.extractEntries.result",
+                        new ArchiveExtractEntriesPayload(false, ex.Message));
+                }
+            }
+
             case "fs.archive.force":
                 return context.Reply("fs.archive.force.result",
                     new OkPayload(Archives.Force(context.Payload<PathPayload>()?.Path)));

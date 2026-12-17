@@ -9,6 +9,7 @@
 //! file inside, named after the archive with the compressor's extension removed, which is what the
 //! window shows when a `.gz` is opened rather than unpacked.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::fs::OpenOptions as FileOptions;
 use std::io::{self, BufRead, BufReader, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
@@ -31,6 +32,8 @@ const BLOCK: usize = 512;
 const WINDOW: usize = 64 * 1024;
 /// The largest metadata payload (a PAX header or a GNU long name) this reader accepts.
 const META: u64 = 1 << 20;
+/// The largest `pathname` payload collected into memory for a Unity package.
+const PATHNAME_LIMIT: u64 = 64 * 1024;
 
 /// Opens a TAR, or one of the streams it travels in.
 pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {
@@ -43,7 +46,7 @@ pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {
         // A plain TAR: the headers are walked once with seeks, so a member costs a seek, not a read.
         let mut source = file.into_inner();
         source.seek(SeekFrom::Start(0))?;
-        let (entries, members) = split(index(&mut source)?);
+        let (entries, members) = mapped(index(&mut source, true)?);
         return Ok(Box::new(TarArchive {
             format: Format::Tar,
             entries,
@@ -60,7 +63,7 @@ pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {
 
     if is_tar(&peel) {
         let mut source: Box<dyn Read + Send> = Box::new(Cursor::new(peel).chain(decoder));
-        let (entries, members) = split(index(&mut source)?);
+        let (entries, members) = mapped(index(&mut source, true)?);
         return Ok(Box::new(TarArchive {
             format: kind.format(),
             entries,
@@ -124,7 +127,7 @@ pub(crate) fn open_for_drain(path: &Path, _options: OpenOptions) -> Result<Box<d
     }
 
     source.seek(SeekFrom::Start(0))?;
-    let (entries, members) = split(index(&mut source)?);
+    let (entries, members) = split(index(&mut source, false)?);
 
     Ok(Box::new(TarArchive {
         format: Format::Tar,
@@ -413,9 +416,18 @@ struct Pending {
     name: Option<String>,
 }
 
-/// Walks the headers and builds the index, without reading a single byte of member data.
-fn index<S: Skippable>(input: &mut S) -> Result<Vec<(Entry, Spot)>> {
-    let mut found = Vec::new();
+/// One raw member found by the header walk, plus the small `pathname` payload a Unity package
+/// candidate carries.
+struct RawMember {
+    entry: Entry,
+    spot: Spot,
+    pathname: Option<Vec<u8>>,
+}
+
+/// Walks the headers and builds the index. Only candidate `32hex/pathname` payloads are read,
+/// and only when `collect_pathnames` is set; no other member data is touched.
+fn index<S: Skippable>(input: &mut S, collect_pathnames: bool) -> Result<Vec<RawMember>> {
+    let mut found: Vec<RawMember> = Vec::new();
     let mut pos = 0u64;
     let mut global = Pax::default();
     let mut pending = Pending::default();
@@ -527,15 +539,29 @@ fn index<S: Skippable>(input: &mut S) -> Result<Vec<(Entry, Spot)>> {
                     modified,
                     attributes: attributes(flag, mode),
                 };
-                found.push((
+                let wants_pathname = collect_pathnames
+                    && !sparse
+                    && !entry.is_directory
+                    && data <= PATHNAME_LIMIT
+                    && guid_member(&entry.name).is_some_and(|(_, rest)| rest == "pathname");
+                let pathname = if wants_pathname {
+                    let mut bytes = vec![0u8; data as usize];
+                    input.read_exact(&mut bytes).map_err(io_error)?;
+                    input.skip(stored - data)?;
+                    Some(bytes)
+                } else {
+                    input.skip(stored)?;
+                    None
+                };
+                found.push(RawMember {
                     entry,
-                    Spot {
+                    spot: Spot {
                         data: pos + BLOCK as u64,
                         header: meta_start.take().unwrap_or(pos),
                         unsupported: sparse.then_some("GNU sparse members"),
                     },
-                ));
-                input.skip(stored)?;
+                    pathname,
+                });
                 advance = BLOCK as u64 + stored;
             }
         }
@@ -546,8 +572,182 @@ fn index<S: Skippable>(input: &mut S) -> Result<Vec<(Entry, Spot)>> {
 }
 
 /// Splits the pairs the walk returns into the two lists the archive keeps.
-fn split(found: Vec<(Entry, Spot)>) -> (Vec<Entry>, Vec<Spot>) {
-    found.into_iter().unzip()
+fn split(found: Vec<RawMember>) -> (Vec<Entry>, Vec<Spot>) {
+    found
+        .into_iter()
+        .map(|raw| (raw.entry, raw.spot))
+        .unzip()
+}
+
+/// The two lists the archive keeps after rewriting complete Unity package GUID groups into their
+/// project paths. Archives with no recognized groups come back exactly as the walk found them.
+fn mapped(found: Vec<RawMember>) -> (Vec<Entry>, Vec<Spot>) {
+    rewrite_unitypackage(found).into_iter().unzip()
+}
+
+/// Whether a name is exactly a 32-hex GUID.
+fn is_guid(name: &str) -> bool {
+    name.len() == 32 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// The top-level 32-hex GUID directory and the rest of a member name after it.
+fn guid_member(name: &str) -> Option<(&str, &str)> {
+    let (guid, rest) = name.split_once('/')?;
+    is_guid(guid).then_some((guid, rest))
+}
+
+/// A `pathname` payload as a safe relative path, or `None` when the group must stay raw.
+fn parse_pathname(bytes: &[u8]) -> Option<String> {
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let mut end = bytes.len();
+    while end > 0 && matches!(bytes[end - 1], b'\r' | b'\n' | 0) {
+        end -= 1;
+    }
+    let text = std::str::from_utf8(&bytes[..end]).ok()?;
+    if text.is_empty() {
+        return None;
+    }
+    let text = text.replace('\\', "/");
+    if text.starts_with('/') {
+        return None;
+    }
+    for segment in text.split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return None;
+        }
+        if segment
+            .chars()
+            .any(|ch| ch == ':' || ch.is_control())
+        {
+            return None;
+        }
+    }
+    Some(text)
+}
+
+struct GuidGroup {
+    pathname: Option<String>,
+    pathname_index: usize,
+    pathname_modified: Option<i64>,
+    has_asset: bool,
+    dir_emitted: bool,
+    asset_used: bool,
+    meta_used: bool,
+}
+
+impl GuidGroup {
+    fn recognized(&self) -> bool {
+        self.pathname.is_some()
+    }
+}
+
+/// Rewrites `32hex/{pathname,asset,asset.meta,preview.png}` groups into the project tree.
+///
+/// A recognized group exposes `asset` at its pathname and `asset.meta` at `<pathname>.meta`, hides
+/// `preview.png` and the pathname carrier, and synthesizes a directory at the pathname when `asset`
+/// is absent, including for a pathname-only group. Unexpected members of a recognized group stay
+/// under their original GUID name; invalid or missing-pathname groups stay entirely raw.
+fn rewrite_unitypackage(found: Vec<RawMember>) -> Vec<(Entry, Spot)> {
+    let mut groups: HashMap<String, GuidGroup> = HashMap::new();
+    for (index, raw) in found.iter().enumerate() {
+        let Some((guid, rest)) = guid_member(&raw.entry.name) else {
+            continue;
+        };
+        let group = groups
+            .entry(guid.to_string())
+            .or_insert_with(|| GuidGroup {
+                pathname: None,
+                pathname_index: usize::MAX,
+                pathname_modified: None,
+                has_asset: false,
+                dir_emitted: false,
+                asset_used: false,
+                meta_used: false,
+            });
+        match rest {
+            "pathname" if !raw.entry.is_directory && group.pathname_index == usize::MAX => {
+                group.pathname_index = index;
+                group.pathname_modified = raw.entry.modified;
+                group.pathname = raw.pathname.as_deref().and_then(parse_pathname);
+            }
+            "asset" if !raw.entry.is_directory => group.has_asset = true,
+            _ => {}
+        }
+    }
+
+    let mut out: Vec<(Entry, Spot)> = Vec::with_capacity(found.len());
+    for (raw_index, raw) in found.into_iter().enumerate() {
+        // Some TAR writers name a directory as the bare GUID without a trailing slash.
+        if raw.entry.is_directory && is_guid(&raw.entry.name) {
+            if groups.get(&raw.entry.name).is_some_and(GuidGroup::recognized) {
+                continue;
+            }
+            push_raw(&mut out, raw);
+            continue;
+        }
+        let Some((guid, rest)) = guid_member(&raw.entry.name) else {
+            push_raw(&mut out, raw);
+            continue;
+        };
+        let guid = guid.to_string();
+        let rest = rest.to_string();
+        if !groups.get(&guid).is_some_and(GuidGroup::recognized) {
+            push_raw(&mut out, raw);
+            continue;
+        }
+        let group = groups.get_mut(&guid).expect("the group was just checked");
+        let pathname = group.pathname.clone().expect("a recognized group has a pathname");
+        if !group.has_asset && !group.dir_emitted {
+            group.dir_emitted = true;
+            out.push((
+                Entry {
+                    index: out.len(),
+                    name: pathname.clone(),
+                    is_directory: true,
+                    size: 0,
+                    compressed: 0,
+                    crc32: 0,
+                    method: Method::Store,
+                    encrypted: false,
+                    modified: group.pathname_modified,
+                    attributes: 0o040000 | 0o755,
+                },
+                Spot {
+                    data: 0,
+                    header: 0,
+                    unsupported: None,
+                },
+            ));
+        }
+        match rest.as_str() {
+            "" if raw.entry.is_directory => {}
+            "pathname" if raw_index == group.pathname_index => {}
+            "preview.png" => {}
+            "asset" if !raw.entry.is_directory && !group.asset_used => {
+                group.asset_used = true;
+                let mut entry = raw.entry;
+                entry.index = out.len();
+                entry.name = pathname;
+                entry.is_directory = false;
+                out.push((entry, raw.spot));
+            }
+            "asset.meta" if !raw.entry.is_directory && !group.meta_used => {
+                group.meta_used = true;
+                let mut entry = raw.entry;
+                entry.index = out.len();
+                entry.name = format!("{pathname}.meta");
+                entry.is_directory = false;
+                out.push((entry, raw.spot));
+            }
+            _ => push_raw(&mut out, raw),
+        }
+    }
+    out
+}
+
+fn push_raw(out: &mut Vec<(Entry, Spot)>, mut raw: RawMember) {
+    raw.entry.index = out.len();
+    out.push((raw.entry, raw.spot));
 }
 
 /// The size of a member rounded up to whole blocks, the way the format pads it.

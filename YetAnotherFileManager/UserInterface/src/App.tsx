@@ -20,6 +20,7 @@ import {
     type Drive,
     type EntryStat,
     extractArchive,
+    extractArchiveEntries,
     forceArchive,
     extractArchiveEntry,
     getArchiveCapabilities,
@@ -93,6 +94,7 @@ import {PasswordDialog} from "./components/PasswordDialog";
 import {type ProtectedPrompt, setProtectedAsker} from "./api/safety";
 import {type ConflictPrompt, setConflictHandler} from "./api/conflicts";
 import {requestArchivePassword, showMessage} from "./api/dialogs";
+import {requestFolder} from "./folder-picker";
 import {clearIconCache, refreshIconCache} from "./api/icons";
 import {
     clearArchivePassword,
@@ -4472,6 +4474,7 @@ export default function App() {
                 onRemoveFavorite={(paths) => void removeFavoritePaths(paths)}
                 favoritePaths={favoritePaths}
                 onExtractArchive={(paths, options) => void extractArchivesTo(paths, options)}
+                onExtractArchiveEntries={(paths, base) => void extractEntriesTo(paths, base)}
                 onOpenAsArchive={(path) => void openAsArchive(path)}
                 onAddToStartMenu={(path, scope, pin) => void addToStartMenu(path, scope, pin)}
                 openOnSingleClick={settings?.openOnSingleClick ?? configDefaults().openOnSingleClick}
@@ -4556,6 +4559,44 @@ export default function App() {
             // never instead of it: the outer extraction already happened.
             nested: result.ok ? result.nestedSkipped ?? [] : [],
         };
+    };
+
+    /** Extracts selected entries from the archive view into a folder on disk. */
+    const extractEntriesTo = async (paths: string[], base: "here" | "choose") => {
+        if (paths.length === 0) return;
+
+        const archive = archiveFile(paths[0]);
+        const parent = parentLocation(archive);
+        const target = base === "here" ? parent : await requestFolder(parent ?? undefined);
+        if (!target) return;
+
+        let result = await extractArchiveEntries(paths, target, archiveEncodingRef.current,
+            archivePasswordFor(archive));
+
+        if (!result.ok && isArchivePasswordError(result.error)) {
+            const stored = getArchivePassword(archive);
+            if (stored) clearArchivePassword(archive);
+            const typed = await requestArchivePassword(archive, !!stored);
+
+            if (typed) {
+                setArchivePassword(archive, typed);
+                result = await extractArchiveEntries(paths, target, archiveEncodingRef.current, typed);
+            }
+        }
+
+        // The user stopped it from the status center; that is not a failure to report.
+        if (result.cancelled)
+            return;
+
+        if (!result.ok) {
+            void showMessage(result.error ?? t("could_not_extract_the_archive"));
+            return;
+        }
+
+        clearIconCache();
+        refreshFolderTabs(target);
+        const targetParent = parentLocation(target);
+        if (targetParent) refreshFolderTabs(targetParent);
     };
 
     /** Where one archive goes for a base that does not ask the user for a folder. */
@@ -5505,6 +5546,7 @@ export default function App() {
                         onRemoveFavorite={(paths) => void removeFavoritePaths(paths)}
                         favoritePaths={favoritePaths}
                         onExtractArchive={(paths, options) => void extractArchivesTo(paths, options)}
+                        onExtractArchiveEntries={(paths, base) => void extractEntriesTo(paths, base)}
                 onOpenAsArchive={(path) => void openAsArchive(path)}
                 onAddToStartMenu={(path, scope, pin) => void addToStartMenu(path, scope, pin)}
                         onArchiveCreated={(created) => {

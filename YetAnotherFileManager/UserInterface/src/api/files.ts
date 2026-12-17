@@ -766,6 +766,48 @@ export async function extractArchive(path: string, target: string, codePage = 0,
     };
 }
 
+/** Extracts selected entries from inside an archive into a folder on disk. */
+export async function extractArchiveEntries(paths: string[], target: string, codePage = 0,
+                                            password?: string): Promise<{
+    ok: boolean;
+    error: string | null;
+    cancelled?: boolean;
+}> {
+    type Reply = GuardedChange & {
+        ok: boolean;
+        error: string | null;
+        cancelled?: boolean;
+    };
+
+    // Extracting writes into the target, so a protected folder asks first.
+    let result = await Native.request<Reply>(
+        "fs.archive.extractEntries", {paths, target, codePage, password});
+
+    for (let attempt = 0; attempt < 2 && result.required; attempt++) {
+        if (!result.token || !result.protected?.length)
+            break;
+
+        const allowed = await askProtected({
+            hits: result.protected,
+            delaySeconds: result.delaySeconds ?? 5,
+            action: "write",
+        });
+
+        if (!allowed)
+            return {ok: false, error: null, cancelled: true};
+
+        result = await Native.request<Reply>(
+            "fs.archive.extractEntries",
+            {paths, target, codePage, password, confirm: result.token});
+    }
+
+    return {
+        ok: result.ok,
+        error: result.error,
+        cancelled: result.cancelled === true,
+    };
+}
+
 /** Extracts one archive entry to a temporary file and returns its physical path for the shell. */
 export async function extractArchiveEntry(path: string, codePage = 0,
                                           password?: string): Promise<{ path: string | null; error: string | null }> {

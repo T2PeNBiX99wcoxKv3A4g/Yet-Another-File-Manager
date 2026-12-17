@@ -138,6 +138,8 @@ interface FileMenuProps {
     favoritePaths?: string[];
     /** Extracts the selected archives to the chosen place; "choose" asks the dialog for a folder first. */
     onExtractArchive?: (paths: string[], options: ArchiveExtractOptions) => void;
+    /** Extracts selected entries from inside the open archive; "choose" asks for a folder first. */
+    onExtractArchiveEntries?: (paths: string[], base: "here" | "choose") => void;
     onOpenAsArchive?: (path: string) => void;
     /** Windows only: writes a shortcut into the current user's or the all-users Start menu. */
     onAddToStartMenu?: (path: string, scope: "user" | "machine", pin: boolean) => void;
@@ -186,6 +188,7 @@ export function FileMenu({
                              onRemoveFavorite,
                              favoritePaths,
                              onExtractArchive,
+                             onExtractArchiveEntries,
                              onOpenAsArchive,
                              onAddToStartMenu,
                              allowCompression = false,
@@ -912,6 +915,26 @@ export function FileMenu({
                     {
                         label: t("extract_to"), icon: <FolderIcon size={14}/>, separatorBefore: true,
                         onSelect: () => onExtractArchive(extractPaths, {base: "choose"}),
+                    },
+                ],
+                onSelect: () => undefined,
+            });
+        }
+
+        if (archiveView && menu.paths.length > 0 && onExtractArchiveEntries) {
+            items.push({
+                id: "extract_archive",
+                label: t("extract"),
+                icon: <ArchiveIcon size={14}/>,
+                separatorBefore: true,
+                children: [
+                    {
+                        label: t("extract_here"), icon: <ArchiveIcon size={14}/>,
+                        onSelect: () => onExtractArchiveEntries(menu.paths, "here"),
+                    },
+                    {
+                        label: t("extract_to"), icon: <FolderIcon size={14}/>,
+                        onSelect: () => onExtractArchiveEntries(menu.paths, "choose"),
                     },
                 ],
                 onSelect: () => undefined,

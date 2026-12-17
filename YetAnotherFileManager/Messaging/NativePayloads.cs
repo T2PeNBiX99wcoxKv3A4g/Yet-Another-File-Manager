@@ -522,6 +522,15 @@ internal sealed record ArchiveExtractPayload(bool Ok, string? Error = null,
     int DelaySeconds = 0, bool Cancelled = false, IReadOnlyList<string>? NestedSkipped = null,
     int NestedExtracted = 0);
 
+/// <summary>Payload for <c>fs.archive.extractEntries</c>: the selected virtual entries and the real target folder.</summary>
+internal sealed record ArchiveExtractEntriesRequest(IReadOnlyList<string> Paths, string Target, int? CodePage = null,
+    string? Password = null, string? Confirm = null);
+
+/// <summary>Body for <c>fs.archive.extractEntries</c>.</summary>
+internal sealed record ArchiveExtractEntriesPayload(bool Ok, string? Error = null,
+    bool Required = false, string? Token = null, IReadOnlyList<ProtectedHit>? Protected = null,
+    int DelaySeconds = 0, bool Cancelled = false);
+
 /// <summary>Payload for opening one file or applying edits to an archive.</summary>
 internal sealed record ArchivePathRequest(string Path, int? CodePage = null, string? Password = null);
 
