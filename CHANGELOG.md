@@ -1,5 +1,45 @@
 # Changelog
 
+## [0.90.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.89.0..v0.90.0) - 2026-12-17
+
+### ⛰️  Features
+
+- *(archive)* Drive UI from backend capabilities and add GameMaker - ([fc17333](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/fc1733380d7713b4c024477dfc62b0a8e43726e5))
+- *(archive)* Extend codecs, encryption and filesystem support - ([ba24d04](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/ba24d0437bdccb2e4998d479ad52d14c22da3531))
+- *(archive)* Add game engines, packages and encryption support - ([c2ac792](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/c2ac7929ea2ff557035734692d2c895e17e08407))
+- *(archive)* Read remaining 7-Zip formats and game packages - ([741b653](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/741b65369f6a193f36f90fc92342630dfce0a8c4))
+- *(archive)* Read VHDX, FAT, Ext and partition tables - ([75b4711](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/75b4711232405cb0b30d27d9f219432222379dec))
+- *(media)* Unify image decoding and animated WebP thumbnails - ([2016268](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/201626838363f6b501f7c4763a874d0dcc1ac9c0))
+- Map unitypackage asset trees and extract selections - ([d2be854](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/d2be854eb457a99ee2735d0f20d58ecc92f4e97a))
+- Render blend geometry interactively and fix FBX parsing - ([1d1d96b](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/1d1d96b80c9b7b847b0c9c740a9ec054a320f9aa))
+- Add .blend embedded preview thumbnails - ([f84c4fd](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/f84c4fd983c3eecb01193a14a2252e6c5e5eb124))
+- Add interactive model previews and in-use badges - ([cc0e9f5](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/cc0e9f53b6c901918f483ddcb32aa0f4c88f1dbf))
+- Transcode video through FFmpeg over loopback HTTP - ([f8f557e](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/f8f557ecae897caa395432d1cc178c2cfb69a1fe))
+
+### 🐛 Bug Fixes
+
+- *(ui)* Use shared npm generate-code script - ([95fc452](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/95fc452e14f44c226ab64c77f9ba85c0410cb3df))
+- *(ui)* Resolve code generator from Photino.NET.Utils NuGet package - ([5cd2192](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/5cd219239bb807288e280e5fa675d39000ddf5c8))
+- *(ui)* Stabilize archive listing scroll, identity and navigation - ([168a723](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/168a7233b1ada6c7295e14bc6cf75d02afa6a30d))
+- *(ui)* Recognize every archive format the engine opens - ([f49e783](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/f49e783b24f56c6b5e91812d6a5d8bc74b826852))
+- *(ui)* Show archive actions for split archives - ([19e8775](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/19e87753f427f5edc68ddcc4dcf080cbc85bf6c4))
+- Harden Linux integration, paths and lifecycle - ([5c3fa6b](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/5c3fa6b9d2a0f887e1fd2ded4581edc1d6e40bc4))
+- Scope forced archive opens and restore Linux window on external open - ([2cae818](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/2cae818197546cabb193651470d89ca27290fda4))
+- Restore video thumbnails, text previews and scrollbar track clicks - ([cdd02f2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/cdd02f240fbc597746d02e5be3e804309149e7ab))
+
+### 📚 Documentation
+
+- Update READMEs for backend image decoding and refresh attributions - ([db36a74](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/db36a74498257450395eaaf2a9e424673a613d49))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([9d16180](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/9d1618096821fe8a0ba514bf05394419589e15d9))
+
+### Build
+
+- Exclude unused FFmpeg avdevice and avfilter DLLs - ([4927f18](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/4927f18d5bb7782604e1bb51c071b7f3f16b0f17))
+
+
 ## [0.89.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.88.1..v0.89.0) - 2026-12-16
 
 ### ⛰️  Features
