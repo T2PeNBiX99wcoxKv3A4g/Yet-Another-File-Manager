@@ -80,12 +80,6 @@
             <Component Id="FfmpegAvcodec" Directory="INSTALLFOLDER" Guid="*">
                 <File Id="FfmpegAvcodecDll" Source="$(var.SourceDir)\avcodec-63.dll" KeyPath="yes" />
             </Component>
-            <Component Id="FfmpegAvdevice" Directory="INSTALLFOLDER" Guid="*">
-                <File Id="FfmpegAvdeviceDll" Source="$(var.SourceDir)\avdevice-63.dll" KeyPath="yes" />
-            </Component>
-            <Component Id="FfmpegAvfilter" Directory="INSTALLFOLDER" Guid="*">
-                <File Id="FfmpegAvfilterDll" Source="$(var.SourceDir)\avfilter-12.dll" KeyPath="yes" />
-            </Component>
             <Component Id="FfmpegAvformat" Directory="INSTALLFOLDER" Guid="*">
                 <File Id="FfmpegAvformatDll" Source="$(var.SourceDir)\avformat-63.dll" KeyPath="yes" />
             </Component>

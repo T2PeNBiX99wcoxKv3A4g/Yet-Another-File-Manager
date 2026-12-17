@@ -81,9 +81,13 @@
         <PackageReference Include="Serilog.Sinks.File" Version="8.*" />
         <!-- Enumerates the installed font families for the settings page (Windows only). -->
         <PackageReference Include="System.Drawing.Common" Version="11.*" />
-        <!-- The LGPL FFmpeg build the native video engine links against; its targets copy the runtime
-             DLLs beside the app, and the path property feeds FFMPEG_DIR to the Rust build. -->
-        <PackageReference Include="FFmpeg.LGPL" Version="20261217.1.0" GeneratePathProperty="true" />
+        <!-- The LGPL FFmpeg build the native video engine links against. Its path feeds FFMPEG_DIR
+             to the Rust build and its runtime DLLs are packed beside the app for Windows; Linux uses
+             the system FFmpeg libraries. NuGet's own runtime and build assets are excluded because
+             the package ships the whole FFmpeg set, including avdevice/avfilter the engine never
+             imports. Only the DLLs beside the app are deployed. -->
+        <PackageReference Include="FFmpeg.LGPL" Version="20261217.1.0" GeneratePathProperty="true"
+                          ExcludeAssets="runtime;native;build" />
     </ItemGroup>
 
     <ItemGroup>
@@ -154,12 +158,14 @@
         <None Include="..\installer\windows\yafm.cmd" Link="yafm.cmd" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     </ItemGroup>
 
-    <!-- FFmpeg.LGPL places its DLLs under runtimes/win-x64/native, which a framework-dependent build
-         leaves in a runtimes subfolder. The Rust helper is extracted to its own folder and loaded by
-         path, so Windows resolves its imports from the executable's folder: copy the DLLs beside the
-         app for both build and publish outputs (the MSI installs them there). -->
+    <!-- Copy only the FFmpeg runtime the Rust helper imports beside the executable. The shared
+         libraries are loaded from the app folder (yafm_native.dll is extracted to its own data
+         folder), so their own DLL imports resolve from where the executable sits. avdevice and
+         avfilter are left out of both the single file and the loose runtime payload. -->
     <ItemGroup Condition="'$(PkgFFmpeg_LGPL)' != '' and $([MSBuild]::IsOSPlatform('Windows'))">
-        <None Include="$(PkgFFmpeg_LGPL)\build\native\bin\*.dll" Link="%(Filename)%(Extension)">
+        <None Include="$(PkgFFmpeg_LGPL)\build\native\bin\*.dll"
+              Exclude="$(PkgFFmpeg_LGPL)\build\native\bin\avdevice-*.dll;$(PkgFFmpeg_LGPL)\build\native\bin\avfilter-*.dll"
+              Link="%(Filename)%(Extension)">
             <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
             <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
             <Visible>false</Visible>
@@ -218,11 +224,13 @@
         <Copy SourceFiles="$(RustReleaseDir)/yafm-shellmenu.exe" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
     </Target>
 
-    <!-- Single-file publish folds NuGet native assets into the executable; the FFmpeg DLLs must stay
-         loose beside it so the Rust helper finds them and the MSI can install them. -->
+    <!-- Single-file publish folds NuGet native assets into the executable; only the five FFmpeg
+         DLLs the Rust helper imports are kept loose beside it so Windows can load them and the
+         MSI can install them. -->
     <Target Name="CopyFfmpegOnPublish" AfterTargets="Publish" Condition="'$(OS)' == 'Windows_NT' and '$(PkgFFmpeg_LGPL)' != ''">
         <ItemGroup>
-            <FfmpegRuntimeDll Include="$(PkgFFmpeg_LGPL)\build\native\bin\*.dll" />
+            <FfmpegRuntimeDll Include="$(PkgFFmpeg_LGPL)\build\native\bin\*.dll"
+                              Exclude="$(PkgFFmpeg_LGPL)\build\native\bin\avdevice-*.dll;$(PkgFFmpeg_LGPL)\build\native\bin\avfilter-*.dll" />
         </ItemGroup>
         <Copy SourceFiles="@(FfmpegRuntimeDll)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
     </Target>
