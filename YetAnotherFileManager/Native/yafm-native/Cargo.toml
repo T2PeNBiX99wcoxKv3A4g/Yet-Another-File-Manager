@@ -12,6 +12,8 @@ path = "src/bin/shellmenu.rs"
 
 [dependencies]
 crc32fast = "1"
+# The shell menu writes its icon as PNG; this is unrelated to thumbnail decoding.
+png = "0.18"
 # The one encoding table the archive ABI needs: a legacy container's name bytes are decoded with
 # the code page the caller chose.
 encoding_rs = "0.8"
@@ -21,18 +23,6 @@ rayon = "1"
 walkdir = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-png = "0.18"
-# The decoders for the picture formats Windows has no thumbnail provider for: a PSD's embedded
-# preview, TGA and DDS textures, HDR/EXR renders, and the BMP a DIB is rebuilt into.
-image = { version = "0.25", default-features = false, features = [
-    "bmp",
-    "dds",
-    "exr",
-    "hdr",
-    "jpeg",
-    "png",
-    "tga",
-] }
 sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress", "aes256", "util"] }
 base64 = "0.23"
 # The XZ method inside a ZIP, which 7-Zip writes and Windows cannot, plus the other methods and
@@ -45,10 +35,10 @@ zip = { version = "9", default-features = false, features = [
     "ppmd",
     "xz",
 ] }
-# JPEG XL: the format's own decoder, which hands its frames over as an image::DynamicImage.
-jxl-oxide = { version = "0.12.6", features = ["image"] }
 # The archive engine: every container the window reads or writes, behind one C ABI.
 yafm-archive = { path = "../yafm-archive" }
+# The image engine: every picture format behind one C ABI, encoded as static or animated WebP.
+yafm-media = { path = "../yafm-media" }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101", features = [

@@ -122,8 +122,8 @@ internal static unsafe class RustNative
     }
 
     /// <summary>
-    ///     A thumbnail the native decoders can draw - a PSD's embedded preview, a TGA, DDS, HDR, EXR,
-    ///     PCX, DIB or JPEG XL - or null when the file is another format or could not be decoded.
+    ///     A WebP thumbnail (static or animated) the native image decoders can draw, or null when
+    ///     the file is not a supported picture or could not be decoded.
     /// </summary>
     public static byte[]? Thumbnail(string path, int size)
     {

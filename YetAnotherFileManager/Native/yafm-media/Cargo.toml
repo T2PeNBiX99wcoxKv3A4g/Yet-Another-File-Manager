@@ -1,0 +1,56 @@
+[package]
+name = "yafm-media"
+version = "0.1.0"
+edition = "2021"
+description = "The image decoding and WebP thumbnail engine behind Yet Another File Manager."
+license = "MIT"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+flate2 = "1"
+# HEIC/HEIF and AVIF decoding in safe pure Rust, with no libheif, dav1d or system codecs.
+heifer = { version = "1.7.0", default-features = false, features = ["heic", "avif"] }
+# The raster formats Windows has no thumbnail provider for: BMP, DDS, EXR, Farbfeld, GIF, HDR,
+# ICO, JPEG, PNG/APNG, PNM, QOI, TGA and TIFF.
+image = { version = "0.25", default-features = false, features = [
+    "bmp",
+    "dds",
+    "exr",
+    "ff",
+    "gif",
+    "hdr",
+    "ico",
+    "jpeg",
+    "png",
+    "pnm",
+    "qoi",
+    "tga",
+    "tiff",
+] }
+jxl-oxide = { version = "0.12.6", features = ["image"] }
+# Static libwebp compiled from the bundled C sources: static and animated WebP decoding/encoding,
+# with no runtime DLL.
+libwebp-sys = "0.14.5"
+# SVG/SVGZ rasterization. Text is rendered from system fonts; the parser never loads local files
+# or external image references.
+resvg = { version = "0.51.0", default-features = false, features = [
+    "raster-images",
+    "text",
+    "system-fonts",
+    "memmap-fonts",
+] }
+usvg = { version = "0.51.0", default-features = false, features = [
+    "text",
+    "system-fonts",
+    "memmap-fonts",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

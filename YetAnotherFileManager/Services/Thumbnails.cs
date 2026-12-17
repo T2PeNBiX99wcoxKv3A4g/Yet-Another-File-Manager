@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using System.Runtime.Versioning;
 using PhotinoNetUtils.Extensions;
 using PhotinoNetUtils.Utils;
 using YetAnotherFileManager.Interop;
@@ -8,9 +7,9 @@ using YetAnotherFileManager.Interop;
 namespace YetAnotherFileManager.Services;
 
 /// <summary>
-///     The pictures the window shows without the shell: shell thumbnails, the app's own decoders,
-///     and the first PDF page. The data plane answers them as bytes, so the web view caches them
-///     instead of receiving base64 strings through the native message bridge.
+///     The pictures the window shows without a shell: images decoded by the Rust backend and the
+///     first PDF page. The data plane answers them as bytes (WebP for images), so the web view
+///     caches them instead of receiving base64 strings through the native message bridge.
 /// </summary>
 internal static class Thumbnails
 {
@@ -21,13 +20,6 @@ internal static class Thumbnails
     /// </summary>
     private const int CacheLimit = 4_000;
     private const long CacheBytes = 512L * 1024 * 1024;
-
-    /// <summary>
-    ///     Full-resolution decodes are memory hungry, so they run a few at a time. Two left most of a
-    ///     16-core machine idle while a gallery of PNGs decoded one picture per 45 ms; eight keeps
-    ///     the cores busy without pinning gigabytes at once.
-    /// </summary>
-    private static readonly SemaphoreSlim ImageGate = new(Math.Clamp(Environment.ProcessorCount / 2, 4, 8));
 
     private static readonly SemaphoreSlim PdfGate = new(2, 2);
     private static readonly ConcurrentDictionary<string, byte[]> Cache = new(PathComparison.Comparer);
@@ -58,7 +50,7 @@ internal static class Thumbnails
         public LinkedListNode<Waiter>? Node;
     }
 
-    /// <summary>The thumbnail for a path, or null when neither the shell nor a decoder has one.</summary>
+    /// <summary>The thumbnail for a path as WebP bytes, or null when the backend has none.</summary>
     public static Task<byte[]?> GetAsync(string path, int size, string version,
         CancellationToken cancellationToken)
     {
@@ -98,34 +90,18 @@ internal static class Thumbnails
             if (Cache.TryGetValue(key, out cached))
                 return cached;
 
-            // A file inside an archive has no copy on disk yet; extract it once so the shell or the
-            // decoder can read it. The cache stays keyed by the virtual path, so the temporary copy
-            // never becomes a second entry. This happens under the gate: a wall of tiles used to
-            // unpack the same archive once per tile, all at the same time.
+            // A file inside an archive has no copy on disk yet; extract it once so the decoder can
+            // read it. The cache stays keyed by the virtual path, so the temporary copy never
+            // becomes a second entry. This happens under the gate: a wall of tiles used to unpack
+            // the same archive once per tile, all at the same time.
             var source = path;
             if (!File.Exists(source) && Archives.TrySplit(path, out _, out var inner) && inner.Length > 0)
                 source = await ExtractOnceAsync(path);
 
-            if (!File.Exists(source) || !OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
+            if (!File.Exists(source))
                 return null;
 
-            byte[]? bytes;
-
-            // Asked first: the shell answers these with the file's icon, which is what a tile shows
-            // when nothing better is available.
-            if (NativeThumbnailExtensions.Contains(Path.GetExtension(source)) &&
-                await Task.Run(() => RustNative.Thumbnail(source, size)) is { } native)
-            {
-                Remember(key, native);
-                return native;
-            }
-
-            if (OperatingSystem.IsWindows())
-                bytes = await WindowsThumbnailAsync(source, size);
-            else if (OperatingSystem.IsLinux())
-                bytes = await LinuxThumbnailAsync(source, size);
-            else
-                return null;
+            var bytes = await Task.Run(() => RustNative.Thumbnail(source, size));
 
             if (bytes is not null)
                 Remember(key, bytes);
@@ -320,51 +296,6 @@ internal static class Thumbnails
 
         return source;
     }
-
-    [SupportedOSPlatform("windows")]
-    private static Task<byte[]?> WindowsThumbnailAsync(string path, int size) =>
-        Task.Run(async () =>
-        {
-            // The shell thumbnail flattens some transparent pictures onto black; formats that can
-            // carry alpha are drawn here, and the shell is only the fallback for them.
-            if (AlphaExtensions.Contains(Path.GetExtension(path)))
-            {
-                // GDI+ decodes at full resolution before scaling, so only two of these run at once
-                // even while the gate lets more shell lookups through.
-                await ImageGate.WaitAsync();
-                try
-                {
-                    return await ImageThumbnail.PngAsync(path, size) ?? ShellThumbnail.Bytes(path, size);
-                }
-                finally
-                {
-                    ImageGate.Release();
-                }
-            }
-
-            return ShellThumbnail.Bytes(path, size);
-        });
-
-    /// <summary>
-    ///     Formats the native decoders draw, because Windows has no thumbnail provider for them: a PSD
-    ///     carries its own flattened preview, TGA, DDS, HDR and EXR are a texture tool's or a
-    ///     renderer's own formats, and PCX, DIB and JPEG XL are old or new pictures nothing else here
-    ///     reads.
-    /// </summary>
-    private static readonly HashSet<string> NativeThumbnailExtensions =
-    [
-        with(StringComparer.OrdinalIgnoreCase), ".psd", ".psb", ".tga", ".dds", ".hdr", ".exr", ".pcx", ".dib", ".jxl"
-    ];
-
-    /// <summary>Formats whose transparency the app's own image decoder keeps.</summary>
-    private static readonly HashSet<string> AlphaExtensions =
-    [
-        with(StringComparer.OrdinalIgnoreCase), ".png", ".gif", ".bmp", ".ico", ".apng", ".jpe", ".jfif"
-    ];
-
-    [SupportedOSPlatform("linux")]
-    private static Task<byte[]?> LinuxThumbnailAsync(string path, int size) =>
-        Task.Run(() => LinuxThumbnails.Png(path, size));
 
     private static void Remember(string key, byte[] bytes)
     {

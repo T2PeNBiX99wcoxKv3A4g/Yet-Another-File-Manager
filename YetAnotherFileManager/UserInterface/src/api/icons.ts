@@ -528,28 +528,15 @@ function subscribeThumbnail(url: string, priority: number, onReady: () => void):
 
 /** The loopback URL for one thumbnail request. */
 function thumbnailUrl(base: string, path: string, size: number, version: number): string {
-    // Vector and AVIF files are drawn by the web view itself: the shell's thumbnail provider paints
-    // them onto an opaque canvas, so what should be transparent comes out black.
-    const lower = path.toLowerCase();
-
-    if (lower.endsWith(".svg") || lower.endsWith(".avif") || lower.endsWith(".apng")) {
-        const extension = lower.slice(lower.lastIndexOf("."));
-        return `${base}/media?path=${encodeURIComponent(path)}&v=${version}&ext=${encodeURIComponent(extension)}`;
-    }
-
     return `${base}/thumb?path=${encodeURIComponent(path)}&size=${size}&v=${version}-${ThumbnailRevision}`;
 }
 
 /**
- * A loopback URL for the shell thumbnail, or null until its pixels are decoded. The hook keeps
- * only a few images in flight and drops a request when its tile scrolls away, so rows in view are
- * not stuck behind thumbnails for rows already gone; callers keep drawing their fallback icon while
- * this is null.
- *
- * Vector and AVIF pictures skip the shell: its thumbnail provider paints them onto an opaque
- * canvas, so a transparent drawing comes back on black. The web view draws those files itself,
- * transparency and all, and a vector stays sharp at any tile size. Everything else - including the
- * PSD, TGA, DDS, HDR and EXR formats the app decodes itself - comes from the thumbnail server.
+ * A loopback URL for the backend-decoded WebP thumbnail, or null until its pixels are decoded. The
+ * hook keeps only a few images in flight and drops a request when its tile scrolls away, so rows in
+ * view are not stuck behind thumbnails for rows already gone; callers keep drawing their fallback
+ * icon while this is null. Every image format goes through the same backend thumbnail route, and
+ * formats the backend cannot read answer nothing so the fallback icon stays in place.
  */
 export function useThumbnail(path: string | null, size = 128, version = 0, priority = 0): string | null {
     const [base, setBase] = useState<string | null>(thumbnailBase);

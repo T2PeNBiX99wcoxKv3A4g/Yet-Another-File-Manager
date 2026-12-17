@@ -13,15 +13,16 @@ export const PreviewKindLabels: { kind: PreviewKind; label: string }[] = [
 ];
 
 /**
- * The formats whose shell thumbnail shows the file's own content. Windows asks the installed
- * thumbnail providers, so a missing codec still falls back to the file's icon.
+ * The formats the app's thumbnail backend decodes into images, so a format it cannot read still
+ * falls back to the file's icon.
  */
 const KindExtensions: Record<PreviewKind, Set<string>> = {
     image: new Set([
         ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif", ".heic", ".heif",
-        ".tif", ".tiff", ".svg", ".ico",
-        // Drawn by the app's own decoder: Windows has no provider for these.
+        ".tif", ".tiff", ".svg", ".svgz", ".ico", ".cur",
+        // Decoded by the backend's own image decoders.
         ".tga", ".dds", ".hdr", ".exr", ".pcx", ".dib", ".jxl", ".jpe", ".jfif", ".apng",
+        ".qoi", ".pnm", ".pbm", ".pgm", ".ppm", ".pam", ".ff",
     ]),
     video: new Set([
         ".mp4", ".m4v", ".mov", ".wmv", ".avi", ".mkv", ".webm", ".mpg", ".mpeg",
@@ -35,7 +36,7 @@ const KindExtensions: Record<PreviewKind, Set<string>> = {
     design: new Set([".psd", ".psb", ".ai", ".eps"]),
 };
 
-/** The kind of preview this file has, or null when the shell has none to show. */
+/** The kind of preview this file has, or null when the backend has none to show. */
 export function previewKindOf(name: string): PreviewKind | null {
     const extension = extensionOf(name);
 
@@ -45,7 +46,7 @@ export function previewKindOf(name: string): PreviewKind | null {
     return null;
 }
 
-/** Whether the shell can show this file's content as an icon-sized preview. */
+/** Whether the backend can show this file's content as an icon-sized preview. */
 export function canPreview(name: string): boolean {
     return previewKindOf(name) !== null;
 }

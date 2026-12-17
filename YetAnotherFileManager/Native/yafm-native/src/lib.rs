@@ -1,10 +1,11 @@
 //! Bulk filesystem work for YetAnotherFileManager.
 //!
-//! The library is split by job: the gallery scan, archive creation, and measuring or deleting a
-//! tree. Each job is reached through a small C ABI, so its entry point sits at the top of the module
-//! and the buffers it hands out are released with [`yafm_free`]. Whole archives are the one job that
-//! has a set of entry points of its own: `archive_ffi` opens, lists, extracts and creates them on
-//! top of the `yafm-archive` engine.
+//! The library is split by job: the gallery scan, archive creation, thumbnails, and measuring or
+//! deleting a tree. Each job is reached through a small C ABI, so its entry point sits at the top of
+//! the module and the buffers it hands out are released with [`yafm_free`]. Whole archives are the
+//! one job that has a set of entry points of its own: `archive_ffi` opens, lists, extracts and
+//! creates them on top of the `yafm-archive` engine. Picture thumbnails are decoded and encoded as
+//! WebP by the `yafm-media` engine through the single `yafm_thumbnail` export.
 
 mod archive;
 mod archive_ffi;
