@@ -30,5 +30,6 @@ jobs:
       runtimes: '["win-x64", "linux-x64"]'
       version_file_path: './YetAnotherFileManager/YetAnotherFileManager.csproj'
       nuget_feed_owner: ${{ github.repository_owner }}
+      linux_apt_packages: 'pkg-config libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev'
       prerelease: true
     secrets: inherit
