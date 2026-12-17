@@ -1,5 +1,14 @@
 import {describe, expect, it} from "vitest";
-import {archiveFile, isArchiveLocation, isArchivePath, isZipArchiveLocation} from "./format";
+import {
+    archiveFile,
+    forgetArchive,
+    forgetArchives,
+    isArchiveLocation,
+    isArchivePath,
+    isForcedArchivePath,
+    isZipArchiveLocation,
+    rememberArchive,
+} from "./format";
 
 describe("archive paths", () => {
     it.each([
@@ -53,5 +62,89 @@ describe("archive paths", () => {
 
     it("keeps a split ZIP read-only", () => {
         expect(isZipArchiveLocation("N:\\parted.zip.001")).toBe(false);
+    });
+
+    it("treats a remembered non-archive file and its children as archive-like until forgotten", () => {
+        const archive = "C:\\media\\movie.bin";
+        const child = "C:\\media\\movie.bin\\folder\\note.txt";
+
+        try {
+            rememberArchive(archive);
+
+            expect(isArchivePath(archive)).toBe(true);
+            expect(isArchiveLocation(archive)).toBe(true);
+            expect(isArchiveLocation(child)).toBe(true);
+            expect(archiveFile(child)).toBe(archive);
+            expect(isForcedArchivePath(archive)).toBe(true);
+            expect(isForcedArchivePath("C:/media/movie.bin")).toBe(true);
+
+            forgetArchive("C:/media/movie.bin");
+
+            expect(isArchivePath(archive)).toBe(false);
+            expect(isArchiveLocation(archive)).toBe(false);
+            expect(isArchiveLocation(child)).toBe(false);
+            expect(isForcedArchivePath(archive)).toBe(false);
+            expect(archiveFile(child)).toBe(child);
+        } finally {
+            forgetArchive(archive);
+        }
+    });
+
+    it("remembers and forgets a Linux archive path", () => {
+        const archive = "/home/user/notes.bin";
+        const child = "/home/user/notes.bin/chapter/readme.txt";
+
+        try {
+            rememberArchive(archive);
+
+            expect(isArchivePath(archive)).toBe(true);
+            expect(isArchiveLocation(child)).toBe(true);
+            expect(archiveFile(child)).toBe(archive);
+            expect(isForcedArchivePath(archive)).toBe(true);
+
+            forgetArchives([archive]);
+
+            expect(isArchivePath(archive)).toBe(false);
+            expect(isArchiveLocation(child)).toBe(false);
+            expect(isForcedArchivePath(archive)).toBe(false);
+            expect(archiveFile(child)).toBe(child);
+        } finally {
+            forgetArchive(archive);
+        }
+    });
+
+    it("forgets one forced archive without affecting another", () => {
+        const first = "N:\\first.bin";
+        const second = "N:\\second.bin";
+
+        try {
+            rememberArchive(first);
+            rememberArchive(second);
+
+            forgetArchive(first);
+
+            expect(isArchivePath(first)).toBe(false);
+            expect(isArchivePath(second)).toBe(true);
+            expect(isArchiveLocation(`${second}\\inner.txt`)).toBe(true);
+        } finally {
+            forgetArchives([first, second]);
+        }
+    });
+
+    it("keeps built-in archive extensions recognized after a forced mark is forgotten", () => {
+        const archive = "N:\\show.zip";
+
+        expect(isArchivePath("N:\\plain.bin")).toBe(false);
+
+        try {
+            rememberArchive(archive);
+            forgetArchive(archive);
+        } finally {
+            forgetArchive(archive);
+        }
+
+        expect(isArchivePath(archive)).toBe(true);
+        expect(isArchiveLocation(`${archive}\\chapter\\readme.txt`)).toBe(true);
+        expect(archiveFile(`${archive}\\chapter\\readme.txt`)).toBe(archive);
     });
 });

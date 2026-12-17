@@ -1167,6 +1167,14 @@ internal static class Archives
 
             var full = Path.GetFullPath(path);
 
+            // An "open as archive" choice only lives while a tab shows that archive. Both the path as
+            // given and its full form are dropped, so a differently spelled call still releases it.
+            ForcedArchives.TryRemove(path, out _);
+            ForcedArchives.TryRemove(full, out _);
+            var trimmed = full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (trimmed.Length > 0)
+                ForcedArchives.TryRemove(trimmed, out _);
+
             // Anything extracted from a nested archive belongs to the archive the user opened.
             var owned = new HashSet<string>(PathComparison.Comparer)
             {

@@ -23,8 +23,8 @@ namespace YetAnotherFileManager.Services;
 [Singleton]
 internal partial class WindowManager
 {
-    /// <summary>Paths that arrived before the interface was listening for navigation.</summary>
-    private readonly List<(string Path, bool Startup)> _pendingPaths = [];
+    /// <summary>Paths and show requests that arrived before the interface was listening.</summary>
+    private readonly PathNavigationState _paths = new();
 
     /// <summary>
     ///     The payloads announced by a ping, kept by event type until the page asks for them. A ping
@@ -36,9 +36,6 @@ internal partial class WindowManager
 
     /// <summary>How many payloads one event type keeps for a page that fell behind.</summary>
     private const int PingJournalCapacity = 512;
-
-    /// <summary>Launch paths, re-sent on every ready until the interface acknowledges them.</summary>
-    private readonly List<string> _startupPaths = [];
 
     private bool _allowClose;
 
@@ -54,9 +51,6 @@ internal partial class WindowManager
     /// <summary>Set once minimizing asked the page suspension to drop the hidden page.</summary>
     private bool _minimizeSuspended;
 
-    /// <summary>Whether the page has reported ready at least once; later gaps mean suspension/reload.</summary>
-    private bool _everReady;
-
     /// <summary>The activity last pushed to the main page and native services.</summary>
     private bool? _lastMainActivity;
 
@@ -67,9 +61,6 @@ internal partial class WindowManager
     private bool _hideWhenRendered;
 
     private PhotinoWindow? _mainWindow;
-
-    /// <summary>Whether the interface has reported in; before that, messages crash the web view.</summary>
-    private bool _mainWindowReady;
 
     private WebViewRecovery? _webViewRecovery;
 
@@ -228,7 +219,7 @@ internal partial class WindowManager
     public event Action? MainWindowCreated;
 
     /// <summary>True once the interface reported <c>app.ready</c>, the first moment a push can land.</summary>
-    public bool IsWebViewReady => _mainWindowReady;
+    public bool IsWebViewReady => _paths.PageReady;
 
     /// <summary>The native window, for a child window such as the share approval prompt.</summary>
     internal PhotinoWindow? MainWindow => _mainWindow;
@@ -239,8 +230,7 @@ internal partial class WindowManager
     /// </summary>
     private void OnWebViewReady()
     {
-        _everReady = true;
-        _mainWindowReady = true;
+        var ready = _paths.PageReportedReady();
 
         // The recycle bin changes outside the app; the watcher lets its page refresh on a ping.
         // An isolated profile stays off the real machine's recycle-bin watchers.
@@ -253,16 +243,18 @@ internal partial class WindowManager
             Log.Information("The interface reported ready after {Ms} ms", Program.StartupClock.ElapsedMilliseconds);
         }
 
-        // A path that arrived while a tray launch was still rendering is a request to see the
-        // window, so it must not be hidden right after the navigation is queued.
-        var showForPath = _pendingPaths.Count > 0 || _startupPaths.Count > 0;
-        // Flushing sends a web message, which has to happen on the UI thread.
-        RunOnMainWindow(FlushPendingPaths);
+        // Flushing sends a web message, which has to happen on the UI thread, and the show/hide
+        // decision is made in the same UI turn so a path arriving right now cannot be hidden after
+        // it was opened or shown right after the ready handler hid the window.
+        RunOnMainWindow(() =>
+        {
+            FlushReadyPaths(ready);
 
-        if (showForPath)
-            RunOnMainWindow(() => Show(_mainWindow!));
-        else
-            HideWhenRendered();
+            if (ready.ShouldShow)
+                Show(_mainWindow!);
+            else
+                HideWhenRendered();
+        });
 
         // A reloaded or resumed page needs the current state even when it did not change.
         UpdateActivity(force: true);
@@ -282,7 +274,7 @@ internal partial class WindowManager
         RunOnMainWindow(() =>
         {
             WebViewEvents.Hold();
-            _mainWindowReady = false;
+            _paths.PageSuspended();
 
             Try.Run(() => suspended = window.SetPageSuspended(true) == PhotinoPageState.Done)
                 .OnFailure(ex => Log.Debug(ex, "Could not suspend the page for a memory trim"));
@@ -290,7 +282,7 @@ internal partial class WindowManager
             if (suspended)
                 return;
 
-            _mainWindowReady = true;
+            _paths.SetPageReady(true);
             AskInterfaceToReportIn();
         });
 
@@ -302,7 +294,7 @@ internal partial class WindowManager
             Try.Run(() => window.SetPageSuspended(false))
                 .OnFailure(ex => Log.Debug(ex, "Could not resume the page after a memory trim"));
 
-            _mainWindowReady = true;
+            _paths.SetPageReady(true);
             AskInterfaceToReportIn();
         }), TaskScheduler.Default);
 
@@ -328,11 +320,7 @@ internal partial class WindowManager
     {
         var done = context.Payload<PathPayload>()?.Path;
         Log.Information("Startup path acknowledged: {Path}", done ?? "(all)");
-
-        if (done is { Length: > 0 })
-            _startupPaths.RemoveAll(path => string.Equals(path, done, PathComparison.Comparison));
-        else
-            _startupPaths.Clear();
+        _paths.Acknowledge(done);
 
         return null;
     }
@@ -846,7 +834,7 @@ internal partial class WindowManager
             _pageSuspension = new PageSuspension(window, SuspendDelay);
             _pageSuspension.Suspended += () =>
             {
-                _mainWindowReady = false;
+                _paths.PageSuspended();
                 WebViewEvents.Hold();
             };
             _pageSuspension.Resumed += AskInterfaceToReportIn;
@@ -875,11 +863,20 @@ internal partial class WindowManager
         }
 
         Log.Information("Showing the main window");
+
+        // Before the native window exists there is nothing to show yet; remember the request so
+        // the first ready still reveals the window even when it started hidden.
+        if (_mainWindow is not { IsInitialized: true } window)
+        {
+            _paths.RequestShow();
+            return;
+        }
+
         RunOnMainWindow(() =>
         {
             // A dropped page starts loading before the window appears, so it is already there.
             _pageSuspension?.Shown();
-            Show(_mainWindow!);
+            Show(window);
         });
     }
 
@@ -913,15 +910,17 @@ internal partial class WindowManager
 
         Log.Information("Opening {Path}", path);
 
-        if (startup && !_startupPaths.Contains(path, PathComparison.Comparer))
-            _startupPaths.Add(path);
-
-        // Before the first render there is no UI thread to invoke on yet: the window is about to be
-        // shown anyway, and the pending paths are flushed when the interface reports ready. Once
-        // the page has loaded, a hidden or suspended window has to be shown and resumed first.
-        if (!_everReady)
+        // Before the first render, or while a suspended page is still reloading, the navigation
+        // waits until the interface reports ready again. The window still has to be revealed now
+        // so the user sees the resumed page as soon as it comes back.
+        if (_paths.Enqueue(path, startup))
         {
-            _pendingPaths.Add((path, startup));
+            if (_paths.EverReady)
+                RunOnMainWindow(() =>
+                {
+                    _pageSuspension?.Shown();
+                    Show(_mainWindow!);
+                });
             return;
         }
 
@@ -934,7 +933,11 @@ internal partial class WindowManager
     }
 
     /// <summary>Runs an action on the UI thread, once the message loop is running.</summary>
-    public void RunOnMainWindow(Action action) => _mainWindow?.Invoke(action);
+    public void RunOnMainWindow(Action action)
+    {
+        if (_mainWindow is { IsInitialized: true } window)
+            window.Invoke(action);
+    }
 
     public void Exit()
     {
@@ -955,25 +958,28 @@ internal partial class WindowManager
     /// </summary>
     private void HideWhenRendered()
     {
-        if (!_hideWhenRendered || _mainWindow is not { } window)
+        if (_mainWindow is not { IsInitialized: true } window)
             return;
 
-        _hideWhenRendered = false;
-        _mainHidden = true;
-        _minimizeSuspended = false;
-        RunOnMainWindow(() => Hide(window));
-        _pageSuspension?.Hidden();
-        UpdateActivity();
+        RunOnMainWindow(() =>
+        {
+            if (!_hideWhenRendered)
+                return;
+
+            _hideWhenRendered = false;
+            _mainHidden = true;
+            _minimizeSuspended = false;
+            Hide(window);
+            _pageSuspension?.Hidden();
+            UpdateActivity();
+        });
     }
 
-    private void FlushPendingPaths()
+    private void FlushReadyPaths(ReadyPaths ready)
     {
-        if (_pendingPaths.Count > 0)
+        if (ready.Pending.Length > 0)
         {
-            var pending = _pendingPaths.ToArray();
-            _pendingPaths.Clear();
-
-            foreach (var (path, startup) in pending)
+            foreach (var (path, startup) in ready.Pending)
                 SendNavigation(path, startup);
             return;
         }
@@ -981,7 +987,7 @@ internal partial class WindowManager
         // React's development StrictMode mounts effects twice: the first ready can race the listener
         // unsubscribing, losing its navigation. Keep sending the launch paths until the interface
         // acknowledges them; it ignores paths it already opened.
-        foreach (var path in _startupPaths.ToArray())
+        foreach (var path in ready.Startup)
             SendNavigation(path, true);
     }
 
@@ -1244,11 +1250,15 @@ internal partial class WindowManager
 
         if (OperatingSystem.IsLinux())
         {
-            if (LinuxGtk.Present(window.WindowHandle))
-                return;
-
+            // Photino's Show maps the whole widget tree and presents the window, SetMinimized(false)
+            // clears a minimized window manager state, and Activate asks for focus. LinuxGtk.Present
+            // is the final guard for a withdrawn window whose handle still exists.
+            window.Show();
             window.SetMinimized(false);
-            window.SetTopMost(true);
+            window.Activate();
+
+            if (!LinuxGtk.Present(window.WindowHandle))
+                window.SetTopMost(true);
         }
     }
 

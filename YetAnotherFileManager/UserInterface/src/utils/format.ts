@@ -421,21 +421,31 @@ const forcedArchives = new Map<string, string>();
 
 export function rememberArchive(path: string) {
     const clean = path.replace(/[\\/]+$/, "");
-    forcedArchives.set(clean.toLowerCase(), clean);
+    forcedArchives.set(normalizePath(clean), clean);
+}
+
+/** Forgets a one-time "open as archive" choice once no tab shows that archive any more. */
+export function forgetArchive(path: string) {
+    forcedArchives.delete(normalizePath(path));
+}
+
+export function forgetArchives(paths: Iterable<string>) {
+    for (const path of paths)
+        forgetArchive(path);
 }
 
 function forcedArchiveOf(path: string): string | null {
-    const lower = path.toLowerCase();
+    const normalized = normalizePath(path);
 
     for (const [key, original] of forcedArchives)
-        if (lower === key || lower.startsWith(`${key}\\`) || lower.startsWith(`${key}/`))
+        if (normalized === key || normalized.startsWith(`${key}\\`))
             return original;
 
     return null;
 }
 
 export function isForcedArchivePath(path: string): boolean {
-    return [...forcedArchives.keys()].includes(path.replace(/[\\/]+$/, "").toLowerCase());
+    return forcedArchives.has(normalizePath(path));
 }
 
 /** Whether the path itself names an archive file, such as `C:\show.zip`. */

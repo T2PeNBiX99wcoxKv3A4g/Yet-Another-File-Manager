@@ -162,6 +162,7 @@ import {
     archiveFile,
     baseName,
     errorText,
+    forgetArchives,
     formatBytes,
     isArchiveLocation,
     isArchivePath,
@@ -789,6 +790,8 @@ export default function App() {
     const [settingsVersion, setSettingsVersion] = useState(0);
     const [locationFocus, setLocationFocus] = useState(0);
     const [visibilityVersion, setVisibilityVersion] = useState(0);
+    /** Repaints after a one-time forced archive mark is dropped, so previews and menus see the change. */
+    const [, setArchiveRevision] = useState(0);
     const [detailsVisible, setDetailsVisible] = useState(true);
     const [detailsWidth, setDetailsWidth] = useState(() => {
         const saved = readStoredNumber("yafm.preview.width", 320);
@@ -1973,22 +1976,32 @@ export default function App() {
     }, [patch]);
 
     // An archive stages extracted previews and nested containers in the temp folder. Once no tab
-    // shows an archive any more, the host removes everything it staged for that archive.
-    const openArchives = useRef<string[]>([]);
-    useEffect(() => {
-        const next = new Set<string>();
+    // shows an archive any more, the host removes everything it staged for that archive and the
+    // one-time "open as archive" hint is dropped so the file behaves as an ordinary file again.
+    // The map is keyed by normalized path for dedup, but keeps the actual path for the host call:
+    // normalizePath uses backslashes, which would not match a real Linux archive path.
+    const openArchives = useRef(new Map<string, string>());
+    useLayoutEffect(() => {
+        const next = new Map<string, string>();
 
         for (const tab of tabs) {
             const location = tab.listing?.path ?? tab.history[tab.index] ?? "";
-            if (location && isArchiveLocation(location))
-                next.add(normalizePath(archiveFile(location)));
+            if (location && isArchiveLocation(location)) {
+                const archive = archiveFile(location);
+                next.set(normalizePath(archive), archive);
+            }
         }
 
-        const removed = openArchives.current.filter((archive) => !next.has(archive));
-        openArchives.current = [...next];
+        const removed = [...openArchives.current]
+            .filter(([key]) => !next.has(key))
+            .map(([, archive]) => archive);
+        openArchives.current = next;
 
-        if (removed.length > 0)
+        if (removed.length > 0) {
+            forgetArchives(removed);
             void releaseArchives(removed);
+            setArchiveRevision((revision) => revision + 1);
+        }
     }, [tabs]);
 
     /** The sidebar and the overview replace the page the active tab shows, or open a new tab. */
@@ -4754,8 +4767,17 @@ export default function App() {
             return;
         }
 
+        // The tab focused when the host answered receives the archive; closing or switching tabs
+        // while the force call was in flight must not leave a mark no tab can ever release.
+        const target = stateRef.current.tabs.find((tab) => tab.id === stateRef.current.activeId)
+            ?? stateRef.current.tabs[0];
+        if (!target) {
+            void releaseArchives([path]);
+            return;
+        }
+
         rememberArchive(path);
-        void load(active.id, path);
+        void load(target.id, path);
     };
 
     /** The toolbar's extract entries for the archive the active tab shows. */

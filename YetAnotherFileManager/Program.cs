@@ -388,8 +388,6 @@ internal static partial class Program
 
             manager.MainWindowCreated += [SuppressMessage("ReSharper", "AccessToDisposedClosure")]() =>
             {
-                // The message loop is about to start, so windows can now be created safely.
-                singleInstance?.StartServer(paths => DispatchPaths(manager, paths));
                 Log.Information("The window was created after {Ms} ms", StartupClock.ElapsedMilliseconds);
 
                 // The tray icon is a toolkit object, so it is only built once the window owns the
@@ -403,6 +401,11 @@ internal static partial class Program
             // The helper is needed from the first folder walk, but loading it does not have to hold
             // the window back: a call that needs it waits on the same static constructor.
             WarmUpNative();
+
+            // The path server starts before the window exists so a launch that opens a file while
+            // this instance is still starting hands the path over instead of giving up after its
+            // connect timeout. WindowManager queues paths and show requests until the page is ready.
+            singleInstance?.StartServer(paths => DispatchPaths(manager, paths));
 
             manager.CreateMainWindow();
 
