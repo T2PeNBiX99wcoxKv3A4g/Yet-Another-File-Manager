@@ -46,6 +46,10 @@
   クリップボードも反映されるので、ほかのアプリでコピーしたものもここに現れます。
 - **検索** — 大文字小文字の区別と正規表現。入力に合わせて、ほかの項目を薄く表示するか隠します。
 - **スクリプト用のピッカー** — シェルのダイアログの代わりに `yafm --pick-folder` / `--pick-file`。
+- **画像プレビュー** — すべての画像サムネイルとプレビューは Rust の `yafm-media` バックエンドが
+  デコードし、静止またはアニメーションの WebP として返します（SVG/SVGZ、AVIF/HEIC、アニメーション
+  GIF/APNG/WebP を含む）。OS の画像デコーダーは使いません。動画と音声は従来どおりネイティブ Web
+  ビューで再生します（`<video>`/`<audio>`、Windows では Media Foundation のフォールバックあり）。
 - **速さ** — フォルダーごとの小さなインデックス（または中央データベース）、遅延読み込みのアイコン、
   まとまった処理を受け持つ Rust ヘルパー。
 
@@ -56,8 +60,10 @@
   C# 側と JSON メッセージでやり取りします。
 - **Photino.NET** — デスクトップシェル。Web ビューは OS のものを使います（Windows は WebView2、
   Linux は WebKitGTK）。
-- **Rust**（`Native/yafm-native`） — ギャラリーの走査、アーカイブ作成（ZIP と 7z）、ツリーの計測と
-  削除。ビルドの一部で、cargo がないとビルドが止まり、ライブラリがないとアプリは起動しません。
+- **Rust**（`Native/yafm-native` と `Native/yafm-media`） — `yafm-native` がギャラリーの走査、
+  アーカイブ（ZIP/7z の作成とアーカイブ ABI）、ツリーの計測と削除を担当し、`yafm-media` がすべての
+  画像デコードとサムネイルの静止・アニメーション WebP エンコードを担当します。どちらもビルドの一部で、
+  cargo がないとビルドが止まり、ライブラリがないとアプリは起動しません。
 
 ## インストール
 
@@ -100,10 +106,12 @@ yafm --pick-file --filter "*.png;*.jpg" [--multiple] [--initial <path>] [--outpu
 ```bash
 git clone https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager.git
 cd YetAnotherFileManager
-dotnet build YetAnotherFileManager/YetAnotherFileManager.csproj   # cargo も実行されます
+dotnet build YetAnotherFileManager/YetAnotherFileManager.csproj   # パッケージの復元と cargo も実行されます
 ```
 
-インターフェースは別の Vite プロジェクトです。
+インターフェースは別の Vite プロジェクトです。先に .NET プロジェクトをビルドするか
+`dotnet restore` を実行してください。`prebuild` は復元済みの `Photino.NET.Utils` NuGet パッケージに
+含まれる CodeGen DLL を使います。
 
 ```bash
 cd YetAnotherFileManager/UserInterface

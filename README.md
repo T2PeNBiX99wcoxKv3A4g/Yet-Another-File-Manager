@@ -46,6 +46,10 @@ A desktop file manager with tabs, archives, tags and a gallery in one window.
   it mirrors the system clipboard, so what another app copied appears there too.
 - **Search** — match case and regular expressions, dimming or hiding the rest as you type.
 - **A picker for scripts** — `yafm --pick-folder` or `--pick-file` instead of a shell dialog.
+- **Image previews** — all image thumbnails and previews are decoded by the Rust `yafm-media`
+  backend and served as static or animated WebP, including SVG/SVGZ, AVIF/HEIC and animated
+  GIF/APNG/WebP. No system image decoder is used; video and audio still play through the native
+  WebView (`<video>`/`<audio>`, with a Windows Media Foundation fallback).
 - **Fast** — a small index per folder (or one central database), lazy shell icons, and a Rust helper
   for the bulk work.
 
@@ -57,9 +61,11 @@ A desktop file manager with tabs, archives, tags and a gallery in one window.
   interface. It is presentation only and exchanges JSON messages with the C# side.
 - **Photino.NET** — the desktop shell. The web view comes from the system: WebView2 on Windows,
   WebKitGTK on Linux.
-- **Rust** (`Native/yafm-native`) — the gallery scan, archive creation (ZIP and 7z) and measuring or
-  deleting a tree. It is part of the build: cargo compiles it, the build fails without it, and the app
-  does not start without the library.
+- **Rust** (`Native/yafm-native` and `Native/yafm-media`) — `yafm-native` covers the gallery scan,
+  archives (ZIP/7z creation and the archive ABI), and measuring or deleting a tree; `yafm-media`
+  owns all image decoding and encodes thumbnails as static or animated WebP. Both are part of the
+  build: cargo compiles them, the build fails without them, and the app does not start without the
+  library.
 
 ## Install
 
@@ -102,10 +108,11 @@ The chosen paths go to standard output, one per line. Cancelling exits with `1`.
 ```bash
 git clone https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager.git
 cd YetAnotherFileManager
-dotnet build YetAnotherFileManager/YetAnotherFileManager.csproj   # runs cargo as well
+dotnet build YetAnotherFileManager/YetAnotherFileManager.csproj   # restores packages and runs cargo as well
 ```
 
-The interface is its own Vite project:
+The interface is its own Vite project. Build the .NET project first (or run `dotnet restore`): its
+`prebuild` step uses the CodeGen DLL from the restored `Photino.NET.Utils` NuGet package.
 
 ```bash
 cd YetAnotherFileManager/UserInterface

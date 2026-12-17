@@ -45,6 +45,9 @@
   剪贴板，其他应用里复制的内容同样会出现在这里。
 - **搜索** — 区分大小写、正则表达式，输入时把其余项目变暗或隐藏。
 - **给脚本用的选择器** — 用 `yafm --pick-folder` / `--pick-file` 代替系统对话框。
+- **图片预览** — 所有图片缩略图和预览都由 Rust `yafm-media` 后端解码，并以静态或动态 WebP
+  提供，包括 SVG/SVGZ、AVIF/HEIC 和动态 GIF/APNG/WebP。不使用系统图片解码器；视频和音频仍由
+  原生 Web 视图播放（`<video>`/`<audio>`，Windows 有 Media Foundation 后备）。
 - **速度** — 每个文件夹的小型索引（或一个中央数据库）、延迟加载的图标，以及处理批量工作的 Rust 辅助程序。
 
 ## 用了什么
@@ -53,8 +56,9 @@
 - **React 19 + TypeScript**（ **Vite**、 **styled-components**） — 界面。只负责显示，通过 JSON 消息与
   C# 端通信。
 - **Photino.NET** — 桌面外壳。Web 视图来自系统：Windows 用 WebView2，Linux 用 WebKitGTK。
-- **Rust**（`Native/yafm-native`） — 图库扫描、创建压缩包（ZIP 与 7z）、测量和删除目录树。它是构建的
-  一部分：没有 cargo 构建会停止，缺少库应用无法启动。
+- **Rust**（`Native/yafm-native` 和 `Native/yafm-media`） — `yafm-native` 负责图库扫描、压缩包
+  （创建 ZIP/7z 与压缩包 ABI）、测量和删除目录树；`yafm-media` 负责所有图片解码，并将缩略图编码为
+  静态或动态 WebP。两者都是构建的一部分：没有 cargo 构建会停止，缺少库应用无法启动。
 
 ## 安装
 
@@ -96,10 +100,11 @@ yafm --pick-file --filter "*.png;*.jpg" [--multiple] [--initial <path>] [--outpu
 ```bash
 git clone https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager.git
 cd YetAnotherFileManager
-dotnet build YetAnotherFileManager/YetAnotherFileManager.csproj   # 同时会运行 cargo
+dotnet build YetAnotherFileManager/YetAnotherFileManager.csproj   # 同时还会还原包并运行 cargo
 ```
 
-界面是单独的 Vite 项目：
+界面是单独的 Vite 项目。请先构建 .NET 项目（或运行 `dotnet restore`）：它的 `prebuild` 步骤会使用
+已还原的 `Photino.NET.Utils` NuGet 包中的 CodeGen DLL。
 
 ```bash
 cd YetAnotherFileManager/UserInterface
