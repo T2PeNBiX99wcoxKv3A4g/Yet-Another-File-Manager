@@ -224,6 +224,11 @@ interface FileListProps {
 }
 
 interface RowModel {
+    /**
+     * Unique within the listing. Archive entries may share a fullPath (duplicate member names), so
+     * the source entry index keeps React rows and tiles distinct while selection stays path-based.
+     */
+    key: string;
     entry: FileEntry;
     place?: Place;
     label: string;
@@ -257,6 +262,67 @@ const ColumnWidthKey = "yafm.columnWidths";
 const MinColumnWidth = 64;
 const MaxColumnWidth = 720;
 const MinNameWidth = 160;
+
+/** The scrolling list body adds 8px above and 22px below its rows. */
+const ListBodyPadding = 8 + 22;
+
+/** Key for one row of a listing; the source index keeps duplicate archive paths distinct. */
+export function listingRowKey(path: string, index: number): string {
+    return `${path}\u0000${index}`;
+}
+
+/** Clamps a list scroll offset so a listing that shrank cannot leave the viewport past its rows. */
+export function clampListScrollTop(top: number, height: number, rowHeight: number, virtualRows: number,
+                                   paddingY = 0): number {
+    const row = Math.max(1, Number.isFinite(rowHeight) ? rowHeight : 0);
+    const rows = Number.isFinite(virtualRows) ? Math.max(0, Math.floor(virtualRows)) : 0;
+    const view = Math.max(1, Number.isFinite(height) ? height : 0);
+    const padding = Number.isFinite(paddingY) ? Math.max(0, paddingY) : 0;
+    const max = Math.max(0, rows * row + padding - view);
+    const safeTop = Number.isFinite(top) ? top : 0;
+
+    return Math.min(Math.max(0, safeTop), max);
+}
+
+export interface ListWindowSlice {
+    /** The clamped scroll offset the window was computed from. */
+    top: number;
+    /** Index of the first virtual row slot to draw. */
+    start: number;
+    /** Index past the last virtual row slot to draw. */
+    end: number;
+    /** Index past the last loaded row drawn. */
+    loadedEnd: number;
+    /** Placeholder rows standing in for unloaded entries inside the window. */
+    pending: number;
+}
+
+/** Computes the mounted slice of a virtual list, clamped so valid listings never show an empty window. */
+export function listWindowSlice(top: number, height: number, rowHeight: number, virtualRows: number,
+                                loaded: number, paddingY = 0): ListWindowSlice {
+    const row = Math.max(1, Number.isFinite(rowHeight) ? rowHeight : 0);
+    const rows = Number.isFinite(virtualRows) ? Math.max(0, Math.floor(virtualRows)) : 0;
+    const loadedRows = Math.min(rows, Number.isFinite(loaded) ? Math.max(0, Math.floor(loaded)) : 0);
+    const view = Math.max(1, Number.isFinite(height) ? height : 0);
+    const clamped = clampListScrollTop(top, view, row, rows, paddingY);
+    const start = rows === 0
+        ? 0
+        : Math.min(Math.max(0, Math.floor(clamped / row) - 4), rows - 1);
+    const end = rows === 0
+        ? 0
+        : Math.min(rows, start + Math.ceil(view / row) + 10);
+    const loadedEnd = Math.min(end, loadedRows);
+    const pending = Math.max(0, end - Math.max(start, loadedRows));
+
+    return {top: clamped, start, end, loadedEnd, pending};
+}
+
+/** The scroll state of the list body, tagged with the listing it belongs to. */
+interface ListWindowState {
+    top: number;
+    height: number;
+    path: string;
+}
 
 export function FileList({
                              listing,
@@ -329,8 +395,22 @@ export function FileList({
     /** The scroll position waiting for the next frame, and the node it was read from. */
     const scrollFrame = useRef(0);
     const scrollNode = useRef<HTMLDivElement | null>(null);
-    const [listWindow, setListWindow] = useState({top: 0, height: 640});
+    const [listWindow, setListWindow] = useState<ListWindowState>(() => ({
+        top: 0,
+        height: 640,
+        path: listing?.path ?? "",
+    }));
+    const cancelListScrollFrame = useCallback(() => {
+        if (scrollFrame.current !== 0) {
+            cancelAnimationFrame(scrollFrame.current);
+            scrollFrame.current = 0;
+        }
+
+        scrollNode.current = null;
+    }, []);
     const anchor = useRef<string | null>(null);
+    const listingPathRef = useRef(listing?.path ?? "");
+    listingPathRef.current = listing?.path ?? "";
     /** Whether the pointer is over the preview strip, where Ctrl+A means that strip alone. */
     const stripHover = useRef(false);
 
@@ -806,11 +886,25 @@ export function FileList({
             && reply.generation === snapshot.generation
             && reply.specKey === specKey
             && reply.matched.length === snapshot.count;
+        const shape: unknown[] = [
+            listing.path,
+            listing.signature,
+            listing.tags,
+            listing.git,
+            listing.repositories,
+            quick,
+            cutPaths,
+            spec.searching,
+            spec.query,
+        ];
+        const cached = rowCache.current;
+        const sameShape = cached !== null && shape.length === cached.shape.length
+            && shape.every((value, index) => value === cached.shape[index]);
 
         if (useWorker && !workerCurrent) {
             // Keep the same folder's rows while the worker catches up; a different listing waits.
-            const cached = rowCache.current;
-            const reusable = cached !== null && cached.path === listing.path
+            const reusable = cached !== null && sameShape && cached.path === listing.path
+                && cached.byIndex.length <= listing.entries.length
                 && cached.entries.length <= listing.entries.length
                 && (cached.entries === listing.entries
                     || cached.entries.length === 0
@@ -843,18 +937,6 @@ export function FileList({
             ? new Set(listing.repositories)
             : null;
 
-        const shape: unknown[] = [
-            listing.path,
-            listing.signature,
-            listing.tags,
-            listing.git,
-            listing.repositories,
-            quick,
-            cutPaths,
-            spec.searching,
-            spec.query,
-        ];
-
         const toRow = (entry: FileEntry, index: number): RowModel => {
             // Quick access places are folders; looking them up for every file would normalize
             // two paths per file on each sort or search.
@@ -862,6 +944,7 @@ export function FileList({
             const label = place?.name || entry.name;
 
             return {
+                key: listingRowKey(listing.path, index),
                 entry,
                 place,
                 label,
@@ -873,28 +956,31 @@ export function FileList({
             };
         };
 
-        const cached = rowCache.current;
-        const sameShape = cached !== null && shape.length === cached.shape.length
-            && shape.every((value, index) => value === cached.shape[index]);
         const appended = cached !== null && sameShape
+            && cached.byIndex.length <= listing.entries.length
             && cached.entries.length <= listing.entries.length
             && (cached.entries.length === 0
                 || (cached.entries[0] === listing.entries[0]
                     && cached.entries[cached.entries.length - 1] === listing.entries[cached.entries.length - 1]));
 
         const byIndex = cached && appended ? cached.byIndex : new Array<RowModel>(listing.entries.length);
-        const built = new Array<RowModel>(result.order.length);
+        const built: RowModel[] = [];
 
         for (let at = 0; at < result.order.length; at++) {
             const index = result.order[at];
+            const entry = listing.entries[index];
+            if (!entry) continue;
+
             let row = byIndex[index];
 
-            if (!row) {
-                row = toRow(listing.entries[index], index);
+            // The cache is reused only while the entry at this index is still the very same object;
+            // a same-path reload that replaced entries must not keep stale row models.
+            if (!row || row.entry !== entry) {
+                row = toRow(entry, index);
                 byIndex[index] = row;
             }
 
-            built[at] = row;
+            built.push(row);
         }
 
         rowCache.current = {shape, entries: listing.entries, path: listing.path, byIndex, rows: built};
@@ -925,11 +1011,22 @@ export function FileList({
     // the thumb keeps its size while more pages arrive, and a drag lands on the row it points at.
     const rowHeight = Math.max(40, view.iconSize + 20);
     const paged = (onLoadMore !== undefined || onLoadRest !== undefined) && !searching;
-    const virtualRows = paged ? Math.max(rows.length, listing?.total ?? 0) : rows.length;
-
-    const windowStart = Math.min(Math.max(0, Math.floor(listWindow.top / rowHeight) - 4), virtualRows);
-    const windowEnd = Math.min(virtualRows, windowStart + Math.ceil(listWindow.height / rowHeight) + 10);
-    const loadedEnd = Math.min(windowEnd, rows.length);
+    const reportedTotal = listing?.total;
+    const totalRows = typeof reportedTotal === "number" && Number.isFinite(reportedTotal)
+        ? Math.max(0, Math.floor(reportedTotal))
+        : 0;
+    const virtualRows = paged ? Math.max(rows.length, totalRows) : rows.length;
+    const currentPath = listing?.path ?? "";
+    // A stale offset from the previous listing is ignored in the very render the path changes, so
+    // the new folder's rows are painted while the effect below moves the DOM scroller to the top.
+    const stateTop = listWindow.path === currentPath ? listWindow.top : 0;
+    const maxListTop = Math.max(0, virtualRows * rowHeight + ListBodyPadding
+        - Math.max(1, listWindow.height));
+    const listSlice = listWindowSlice(stateTop, listWindow.height, rowHeight, virtualRows,
+        rows.length, ListBodyPadding);
+    const windowStart = listSlice.start;
+    const windowEnd = listSlice.end;
+    const loadedEnd = listSlice.loadedEnd;
     const windowRows = useMemo(
         () => rows.slice(Math.min(windowStart, rows.length), loadedEnd),
         [rows, windowStart, loadedEnd],
@@ -937,7 +1034,7 @@ export function FileList({
 
     // Unloaded rows inside the window stand in at their real height, so the bar stays where it is
     // and the list never jumps when a page arrives.
-    const pendingRows = Math.max(0, windowEnd - Math.max(windowStart, rows.length));
+    const pendingRows = listSlice.pending;
 
     // The end of what is loaded has come into view: ask the owner for the next page. A drag past
     // the loaded rows asks for everything at once, since scrolling page by page to that row would
@@ -956,6 +1053,7 @@ export function FileList({
     }, [onLoadMore, onLoadRest, rows.length, virtualRows, windowStart, windowEnd, workerOrderPending]);
 
     useEffect(() => {
+        cancelListScrollFrame();
         const node = body.current;
         if (!node || view.mode !== "list") return;
 
@@ -964,7 +1062,7 @@ export function FileList({
         // scrollbar together; otherwise the old spacer stays and the list looks empty until the
         // first scroll event.
         node.scrollTo({top: 0, behavior: "instant"});
-        setListWindow({top: 0, height: node.clientHeight});
+        setListWindow({top: 0, height: node.clientHeight, path: listingPathRef.current});
 
         const measure = () => setListWindow((current) =>
             current.height === node.clientHeight ? current : {...current, height: node.clientHeight});
@@ -973,12 +1071,38 @@ export function FileList({
         const observer = new ResizeObserver(measure);
         observer.observe(node);
         return () => observer.disconnect();
-    }, [view.mode]);
+    }, [view.mode, cancelListScrollFrame]);
 
-    useEffect(() => {
-        setListWindow((current) => ({...current, top: 0}));
-        if (body.current) body.current.scrollTo({top: 0, behavior: "instant"});
-    }, [listing?.path]);
+    // A new folder starts at the top; the same folder that shrank (a reload, a filter, or fewer
+    // pages) keeps its offset clamped so the viewport cannot end up in the empty spacer below it.
+    useLayoutEffect(() => {
+        const changed = listWindow.path !== currentPath;
+        const nextTop = changed ? 0 : Math.min(Math.max(0, listWindow.top), maxListTop);
+
+        if (changed || nextTop !== listWindow.top) {
+            cancelListScrollFrame();
+            setListWindow((current) => {
+                const top = current.path === currentPath
+                    ? Math.min(Math.max(0, current.top), maxListTop)
+                    : 0;
+
+                return current.path === currentPath && current.top === top
+                    ? current
+                    : {...current, top, path: currentPath};
+            });
+        }
+
+        const node = body.current;
+        if (!node) return;
+
+        if (changed) {
+            node.scrollTo({top: 0, behavior: "instant"});
+            return;
+        }
+
+        if (node.scrollTop > maxListTop + 1)
+            node.scrollTo({top: maxListTop, behavior: "instant"});
+    }, [currentPath, listWindow.path, listWindow.top, maxListTop, cancelListScrollFrame]);
 
     // A search hit can be far outside the rendered window; scroll the list to its row.
     useEffect(() => {
@@ -1217,11 +1341,10 @@ export function FileList({
 
     // A frame that is still scheduled when the list goes away would call into a stale setter.
     useEffect(() => () => {
-        if (scrollFrame.current !== 0)
-            cancelAnimationFrame(scrollFrame.current);
+        cancelListScrollFrame();
         if (gridScrollFrame.current !== 0)
             cancelAnimationFrame(gridScrollFrame.current);
-    }, []);
+    }, [cancelListScrollFrame]);
 
     /** Brings one row into view, mounting the section that holds it first. */
     const scrollGridToPath = useCallback((path: string): boolean => {
@@ -1373,7 +1496,11 @@ export function FileList({
         () => gridMode ? gridSections.flatMap((group) => group.items.map((row) => row.entry.fullPath)) : allPaths,
         [allPaths, gridMode, gridSections]
     );
-    const allSelected = rows.length > 0 && selected.size >= rows.length;
+    // Duplicate archive member paths collapse in the selection set, so compare unique paths
+    // instead of row count; otherwise selecting all could never show as checked.
+    const uniqueAllPaths = useMemo(() => [...new Set(allPaths)], [allPaths]);
+    const allSelected = uniqueAllPaths.length > 0
+        && uniqueAllPaths.every((path) => selected.has(path));
     const someSelected = selected.size > 0 && !allSelected;
 
     /**
@@ -2537,12 +2664,16 @@ export function FileList({
                             scrollFrame.current = 0;
 
                             const scrolled = scrollNode.current;
-                            if (!scrolled) return;
+                            // A frame left over from a replaced node or listing must not overwrite
+                            // the newly reset window with an old scroll offset.
+                            if (!scrolled || scrolled !== body.current) return;
 
-                            setListWindow((window) => window.top === scrolled.scrollTop
-                                                        && window.height === scrolled.clientHeight
+                            const path = listingPathRef.current;
+                            setListWindow((window) => window.path === path
+                                && window.top === scrolled.scrollTop
+                                && window.height === scrolled.clientHeight
                                 ? window
-                                : {top: scrolled.scrollTop, height: scrolled.clientHeight});
+                                : {top: scrolled.scrollTop, height: scrolled.clientHeight, path});
                         });
                     }}
                     ref={body}
@@ -2563,7 +2694,7 @@ export function FileList({
                                             height={rowHeight}
                                             iconSize={view.iconSize}
                                             innerRef={currentRow}
-                                            key={path}
+                                            key={`row:${row.key}`}
                                             folderSizes={listing!.folderSizes}
                                             counts={listing!.counts}
                                             tagColors={listing!.tagColors}
@@ -2587,7 +2718,7 @@ export function FileList({
                                     );
                                 })}
                                 {pendingRows > 0 && Array.from({length: pendingRows}, (_, index) => (
-                                    <PendingRow height={rowHeight} key={`pending-${index}`}/>
+                                    <PendingRow height={rowHeight} key={`pending:${index}`}/>
                                 ))}
                                 {windowEnd < virtualRows &&
                                     <div style={{height: (virtualRows - windowEnd) * rowHeight}}/>}
@@ -3508,7 +3639,7 @@ function GridContent({
                                 iconSize={gridIconSize(gridSize)}
                                 innerRef={innerRef}
                                 itemCount={counts?.[row.entry.name]}
-                                key={row.entry.fullPath}
+                                key={row.key}
                                 onContextMenu={onContextMenu}
                                 onOpen={onOpen}
                                 onOpenFile={onOpenFile}
@@ -3730,11 +3861,11 @@ const ListRow = memo(function ListRow({
                                 type="button"
                             >
                                 {row.tags.length > 0
-                                    ? row.tags.map((tag) => {
+                                    ? row.tags.map((tag, index) => {
                                         const color = tagColors?.[tag] ?? DefaultTagColor;
 
                                         return (
-                                            <TagChip $color={color} $ink={inkFor(color)} key={tag}>
+                                            <TagChip $color={color} $ink={inkFor(color)} key={`${tag}:${index}`}>
                                                 {tag}
                                             </TagChip>
                                         );

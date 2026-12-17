@@ -240,67 +240,123 @@ internal static class Archives
                && TrySplit(virtualPath, out archivePath, out _);
     }
 
+    /// <summary>One direct child of a folder in an archive, under both its raw and listed names.</summary>
+    private sealed class ArchiveChild(string rawName, long modified, long order, ArchiveEntry? entry)
+    {
+        public string RawName { get; } = rawName;
+        public string DisplayName { get; set; } = "";
+        public long Modified { get; } = modified;
+        public long Order { get; } = order;
+        public ArchiveEntry? Entry { get; } = entry;
+        public bool IsDirectory => Entry is null;
+    }
+
     /// <summary>
-    ///     Walks archive entries that are themselves archives. A zip inside a zip is extracted to a
-    ///     private temp file first, so the path stays virtual for the interface while the reader gets
-    ///     a real archive file to open.
+    ///     Resolves the virtual path inside an archive to the real path the engine knows, walking both
+    ///     nested containers and duplicate-name aliases. The index is the exact member to extract when
+    ///     the final segment names a file, so two members sharing a name still open their own bytes.
     /// </summary>
-    private static (string ArchivePath, string Inner) ResolveNested(
-        string archivePath, string inner, int codePage, string? password)
+    private static (string ArchivePath, string Inner, int? Index, ArchiveListing? Listing, int CodePage,
+        bool NestedRoot) ResolveNested(string archivePath, string inner, int codePage, string? password)
     {
         var remaining = NormalizeKey(inner);
         var currentArchive = archivePath;
         var currentInner = "";
         var currentCodePage = codePage;
+        int? finalIndex = null;
+        ArchiveListing? listing = null;
+        var listedArchive = "";
+        var listedCodePage = -1;
+        var nestedRoot = false;
 
-        while (remaining.Length > 0)
+        if (remaining.Length == 0)
+            return (currentArchive, currentInner, null, null, currentCodePage, false);
+
+        foreach (var segment in remaining.Split('/'))
         {
-            var slash = remaining.IndexOf('/');
-            var segment = slash >= 0 ? remaining[..slash] : remaining;
-            var rest = slash >= 0 ? remaining[(slash + 1)..] : "";
-            var candidate = currentInner.Length == 0 ? segment : $"{currentInner}/{segment}";
-
-            if (IsArchive(segment))
+            if (listing is null
+                || !string.Equals(listedArchive, currentArchive, PathComparison.Comparison)
+                || listedCodePage != currentCodePage)
             {
-                var key = NestedKey(currentArchive, candidate, currentCodePage);
-                var extracted = ExtractedNested.GetOrAdd(key,
-                    _ => ExtractNested(currentArchive, candidate, currentCodePage, password) ?? "");
-
-                if (extracted.Length > 0)
-                {
-                    var extractedFull = Path.GetFullPath(extracted);
-                    var currentFull = Path.GetFullPath(currentArchive);
-                    NestedOwners[extractedFull] = NestedOwners.TryGetValue(currentFull, out var rootOwner)
-                        ? rootOwner
-                        : currentFull;
-                    currentArchive = extracted;
-                    currentInner = "";
-                    currentCodePage = 0;
-                    remaining = rest;
-                    continue;
-                }
+                EnsureReadable(currentArchive);
+                listing = ArchiveEngine.List(currentArchive, password,
+                    EngineCodePage(currentArchive, currentCodePage, password));
+                listedArchive = currentArchive;
+                listedCodePage = currentCodePage;
             }
 
-            currentInner = candidate;
-            remaining = rest;
+            var archiveListing = listing;
+            var children = Children(archiveListing.Entries, currentInner);
+            var child = children.FirstOrDefault(candidate =>
+                string.Equals(candidate.DisplayName, segment, StringComparison.OrdinalIgnoreCase));
+
+            if (child is null)
+            {
+                // Keep the old pedantic behaviour for a missing path: the listing is empty and an
+                // extraction reports the member as missing instead of guessing another entry.
+                currentInner = Combine(currentInner, segment);
+                finalIndex = null;
+                listing = archiveListing;
+                nestedRoot = false;
+                continue;
+            }
+
+            if (child.Entry is { } entry)
+            {
+                if (IsArchive(segment))
+                {
+                    var candidate = Combine(currentInner, $"{child.RawName}#{entry.Index}");
+                    var key = NestedKey(currentArchive, candidate, currentCodePage);
+                    var extracted = ExtractedNested.GetOrAdd(key,
+                        _ => ExtractNested(currentArchive, entry.Index, child.RawName, currentCodePage,
+                            password) ?? "");
+
+                    if (extracted.Length > 0)
+                    {
+                        var extractedFull = Path.GetFullPath(extracted);
+                        var currentFull = Path.GetFullPath(currentArchive);
+                        NestedOwners[extractedFull] = NestedOwners.TryGetValue(currentFull, out var rootOwner)
+                            ? rootOwner
+                            : currentFull;
+                        currentArchive = extracted;
+                        currentInner = "";
+                        currentCodePage = 0;
+                        finalIndex = null;
+                        listing = null;
+                        nestedRoot = true;
+                        continue;
+                    }
+                }
+
+                currentInner = Combine(currentInner, child.RawName);
+                finalIndex = entry.Index;
+                listing = archiveListing;
+                nestedRoot = false;
+                continue;
+            }
+
+            currentInner = Combine(currentInner, child.RawName);
+            finalIndex = null;
+            listing = archiveListing;
+            nestedRoot = false;
         }
 
-        return (currentArchive, currentInner);
+        return (currentArchive, currentInner, finalIndex, listing, currentCodePage, nestedRoot);
     }
 
-    /// <summary>Extracts a nested archive entry, or returns null when the entry is really a folder.</summary>
-    private static string? ExtractNested(string archivePath, string inner, int codePage, string? password)
+    /// <summary>Extracts a nested archive entry by index, or returns null when the member is a folder.</summary>
+    private static string? ExtractNested(string archivePath, int index, string name, int codePage,
+        string? password)
     {
         var root = Path.Combine(TempRoot, "nested", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
-        var normalized = NormalizeKey(inner);
 
         try
         {
             EnsureReadable(archivePath);
 
-            var opened = ArchiveEngine.ExtractEntry(archivePath, normalized,
-                SafeDestination(root, Path.GetFileName(normalized)), password,
+            var opened = ArchiveEngine.ExtractEntry(archivePath, index,
+                SafeDestination(root, Path.GetFileName(name)), password,
                 EngineCodePage(archivePath, codePage, password));
 
             if (opened is not null)
@@ -327,17 +383,22 @@ internal static class Archives
     private static string NormalizeKey(string? key) =>
         (key ?? "").Replace('\\', '/').Trim('/');
 
+    private static string Combine(string folder, string name) =>
+        folder.Length == 0 ? name : $"{folder}/{name}";
+
     /// <summary>The listing of one folder inside an archive, shaped like a directory listing.</summary>
     public static FsListPayload List(string archivePath, string inner, int codePage = 0, string? password = null)
     {
         SelectedCodePages[Path.GetFullPath(archivePath)] = codePage;
-        var (physicalArchive, physicalInner) = ResolveNested(archivePath, inner, codePage, password);
+        var resolved = ResolveNested(archivePath, inner, codePage, password);
 
         // The engine reads the container's own index, which is the same index its extraction walks.
-        EnsureReadable(physicalArchive);
+        EnsureReadable(resolved.ArchivePath);
 
-        return EngineList(archivePath, inner, physicalInner,
-            ArchiveEngine.List(physicalArchive, password, EngineCodePage(physicalArchive, codePage, password)));
+        var listing = resolved.Listing ?? ArchiveEngine.List(resolved.ArchivePath, password,
+            EngineCodePage(resolved.ArchivePath, resolved.CodePage, password));
+
+        return EngineList(archivePath, inner, resolved.Inner, listing);
     }
 
     /// <summary>
@@ -354,56 +415,25 @@ internal static class Archives
     /// <summary>
     ///     Shapes the engine's index into the listing the interface draws, one folder at a time. A name
     ///     that would leave the folder is not shown, folders come first, and a zero-byte file entry
-    ///     with a folder's name is that folder.
+    ///     with a folder's name is that folder. Members whose names collide inside the folder are
+    ///     listed under deterministic aliases (<c>name (2).ext</c>), while existing distinct names are
+    ///     never renamed, so every row has a unique path for selection, sorting and extraction.
     /// </summary>
     private static FsListPayload EngineList(string archivePath, string inner, string physicalInner,
         ArchiveListing listing)
     {
         var prefix = physicalInner.Trim(Path.DirectorySeparatorChar).Replace('\\', '/');
-        var folders = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-        var files = new List<FileEntry>();
+        var children = Children(listing.Entries, prefix);
 
-        foreach (var entry in listing.Entries)
-        {
-            var key = entry.Name.Replace('\\', '/').Trim('/');
-
-            // Tar tools commonly prefix every entry with "./"; that is not a traversal.
-            while (key.StartsWith("./", StringComparison.Ordinal))
-                key = key[2..];
-
-            if (key.Length == 0 || Path.IsPathRooted(key)
-                                || key.Split('/').Any(part => part is ".." or "."))
-                continue;
-
-            if (prefix.Length > 0)
+        var entries = children
+            .Select(child =>
             {
-                if (!key.StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                key = key[(prefix.Length + 1)..];
-            }
-
-            var slash = key.IndexOf('/');
-            if (slash >= 0)
-            {
-                folders.TryAdd(key[..slash], entry.Modified ?? 0);
-                continue;
-            }
-
-            if (entry.IsDirectory)
-            {
-                folders.TryAdd(key, entry.Modified ?? 0);
-                continue;
-            }
-
-            files.Add(new(key, VirtualPath(archivePath, inner, key), false, entry.Size, entry.Modified ?? 0,
-                false, false, null));
-        }
-
-        var entries = folders
-            .Select(folder => new FileEntry(folder.Key, VirtualPath(archivePath, inner, folder.Key), true,
-                0, folder.Value, false, false, null))
-            .Concat(files.Where(file => file.Size > 0 || !folders.ContainsKey(file.Name)))
+                var path = VirtualPath(archivePath, inner, child.DisplayName);
+                return child.Entry is { } entry
+                    ? new FileEntry(child.DisplayName, path, false, entry.Size, entry.Modified ?? 0,
+                        false, false, null)
+                    : new FileEntry(child.DisplayName, path, true, 0, child.Modified, false, false, null);
+            })
             .OrderByDescending(entry => entry.IsDirectory)
             .ThenBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -417,6 +447,112 @@ internal static class Archives
                 : VirtualPath(archivePath, parentInner, ""),
             entries, new(), null, new(),
             new(), [], new(), listing.Encrypted);
+    }
+
+    /// <summary>
+    ///     The direct children of one folder in the engine index, with collision-free display names.
+    ///     The first child holding a raw name keeps it; later collisions get an inserted numeric suffix
+    ///     before the extension. Names already present in the archive are reserved before suffixes are
+    ///     allocated, so a real <c>camera (2).dff</c> stays untouched when a second <c>camera.dff</c>
+    ///     needs an alias.
+    /// </summary>
+    private static List<ArchiveChild> Children(IReadOnlyList<ArchiveEntry> entries, string prefix)
+    {
+        var folders = new Dictionary<string, (long Modified, long Order)>(StringComparer.OrdinalIgnoreCase);
+        var files = new List<ArchiveChild>();
+        var sequence = 0L;
+
+        foreach (var entry in entries)
+        {
+            if (!TryRelativeKey(entry.Name, prefix, out var key))
+                continue;
+
+            var order = sequence++;
+            var slash = key.IndexOf('/');
+
+            if (slash >= 0)
+            {
+                folders.TryAdd(key[..slash], (entry.Modified ?? 0, order));
+                continue;
+            }
+
+            if (entry.IsDirectory)
+            {
+                folders.TryAdd(key, (entry.Modified ?? 0, order));
+                continue;
+            }
+
+            files.Add(new ArchiveChild(key, entry.Modified ?? 0, order, entry));
+        }
+
+        var children = new List<ArchiveChild>(folders.Count + files.Count);
+
+        foreach (var (name, info) in folders)
+            children.Add(new ArchiveChild(name, info.Modified, info.Order, null));
+
+        foreach (var file in files)
+            if (file.Entry!.Size > 0 || !folders.ContainsKey(file.RawName))
+                children.Add(file);
+
+        children.Sort((left, right) => left.Order.CompareTo(right.Order));
+
+        // Reserve every real name first so unique entries always keep their own spelling.
+        var claimed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var child in children)
+            if (claimed.Add(child.RawName))
+                child.DisplayName = child.RawName;
+
+        var used = new HashSet<string>(claimed, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var child in children)
+        {
+            if (child.DisplayName.Length > 0)
+                continue;
+
+            for (var suffix = 2; ; suffix++)
+            {
+                var candidate = WithSuffix(child.RawName, suffix);
+
+                if (!used.Add(candidate))
+                    continue;
+
+                child.DisplayName = candidate;
+                break;
+            }
+        }
+
+        return children;
+    }
+
+    private static bool TryRelativeKey(string name, string prefix, out string key)
+    {
+        key = name.Replace('\\', '/').Trim('/');
+
+        // Tar tools commonly prefix every entry with "./"; that is not a traversal.
+        while (key.StartsWith("./", StringComparison.Ordinal))
+            key = key[2..];
+
+        if (key.Length == 0 || Path.IsPathRooted(key)
+                            || key.Split('/').Any(part => part is ".." or "."))
+            return false;
+
+        if (prefix.Length == 0)
+            return true;
+
+        if (!key.StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        key = key[(prefix.Length + 1)..];
+        return true;
+    }
+
+    private static string WithSuffix(string name, int suffix)
+    {
+        var dot = name.LastIndexOf('.');
+        var stem = dot > 0 && dot < name.Length - 1 ? name[..dot] : name;
+        var extension = stem.Length == name.Length ? "" : name[dot..];
+        return $"{stem} ({suffix}){extension}";
     }
 
     /// <summary>
@@ -527,13 +663,20 @@ internal static class Archives
         if (TryGetWorkspacePath(virtualPath, out var edited) && File.Exists(edited))
             return edited;
 
-        var (physicalArchive, physicalInner) = ResolveNested(archivePath, inner, codePage, password);
+        var resolved = ResolveNested(archivePath, inner, codePage, password);
+
+        // The path names a nested archive file itself; the resolver already extracted that member
+        // and the temp archive is the file the caller asked for.
+        if (resolved.NestedRoot && resolved.Inner.Length == 0 && File.Exists(resolved.ArchivePath))
+            return resolved.ArchivePath;
+
         var root = Path.Combine(TempRoot, "opened", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
 
         try
         {
-            var opened = ExtractDirect(physicalArchive, physicalInner, root, codePage, password);
+            var opened = ExtractDirect(resolved.ArchivePath, resolved.Inner, resolved.Index, root,
+                resolved.CodePage, password);
             // Previewing or opening an entry leaves a real file for the shell; remember which
             // archive owns it so closing that archive can remove it again.
             OpenedEntries.GetOrAdd(Path.GetFullPath(archivePath), _ => new()).Enqueue(root);
@@ -546,18 +689,20 @@ internal static class Archives
         }
     }
 
-    private static string ExtractDirect(string archivePath, string inner, string root,
+    private static string ExtractDirect(string archivePath, string inner, int? index, string root,
         int codePage, string? password)
     {
         var normalized = inner.Replace('\\', '/').TrimStart('/');
         var destination = SafeDestination(root, Path.GetFileName(normalized));
 
         EnsureReadable(archivePath);
+        var page = EngineCodePage(archivePath, codePage, password);
+        var opened = index is { } at
+            ? ArchiveEngine.ExtractEntry(archivePath, at, destination, password, page)
+            : ArchiveEngine.ExtractEntry(archivePath, normalized, destination, password, page);
 
-        return ArchiveEngine.ExtractEntry(archivePath, normalized, destination, password,
-                   EngineCodePage(archivePath, codePage, password))
-               ?? throw new FileNotFoundException(
-                   Localization.Get("the_file_is_no_longer_in_the_archive"), inner);
+        return opened ?? throw new FileNotFoundException(
+            Localization.Get("the_file_is_no_longer_in_the_archive"), inner);
     }
 
     /// <summary>Maps an archive's virtual directory to a writable temporary workspace.</summary>
@@ -611,10 +756,10 @@ internal static class Archives
                     .Any(entry => entry.IsDirectory
                                   && string.Equals(entry.Name, name, StringComparison.OrdinalIgnoreCase));
 
-                // One file is read straight out of the archive. A folder needs the staging copy the
-                // listing already builds for an edit, and so does a nested archive, which the entry
-                // reader would otherwise descend into instead of copying as a file.
-                var source = folder || IsArchive(name)
+                // One file is read straight out of the archive; the resolver keeps the exact duplicate
+                // member and returns a nested archive itself as a temporary file. A folder needs the
+                // staging copy the listing already builds for an edit.
+                var source = folder
                     ? await WorkspacePathAsync(virtualPath, codePage)
                     : ExtractEntry(virtualPath, codePage, password);
 

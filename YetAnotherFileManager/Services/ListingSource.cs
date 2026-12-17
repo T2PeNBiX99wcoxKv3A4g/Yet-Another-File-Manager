@@ -183,6 +183,14 @@ internal sealed class ListingSource : IListingSource
         if (path.Length == 0 || IsVirtual(path) || !_cache.TryGetValue(path, out var cached))
             return null;
 
+        // Never hand a virtual/archive payload to a filesystem path (or the other way around), even if
+        // an alias or a race somehow filed it under this key.
+        if (!BelongsTo(path, cached.Payload.Path))
+        {
+            Remove(path);
+            return null;
+        }
+
         if (!Watched(path, cached.Payload.Path)
             && Environment.TickCount64 - cached.At > (long)Lifetime.TotalMilliseconds)
         {
@@ -207,6 +215,7 @@ internal sealed class ListingSource : IListingSource
     private FsListPayload? KeptSince(string path, long asked)
     {
         if (path.Length == 0 || IsVirtual(path) || !_cache.TryGetValue(path, out var cached)
+            || !BelongsTo(path, cached.Payload.Path)
             || !Watched(path, cached.Payload.Path) || !Answers(cached, path))
             return null;
 
@@ -285,8 +294,11 @@ internal sealed class ListingSource : IListingSource
         }
 
         // The page requests the path the metadata reply carried (a request may be "~" or a relative
-        // path), so the walk is filed under the resolved folder as well as under the request.
-        if (path.Length > 0 && !IsVirtual(path))
+        // path), so the walk is filed under the resolved folder as well as under the request. Both
+        // names must be ordinary filesystem locations: a workspace walk carries a virtual archive
+        // path, and storing that payload would let archive rows appear under a folder key.
+        if (path.Length > 0 && !IsVirtual(path) && !IsVirtual(payload.Path)
+            && BelongsTo(path, payload.Path))
         {
             Store(payload.Path, payload, payload.Entries.Count, version, visibility);
 
@@ -350,6 +362,9 @@ internal sealed class ListingSource : IListingSource
     private void Store(string path, FsListPayload payload, int entries, long version,
         (bool Hidden, bool System) visibility)
     {
+        if (path.Length == 0 || IsVirtual(path) || !BelongsTo(path, payload.Path))
+            return;
+
         var entry = new CachedListing(payload, Environment.TickCount64, version, visibility, entries);
 
         if (_cache.TryGetValue(path, out var previous))
@@ -379,7 +394,32 @@ internal sealed class ListingSource : IListingSource
     }
 
     /// <summary>An archive's folder is virtual and changes with the archive; it is never cached here.</summary>
-    private static bool IsVirtual(string path) => Archives.TrySplit(path, out _, out _);
+    internal static bool IsVirtual(string path) => Archives.TrySplit(path, out _, out _);
+
+    /// <summary>
+    ///     Whether a payload resolved for <paramref name="resolved" /> can answer a request for
+    ///     <paramref name="requested" />. Virtual and filesystem locations never cross; fully qualified
+    ///     paths must name the same place, while aliases such as <c>~</c> or relative requests are
+    ///     allowed to resolve elsewhere (they are filed under both keys).
+    /// </summary>
+    internal static bool BelongsTo(string requested, string resolved)
+    {
+        if (IsVirtual(requested) != IsVirtual(resolved))
+            return false;
+
+        if (!Path.IsPathFullyQualified(requested) || !Path.IsPathFullyQualified(resolved))
+            return true;
+
+        var left = Try.Run(() => Path.TrimEndingDirectorySeparator(
+                Path.GetFullPath(Environment.ExpandEnvironmentVariables(requested))))
+            .GetOrNull();
+        var right = Try.Run(() => Path.TrimEndingDirectorySeparator(
+                Path.GetFullPath(Environment.ExpandEnvironmentVariables(resolved))))
+            .GetOrNull();
+
+        return left is null || right is null
+            || string.Equals(left, right, PathComparison.Comparison);
+    }
 
     private static ListingEntry ToEntry(FileEntry entry) => new(
         entry.Name,

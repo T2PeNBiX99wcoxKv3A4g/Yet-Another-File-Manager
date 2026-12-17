@@ -23,6 +23,12 @@ internal sealed class ListingPages
         CancellationToken cancellationToken)
     {
         var payload = await ListingSource.Instance.PayloadAsync(path, cancellationToken);
+
+        // Pages always come from the requested location's own payload. If a cached walk somehow
+        // answered for another folder (or a virtual archive), read the path directly instead.
+        if (!ListingSource.BelongsTo(path, payload.Path))
+            payload = await FileSystemService.List(path, false, cancellationToken);
+
         var folder = FolderFor(path, payload);
         var list = Sorted(folder, sort, descending);
 
@@ -40,7 +46,8 @@ internal sealed class ListingPages
     {
         lock (_gate)
         {
-            if (_folders.TryGetValue(path, out var known) && ReferenceEquals(known.Payload, payload))
+            if (_folders.TryGetValue(path, out var known) && ReferenceEquals(known.Payload, payload)
+                && string.Equals(known.Path, payload.Path, PathComparison.Comparison))
             {
                 known.Used = Environment.TickCount64;
                 return known;
@@ -55,7 +62,8 @@ internal sealed class ListingPages
         {
             // Another request may have mapped this walk while this one was busy. Both answer the
             // same pages, and the one already kept is the one the page orders are cached on.
-            if (_folders.TryGetValue(path, out var raced) && ReferenceEquals(raced.Payload, payload))
+            if (_folders.TryGetValue(path, out var raced) && ReferenceEquals(raced.Payload, payload)
+                && string.Equals(raced.Path, payload.Path, PathComparison.Comparison))
             {
                 raced.Used = Environment.TickCount64;
                 return raced;

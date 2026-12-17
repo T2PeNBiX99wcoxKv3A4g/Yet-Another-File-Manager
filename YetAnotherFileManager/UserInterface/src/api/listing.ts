@@ -1,7 +1,7 @@
 import type {FileEntry, GalleryEntry} from "./files";
 import {dataBase} from "./icons";
 import {readCborBody} from "./cbor";
-import {baseName} from "../utils/format";
+import {baseName, samePath} from "../utils/format";
 
 /**
  * One page of a folder listing, decoded from the binary block the local server sends.
@@ -65,8 +65,24 @@ export async function fetchListing(path: string, options: ListingOptions = {}): 
 
     const total = Number(response.headers.get("x-listing-total") ?? 0);
     const signature = Number.parseInt((response.headers.get("etag") ?? "").replaceAll('"', ""), 16) || 0;
+    const page = decodeListing(await response.arrayBuffer(), total, signature);
 
-    return decodeListing(await response.arrayBuffer(), total, signature);
+    // A page carries the folder it was cut from. Never hand a page from another path (an archive
+    // or a folder the request raced with) back to a caller that asked for this one.
+    if (page.path && isRootedPath(path) && !pathContainsParent(path) && !samePath(page.path, path))
+        throw new Error("The listing answered for another folder.");
+
+    return page;
+}
+
+/** Whether a location is absolute enough that its answer should resolve to the same spelling. */
+function isRootedPath(path: string): boolean {
+    return /^(?:[a-zA-Z]:[\\/]|\\\\|\/)/.test(path);
+}
+
+/** A path with `..` may be resolved by the host to another canonical spelling. */
+function pathContainsParent(path: string): boolean {
+    return path.split(/[\\/]/).includes("..");
 }
 
 /** The block itself, for a caller that already has the bytes. */

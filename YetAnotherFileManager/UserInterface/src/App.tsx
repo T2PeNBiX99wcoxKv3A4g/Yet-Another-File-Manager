@@ -203,7 +203,7 @@ import {
     splitPaneStyle
 } from "./ui/motion";
 import {toolbarSurface} from "./ui/panel";
-import {forgetScroll, rememberScrolled, restoreScroll} from "./ui/scrollMemory";
+import {forgetScroll, rememberScrolled, restoreScroll, tabScrollKey} from "./ui/scrollMemory";
 import {TextMenu} from "./ui/textMenu";
 import {ToolbarButton, ToolbarSeparator} from "./ui/toolbar";
 import {
@@ -378,6 +378,32 @@ function folderOf(tab: Tab): string {
     const location = locationOf(tab);
 
     return viewKind(location) ? "" : tab.listing?.path || location;
+}
+
+/**
+ * Whether a listing answers the location that was requested. Relative paths, `~` and `..` may be
+ * resolved by the host to another spelling, so only an absolute path is compared; archive virtual
+ * paths are absolute and must answer for themselves, never for their containing folder.
+ */
+function listingAnswers(listing: DirectoryListing, target: string | undefined): boolean {
+    if (!target || !/^(?:[a-zA-Z]:[\\/]|\\\\|\/)/.test(target) || target.split(/[\\/]/).includes(".."))
+        return true;
+
+    return samePath(listing.path, target);
+}
+
+/** The folder the Up action should open for a tab, even while its listing is still loading. */
+function parentOfTab(tab: Tab): string | null {
+    if (kindOf(tab) !== "files")
+        return null;
+
+    const parent = tab.listing?.parent;
+
+    if (parent)
+        return parent;
+
+    const folder = folderOf(tab);
+    return folder ? parentLocation(folder) : null;
 }
 
 /** The tab a window-level action should use: the focused pane in split view, else the active tab. */
@@ -1231,17 +1257,22 @@ export default function App() {
     // scrolled. The scrollers are recorded as they move and put back when the tab returns.
     const mainRef = useRef<HTMLElement | null>(null);
     const statusDock = useStatusDock(mainRef);
-    const scrollTab = useRef(focusedTab.id);
-    scrollTab.current = focusedTab.id;
-
-    const scrollKey = focusedTab.id;
     const scrollLocation = locationOf(focusedTab);
+    const scrollKey = tabScrollKey(focusedTab.id, scrollLocation);
+    const scrollTab = useRef({key: scrollKey, ready: !focusedTab.loading});
+    scrollTab.current = {key: scrollKey, ready: !focusedTab.loading};
 
     useEffect(() => {
         const root = mainRef.current;
         if (!root) return;
 
-        const onScroll = (event: Event) => rememberScrolled(root, event.target, scrollTab.current);
+        // While a folder is loading the page still holds the previous rows for a moment; those
+        // offsets belong to the folder that left, not to the one being opened, so ignore them.
+        const onScroll = (event: Event) => {
+            if (scrollTab.current.ready)
+                rememberScrolled(root, event.target, scrollTab.current.key);
+        };
+
         root.addEventListener("scroll", onScroll, true);
 
         return () => root.removeEventListener("scroll", onScroll, true);
@@ -1249,22 +1280,22 @@ export default function App() {
 
     // A tab that navigated somewhere else starts at the top next time, like a new page; positions
     // are only kept while the tab still shows what was scrolled.
-    const seenScroll = useRef<{id: string; location: string} | null>(null);
+    const seenScroll = useRef<{tab: string; key: string} | null>(null);
 
     useEffect(() => {
         const before = seenScroll.current;
-        seenScroll.current = {id: scrollKey, location: scrollLocation};
+        seenScroll.current = {tab: focusedTab.id, key: scrollKey};
 
-        if (before && before.id === scrollKey && before.location !== scrollLocation)
-            forgetScroll(scrollKey);
-    }, [scrollKey, scrollLocation]);
+        if (before && before.tab === focusedTab.id && before.key !== scrollKey)
+            forgetScroll(before.key);
+    }, [focusedTab.id, scrollKey]);
 
     useEffect(() => {
         const root = mainRef.current;
         if (!root) return;
 
         return restoreScroll(root, scrollKey);
-    }, [scrollKey, scrollLocation]);
+    }, [scrollKey]);
 
     const resetFind = useCallback(() => {
         setFind((current) => ({...current, open: false, query: ""}));
@@ -1330,9 +1361,16 @@ export default function App() {
     // One token per tab, so a slow folder can never paint over the newer one the user just opened.
     const loads = useRef(new Map<string, number>());
 
+    /**
+     * The tabs whose rows were put back in place locally, so an appended page has to be folded into
+     * that order instead of simply following it. Cleared whenever the tab opens another folder.
+     */
+    const resorted = useRef(new Set<string>());
+
     const beginLoad = useCallback((id: string): (() => boolean) => {
         const token = (loads.current.get(id) ?? 0) + 1;
         loads.current.set(id, token);
+        resorted.current.delete(id);
         return () => loads.current.get(id) === token;
     }, []);
 
@@ -1395,27 +1433,34 @@ export default function App() {
      * disk to show something. The live listing takes over right after.
      */
     const showCached = useCallback(async (id: string, path: string | undefined, current: () => boolean) => {
-        if (path && isShareLocation(path)) return;
+        if (path && (isShareLocation(path) || isArchiveLocation(path))) return;
 
         try {
-            const cached = await listDirectoryCached(path, includeLinks);
+            const cached = await listDirectoryCached(path, includeLinksRef.current);
             const listing = cached.listing;
 
-            if (!current() || !listing) return;
+            if (!current() || !listing || !listingAnswers(listing, path)) return;
 
             // The live listing may have arrived while the cache was being read; never paint over it.
-            patch(id, (tab) => tab.loading
-                ? {
+            patch(id, (tab) => {
+                if (!tab.loading) return {};
+
+                // The tab moved without starting a new load (or is on a built-in page): the saved
+                // listing belongs somewhere else and must not paint over what that page shows.
+                const at = tab.history[tab.index];
+                if (path && at !== undefined && !viewKind(at) && !samePath(at, path)) return {};
+
+                return {
                     // The saved rows are the whole folder, so they are their own total, and paging
                     // stops until the live listing brings its own count.
                     listing: withMeasurements({...listing, total: listing.entries.length, signature: 0}),
                     view: listing.view ?? null
-                }
-                : {});
+                };
+            });
         } catch {
             // The cache is best effort; the live listing is still on its way.
         }
-    }, [includeLinks, patch, withMeasurements]);
+    }, [patch, withMeasurements]);
 
     /** The reads that are still running in each tab, so a change can be painted after them. */
     const reads = useRef(new Map<string, Promise<void>>());
@@ -1485,6 +1530,11 @@ export default function App() {
                 return;
             }
 
+            // A stale shared promise or cache read answered for another folder; leave the tab on
+            // the folder it asked for instead of painting those rows under the new pathbar.
+            if (!listingAnswers(listing, path))
+                throw new Error("The listing answered for another folder.");
+
             patch(id, (tab) => ({
                 // A refresh keeps the pages the user already fetched; only a new folder starts over.
                 listing: withMeasurements(keepFresh && tab.listing
@@ -1492,6 +1542,7 @@ export default function App() {
                     : listing),
                 view: listing.view ?? null,
                 loading: false,
+                error: null,
                 fresh: false,
                 history: navigating
                     ? tab.history.map((entry, index) => index === tab.index ? listing.path : entry)
@@ -1517,9 +1568,12 @@ export default function App() {
                 const archive = archiveFile(requested);
                 const typed = await requestArchivePassword(archive, !!getArchivePassword(archive));
 
+                // The prompt may have been open while the tab moved somewhere else.
+                if (!current()) return;
+
                 if (typed) {
                     setArchivePassword(archive, typed);
-                    if (current()) void load(id, path, keepFresh);
+                    void load(id, path, keepFresh);
                     return;
                 }
             }
@@ -1540,12 +1594,14 @@ export default function App() {
                 },
                 loading: false,
                 error: failure,
-                ...(keepFresh
-                    ? {}
-                    : {
-                        history: [...tab.history.slice(0, tab.index + 1), requested],
-                        index: tab.index + 1,
-                    }),
+                // The navigation entry was written when the load began; on failure it is replaced
+                // in place instead of appended again, so Back still returns to the folder before it.
+                history: keepFresh
+                    ? tab.history
+                    : tab.history.map((entry, index) => index === tab.index
+                        ? requested || entry
+                        : entry),
+                index: tab.index,
             }));
         }
     }, [beginLoad, patch, reportFocus, resetFind, showCached, withMeasurements]);
@@ -1567,11 +1623,12 @@ export default function App() {
     /** The pages being fetched right now, so a scroll that fires every frame asks once. */
     const loadingMore = useRef(new Set<string>());
 
-    /**
-     * The tabs whose rows were put back in place locally, so an appended page has to be folded into
-     * that order instead of simply following it.
-     */
-    const resorted = useRef(new Set<string>());
+    /** The bulk loads running right now, keyed by the tab, load token, folder and order. */
+    const loadingAll = useRef(new Set<string>());
+
+    /** The key one page or bulk read belongs to: a newer load, folder, sort or order is another. */
+    const pageScopeKey = (id: string, token: number, path: string, sort: string, descending: boolean) =>
+        `${id}\u0000${token}\u0000${normalizePath(path)}\u0000${sort}\u0000${descending ? 1 : 0}`;
 
     /** Puts a list back in the order the host would have, after a row was repainted in place. */
     const resortEntries = useCallback((id: string, entries: FileEntry[], view: ResolvedView) => {
@@ -1590,21 +1647,30 @@ export default function App() {
 
         const from = listing.entries.length;
         if (from <= 0 || from >= (listing.total ?? 0)) return;
-        if (loadingAll.current.has(id)) return;
 
-        const key = `${id}|${listing.path}|${from}`;
+        const token = loads.current.get(id) ?? 0;
+        const sort = listing.view?.sort ?? "name";
+        const descending = listing.view?.sortDescending ?? false;
+        const scope = pageScopeKey(id, token, listing.path, sort, descending);
+
+        if (loadingAll.current.has(scope)) return;
+
+        const key = `${scope}\u0000${from}`;
         if (!loadingMore.current.add(key)) return;
 
         try {
-            const page = await listPage(listing.path, from, listing.view?.sort ?? "name",
-                listing.view?.sortDescending ?? false);
+            const page = await listPage(listing.path, from, sort, descending);
 
             patch(id, (current) => {
                 const live = current.listing;
 
                 // The folder, its sort or its pages may have changed while this one was in flight.
-                if (!live || !samePath(live.path, listing.path) || live.entries.length !== from
-                    || live.view?.sort !== listing.view?.sort)
+                if ((loads.current.get(id) ?? 0) !== token || !live
+                    || !samePath(live.path, listing.path) || live.entries.length !== from
+                    || live.signature !== listing.signature
+                    || (live.view?.sort ?? "name") !== sort
+                    || (live.view?.sortDescending ?? false) !== descending
+                    || (live.total ?? 0) !== (listing.total ?? 0))
                     return {};
 
                 const entries = [...live.entries, ...encryptEntries(live.path, page.entries)];
@@ -1623,9 +1689,6 @@ export default function App() {
         }
     }, [encryptEntries, patch, resortEntries, viewDefaults]);
 
-    /** The tabs whose whole folder is being fetched, so a search does not ask twice. */
-    const loadingAll = useRef(new Set<string>());
-
     /**
      * Fetches every remaining page of a folder. A search and a select-all are about the folder, not
      * about the pages that happen to be scrolled into view, and only some of it is loaded.
@@ -1636,7 +1699,13 @@ export default function App() {
 
         if (!tab || kindOf(tab) !== "files" || !listing) return;
         if (listing.entries.length >= (listing.total ?? 0)) return;
-        if (!loadingAll.current.add(id)) return;
+
+        const token = loads.current.get(id) ?? 0;
+        const sort = listing.view?.sort ?? "name";
+        const descending = listing.view?.sortDescending ?? false;
+        const scope = pageScopeKey(id, token, listing.path, sort, descending);
+
+        if (!loadingAll.current.add(scope)) return;
 
         try {
             const pages: FileEntry[][] = [];
@@ -1644,10 +1713,22 @@ export default function App() {
             let total = listing.total ?? 0;
 
             while (from < total) {
-                const page = await listPage(listing.path, from, listing.view?.sort ?? "name",
-                    listing.view?.sortDescending ?? false, undefined,
+                // The user may have gone back, opened another folder or changed the sort while
+                // the previous page was on its way; stop paying for a folder nobody shows.
+                if ((loads.current.get(id) ?? 0) !== token) return;
+
+                const latest = stateRef.current.tabs.find((item) => item.id === id)?.listing;
+
+                if (!latest || !samePath(latest.path, listing.path)
+                    || latest.signature !== listing.signature
+                    || (latest.view?.sort ?? "name") !== sort
+                    || (latest.view?.sortDescending ?? false) !== descending)
+                    return;
+
+                const page = await listPage(listing.path, from, sort, descending, undefined,
                     Math.min(BulkPageSize, Math.max(total - from, 1)));
 
+                if ((loads.current.get(id) ?? 0) !== token) return;
                 if (page.entries.length === 0) break;
 
                 pages.push(encryptEntries(listing.path, page.entries));
@@ -1661,8 +1742,12 @@ export default function App() {
                 const live = current.listing;
 
                 // The folder or its pages changed while the rest was being fetched.
-                if (!live || !samePath(live.path, listing.path)
-                    || live.entries.length !== listing.entries.length)
+                if ((loads.current.get(id) ?? 0) !== token || !live
+                    || !samePath(live.path, listing.path)
+                    || live.entries.length !== listing.entries.length
+                    || live.signature !== listing.signature
+                    || (live.view?.sort ?? "name") !== sort
+                    || (live.view?.sortDescending ?? false) !== descending)
                     return {};
 
                 // Everything is here now, so the order the host gave is the whole order again.
@@ -1673,7 +1758,7 @@ export default function App() {
         } catch {
             // What is already loaded stays usable; the next search asks again.
         } finally {
-            loadingAll.current.delete(id);
+            loadingAll.current.delete(scope);
         }
     }, [encryptEntries, patch]);
 
@@ -1740,7 +1825,7 @@ export default function App() {
 
         if (viewKind(target)) {
             beginLoad(id);
-            patch(id, () => ({index, listing: null, loading: false, error: null}));
+            patch(id, () => ({index, listing: null, loading: false, error: null, fresh: false}));
             return;
         }
 
@@ -1750,7 +1835,7 @@ export default function App() {
         reportFocus(id, target);
 
         // Same as a navigation: the new folder starts empty and the saved listing fills it.
-        patch(id, () => ({index, listing: null, loading: true, error: null}));
+        patch(id, () => ({index, listing: null, loading: true, error: null, fresh: false}));
 
         try {
             // The saved listing and the disk walk run side by side; waiting for the cache first
@@ -1760,11 +1845,26 @@ export default function App() {
 
             const listing = isShareLocation(target)
                 ? await listSharedDirectory(target)
-                : await listDirectory(target, true, includeLinks, archiveEncodingRef.current,
+                : await listDirectory(target, true, includeLinksRef.current, archiveEncodingRef.current,
                     archivePasswordFor(target), id);
             if (!current()) return;
 
-            patch(id, () => ({listing: withMeasurements(listing), view: listing.view ?? null, loading: false}));
+            if (listing.unchanged) {
+                patch(id, () => ({loading: false}));
+                return;
+            }
+
+            if (!listingAnswers(listing, target))
+                throw new Error("The listing answered for another folder.");
+
+            patch(id, (tab) => ({
+                listing: withMeasurements(listing),
+                view: listing.view ?? null,
+                loading: false,
+                error: null,
+                history: tab.history.map((entry, at) => at === index ? listing.path : entry),
+                index,
+            }));
         } catch (cause) {
             if (!current()) return;
 
@@ -1774,14 +1874,18 @@ export default function App() {
                 const archive = archiveFile(target);
                 const typed = await requestArchivePassword(archive, !!getArchivePassword(archive));
 
+                // The prompt may have been open while the user moved on; never paint its result
+                // or its failure onto whatever the tab shows now.
+                if (!current()) return;
+
                 if (typed) {
                     setArchivePassword(archive, typed);
-                    if (current()) void goTo(id, target, index);
+                    void goTo(id, target, index);
                     return;
                 }
             }
 
-            patch(id, () => ({
+            patch(id, (tab) => ({
                 listing: {
                     path: target,
                     parent: parentLocation(target),
@@ -1796,10 +1900,12 @@ export default function App() {
                     counts: {},
                 },
                 loading: false,
-                error: errorText(cause),
+                error: failure,
+                history: tab.history.map((entry, at) => at === index ? target : entry),
+                index,
             }));
         }
-    }, [beginLoad, includeLinks, patch, reportFocus, resetFind, showCached, withMeasurements]);
+    }, [beginLoad, patch, reportFocus, resetFind, showCached, withMeasurements]);
 
     const openFiles = useCallback((path?: string, activate = true, inheritGroup = true) => {
         const {tabs: current, activeId: currentActive} = stateRef.current;
@@ -2720,25 +2826,34 @@ export default function App() {
         const {tabs} = stateRef.current;
         const tab = tabs.find((item) => item.id === focusedTabIdOf(stateRef.current));
 
-        if (tab && tab.index > 0)
-            void goTo(tab.id, tab.history[tab.index - 1], tab.index - 1);
+        if (!tab || tab.index <= 0)
+            return;
+
+        const target = tab.history[tab.index - 1];
+        if (target !== undefined)
+            void goTo(tab.id, target, tab.index - 1);
     }, [goTo]);
 
     const goForward = useCallback(() => {
         const {tabs} = stateRef.current;
         const tab = tabs.find((item) => item.id === focusedTabIdOf(stateRef.current));
 
-        if (tab && tab.index < tab.history.length - 1)
-            void goTo(tab.id, tab.history[tab.index + 1], tab.index + 1);
+        if (!tab || tab.index >= tab.history.length - 1)
+            return;
+
+        const target = tab.history[tab.index + 1];
+        if (target !== undefined)
+            void goTo(tab.id, target, tab.index + 1);
     }, [goTo]);
 
     /** Goes to the folder above the one on screen, the way the toolbar's Up button does. */
     const goUp = useCallback(() => {
         const {tabs} = stateRef.current;
         const tab = tabs.find((item) => item.id === focusedTabIdOf(stateRef.current));
+        const parent = tab ? parentOfTab(tab) : null;
 
-        if (tab && kindOf(tab) === "files" && tab.listing?.parent)
-            navigate(tab.listing.parent);
+        if (parent)
+            navigate(parent);
     }, [navigate]);
 
     const viewSave = useRef<number | null>(null);

@@ -202,7 +202,11 @@ internal static class ArchiveEngine
         int codePage = 0, Action<ArchiveProgress>? progress = null, CancellationToken token = default) =>
         ExtractOne(path, entry => entry.Index == index, destination, password, codePage, progress, token);
 
-    /// <summary>The same, for a member named by its path inside the archive.</summary>
+    /// <summary>
+    ///     The same, for a member named by its path inside the archive. When several members share the
+    ///     name, the first file in the container's index order is written; callers that need another
+    ///     duplicate address it by its index instead.
+    /// </summary>
     public static string? ExtractEntry(string path, string name, string destination, string? password = null,
         int codePage = 0, Action<ArchiveProgress>? progress = null, CancellationToken token = default)
     {
@@ -218,7 +222,7 @@ internal static class ArchiveEngine
     {
         using var archive = Open(path, password, codePage);
 
-        if (archive.Entries.FirstOrDefault(match) is not { IsDirectory: false } entry)
+        if (archive.Entries.FirstOrDefault(entry => !entry.IsDirectory && match(entry)) is not { } entry)
             return null;
 
         if (Path.GetDirectoryName(Path.GetFullPath(destination)) is { Length: > 0 } folder)

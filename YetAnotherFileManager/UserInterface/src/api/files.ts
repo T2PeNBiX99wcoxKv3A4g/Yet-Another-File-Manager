@@ -341,24 +341,43 @@ const MeasuredSuffix = "\u0000sizes";
 /**
  * The key one read is shared under: everything that changes the rows, and nothing about how the
  * read is paced. Two spellings of one folder are one key, so the address bar and a tab that typed
- * the path differently still share the walk.
+ * the path differently still share the walk. Archive virtual paths use the same key as folders,
+ * but their archive, code page and password are all part of it, so an archive page can never be
+ * answered by its containing folder (or by another code page of the same archive).
  */
-function listingKey(path: string | undefined, includeLinks: boolean, codePage: number,
-                    password?: string): string {
+export function sharedListingKey(path: string | undefined, includeLinks: boolean, codePage: number,
+                                 password?: string): string {
     return `${normalizePath(path ?? "")}\u0000${includeLinks ? 1 : 0}\u0000${codePage}\u0000${password ?? ""}`;
 }
 
 /**
- * Drops the answers that landed before a change, so the next read walks the disk. A read that is
- * still in flight is left alone: every surface already shares it, and the host forgets its own
- * copy of the folder on the same event.
+ * Drops every answer for a path, landed or still in flight, so the next read walks the disk.
+ * A read that was already running is detached rather than left where a later caller could pick it
+ * up: its own callers keep their token and ignore its answer, while a refresh or a folder changed
+ * on disk must never be answered with the walk that started before the change.
  */
 export function forgetListing(path: string): void {
-    const prefix = `${normalizePath(path)}\u0000`;
+    const normalized = normalizePath(path);
+    const exact = `${normalized}\u0000`;
+    // A drive root is stored without its slash; adding one back would match every folder on it.
+    const nested = /^[a-z]:$/.test(normalized) || normalized.length === 0 ? "" : `${normalized}\\`;
 
-    for (const [key, shared] of SharedListings)
-        if (!shared.running && key.startsWith(prefix))
+    for (const key of SharedListings.keys())
+        if (key.startsWith(exact) || (nested.length > 0 && key.startsWith(nested)))
             SharedListings.delete(key);
+}
+
+/**
+ * Whether a listing answered for the requested path. Relative paths, `~` and `..` may resolve to
+ * another spelling on the host, so only an absolute spelling is checked; archive virtual paths are
+ * absolute and have to answer for themselves, not for the folder that contains the archive.
+ */
+function listingAnswers(listingPath: string, requestedPath: string | undefined): boolean {
+    if (!requestedPath || !/^(?:[a-zA-Z]:[\\/]|\\\\|\/)/.test(requestedPath)
+        || requestedPath.split(/[\\/]/).includes(".."))
+        return true;
+
+    return normalizePath(listingPath) === normalizePath(requestedPath);
 }
 
 /** Keeps only the folders of the current burst; an answer that landed is useless after a moment. */
@@ -379,49 +398,95 @@ function sweepListings(now: number): void {
 export async function listDirectory(path?: string, sizes = true, includeLinks = false,
                                     codePage = 0, password?: string, id?: string,
                                     refresh = false): Promise<DirectoryListing> {
-    const key = listingKey(path, includeLinks, codePage, password);
+    const key = sharedListingKey(path, includeLinks, codePage, password);
     const measured = key + MeasuredSuffix;
 
     // A measured read carries the child sizes an unmeasured one lacks, so it answers both.
     const candidates = sizes ? [measured] : [measured, key];
-    const now = Date.now();
-
-    sweepListings(now);
-
-    for (const candidate of candidates) {
-        const shared = SharedListings.get(candidate);
-
-        if (!shared)
-            continue;
-
-        if (!shared.running && refresh)
-            continue;
-
-        return await shared.promise;
-    }
-
     const target = sizes ? measured : key;
-    const entry: SharedListing = {
-        promise: readDirectory(path, sizes, includeLinks, codePage, password, id, refresh),
-        at: 0,
-        running: true,
-    };
 
-    SharedListings.set(target, entry);
+    for (let attempt = 0; attempt < 2; attempt++) {
+        sweepListings(Date.now());
 
-    try {
-        const listing = await entry.promise;
+        let reused: SharedListing | null = null;
 
-        entry.running = false;
-        entry.at = Date.now();
-        return listing;
-    } catch (cause) {
-        // A failed read answers nobody twice; the next surface asks the disk itself.
-        if (SharedListings.get(target) === entry)
-            SharedListings.delete(target);
+        // A refresh never answers from an older read, even one still in flight: it was started
+        // before the change or the encoding switch that asked for this read.
+        if (!refresh) {
+            for (const candidate of candidates) {
+                const shared = SharedListings.get(candidate);
 
-        throw cause;
+                if (!shared)
+                    continue;
+
+                reused = shared;
+                break;
+            }
+        }
+
+        if (reused) {
+            try {
+                const listing = await reused.promise;
+
+                if (listingAnswers(listing.path, path))
+                    return listing;
+
+                for (const candidate of candidates)
+                    if (SharedListings.get(candidate) === reused)
+                        SharedListings.delete(candidate);
+
+                if (attempt === 0)
+                    continue;
+
+                throw new Error("The listing answered for another folder.");
+            } catch (cause) {
+                for (const candidate of candidates)
+                    if (SharedListings.get(candidate) === reused)
+                        SharedListings.delete(candidate);
+
+                // A shared read can be cancelled when its first tab moved on, while this caller
+                // is still waiting for the same folder. Ask again once on its own behalf instead
+                // of handing that cancellation to the folder the user is now looking at.
+                if (attempt === 0)
+                    continue;
+
+                throw cause;
+            }
+        }
+
+        const entry: SharedListing = {
+            promise: readDirectory(path, sizes, includeLinks, codePage, password, id, refresh),
+            at: 0,
+            running: true,
+        };
+
+        SharedListings.set(target, entry);
+
+        try {
+            const listing = await entry.promise;
+
+            if (!listingAnswers(listing.path, path)) {
+                if (SharedListings.get(target) === entry)
+                    SharedListings.delete(target);
+
+                throw new Error("The listing answered for another folder.");
+            }
+
+            // This entry may have been forgotten while it was running; the waiters still get
+            // their answer, but a newer read already owns the map slot.
+            entry.running = false;
+            entry.at = Date.now();
+            return listing;
+        } catch (cause) {
+            // A failed read answers nobody twice; the next surface asks the disk itself.
+            if (SharedListings.get(target) === entry)
+                SharedListings.delete(target);
+
+            throw cause;
+        }
     }
+
+    throw new Error("The folder could not be read.");
 }
 
 /**

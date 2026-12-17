@@ -12,6 +12,17 @@ interface Offsets {
 /** The scrollers of each tab, addressed by their place in the page instead of by element. */
 const memory = new Map<string, Map<string, Offsets>>();
 
+/** Bumped when a key is forgotten, so a restore still retrying stops touching the new page. */
+const generations = new Map<string, number>();
+
+/**
+ * The key one tab's position at one location is remembered under. Keeping the location in the
+ * key means an old folder's offset can never be restored onto the folder the tab moved to.
+ */
+export function tabScrollKey(tabId: string, location: string): string {
+    return `${tabId}\u0000${location}`;
+}
+
 /**
  * A stable address for one scroller: its tag and child index on every level below the root. The
  * same page mounts with the same structure, so the address still finds it after a remount.
@@ -63,15 +74,27 @@ export function rememberScrolled(root: HTMLElement, target: EventTarget | null, 
     // Back at the origin: nothing to put back when the tab returns.
     if (target.scrollTop === 0 && target.scrollLeft === 0) {
         entries.delete(path);
+        if (entries.size === 0) memory.delete(key);
         return;
     }
 
     entries.set(path, {top: target.scrollTop, left: target.scrollLeft});
 }
 
-/** Drops a tab's positions, such as when the tab moved to another folder. */
+/**
+ * Drops a tab's positions, such as when the tab moved to another folder. Passing a tab id also
+ * drops every location key remembered under it.
+ */
 export function forgetScroll(key: string) {
-    memory.delete(key);
+    const prefix = `${key}\u0000`;
+
+    for (const stored of memory.keys())
+        if (stored === key || stored.startsWith(prefix)) {
+            memory.delete(stored);
+            generations.set(stored, (generations.get(stored) ?? 0) + 1);
+        }
+
+    generations.set(key, (generations.get(key) ?? 0) + 1);
 }
 
 /**
@@ -86,6 +109,7 @@ export function restoreScroll(root: HTMLElement, key: string): () => void {
     // A copy: the scroll events this restore causes are recorded back into the live snapshot, and
     // a position clamped by a still-growing page must not become the new target.
     const entries = new Map(stored);
+    const generation = generations.get(key) ?? 0;
     const timers = new Set<number>();
     const until = Date.now() + 15_000;
     let cancelled = false;
@@ -105,6 +129,13 @@ export function restoreScroll(root: HTMLElement, key: string): () => void {
 
     const apply = () => {
         if (cancelled) return;
+
+        // The tab forgot this location (it moved to another folder) while a restore was still
+        // retrying; touching the new page now would scroll it to a row it does not have.
+        if ((generations.get(key) ?? 0) !== generation) {
+            stop();
+            return;
+        }
 
         let waiting = false;
 
