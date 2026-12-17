@@ -291,16 +291,21 @@ pub fn render_png(scene: &Scene, size: u32) -> Result<Vec<u8>> {
         }
     }
 
+    encode_rgba_png(&pixels, size as u32, size as u32)
+}
+
+/// Encodes a top-down RGBA8 pixel buffer as a PNG.
+pub(crate) fn encode_rgba_png(pixels: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
     let mut output = Vec::new();
     {
-        let mut encoder = png::Encoder::new(&mut output, size as u32, size as u32);
+        let mut encoder = png::Encoder::new(&mut output, width, height);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder
             .write_header()
             .map_err(|error| ModelError::Invalid(error.to_string()))?;
         writer
-            .write_image_data(&pixels)
+            .write_image_data(pixels)
             .map_err(|error| ModelError::Invalid(error.to_string()))?;
     }
     Ok(output)

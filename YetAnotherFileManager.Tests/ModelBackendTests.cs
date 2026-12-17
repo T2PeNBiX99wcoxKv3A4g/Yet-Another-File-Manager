@@ -93,6 +93,16 @@ public sealed class ModelBackendTests : IDisposable
             Assert.True(thumbnail!.AsSpan().StartsWith(PngSignature));
         }
 
+        var blend = Fixture("sample.blend");
+        var blendProbe = RustNative.ModelProbe(blend);
+        Assert.NotNull(blendProbe);
+        using var blendInfo = JsonDocument.Parse(blendProbe!);
+        Assert.Equal("blend", blendInfo.RootElement.GetProperty("format").GetString());
+        Assert.Equal(0, blendInfo.RootElement.GetProperty("meshes").GetInt32());
+        var blendThumbnail = RustNative.ModelThumbnail(blend, 128);
+        Assert.NotNull(blendThumbnail);
+        Assert.True(blendThumbnail!.AsSpan().StartsWith(PngSignature));
+
         var missing = Path.Combine(_root, "missing.glb");
         Assert.Null(RustNative.ModelProbe(missing));
         Assert.Null(RustNative.ModelThumbnail(missing, 128));

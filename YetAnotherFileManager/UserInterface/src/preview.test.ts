@@ -6,6 +6,7 @@ describe("preview kinds", () => {
     it.each([
         "cube.stl", "model.OBJ", "scan.ply", "scene.gltf", "scene.glb", "print.3mf",
         "rig.fbx", "block.dae", "old.3ds", "mesh.off", "print.amf", "avatar.vrm", "ar.usdz",
+        "scene.blend",
     ])("classifies %s as a model", (name) => {
         expect(previewKindOf(name)).toBe("model");
         expect(canPreview(name)).toBe(true);

@@ -94,6 +94,7 @@ public class ThumbnailContentTypeTests
     [InlineData(".amf")]
     [InlineData(".vrm")]
     [InlineData(".usdz")]
+    [InlineData(".blend")]
     public void EveryModelExtensionIsRecognized(string extension)
     {
         Assert.True(Thumbnails.IsModel("model" + extension));

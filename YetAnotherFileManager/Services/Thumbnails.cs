@@ -137,7 +137,7 @@ internal static class Thumbnails
     private static readonly HashSet<string> ModelExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".stl", ".obj", ".ply", ".gltf", ".glb", ".3mf", ".fbx", ".dae", ".3ds", ".off", ".amf", ".vrm",
-        ".usdz"
+        ".usdz", ".blend"
     };
 
     /// <summary>Whether a path names a video the grid and preview show a poster for.</summary>

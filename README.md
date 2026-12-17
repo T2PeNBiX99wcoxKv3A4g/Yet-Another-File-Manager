@@ -55,8 +55,10 @@ A desktop file manager with tabs, archives, tags and a gallery in one window.
 - **Model previews** — 3D models get Rust `yafm-model` PNG thumbnails in the list, grid and preview
   strip (STL, OBJ+MTL, PLY, glTF/GLB/VRM, 3MF, OFF, FBX, DAE, 3DS and AMF), while the details pane
   opens an interactive Three.js viewer with drag rotation, wheel/pinch zoom and double-click reset;
-  when WebGL or a loader is unavailable it falls back to the static thumbnail. Materials are shown
-  with their base colours (image textures and animation playback are not rendered yet).
+  when WebGL or a loader is unavailable it falls back to the static thumbnail. Blender `.blend`
+  files (uncompressed, gzip or zstd) show the embedded `TEST` preview image extracted from the file
+  in the grid and as a static details preview. Materials are shown with their base colours (image
+  textures and animation playback are not rendered yet).
 - **In-use badges** — files, DLLs/.so libraries and folders held open by another program get a badge
   naming that program, next to the cut and busy marks, with PIDs and executable paths in the
   tooltip. Windows combines a delete-access lock probe with batched Restart Manager lookups; Linux

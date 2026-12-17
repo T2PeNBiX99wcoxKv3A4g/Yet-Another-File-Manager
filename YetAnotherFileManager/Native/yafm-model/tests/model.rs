@@ -170,6 +170,66 @@ fn size_is_clamped_and_aspect_kept_square() {
 }
 
 #[test]
+fn blend_extracts_embedded_preview_and_compressed_variants() {
+    let path = fixture("sample.blend");
+    let info = probe(&path).unwrap();
+    assert_eq!(info.format, "blend");
+    assert_eq!((info.meshes, info.vertices, info.triangles), (0, 0, 0));
+
+    let png = thumbnail_png(&path, 64).unwrap();
+    let (width, height, pixels) = decode_png(&png);
+    assert_eq!((width, height), (64, 64));
+    let pixel = |x: usize, y: usize| -> [u8; 4] {
+        let offset = (y * width as usize + x) * 4;
+        [
+            pixels[offset],
+            pixels[offset + 1],
+            pixels[offset + 2],
+            pixels[offset + 3],
+        ]
+    };
+    assert_eq!(pixel(8, 8), [255, 0, 0, 255]);
+    assert_eq!(pixel(56, 8), [0, 255, 0, 255]);
+    assert_eq!(pixel(8, 56), [0, 0, 255, 255]);
+    assert_eq!(pixel(56, 56), [255, 255, 0, 128]);
+
+    let scaled = thumbnail_png(&path, 128).unwrap();
+    let (scaled_width, scaled_height, scaled_pixels) = decode_png(&scaled);
+    assert_eq!((scaled_width, scaled_height), (128, 128));
+    assert_eq!(&scaled_pixels[(96 * 128 + 96) * 4..][..4], &[255, 255, 0, 128]);
+
+    let directory = temp_dir("blend-compressed");
+    let original = std::fs::read(&path).unwrap();
+
+    let gzip_path = directory.join("gzip.blend");
+    {
+        use std::io::Write;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&original).unwrap();
+        std::fs::write(&gzip_path, encoder.finish().unwrap()).unwrap();
+    }
+    assert_eq!(probe(&gzip_path).unwrap().format, "blend");
+    assert_eq!(thumbnail_png(&gzip_path, 64).unwrap(), png);
+
+    let zstd_path = directory.join("zstd.blend");
+    let compressed = zstd::stream::encode_all(std::io::Cursor::new(&original), 3).unwrap();
+    std::fs::write(&zstd_path, compressed).unwrap();
+    assert_eq!(probe(&zstd_path).unwrap().format, "blend");
+    assert_eq!(thumbnail_png(&zstd_path, 64).unwrap(), png);
+
+    let no_preview = directory.join("no-preview.blend");
+    let mut minimal = b"BLENDER-v405".to_vec();
+    minimal.extend_from_slice(b"ENDB");
+    minimal.extend_from_slice(&0_u32.to_le_bytes());
+    minimal.extend_from_slice(&[0_u8; 16]);
+    std::fs::write(&no_preview, minimal).unwrap();
+    assert!(probe(&no_preview).is_err());
+    assert!(thumbnail_png(&no_preview, 64).is_err());
+
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
 fn missing_corrupt_and_unsupported_files_return_errors() {
     assert!(probe(Path::new("this-file-does-not-exist.stl")).is_err());
     assert!(thumbnail_png(Path::new("this-file-does-not-exist.glb"), 64).is_err());
@@ -188,6 +248,7 @@ fn missing_corrupt_and_unsupported_files_return_errors() {
         ("bad.amf", b"<amf><object id='1'>"),
         ("bad.off", b"PLY\n"),
         ("bad.ply", b"ply\nformat unknown 1.0\nend_header\n"),
+        ("bad.blend", b"BLENDER-v405garbage"),
         ("audio.m4a", b"\x00\x00\x00\x1cftypM4A "),
         ("image.png", b"\x89PNG\r\n\x1a\n"),
     ];
@@ -215,6 +276,7 @@ fn truncated_fixtures_never_panic() {
         "sample.dae",
         "sample.3ds",
         "sample.amf",
+        "sample.blend",
     ];
     for name in fixtures {
         let bytes = std::fs::read(fixture(name)).unwrap();

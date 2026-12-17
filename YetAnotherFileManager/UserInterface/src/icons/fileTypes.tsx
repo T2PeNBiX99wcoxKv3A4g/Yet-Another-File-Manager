@@ -72,7 +72,7 @@ export const defaultExtensionIcons: Record<string, BuiltinIconName> = {
     ".png": "image", ".jpg": "image", ".jpeg": "image", ".gif": "image", ".webp": "image",
     ".stl": "model", ".obj": "model", ".ply": "model", ".gltf": "model", ".glb": "model",
     ".3mf": "model", ".fbx": "model", ".dae": "model", ".3ds": "model", ".off": "model",
-    ".amf": "model", ".vrm": "model", ".usdz": "model",
+    ".amf": "model", ".vrm": "model", ".usdz": "model", ".blend": "model",
 
     ".bmp": "image", ".svg": "image", ".ico": "image", ".avif": "image", ".tif": "image", ".tiff": "image",
 

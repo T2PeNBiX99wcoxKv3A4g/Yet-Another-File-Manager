@@ -273,12 +273,24 @@ pub fn parse_file(path: &Path) -> Result<Scene> {
 
 /// Parses `path` and returns its metadata as a [`Probe`].
 pub fn probe(path: &Path) -> Result<Probe> {
+    if is_blend(path) {
+        return formats::blend::probe(path);
+    }
     parse_file(path)?.probe()
 }
 
 /// Parses `path` and renders a transparent PNG thumbnail fitted into `size` x `size`.
 pub fn thumbnail_png(path: &Path, size: u32) -> Result<Vec<u8>> {
     let size = size.clamp(16, 1024) as u32;
+    if is_blend(path) {
+        return formats::blend::thumbnail_png(path, size);
+    }
     let scene = parse_file(path)?;
     render::render_png(&scene, size)
+}
+
+fn is_blend(path: &Path) -> bool {
+    path.extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("blend"))
 }

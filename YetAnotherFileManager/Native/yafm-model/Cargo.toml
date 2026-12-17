@@ -14,6 +14,7 @@ png = "0.18"
 # Opening 3MF packages and decompressing arrays inside binary FBX files.
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 flate2 = "1"
+zstd = "0.14"
 # XML-based model formats: 3MF, COLLADA and AMF.
 roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }

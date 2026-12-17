@@ -32,7 +32,7 @@ const KindExtensions: Record<PreviewKind, Set<string>> = {
     ]),
     model: new Set([
         ".stl", ".obj", ".ply", ".gltf", ".glb", ".3mf", ".fbx", ".dae", ".3ds",
-        ".off", ".amf", ".vrm", ".usdz",
+        ".off", ".amf", ".vrm", ".usdz", ".blend",
     ]),
     document: new Set([
         ".pdf", ".xps", ".oxps", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",

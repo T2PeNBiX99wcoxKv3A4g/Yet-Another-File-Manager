@@ -158,6 +158,7 @@ function infoFacts(info: ModelInfo): string[] {
  * until the model is on screen and becomes the fallback when loading or WebGL fails.
  */
 export function ModelViewer({path, poster, version = 0, className}: ModelViewerProps) {
+    const staticOnly = extensionOf(path) === ".blend";
     const hostRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const resetRef = useRef<(() => void) | null>(null);
@@ -186,6 +187,7 @@ export function ModelViewer({path, poster, version = 0, className}: ModelViewerP
         setReady(false);
         setFailed(false);
         resetRef.current = null;
+        if (staticOnly) return () => { disposed = true; };
 
         const fail = () => {
             if (disposed) return;
@@ -415,11 +417,12 @@ export function ModelViewer({path, poster, version = 0, className}: ModelViewerP
         };
     }, [path, version]);
 
-    const facts = ready && info ? infoFacts(info) : [];
+    const facts = (ready || staticOnly) && info ? infoFacts(info) : [];
 
     return (
-        <Root className={className} onDoubleClick={() => resetRef.current?.()} ref={hostRef}>
-            <canvas aria-label="3D model preview" ref={canvasRef}/>
+        <Root $static={staticOnly} className={className}
+              onDoubleClick={() => resetRef.current?.()} ref={hostRef}>
+            {!staticOnly && <canvas aria-label="3D model preview" ref={canvasRef}/>}
             {!ready && (
                 poster
                     ? <Poster alt="" decoding="async" draggable={false} src={poster}/>
@@ -429,7 +432,7 @@ export function ModelViewer({path, poster, version = 0, className}: ModelViewerP
                         </Placeholder>
                     )
             )}
-            {ready && facts.length > 0 && (
+            {facts.length > 0 && (
                 <Meta>
                     {facts.map((fact) => <span key={fact}>{fact}</span>)}
                 </Meta>
@@ -438,18 +441,18 @@ export function ModelViewer({path, poster, version = 0, className}: ModelViewerP
     );
 }
 
-const Root = styled.div`
+const Root = styled.div<{ $static?: boolean }>`
     position: absolute;
     inset: 0;
     overflow: hidden;
-    cursor: grab;
+    cursor: ${({$static}) => $static ? "default" : "grab"};
     touch-action: none;
     background:
         radial-gradient(circle at 50% 42%, rgba(var(--accent-rgb), 0.14), transparent 62%),
         linear-gradient(180deg, rgba(var(--bg-rgb), 0.12), rgba(var(--bg-rgb), 0.4));
 
     &:active {
-        cursor: grabbing;
+        cursor: ${({$static}) => $static ? "default" : "grabbing"};
     }
 
     canvas {

@@ -1,4 +1,5 @@
 pub mod amf;
+pub mod blend;
 pub mod dae;
 pub mod fbx;
 pub mod gltf;

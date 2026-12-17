@@ -180,6 +180,7 @@ mod tests {
             ("sample.obj", 96_u32, 96_u32),
             ("sample.fbx", 0, 16),
             ("sample.stl", 4096, 1024),
+            ("sample.blend", 48, 48),
         ] {
             let path = utf16(fixture(name).to_str().unwrap());
             let mut pointer = null_mut();
