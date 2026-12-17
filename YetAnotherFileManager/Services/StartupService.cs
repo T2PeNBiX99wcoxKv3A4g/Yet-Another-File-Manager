@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Security.Principal;
+using System.Text;
 using System.Xml.Linq;
 using PhotinoNetUtils.Extensions;
 using PhotinoNetUtils.Messaging;
@@ -59,7 +60,7 @@ internal partial class StartupService
 
         // The filesystem says which entry is live: a shortcut that still starts this copy counts,
         // even when the stored mode names a task that no longer exists.
-        if (!await IsActiveAsync(mode) && _shortcut.IsCurrent)
+        if (!await IsActiveAsync(mode) && ShortcutCurrent)
         {
             Adopt("shortcut");
             mode = "shortcut";
@@ -72,14 +73,14 @@ internal partial class StartupService
         {
             // A shortcut written before the logon argument existed is rewritten once, so a quiet
             // logon start stays quiet after the update.
-            if (_shortcut.IsCurrent)
-                _shortcut.Refresh();
+            if (ShortcutCurrent)
+                RefreshShortcut();
 
             return;
         }
 
-        if (mode == "task" && _shortcut.IsEnabled && await TaskCurrentAsync())
-            _shortcut.SetEnabled(false);
+        if (mode == "task" && ShortcutEnabled && await TaskCurrentAsync())
+            SetShortcut(false);
     }
 
     /// <summary>True where a per-user login entry can be written.</summary>
@@ -94,6 +95,80 @@ internal partial class StartupService
     private static string WantPath =>
         Path.Combine(HomeConfig(), "systemd", "user", "default.target.wants", UnitName);
 
+    [SupportedOSPlatform("linux")]
+    private static string LinuxAutostartPath =>
+        Path.Combine(HomeConfig(), "autostart", $"{Constants.DisplayName}.desktop");
+
+    [SupportedOSPlatform("linux")]
+    private static string LinuxLegacyAutostartPath =>
+        Path.Combine(HomeConfig(), "autostart", $"{Constants.Name}.desktop");
+
+    /// <summary>Whether the Linux XDG autostart entry is present, or the shortcut on Windows.</summary>
+    private bool ShortcutEnabled =>
+        OperatingSystem.IsLinux() ? LinuxShortcutEnabled() : _shortcut.IsEnabled;
+
+    /// <summary>Whether the login shortcut or desktop entry starts the running executable.</summary>
+    private bool ShortcutCurrent =>
+        OperatingSystem.IsLinux() ? LinuxShortcutCurrent() : _shortcut.IsCurrent;
+
+    [SupportedOSPlatform("linux")]
+    private static bool LinuxShortcutEnabled() => File.Exists(LinuxAutostartPath);
+
+    [SupportedOSPlatform("linux")]
+    private static bool LinuxShortcutCurrent() =>
+        File.Exists(LinuxAutostartPath)
+        && StartupRegistration.SamePath(LinuxAssociations.ReadDesktopExecutable(LinuxAutostartPath), Executable);
+
+    private bool SetShortcut(bool enabled) =>
+        OperatingSystem.IsLinux() ? SetLinuxShortcut(enabled) : _shortcut.SetEnabled(enabled);
+
+    private void RefreshShortcut()
+    {
+        if (OperatingSystem.IsLinux())
+            SetLinuxShortcut(true);
+        else
+            _shortcut.Refresh();
+    }
+
+    [SupportedOSPlatform("linux")]
+    private static bool SetLinuxShortcut(bool enabled)
+    {
+        var path = LinuxAutostartPath;
+
+        if (!enabled)
+        {
+            Try.Run(() => File.Delete(path));
+            Try.Run(() => File.Delete(LinuxLegacyAutostartPath));
+            return true;
+        }
+
+        if (Executable is not { Length: > 0 } executable)
+            return false;
+
+        var icon = AppIconFile.EnsureExtracted(typeof(StartupService).Assembly, Constants.DataDirectory) ?? "app";
+
+        return Try.Run(() =>
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path,
+                $"""
+                 [Desktop Entry]
+                 Type=Application
+                 Name={Constants.DisplayName}
+                 Comment={Constants.WindowTitle}
+                 Exec={LinuxAssociations.Executable(executable)} {Constants.AutostartArgument}
+                 Icon={icon}
+                 StartupWMClass={Constants.Name}
+                 Terminal=false
+                 X-GNOME-Autostart-enabled=true
+
+                 """);
+            Try.Run(() => File.SetUnixFileMode(path,
+                File.GetUnixFileMode(path) | UnixFileMode.UserExecute));
+            Try.Run(() => File.Delete(LinuxLegacyAutostartPath));
+        }).IsSuccess;
+    }
+
     [NativeMessage("app.startup")]
     private async Task<NativeResponse?> StatusAsync(NativeContext context)
     {
@@ -105,7 +180,7 @@ internal partial class StartupService
 
         // A shortcut that starts this copy is the login entry, even when the stored mode still names
         // a task that is gone: the user sees one in the Startup folder and expects it to count.
-        if (!active && _shortcut.IsCurrent)
+        if (!active && ShortcutCurrent)
         {
             Adopt("shortcut");
             stored = "shortcut";
@@ -166,7 +241,7 @@ internal partial class StartupService
         if (await IsActiveAsync(stored))
             return stored;
 
-        return _shortcut.IsCurrent ? "shortcut" : "none";
+        return ShortcutCurrent ? "shortcut" : "none";
     }
 
     /// <summary>Applies one mode and removes the other mechanism.</summary>
@@ -179,7 +254,7 @@ internal partial class StartupService
         {
             case "shortcut":
                 await RemoveTaskAsync();
-                return _shortcut.SetEnabled(true)
+                return SetShortcut(true)
                     ? (true, null)
                     : (false, "The executable path is unknown.");
 
@@ -188,12 +263,12 @@ internal partial class StartupService
                 // is still working in place.
                 var (ok, error) = interactive ? await CreateTaskAsync() : (true, null);
                 if (ok)
-                    _shortcut.SetEnabled(false);
+                    SetShortcut(false);
 
                 return (ok, error);
 
             default:
-                _shortcut.SetEnabled(false);
+                SetShortcut(false);
                 await RemoveTaskAsync();
                 return (true, null);
         }
@@ -207,7 +282,7 @@ internal partial class StartupService
         switch (mode)
         {
             case "shortcut":
-                return _shortcut.IsCurrent;
+                return ShortcutCurrent;
             case "task":
                 return await TaskCurrentAsync();
             default:
@@ -227,29 +302,25 @@ internal partial class StartupService
 
         if (OperatingSystem.IsLinux())
         {
-            var unit = $"""
-                        [Unit]
-                        Description={Constants.DisplayName}
-                        After=graphical-session.target
-
-                        [Service]
-                        Type=simple
-                        ExecStart="{executable}" {Constants.AutostartArgument}
-                        WorkingDirectory="{Path.GetDirectoryName(executable)}"
-
-                        [Install]
-                        WantedBy=default.target
-                        """;
-
+            var unit = BuildSystemdUnit(executable);
             var unitPath = UnitPath;
             var wantPath = WantPath;
-            Directory.CreateDirectory(Path.GetDirectoryName(unitPath)!);
-            Directory.CreateDirectory(Path.GetDirectoryName(wantPath)!);
-            await File.WriteAllTextAsync(unitPath, unit + "\n");
+
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(unitPath)!);
+                Directory.CreateDirectory(Path.GetDirectoryName(wantPath)!);
+                await File.WriteAllTextAsync(unitPath, unit + "\n");
+            }
+            catch (Exception exception)
+            {
+                return (false, exception.Message);
+            }
 
             if (File.Exists(wantPath) || Directory.Exists(wantPath))
                 Try.Run(() => File.Delete(wantPath));
-            Try.Run(() => File.CreateSymbolicLink(wantPath, $"../{UnitName}"));
+            if (!Try.Run(() => File.CreateSymbolicLink(wantPath, $"../{UnitName}")).IsSuccess)
+                return (false, "The startup link could not be created.");
 
             _ = await RunAsync("systemctl", ["--user", "daemon-reload"]);
             return (true, null);
@@ -274,7 +345,7 @@ internal partial class StartupService
         var unitPath = UnitPath;
         Try.Run(() => File.Delete(wantPath));
         Try.Run(() => File.Delete(unitPath));
-        _ = Task.Run(async () => await RunAsync("systemctl", ["--user", "daemon-reload"]));
+        _ = await RunAsync("systemctl", ["--user", "daemon-reload"]);
     }
 
     private static async Task<bool> TaskExistsAsync()
@@ -300,9 +371,14 @@ internal partial class StartupService
             var unit = (await Try.Run(() => File.ReadAllTextAsync(unitPath))).GetOrNull();
             var exec = unit?.Split('\n')
                 .FirstOrDefault(line => line.TrimStart().StartsWith("ExecStart=", StringComparison.Ordinal));
+            if (exec is null)
+                return false;
 
-            return exec is not null
-                   && StartupRegistration.SamePath(ExecutableIn(exec), executable);
+            var (candidate, linuxArguments) = ParseSystemdExecStart(exec);
+
+            return candidate is { Length: > 0 }
+                   && StartupRegistration.SamePath(candidate, executable)
+                   && linuxArguments.Contains(Constants.AutostartArgument, StringComparer.Ordinal);
         }
 
         if (!OperatingSystem.IsWindows())
@@ -359,15 +435,115 @@ internal partial class StartupService
             : text;
     }
 
-    /// <summary>The executable in an ExecStart= or Exec= line, quoted or not.</summary>
-    private static string? ExecutableIn(string line)
+    /// <summary>The systemd unit for the user service, with paths quoted the way systemd parses them.</summary>
+    internal static string BuildSystemdUnit(string executable) => $"""
+        [Unit]
+        Description={Constants.DisplayName}
+        After=graphical-session.target
+
+        [Service]
+        Type=simple
+        ExecStart={SystemdArgument(executable)} {Constants.AutostartArgument}
+        WorkingDirectory={SystemdPath(Path.GetDirectoryName(executable) ?? "")}
+
+        [Install]
+        WantedBy=default.target
+        """;
+
+    /// <summary>One systemd ExecStart argument: quoted, C-escaped and with literal percents doubled.</summary>
+    internal static string SystemdArgument(string value)
+    {
+        var builder = new StringBuilder(value.Length + 2).Append('"');
+
+        foreach (var character in value)
+            switch (character)
+            {
+                case '\\':
+                    builder.Append("\\\\");
+                    break;
+                case '"':
+                    builder.Append("\\\"");
+                    break;
+                case '%':
+                    builder.Append("%%");
+                    break;
+                default:
+                    builder.Append(character);
+                    break;
+            }
+
+        return builder.Append('"').ToString();
+    }
+
+    /// <summary>A systemd path setting: unquoted, with literal percents doubled for specifier expansion.</summary>
+    internal static string SystemdPath(string value) => value.Replace("%", "%%");
+
+    /// <summary>The executable and arguments an <c>ExecStart=</c> line names.</summary>
+    internal static (string? Executable, List<string> Arguments) ParseSystemdExecStart(string line)
     {
         var value = line[(line.IndexOf('=') + 1)..].Trim();
-        if (!value.StartsWith('"'))
-            return value.Split(' ')[0];
+        var arguments = new List<string>();
+        var index = 0;
 
-        var end = value.IndexOf('"', 1);
-        return end > 1 ? value[1..end] : null;
+        while (index < value.Length)
+        {
+            while (index < value.Length && char.IsWhiteSpace(value[index]))
+                index++;
+            if (index >= value.Length)
+                break;
+
+            var builder = new StringBuilder();
+            var quote = value[index] is '"' or '\'' ? value[index++] : '\0';
+            var closed = quote == '\0';
+
+            while (index < value.Length)
+            {
+                var character = value[index++];
+
+                if (character == '\\' && index < value.Length)
+                {
+                    builder.Append(value[index++]);
+                    continue;
+                }
+
+                if (quote != '\0' && character == quote)
+                {
+                    closed = true;
+                    break;
+                }
+
+                if (quote == '\0' && char.IsWhiteSpace(character))
+                    break;
+
+                builder.Append(character);
+            }
+
+            if (!closed)
+                return (null, []);
+
+            arguments.Add(UnescapeSystemdSpecifiers(builder.ToString()));
+        }
+
+        return (arguments.Count > 0 ? arguments[0] : null, arguments.Skip(1).ToList());
+    }
+
+    private static string UnescapeSystemdSpecifiers(string value)
+    {
+        var builder = new StringBuilder(value.Length);
+
+        for (var index = 0; index < value.Length; index++)
+        {
+            if (value[index] == '%' && index + 1 < value.Length && value[index + 1] == '%')
+            {
+                builder.Append('%');
+                index++;
+                continue;
+            }
+
+            builder.Append(value[index]);
+        }
+
+        return builder.ToString();
     }
 
     [SupportedOSPlatform("windows")]
@@ -436,8 +612,5 @@ internal partial class StartupService
     }
 
     [SupportedOSPlatform("linux")]
-    private static string HomeConfig() =>
-        Environment.GetEnvironmentVariable("XDG_CONFIG_HOME") is { Length: > 0 } configured
-            ? configured
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config");
+    private static string HomeConfig() => LinuxAssociations.ConfigHome();
 }

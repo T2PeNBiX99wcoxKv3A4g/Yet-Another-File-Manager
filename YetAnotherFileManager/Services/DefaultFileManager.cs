@@ -90,7 +90,7 @@ internal static class DefaultFileManager
         if (!string.Equals(desktop, LinuxDesktopName, StringComparison.Ordinal))
             return new(false, false, null);
 
-        return StatusOf(true, LinuxDesktop.ExecutableOf(desktop));
+        return StatusOf(true, LinuxAssociations.ExecutableOf(desktop));
     }
 
     private static DefaultManagerStatusPayload StatusOf(bool active, string? registeredPath)
@@ -173,36 +173,27 @@ internal static class DefaultFileManager
     [SupportedOSPlatform("linux")]
     private static void ApplyLinux(bool enabled)
     {
-        if (Environment.ProcessPath is not { Length: > 0 } executable)
-            return;
-
-        // The package installs a desktop file; a source build gets a per-user one instead.
-        var installed = "/usr/share/applications/yafm.desktop";
-
-        if (enabled && !File.Exists(installed))
-        {
-            var user = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                ".local", "share", "applications", LinuxDesktopName);
-
-            Directory.CreateDirectory(Path.GetDirectoryName(user)!);
-            File.WriteAllText(user,
-                $"""
-                 [Desktop Entry]
-                 Type=Application
-                 Name=Yet Another File Manager
-                 Exec={LinuxAssociations.Executable(executable)} %F
-                 Icon=yafm
-                 Terminal=false
-                 Categories=System;FileManager;
-                 MimeType=inode/directory;
-                 """);
-        }
-
-        var store = AssociationBackupStore.Read();
-
         if (enabled)
         {
+            if (Environment.ProcessPath is not { Length: > 0 } executable)
+                return;
+
+            // The package installs a desktop file; a source build gets a per-user one instead.
+            if (!LinuxAssociations.IsSystemInstalled(LinuxDesktopName))
+                LinuxAssociations.WriteDesktop(LinuxDesktopName,
+                    $"""
+                     [Desktop Entry]
+                     Type=Application
+                     Name=Yet Another File Manager
+                     Exec={LinuxAssociations.Executable(executable)} %F
+                     Icon=yafm
+                     Terminal=false
+                     Categories=System;FileManager;
+                     MimeType=inode/directory;
+                     """);
+
+            var store = AssociationBackupStore.Read();
+
             if (store.LinuxDefaultManager is null)
             {
                 store.LinuxDefaultManager = LinuxAssociations.Query("inode/directory");
@@ -214,15 +205,17 @@ internal static class DefaultFileManager
             return;
         }
 
-        if (store.LinuxDefaultManager is null)
-            return;
+        var backup = AssociationBackupStore.Read();
 
         // Restore the handler the user had before this setting was turned on.
-        if (store.LinuxDefaultManager.Length > 0)
-            LinuxAssociations.SetDefault(store.LinuxDefaultManager, "inode/directory");
+        if (backup.LinuxDefaultManager is { Length: > 0 } previous && previous != LinuxDesktopName)
+            LinuxAssociations.SetDefault(previous, "inode/directory");
+        else
+            LinuxAssociations.ClearDefault("inode/directory", LinuxDesktopName);
 
-        store.LinuxDefaultManager = null;
-        AssociationBackupStore.Write(store);
+        backup.LinuxDefaultManager = null;
+        AssociationBackupStore.Write(backup);
+        LinuxAssociations.RemoveDesktop(LinuxDesktopName);
     }
 
     [SupportedOSPlatform("windows")]

@@ -5,7 +5,7 @@ import {CheckIcon, CrossIcon, PackageIcon} from "./Icons";
 import {elevatedPanel} from "../ui/panel";
 import {MetaTag} from "../ui/atoms";
 import {popInStyle} from "../ui/motion";
-import {parentPath} from "../utils/format";
+import {parentPath, pathSeparator} from "../utils/format";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 /** One entry the tray holds; it can come from an in-app copy, a cut, or the system clipboard. */
@@ -95,7 +95,7 @@ export function readDraggedPaths(event: { dataTransfer: DataTransfer | null }): 
 const UsesWindowsPaths = typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent);
 
 /** The local path behind a <c>file://</c> URI, or the path itself when it is already one. */
-function uriToPath(uri: string): string | null {
+export function uriToPath(uri: string): string | null {
     if (!uri.toLowerCase().startsWith("file://")) {
         return /^[a-zA-Z]:[\\/]|^\\\\|^\//.test(uri) ? uri : null;
     }
@@ -111,13 +111,22 @@ function uriToPath(uri: string): string | null {
     }
 }
 
-/** A path as the URI a drag advertises: "C:\a b.txt" becomes "file:///C:/a%20b.txt". */
-function fileUri(path: string): string {
-    const parts = path.replace(/\\/g, "/").split("/");
-
-    return "file:///" + parts
+/**
+ * A path as the URI a drag advertises: "C:\a b.txt" becomes "file:///C:/a%20b.txt" and
+ * "/home/a b.txt" becomes "file:///home/a%20b.txt". A POSIX path already starts with "/", so the
+ * four-slash prefix would have named an empty host.
+ */
+export function fileUri(path: string): string {
+    const windows = pathSeparator(path) === "\\";
+    const normalized = windows ? path.replace(/\\/g, "/") : path;
+    const encoded = normalized.split("/")
         .map((part, index) => index === 0 && /^[a-zA-Z]:$/.test(part) ? part : encodeURIComponent(part))
         .join("/");
+
+    if (/^[a-zA-Z]:/.test(normalized)) return `file:///${encoded}`;
+    if (windows && normalized.startsWith("//")) return `file:${encoded}`;
+
+    return `file:///${encoded.replace(/^\/+/, "")}`;
 }
 
 /** Puts the paths on a drag so the tray, the list and any future target can read them. */

@@ -1,7 +1,7 @@
 import type {FileEntry, GalleryEntry} from "./files";
 import {dataBase} from "./icons";
 import {readCborBody} from "./cbor";
-import {baseName, samePath} from "../utils/format";
+import {baseName, pathSeparator, samePath} from "../utils/format";
 
 /**
  * One page of a folder listing, decoded from the binary block the local server sends.
@@ -144,7 +144,7 @@ export function decodeListing(buffer: ArrayBuffer, total: number, signature: num
     const decode = (offset: number, length: number) => decoder.decode(pool.subarray(offset, offset + length));
 
     const path = decode(0, pathBytes);
-    const separator = path.includes("\\") ? "\\" : "/";
+    const separator = pathSeparator(path);
     const iconValues = icons.map((icon) => decode(icon.offset, icon.length));
 
     const entries = new Array<FileEntry>(count);

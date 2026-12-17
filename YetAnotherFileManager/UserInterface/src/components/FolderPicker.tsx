@@ -51,7 +51,7 @@ import {OverviewView} from "./OverviewView";
 import {PathBar} from "./PathBar";
 import {SelectMenu} from "./SelectMenu";
 import {Sidebar} from "./Sidebar";
-import {baseName, errorText, normalizePath, parentPath} from "../utils/format";
+import {baseName, errorText, isValidFileName, normalizePath, parentPath, pathSeparator} from "../utils/format";
 import {patchEntries} from "../patching";
 import {useSelectionMenu} from "../ui/selectionMenu";
 
@@ -622,7 +622,7 @@ export function FolderPicker({
             if (name.length === 0)
                 return;
 
-            if (name === "." || name === ".." || /[<>:"/\\|?*\u0000-\u001F]/.test(name)) {
+            if (!isValidFileName(name, platform)) {
                 void showMessage(t("the_file_name_is_not_valid"));
                 return;
             }
@@ -1167,7 +1167,7 @@ export function FolderPicker({
 
 /** Windows paths win when there is a drive letter; otherwise the folder decides. */
 function joinPath(folder: string, name: string): string {
-    const separator = folder.includes("\\") ? "\\" : "/";
+    const separator = pathSeparator(folder);
     return folder.endsWith(separator) ? folder + name : folder + separator + name;
 }
 

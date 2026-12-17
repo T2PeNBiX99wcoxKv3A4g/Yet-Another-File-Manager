@@ -549,8 +549,10 @@ export function sharedListingKey(path: string | undefined, includeLinks: boolean
 export function forgetListing(path: string): void {
     const normalized = normalizePath(path);
     const exact = `${normalized}\u0000`;
-    // A drive root is stored without its slash; adding one back would match every folder on it.
-    const nested = /^[a-z]:$/.test(normalized) || normalized.length === 0 ? "" : `${normalized}\\`;
+    // A drive or POSIX root is stored without its trailing separator; adding one back would match every folder on it.
+    const nested = /^[a-z]:$/.test(normalized) || normalized.length === 0 || normalized === "/"
+        ? ""
+        : `${normalized}${normalized.startsWith("/") ? "/" : "\\"}`;
 
     for (const key of SharedListings.keys())
         if (key.startsWith(exact) || (nested.length > 0 && key.startsWith(nested)))

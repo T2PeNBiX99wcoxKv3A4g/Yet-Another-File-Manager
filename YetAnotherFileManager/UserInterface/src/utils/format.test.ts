@@ -1,13 +1,20 @@
 import {describe, expect, it} from "vitest";
 import {
     archiveFile,
+    baseName,
     forgetArchive,
     forgetArchives,
     isArchiveLocation,
     isArchivePath,
     isForcedArchivePath,
+    isValidFileName,
     isZipArchiveLocation,
+    normalizePath,
+    parentLocation,
+    parentPath,
+    pathSeparator,
     rememberArchive,
+    samePath,
 } from "./format";
 
 describe("archive paths", () => {
@@ -146,5 +153,79 @@ describe("archive paths", () => {
         expect(isArchivePath(archive)).toBe(true);
         expect(isArchiveLocation(`${archive}\\chapter\\readme.txt`)).toBe(true);
         expect(archiveFile(`${archive}\\chapter\\readme.txt`)).toBe(archive);
+    });
+
+    it("keeps forced archive matching case-sensitive on Linux", () => {
+        const archive = "/home/User/notes.bin";
+
+        try {
+            rememberArchive(archive);
+
+            expect(isArchiveLocation(`${archive}/chapter/readme.txt`)).toBe(true);
+            expect(archiveFile(`${archive}/chapter/readme.txt`)).toBe(archive);
+            expect(isArchiveLocation("/home/user/notes.bin/chapter/readme.txt")).toBe(false);
+            expect(isArchivePath("/home/user/notes.bin")).toBe(false);
+        } finally {
+            forgetArchive(archive);
+            forgetArchive("/home/user/notes.bin");
+        }
+    });
+
+    it("treats a POSIX backslash as part of a name, not a path separator", () => {
+        expect(archiveFile("/home/me/foo\\bar.zip/member")).toBe("/home/me/foo\\bar.zip");
+        expect(isArchiveLocation("/home/me/archive.zip\\readme")).toBe(false);
+        expect(archiveFile("/home/me/archive.zip\\readme")).toBe("/home/me/archive.zip\\readme");
+        expect(isArchiveLocation("/home/me/foo.zip/member")).toBe(true);
+        expect(archiveFile("/home/me/foo.zip/member")).toBe("/home/me/foo.zip");
+    });
+});
+
+describe("path helpers", () => {
+    it("normalizes POSIX paths without folding case or changing separators", () => {
+        expect(normalizePath("/home/User/Notes/")).toBe("/home/User/Notes");
+        expect(normalizePath("/home//User/Notes")).toBe("/home/User/Notes");
+        expect(normalizePath("/home/User/a\\b")).toBe("/home/User/a\\b");
+        expect(normalizePath("/")).toBe("/");
+        expect(normalizePath("/")).not.toBe(normalizePath(""));
+        expect(samePath("/home/User/Notes/", "/home/User/Notes")).toBe(true);
+        expect(samePath("/home/User", "/home/user")).toBe(false);
+        expect(samePath("/home/a\\b", "/home/a/b")).toBe(false);
+    });
+
+    it("keeps Windows normalized paths backslash-based, folded and case-insensitive", () => {
+        expect(normalizePath("C:/Users/Me/")).toBe("c:\\users\\me");
+        expect(normalizePath("C:\\")).toBe("c:");
+        expect(samePath("C:\\Users\\Me", "c:/users/me/")).toBe(true);
+        expect(samePath("\\\\server\\share\\Folder", "//SERVER/SHARE/folder")).toBe(true);
+    });
+
+    it("uses the host path's own separator", () => {
+        expect(pathSeparator("/home/me/a\\b")).toBe("/");
+        expect(pathSeparator("C:\\Users")).toBe("\\");
+        expect(pathSeparator("C:/Users")).toBe("/");
+        expect(pathSeparator("\\\\server\\share")).toBe("\\");
+    });
+
+    it("splits, names and parents Linux paths including the root", () => {
+        expect(baseName("/")).toBe("/");
+        expect(baseName("/home/me/")).toBe("me");
+        expect(baseName("/home/me/a\\b")).toBe("a\\b");
+        expect(parentPath("/home")).toBe("/");
+        expect(parentPath("/home/me/a\\b")).toBe("/home/me");
+        expect(parentLocation("/home")).toBe("/");
+        expect(parentLocation("/home/me/")).toBe("/home");
+        expect(parentLocation("/home/me/a\\b")).toBe("/home/me");
+        expect(parentLocation("/")).toBeNull();
+        expect(parentLocation("C:\\foo")).toBe("C:\\");
+    });
+
+    it("uses POSIX or Windows file name rules for the host platform", () => {
+        expect(isValidFileName("report: final?.txt", "linux")).toBe(true);
+        expect(isValidFileName("a\\b.txt", "linux")).toBe(true);
+        expect(isValidFileName("a/b.txt", "linux")).toBe(false);
+        expect(isValidFileName(".", "linux")).toBe(false);
+        expect(isValidFileName("..", "linux")).toBe(false);
+        expect(isValidFileName("report: final?.txt", "windows")).toBe(false);
+        expect(isValidFileName("report final.txt", "windows")).toBe(true);
     });
 });

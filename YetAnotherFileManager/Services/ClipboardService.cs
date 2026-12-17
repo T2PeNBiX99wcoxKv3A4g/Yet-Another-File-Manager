@@ -170,6 +170,10 @@ internal static partial class ClipboardService
                        && _linuxSignature is not null
                        && _linuxSignature == LinuxClipboard.Signature(paths);
 
+            // Another file manager may have replaced our cut with a copy of the same files.
+            if (move && LinuxClipboard.ReadEffect() == "copy")
+                move = false;
+
             return (paths, move, read);
         });
 

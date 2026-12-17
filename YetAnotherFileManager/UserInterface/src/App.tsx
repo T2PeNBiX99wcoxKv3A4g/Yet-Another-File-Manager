@@ -169,6 +169,7 @@ import {
     parentLocation,
     rememberArchive,
     normalizePath,
+    pathSeparator,
     plural,
     samePath
 } from "./utils/format";
@@ -1979,7 +1980,7 @@ export default function App() {
     // shows an archive any more, the host removes everything it staged for that archive and the
     // one-time "open as archive" hint is dropped so the file behaves as an ordinary file again.
     // The map is keyed by normalized path for dedup, but keeps the actual path for the host call:
-    // normalizePath uses backslashes, which would not match a real Linux archive path.
+    // normalization folds Windows spelling, which must not be sent back to the host as a path.
     const openArchives = useRef(new Map<string, string>());
     useLayoutEffect(() => {
         const next = new Map<string, string>();
@@ -4626,7 +4627,7 @@ export default function App() {
             named = !(entries.length === 1 && entries[0].isDirectory);
         }
 
-        const separator = parent.includes("\\") ? "\\" : "/";
+        const separator = pathSeparator(parent);
         return named ? `${parent.replace(/[\\/]+$/, "")}${separator}${archiveStem(archive)}` : parent;
     };
 

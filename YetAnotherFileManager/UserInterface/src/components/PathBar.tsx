@@ -21,7 +21,7 @@ import {PlaceIcon} from "./PlaceIcon";
 import {ContextMenu} from "./ContextMenu";
 import {elevatedPanel} from "../ui/panel";
 import {EditorButton, InlineEditor} from "../ui/inputs";
-import {samePath} from "../utils/format";
+import {pathSeparator, samePath} from "../utils/format";
 import {copyText} from "../utils/clipboard";
 import {isViewLocation} from "../views";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
@@ -39,7 +39,7 @@ interface PathBarProps {
     onContextMenu?: (path: string, x: number, y: number) => void;
 }
 
-interface Crumb {
+export interface Crumb {
     label: string;
     path: string;
     /** Set when this crumb was folded from a Quick access entry, so its icon follows. */
@@ -74,14 +74,14 @@ export function PathBar({path, label, icon, focusToken, onNavigate, onContextMen
         : null;
 
     useEffect(() => {
-        if (!editing) setDraft(path.replace(/\\/g, "/"));
+        if (!editing) setDraft(editablePath(path));
     }, [path, editing]);
 
     useEffect(() => {
         if (!focusToken || focusToken === lastFocus.current) return;
 
         lastFocus.current = focusToken;
-        setDraft(path.replace(/\\/g, "/"));
+        setDraft(editablePath(path));
         setEditing(true);
     }, [focusToken, path]);
 
@@ -103,7 +103,7 @@ export function PathBar({path, label, icon, focusToken, onNavigate, onContextMen
     }, [editing]);
 
     const start = () => {
-        setDraft(path.replace(/\\/g, "/"));
+        setDraft(editablePath(path));
         setEditing(true);
     };
 
@@ -212,7 +212,7 @@ export function PathBar({path, label, icon, focusToken, onNavigate, onContextMen
                             if (event.key === "Tab" && suggestions.length > 0) {
                                 event.preventDefault();
                                 const suggestion = suggestions[Math.min(activeSuggestion, suggestions.length - 1)];
-                                setDraft(`${suggestion.path.replace(/\\/g, "/")}/`);
+                                setDraft(`${editablePath(suggestion.path)}/`);
                                 return;
                             }
 
@@ -366,19 +366,35 @@ function shareTrail(path: string, names: { device: string; share: string } | nul
     return crumbs;
 }
 
-/** Splits a path into clickable ancestors, keeping the Windows drive root intact. */
-function breadcrumbs(path: string): Crumb[] {    const separator = path.includes("\\") ? "\\" : "/";
-    const parts = path.split(/[\\/]/).filter((part) => part.length > 0);
+/** The path as the editor shows it: Windows forward slashes, while POSIX backslashes are name characters. */
+function editablePath(path: string): string {
+    return pathSeparator(path) === "\\" ? path.replace(/\\/g, "/") : path;
+}
+
+/** Splits a path into clickable ancestors, keeping the Windows drive or POSIX root intact. */
+export function breadcrumbs(path: string): Crumb[] {
+    const separator = pathSeparator(path);
+    const parts = separator === "/"
+        ? path.split("/").filter((part) => part.length > 0)
+        : path.split(/[\\/]/).filter((part) => part.length > 0);
     const crumbs: Crumb[] = [];
 
-    let current = separator === "\\" ? "" : "/";
-    parts.forEach((part, index) => {
-        if (separator === "\\") {
-            current = index === 0 ? `${part}\\` : `${current.replace(/\\$/, "")}\\${part}`;
-        } else {
-            current = current === "/" ? `/${part}` : `${current}/${part}`;
+    if (separator === "/") {
+        const absolute = path.startsWith("/");
+        if (absolute) crumbs.push({label: "/", path: "/"});
+
+        let current = absolute ? "/" : "";
+        for (const part of parts) {
+            current = current === "/" ? `/${part}` : current.length === 0 ? part : `${current}/${part}`;
+            crumbs.push({label: part, path: current});
         }
 
+        return crumbs;
+    }
+
+    let current = "";
+    parts.forEach((part, index) => {
+        current = index === 0 ? `${part}\\` : `${current.replace(/\\$/, "")}\\${part}`;
         crumbs.push({label: part, path: current});
     });
 
@@ -419,7 +435,9 @@ function crumbsFor(path: string, quick: Record<string, Place>): Crumb[] {
 function completionQuery(value: string): { parent: string; prefix: string } | null {
     if (isViewLocation(value) || isShareLocation(value)) return null;
 
-    const cut = Math.max(value.lastIndexOf("/"), value.lastIndexOf("\\"));
+    const cut = pathSeparator(value) === "/"
+        ? value.lastIndexOf("/")
+        : Math.max(value.lastIndexOf("/"), value.lastIndexOf("\\"));
     if (cut < 0) return null;
 
     return {parent: value.slice(0, cut + 1), prefix: value.slice(cut + 1)};

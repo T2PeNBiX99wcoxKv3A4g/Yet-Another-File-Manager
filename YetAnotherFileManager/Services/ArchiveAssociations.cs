@@ -77,7 +77,7 @@ internal static class ArchiveAssociations
         if (!string.Equals(desktop, DesktopName, StringComparison.Ordinal))
             return new(false, false, null);
 
-        return StatusOf(LinuxDesktop.ExecutableOf(desktop));
+        return StatusOf(LinuxAssociations.ExecutableOf(desktop));
     }
 
     private static ArchiveStatusPayload StatusOf(string? registeredPath)
@@ -245,9 +245,14 @@ internal static class ArchiveAssociations
         (".rar", "application/vnd.rar"),
         (".tar", "application/x-tar"),
         (".gz", "application/gzip"),
-        (".tgz", "application/gzip"),
+        (".tgz", "application/x-compressed-tar"),
         (".bz2", "application/x-bzip2"),
-        (".xz", "application/x-xz")
+        (".tbz", "application/x-bzip1-compressed-tar"),
+        (".tbz2", "application/x-bzip2-compressed-tar"),
+        (".xz", "application/x-xz"),
+        (".txz", "application/x-xz-compressed-tar"),
+        (".zst", "application/zstd"),
+        (".tzst", "application/x-zstd-compressed-tar")
     ];
 
     [SupportedOSPlatform("linux")]
@@ -265,7 +270,7 @@ internal static class ArchiveAssociations
         if (Environment.ProcessPath is not { Length: > 0 } executable)
             return;
 
-        LinuxDesktop.Write(DesktopName,
+        LinuxAssociations.WriteDesktop(DesktopName,
             $"""
              [Desktop Entry]
              Type=Application
@@ -304,12 +309,14 @@ internal static class ArchiveAssociations
         var store = AssociationBackupStore.Read();
 
         foreach (var (mime, previous) in store.LinuxArchiveDefaults ?? [])
-            if (previous.Length > 0)
+            if (previous.Length > 0 && previous != DesktopName)
                 LinuxAssociations.SetDefault(previous, mime);
+            else
+                LinuxAssociations.ClearDefault(mime, DesktopName);
 
         store.LinuxArchiveDefaults = null;
         AssociationBackupStore.Write(store);
-        LinuxDesktop.Remove(DesktopName);
+        LinuxAssociations.RemoveDesktop(DesktopName);
     }
 
     private static IEnumerable<string> MimeTypes() =>

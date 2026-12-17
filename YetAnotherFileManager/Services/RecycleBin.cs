@@ -368,6 +368,8 @@ internal static class RecycleBin
                 EnsurePrivate(info);
 
                 var name = Path.GetFileName(source);
+                if (name.Length == 0)
+                    return false;
                 var stored = name;
 
                 for (var index = 1;
@@ -379,25 +381,27 @@ internal static class RecycleBin
 
                 var target = Path.Combine(files, stored);
                 var record = Path.Combine(info, stored + TrashInfoSuffix);
+                var isDirectory = Directory.Exists(source);
 
-                if (Directory.Exists(source))
-                    Directory.Move(source, target);
-                else
-                    File.Move(source, target);
+                // The record is created exclusively before the move, as the spec requires; a
+                // failure leaves the source untouched, and a crash cannot lose the only name.
+                using (var stream = new FileStream(record, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))
+                {
+                    writer.Write($"[Trash Info]\nPath={TrashPathValue(root, source)}\n" +
+                                 $"DeletionDate={DateTime.Now:yyyy-MM-ddTHH:mm:ss}\n");
+                }
 
                 try
                 {
-                    File.WriteAllText(record,
-                        $"[Trash Info]\nPath={EscapeTrashPath(source)}\nDeletionDate={DateTime.Now:yyyy-MM-ddTHH:mm:ss}\n");
+                    if (isDirectory)
+                        Directory.Move(source, target);
+                    else
+                        File.Move(source, target);
                 }
                 catch
                 {
-                    // Without its record the content is a leftover nobody can restore; put it back.
-                    if (Directory.Exists(target))
-                        Directory.Move(target, source);
-                    else
-                        File.Move(target, source);
-
+                    Try.Run(() => File.Delete(record));
                     throw;
                 }
 
@@ -410,23 +414,104 @@ internal static class RecycleBin
     private static string TrashRootFor(string source)
     {
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var dataHome = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
-        var homeTrash = Path.Combine(
-            string.IsNullOrWhiteSpace(dataHome) ? Path.Combine(home, ".local", "share") : dataHome,
-            "Trash");
+        var homeTrash = HomeTrashRoot();
 
         var mount = MountOf(source);
         if (mount is null || mount == MountOf(home))
             return homeTrash;
 
         var uid = geteuid().ToString();
+        var sharedTop = Path.Combine(mount, ".Trash");
+
+        // The spec tries the administrator's shared .Trash first, and it must be a real directory
+        // with the sticky bit set; otherwise the per-user .Trash-$uid is used instead.
+        if (IsSharedTrash(sharedTop))
+        {
+            var shared = Path.Combine(sharedTop, uid);
+            if (TryCreatePrivate(shared))
+                return shared;
+        }
+
         var perUser = Path.Combine(mount, $".Trash-{uid}");
+        return TryCreatePrivate(perUser) ? perUser : homeTrash;
+    }
 
-        if (TryCreatePrivate(perUser))
-            return perUser;
+    [SupportedOSPlatform("linux")]
+    private static string HomeTrashRoot() => Path.Combine(LinuxAssociations.DataHome(), "Trash");
 
-        var shared = Path.Combine(mount, ".Trash", uid);
-        return TryCreatePrivate(shared) ? shared : homeTrash;
+    [SupportedOSPlatform("linux")]
+    private static bool IsSharedTrash(string path) =>
+        Try.Run(() =>
+        {
+            var info = new DirectoryInfo(path);
+            return info.Exists
+                   && info.LinkTarget is null
+                   && (File.GetUnixFileMode(path) & UnixFileMode.StickyBit) != 0;
+        }).GetOrElse(_ => false);
+
+    [SupportedOSPlatform("linux")]
+    private static string TrashBaseDirectory(string root)
+    {
+        var parent = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(root)) ?? "/";
+        return string.Equals(Path.GetFileName(parent), ".Trash", StringComparison.Ordinal)
+            ? Path.GetDirectoryName(parent) ?? "/"
+            : parent;
+    }
+
+    /// <summary>The path stored in a trash record: absolute for the home trash, relative to the mount otherwise.</summary>
+    [SupportedOSPlatform("linux")]
+    internal static string TrashPathValue(string root, string source)
+    {
+        if (string.Equals(root, HomeTrashRoot(), StringComparison.Ordinal))
+            return EscapeTrashPath(source);
+
+        var relative = Path.GetRelativePath(TrashBaseDirectory(root), source);
+        return relative is "." or ".."
+               || relative.StartsWith("../", StringComparison.Ordinal)
+               || Path.IsPathRooted(relative)
+            ? EscapeTrashPath(source)
+            : EscapeTrashPath(relative);
+    }
+
+    /// <summary>Resolves a record's Path value against the trash root it belongs to.</summary>
+    [SupportedOSPlatform("linux")]
+    internal static string? TrashOriginalPath(string trashRoot, string storedPath)
+    {
+        string decoded;
+
+        try
+        {
+            decoded = Uri.UnescapeDataString(storedPath);
+        }
+        catch (UriFormatException)
+        {
+            return null;
+        }
+
+        if (decoded.Length == 0 || decoded.Contains('\0'))
+            return null;
+
+        if (decoded.StartsWith('/'))
+            return decoded;
+
+        var baseDirectory = TrashBaseDirectory(trashRoot);
+        var combined = Path.GetFullPath(Path.Combine(baseDirectory, decoded));
+        var prefix = baseDirectory.EndsWith('/') ? baseDirectory : baseDirectory + "/";
+
+        return combined.StartsWith(prefix, StringComparison.Ordinal) && combined.Length > prefix.Length
+            ? combined
+            : null;
+    }
+
+    /// <summary>The stored name a <c>.trashinfo</c> file describes, or null when the name is malformed.</summary>
+    internal static string? StoredPathName(string infoName)
+    {
+        if (!infoName.EndsWith(TrashInfoSuffix, StringComparison.Ordinal)
+            || infoName.Length <= TrashInfoSuffix.Length)
+            return null;
+
+        var name = infoName[..^TrashInfoSuffix.Length];
+        return name is "" or "." or ".." ? null : name;
     }
 
     /// <summary>The mount that holds a path, as <see cref="DriveInfo" /> reports Linux mounts.</summary>
@@ -457,20 +542,27 @@ internal static class RecycleBin
     private static bool TryCreatePrivate(string directory) =>
         Try.Run(() =>
         {
-            if (!Directory.Exists(directory))
-            {
-                Directory.CreateDirectory(directory);
-                File.SetUnixFileMode(directory,
-                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            }
+            var info = new DirectoryInfo(directory);
+            if (info.LinkTarget is not null)
+                return false;
 
+            if (info.Exists)
+                return true;
+
+            Directory.CreateDirectory(directory);
+            File.SetUnixFileMode(directory,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             return true;
         }).GetOrElse(_ => false);
 
-    /// <summary>The path a <c>.trashinfo</c> record stores: absolute and percent-encoded.</summary>
+    /// <summary>The path a <c>.trashinfo</c> record stores: URL-encoded, absolute or relative.</summary>
     [SupportedOSPlatform("linux")]
-    private static string EscapeTrashPath(string path) =>
-        "/" + string.Join("/", path.TrimStart('/').Split('/').Select(Uri.EscapeDataString));
+    internal static string EscapeTrashPath(string path)
+    {
+        var leading = path.StartsWith('/') ? "/" : "";
+        var body = path.TrimStart('/');
+        return leading + string.Join("/", body.Split('/').Select(Uri.EscapeDataString));
+    }
 
     [SupportedOSPlatform("linux")]
     [DllImport("libc", EntryPoint = "geteuid")]
@@ -1257,12 +1349,7 @@ internal static class RecycleBin
     [SupportedOSPlatform("linux")]
     private static IEnumerable<string> TrashRoots()
     {
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var dataHome = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
-
-        yield return Path.Combine(
-            string.IsNullOrWhiteSpace(dataHome) ? Path.Combine(home, ".local", "share") : dataHome,
-            "Trash");
+        yield return HomeTrashRoot();
 
         foreach (var drive in DriveInfo.GetDrives())
         {
@@ -1270,12 +1357,17 @@ internal static class RecycleBin
 
             foreach (var folder in Try.Run(() => Directory.GetDirectories(mount, ".Trash-*", Readable))
                          .GetOrElse(_ => []))
-                yield return folder;
+                if (new DirectoryInfo(folder).LinkTarget is null)
+                    yield return folder;
 
-            var shared = Path.Combine(mount, ".Trash");
-            foreach (var folder in Try.Run(() => Directory.GetDirectories(shared, "*", Readable))
+            var shared = new DirectoryInfo(Path.Combine(mount, ".Trash"));
+            if (!shared.Exists || shared.LinkTarget is not null)
+                continue;
+
+            foreach (var folder in Try.Run(() => Directory.GetDirectories(shared.FullName, "*", Readable))
                          .GetOrElse(_ => []))
-                yield return folder;
+                if (new DirectoryInfo(folder).LinkTarget is null)
+                    yield return folder;
         }
     }
 
@@ -1303,7 +1395,10 @@ internal static class RecycleBin
             var removable = IsOwnTrashRoot(root);
             var owner = removable ? null : Path.GetFileName(root.TrimEnd('/'));
             var infos = info.Exists
-                ? Try.Run(() => info.EnumerateFiles("*" + TrashInfoSuffix, Readable).ToList()).GetOrElse(_ => [])
+                ? Try.Run(() => info.EnumerateFiles("*" + TrashInfoSuffix, Readable)
+                        .Where(file => StoredPathName(file.Name) is not null)
+                        .ToList())
+                    .GetOrElse(_ => [])
                 : [];
             var entries = new List<RecycleEntry>();
 
@@ -1323,7 +1418,7 @@ internal static class RecycleBin
 
             // The other half of a leftover: stored content whose .trashinfo record is gone.
             var recorded = infos
-                .Select(file => file.Name[..^TrashInfoSuffix.Length])
+                .Select(file => StoredPathName(file.Name)!)
                 .ToHashSet(StringComparer.Ordinal);
 
             foreach (var item in new DirectoryInfo(files).EnumerateFileSystemInfos("*", Readable))
@@ -1362,19 +1457,14 @@ internal static class RecycleBin
             return new(null, true);
         }
 
+        if (StoredPathName(info.Name) is null)
+            return new(null, true);
+
         if (values.GetValueOrDefault("Path") is not { Length: > 0 } path)
             return new(null, true);
 
-        string original;
-        try
-        {
-            original = Uri.UnescapeDataString(path);
-        }
-        catch (UriFormatException)
-        {
-            return new(null, true);
-        }
-
+        var trashRoot = Path.GetDirectoryName(Path.GetDirectoryName(info.FullName)) ?? "/";
+        var original = TrashOriginalPath(trashRoot, path);
         if (string.IsNullOrWhiteSpace(original))
             return new(null, true);
 
@@ -1436,7 +1526,7 @@ internal static class RecycleBin
     private static bool RestoreUnix(string infoPath)
     {
         // Content whose record is gone has no original path to go back to.
-        if (IsUnixContent(infoPath))
+        if (IsUnixContent(infoPath) || StoredPathName(Path.GetFileName(infoPath)) is null)
             return false;
 
         var original = ReadTrashInfoPath(infoPath);
@@ -1473,6 +1563,9 @@ internal static class RecycleBin
             return;
         }
 
+        if (StoredPathName(Path.GetFileName(infoPath)) is null)
+            throw new IOException($"{Path.GetFileName(infoPath)} is not a valid trash record.");
+
         DeletePathIfPresent(StoredPath(new(infoPath), TrashFilesRoot(infoPath)), cancellationToken, files,
             progress);
         cancellationToken.ThrowIfCancellationRequested();
@@ -1492,17 +1585,22 @@ internal static class RecycleBin
     /// </summary>
     [SupportedOSPlatform("linux")]
     private static string StoredPath(FileInfo info, string filesRoot) =>
-        Path.Combine(filesRoot, info.Name[..^TrashInfoSuffix.Length]);
+        StoredPathName(info.Name) is { } name
+            ? Path.Combine(filesRoot, name)
+            : throw new IOException($"{info.Name} is not a valid trash record.");
 
     [SupportedOSPlatform("linux")]
     private static string TrashFilesRoot(string infoPath) =>
         Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(infoPath))!, "files");
 
     [SupportedOSPlatform("linux")]
-    private static string? ReadTrashInfoPath(string infoPath) =>
-        ReadTrashInfoValues(infoPath).GetValueOrDefault("Path") is { Length: > 0 } path
-            ? Uri.UnescapeDataString(path)
+    private static string? ReadTrashInfoPath(string infoPath)
+    {
+        var root = Path.GetDirectoryName(Path.GetDirectoryName(infoPath)) ?? "";
+        return ReadTrashInfoValues(infoPath).GetValueOrDefault("Path") is { Length: > 0 } path
+            ? TrashOriginalPath(root, path)
             : null;
+    }
 
     [SupportedOSPlatform("linux")]
     private static long ReadTrashInfoDate(string infoPath) =>
@@ -1522,7 +1620,7 @@ internal static class RecycleBin
             if (separator <= 0 || line.StartsWith('['))
                 continue;
 
-            values[line[..separator].Trim()] = line[(separator + 1)..].Trim();
+            values.TryAdd(line[..separator].Trim(), line[(separator + 1)..].Trim());
         }
 
         return values;

@@ -269,6 +269,11 @@ internal static partial class Program
             return;
         }
 
+        // Listen before the slow startup work, so a second launch during startup hands its args
+        // over instead of finding no server and giving up after its connect timeout. The manager
+        // queues them until the page is ready.
+        singleInstance?.StartServer(paths => DispatchPaths(WindowManager.Instance, paths));
+
         // Settings are read once before any service asks for them; the message loop needs the real
         // values as soon as the window is up. Main must stay synchronous on its STA thread, so this
         // single startup read is started first and waited for after the browser prewarm, letting the
@@ -401,11 +406,6 @@ internal static partial class Program
             // The helper is needed from the first folder walk, but loading it does not have to hold
             // the window back: a call that needs it waits on the same static constructor.
             WarmUpNative();
-
-            // The path server starts before the window exists so a launch that opens a file while
-            // this instance is still starting hands the path over instead of giving up after its
-            // connect timeout. WindowManager queues paths and show requests until the page is ready.
-            singleInstance?.StartServer(paths => DispatchPaths(manager, paths));
 
             manager.CreateMainWindow();
 
@@ -861,7 +861,7 @@ internal static partial class Program
     ///     Explorer-style command line: every non-flag argument is a file or folder to show. A file
     ///     opens its containing folder until the interface can select it.
     /// </summary>
-    private static List<string> ResolvePaths(IEnumerable<string> args)
+    internal static List<string> ResolvePaths(IEnumerable<string> args)
     {
         var paths = new List<string>();
 

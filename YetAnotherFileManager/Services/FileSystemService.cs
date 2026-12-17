@@ -2923,10 +2923,7 @@ internal partial class FileSystemService : INativeMessageHandler
     [SupportedOSPlatform("linux")]
     private static Dictionary<string, string> UserDirs(string home)
     {
-        var config = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME") is { Length: > 0 } custom
-            ? custom
-            : Path.Combine(home, ".config");
-        var file = Path.Combine(config, "user-dirs.dirs");
+        var file = Path.Combine(LinuxAssociations.ConfigHome(), "user-dirs.dirs");
         var dirs = new Dictionary<string, string>(StringComparer.Ordinal);
 
         foreach (var line in Try.Run(() => File.ReadAllLines(file)).GetOrNull() ?? [])

@@ -526,12 +526,32 @@ internal static class FileTransfer
         if (keepCreation)
             Try.Run(() => File.SetCreationTimeUtc(destination, File.GetCreationTimeUtc(source)));
 
-        Try.Run(() => File.SetAttributes(destination,
-            File.GetAttributes(source) & ~FileAttributes.ReparsePoint));
+        if (OperatingSystem.IsWindows())
+        {
+            Try.Run(() => File.SetAttributes(destination,
+                File.GetAttributes(source) & ~FileAttributes.ReparsePoint));
+            return;
+        }
+
+        if (OperatingSystem.IsLinux())
+            CopyUnixMode(source, destination);
     }
 
-    private static void CopyDirectoryTimes(string source, string destination) =>
+    private static void CopyDirectoryTimes(string source, string destination)
+    {
         Try.Run(() => Directory.SetLastWriteTimeUtc(destination, Directory.GetLastWriteTimeUtc(source)));
+
+        if (OperatingSystem.IsLinux())
+            CopyUnixMode(source, destination);
+    }
+
+    /// <summary>
+    ///     Unix permissions carry the executable bit and private modes; SetAttributes on Unix would
+    ///     reset them to a default mode.
+    /// </summary>
+    [SupportedOSPlatform("linux")]
+    private static void CopyUnixMode(string source, string destination) =>
+        Try.Run(() => File.SetUnixFileMode(destination, File.GetUnixFileMode(source)));
 
     private static bool TryMoveDirect(Job job)
     {

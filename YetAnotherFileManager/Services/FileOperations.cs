@@ -1271,10 +1271,14 @@ internal static partial class FileOperations
                 }
                 else if (request.UnixMode is { } mode)
                 {
-                    File.SetUnixFileMode(path, (UnixFileMode)mode);
-
                     if (request.Recursive && Directory.Exists(path))
+                    {
+                        // Permissions are applied below the folder first, so a mode that removes
+                        // access cannot hide the entries that still need the change.
                         ApplyModeToTree(path, mode);
+                    }
+
+                    File.SetUnixFileMode(path, (UnixFileMode)mode);
                 }
             }
             catch (Exception exception)
@@ -1289,23 +1293,26 @@ internal static partial class FileOperations
 
     /// <summary>Applies one unix mode to every entry below a folder, skipping links.</summary>
     [UnsupportedOSPlatform("windows")]
-    private static void ApplyModeToTree(string directory, int mode)
+    internal static void ApplyModeToTree(string directory, int mode)
     {
         var options = new EnumerationOptions
         {
             IgnoreInaccessible = true,
-            AttributesToSkip = FileAttributes.None,
+            // A link would either be chmod'ed through or walked into the folder it points at.
+            AttributesToSkip = FileAttributes.ReparsePoint,
             RecurseSubdirectories = true
         };
 
-        foreach (var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos("*", options))
-        {
-            if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
-                continue;
+        // Children are collected before any mode changes, and applied deepest first, so a mode
+        // that closes a folder never stops the walk from reaching its contents.
+        var entries = new DirectoryInfo(directory).EnumerateFileSystemInfos("*", options)
+            .Select(entry => entry.FullName)
+            .OrderByDescending(path => path.Length)
+            .ToList();
 
-            Try.Run(() => File.SetUnixFileMode(entry.FullName, (UnixFileMode)mode))
-                .OnFailure(exception => Log.Debug(exception, "Could not set the mode of {Path}", entry.FullName));
-        }
+        foreach (var entry in entries)
+            Try.Run(() => File.SetUnixFileMode(entry, (UnixFileMode)mode))
+                .OnFailure(exception => Log.Debug(exception, "Could not set the mode of {Path}", entry));
     }
 
     [SupportedOSPlatform("windows")]
@@ -1366,7 +1373,7 @@ internal static partial class FileOperations
             {
                 // xdg-terminal-exec is the freedesktop way; the common terminals cover the desktop
                 // images that have not adopted it yet.
-                if (TryStartTerminal("xdg-terminal-exec", directory))
+                if (TryStartTerminal("xdg-terminal-exec", directory, $"--dir={directory}"))
                     return;
 
                 if (TryStartTerminal("konsole", directory, "--workdir", directory)

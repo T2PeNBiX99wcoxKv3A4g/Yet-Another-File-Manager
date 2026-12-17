@@ -62,7 +62,7 @@ internal static class UrlScheme
         if (desktop is not (DesktopName or "yafm.desktop"))
             return new(false, false, null);
 
-        return StatusOf(LinuxDesktop.ExecutableOf(desktop) ?? desktop);
+        return StatusOf(LinuxAssociations.ExecutableOf(desktop));
     }
 
     private static SchemeStatusPayload StatusOf(string? executable)
@@ -124,7 +124,7 @@ internal static class UrlScheme
 
         return Try.Run(() =>
         {
-            LinuxDesktop.Write(DesktopName,
+            LinuxAssociations.WriteDesktop(DesktopName,
                 $"""
                  [Desktop Entry]
                  Type=Application
@@ -147,7 +147,10 @@ internal static class UrlScheme
             return false;
 
         if (OperatingSystem.IsLinux())
-            LinuxDesktop.Remove(DesktopName);
+        {
+            LinuxAssociations.ClearDefault(MimeType, DesktopName);
+            LinuxAssociations.RemoveDesktop(DesktopName);
+        }
         else if (OperatingSystem.IsWindows())
             UnregisterWindows();
         else

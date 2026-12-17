@@ -313,18 +313,37 @@ export function usageTone(used: number): string {
     return "var(--accent-gradient)";
 }
 
+/** Whether the path is an absolute POSIX path, where a backslash is a legal name character. */
+function isPosixPath(path: string): boolean {
+    return path.startsWith("/") && !path.startsWith("//");
+}
+
+/** The separator the path itself uses, keeping forward slashes on POSIX paths. */
+export function pathSeparator(path: string): "\\" | "/" {
+    return isPosixPath(path) ? "/" : path.includes("\\") ? "\\" : "/";
+}
+
+/** Splits a path on its own separators; a POSIX filename may contain a backslash. */
+function pathParts(path: string): string[] {
+    return pathSeparator(path) === "/" ? path.split("/") : path.split(/[\\/]/);
+}
+
 /** The last path component, for titles and drive labels. */
 export function baseName(path: string): string {
-    const trimmed = path.replace(/[\\/]+$/, "");
-    const parts = trimmed.split(/[\\/]/);
+    const separator = pathSeparator(path);
+    const trimmed = separator === "/" ? path.replace(/\/+$/, "") : path.replace(/[\\/]+$/, "");
+    const parts = separator === "/" ? trimmed.split("/") : trimmed.split(/[\\/]/);
 
     return parts.at(-1) || path;
 }
 
 /** The folder that holds a path, without a trailing separator. */
 export function parentPath(path: string): string {
-    const trimmed = path.replace(/[\\/]+$/, "");
-    const cut = Math.max(trimmed.lastIndexOf("\\"), trimmed.lastIndexOf("/"));
+    const separator = pathSeparator(path);
+    const trimmed = separator === "/" ? path.replace(/\/+$/, "") : path.replace(/[\\/]+$/, "");
+    const cut = separator === "/"
+        ? trimmed.lastIndexOf("/")
+        : Math.max(trimmed.lastIndexOf("\\"), trimmed.lastIndexOf("/"));
 
     if (cut > 0) return trimmed.slice(0, cut);
 
@@ -349,11 +368,14 @@ export function parentLocation(path: string): string | null {
         return shareLocation(share.deviceId, share.shareId, parent);
     }
 
-    const trimmed = path.replace(/[\\/]+$/, "");
+    const separator = pathSeparator(path);
+    const trimmed = separator === "/" ? path.replace(/\/+$/, "") : path.replace(/[\\/]+$/, "");
     if (trimmed.length === 0)
         return null;
 
-    const cut = Math.max(trimmed.lastIndexOf("\\"), trimmed.lastIndexOf("/"));
+    const cut = separator === "/"
+        ? trimmed.lastIndexOf("/")
+        : Math.max(trimmed.lastIndexOf("\\"), trimmed.lastIndexOf("/"));
     if (cut < 0)
         return null;
 
@@ -437,9 +459,13 @@ export function forgetArchives(paths: Iterable<string>) {
 function forcedArchiveOf(path: string): string | null {
     const normalized = normalizePath(path);
 
-    for (const [key, original] of forcedArchives)
-        if (normalized === key || normalized.startsWith(`${key}\\`))
+    for (const [key, original] of forcedArchives) {
+        const descendant = key.length > 1 && !/^[a-z]:$/i.test(key)
+            && normalized.startsWith(`${key}${pathSeparator(key) === "/" ? "/" : "\\"}`);
+
+        if (normalized === key || descendant)
             return original;
+    }
 
     return null;
 }
@@ -460,8 +486,8 @@ export function isArchivePath(path: string): boolean {
 export function isArchiveLocation(path: string): boolean {
     if (forcedArchiveOf(path)) return true;
 
-    return path.toLowerCase().split(/[\\/]/).some((part) =>
-        archiveExtensions.some((extension) => part.endsWith(extension)));
+    return pathParts(path).some((part) =>
+        archiveExtensions.some((extension) => part.toLowerCase().endsWith(extension)));
 }
 
 /** The archive file a virtual path points into, such as `C:\show.zip`. */
@@ -469,14 +495,13 @@ export function archiveFile(path: string): string {
     const forced = forcedArchiveOf(path);
     if (forced) return forced;
 
-    const parts = path.split(/[\\/]/);
+    const parts = pathParts(path);
     const index = parts.findIndex((part) =>
         archiveExtensions.some((extension) => part.toLowerCase().endsWith(extension)));
 
     // Keep the host's separator: joining a Linux path with a backslash makes a file name that
     // does not exist, and the archive then cannot be read back.
-    const separator = path.includes("\\") ? "\\" : "/";
-    return index < 0 ? path : parts.slice(0, index + 1).join(separator);
+    return index < 0 ? path : parts.slice(0, index + 1).join(pathSeparator(path));
 }
 
 /** ZIP archives can be edited through a temporary working copy and atomically rebuilt. */
@@ -484,8 +509,16 @@ export function isZipArchiveLocation(path: string): boolean {
     return archiveFile(path).toLowerCase().endsWith(".zip");
 }
 
-/** A path with one separator style, no trailing separator and folded case, for map lookups. */
+/** A path with one separator style, no trailing separator and folded case on Windows, for map lookups. */
 export function normalizePath(path: string): string {
+    // POSIX paths keep forward slashes and case: Linux has case-sensitive filesystems, and a
+    // backslash is an ordinary file name character there. The root "/" must stay distinct from "".
+    if (isPosixPath(path)) {
+        const value = path.replace(/\/+/g, "/");
+
+        return value.length > 1 ? value.replace(/\/+$/, "") || "/" : value;
+    }
+
     // Most Windows paths already use single backslashes, so the regex only runs when needed.
     let value = path.includes("/") || path.includes("\\\\")
         ? path.replace(/[\\/]+/g, "\\")
@@ -497,7 +530,7 @@ export function normalizePath(path: string): string {
     return value.toLowerCase();
 }
 
-/** Whether two paths name the same place, ignoring separators, a trailing slash and case. */
+/** Whether two paths name the same place, ignoring separator spelling and a trailing slash (and case on Windows). */
 export function samePath(left: string, right: string): boolean {
     return normalizePath(left) === normalizePath(right);
 }
@@ -515,6 +548,16 @@ export function driveName(drive: { name: string; label: string }): string {
 
     // Linux volumes have no drive letter; their mount point is the name the user recognizes.
     return letter ? `${drive.label || "Local Disk"}${letter}` : drive.label || drive.name;
+}
+
+/** Whether a file dialog may save under this name on the host. */
+export function isValidFileName(name: string, platform?: string): boolean {
+    if (name.length === 0 || name === "." || name === "..") return false;
+
+    // Only "/" and NUL are invalid on POSIX; the Windows character set does not apply there.
+    return platform === "linux" || platform === "macos"
+        ? !/[\0/]/.test(name)
+        : !/[<>:"/\\|?*\u0000-\u001F]/.test(name);
 }
 
 /** An http(s) address; used for wallpapers and banners loaded from the network. */

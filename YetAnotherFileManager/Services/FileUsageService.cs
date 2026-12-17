@@ -675,6 +675,11 @@ internal static unsafe partial class FileUsageService
 
         void MarkPath(string procPath, HashSet<Target> matched)
         {
+            // A descriptor or mapping of an unlinked inode keeps its old path with this marker;
+            // the path may since have been reused by a different file, so only the inode is valid.
+            if (procPath.EndsWith(" (deleted)", StringComparison.Ordinal))
+                return;
+
             var path = CleanProcPath(procPath);
             if (path.Length == 0 || path[0] != '/')
                 return;
@@ -925,10 +930,6 @@ internal static unsafe partial class FileUsageService
 
     private static string CleanProcPath(string path)
     {
-        const string deleted = " (deleted)";
-        if (path.EndsWith(deleted, StringComparison.Ordinal))
-            path = path[..^deleted.Length];
-
         if (path.Length > 1)
             path = path.TrimEnd('/');
 

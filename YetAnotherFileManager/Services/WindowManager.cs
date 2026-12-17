@@ -793,16 +793,16 @@ internal partial class WindowManager
             {
                 LinuxWindow.UseClientSideFrame(window.WindowHandle);
 
-                // GTK only accepts the RGBA visual while the window is being realised, so the check
-                // and the visual have to run after the native window exists.
-#pragma warning disable CS0618 // Replaced by Photino's creation-time transparency, which is too early here.
+                // Photino's native creation-time transparency does not clear the window and web
+                // view backgrounds yet, so the RGBA surface still has to be prepared here.
+#pragma warning disable CS0618 // Native transparency leaves the rounded corners filled in.
                 DrawsWindowCorners = LinuxWindow.EnableTransparency(window.WindowHandle);
 #pragma warning restore CS0618
 
                 // WebKitGTK drops the mouse's side buttons before the page sees them; the picker
                 // and the main window each get their own event name.
                 var navigation = Picker is null ? "app.navigation" : "picker.navigation";
-                LinuxMouseButtons.Attach(window.Title,
+                LinuxMouseButtons.Attach(window.WindowHandle,
                     direction => Notify(navigation, new NavigationPayload(direction)));
             }
 
@@ -1139,11 +1139,11 @@ internal partial class WindowManager
             if (OperatingSystem.IsLinux())
             {
                 LinuxWindow.UseClientSideFrame(window.WindowHandle);
-#pragma warning disable CS0618 // Replaced by Photino's creation-time transparency, which is too early here.
-                LinuxWindow.EnableTransparency(window.WindowHandle);
+#pragma warning disable CS0618 // Native transparency leaves the rounded corners filled in.
+                DrawsWindowCorners = LinuxWindow.EnableTransparency(window.WindowHandle);
 #pragma warning restore CS0618
 
-                LinuxMouseButtons.Attach(window.Title, direction =>
+                LinuxMouseButtons.Attach(window.WindowHandle, direction =>
                 {
                     if (!session.Ready || session.Completed)
                         return;
@@ -1248,18 +1248,9 @@ internal partial class WindowManager
             return;
         }
 
-        if (OperatingSystem.IsLinux())
-        {
-            // Photino's Show maps the whole widget tree and presents the window, SetMinimized(false)
-            // clears a minimized window manager state, and Activate asks for focus. LinuxGtk.Present
-            // is the final guard for a withdrawn window whose handle still exists.
-            window.Show();
-            window.SetMinimized(false);
-            window.Activate();
-
-            if (!LinuxGtk.Present(window.WindowHandle))
-                window.SetTopMost(true);
-        }
+        window.Show();
+        window.SetMinimized(false);
+        window.Activate();
     }
 
     private void Hide(PhotinoWindow window)
@@ -1272,8 +1263,7 @@ internal partial class WindowManager
             return;
         }
 
-        // Minimising leaves the window in the taskbar; hiding it outright does not.
-        if (OperatingSystem.IsLinux() && !LinuxGtk.Hide(window.WindowHandle))
-            window.SetMinimized(true);
+        // Hide unmaps the window so it leaves the taskbar; minimizing would keep it there.
+        window.Hide();
     }
 }

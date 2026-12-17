@@ -6,6 +6,7 @@ using System.Runtime.Versioning;
 using PhotinoNetUtils.Extensions;
 using PhotinoNetUtils.Utils;
 using Serilog;
+using YetAnotherFileManager.Services;
 
 namespace YetAnotherFileManager.Interop;
 
@@ -31,8 +32,8 @@ internal static partial class LinuxIcons
     public static string? DataUrl(string path, bool directory, bool large)
     {
         var key = directory
-            ? "dir"
-            : $"{Path.GetExtension(path).ToLowerInvariant()}|{Path.GetFileNameWithoutExtension(path)}";
+            ? large ? "dir:large" : "dir"
+            : $"{Path.GetExtension(path).ToLowerInvariant()}|{Path.GetFileNameWithoutExtension(path)}|{(large ? "large" : "small")}";
 
         return Cache.GetOrAdd(key, _ => Resolve(path, directory, large));
     }
@@ -104,7 +105,7 @@ internal static partial class LinuxIcons
     }
 
     /// <summary>The best file for an icon name, following the theme's inheritance chain.</summary>
-    private static string? FindIcon(string name, bool directory, bool large)
+    internal static string? FindIcon(string name, bool directory, bool large)
     {
         foreach (var root in ThemeDirectories.Value)
         {
@@ -121,7 +122,7 @@ internal static partial class LinuxIcons
     }
 
     /// <summary>Lower is better: the right category, a scalable SVG, then a size near the request.</summary>
-    private static int Score(string file, bool directory, bool large)
+    internal static int Score(string file, bool directory, bool large)
     {
         var path = file.Replace('\\', '/');
         var score = 0;
@@ -145,12 +146,20 @@ internal static partial class LinuxIcons
 
         var wanted = large ? 48 : 32;
         var size = path.Split('/')
-            .Select(segment => int.TryParse(segment, out var value) ? value : 0)
+            .Select(IconSize)
             .FirstOrDefault(value => value > 0);
 
         score += size == 0 ? 0 : Math.Abs(size - wanted);
 
         return score;
+    }
+
+    /// <summary>The width in a size directory such as <c>48x48</c> or <c>48</c>.</summary>
+    private static int IconSize(string segment)
+    {
+        var separator = segment.IndexOf('x');
+        var width = separator > 0 ? segment.AsSpan(0, separator) : segment.AsSpan();
+        return int.TryParse(width, out var value) ? value : 0;
     }
 
     private static Dictionary<string, List<string>> BuildIndex(string root) =>
@@ -207,11 +216,8 @@ internal static partial class LinuxIcons
     private static IReadOnlyList<string> LoadThemeDirectories()
     {
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var dataHome = Environment.GetEnvironmentVariable("XDG_DATA_HOME") is { Length: > 0 } custom
-            ? custom
-            : Path.Combine(home, ".local", "share");
-        var dataDirs = (Environment.GetEnvironmentVariable("XDG_DATA_DIRS") ?? "/usr/local/share:/usr/share")
-            .Split(':', StringSplitOptions.RemoveEmptyEntries);
+        var dataHome = LinuxAssociations.DataHome();
+        var dataDirs = LinuxAssociations.DataDirectories();
 
         var roots = new List<string>
         {
@@ -276,12 +282,18 @@ internal static partial class LinuxIcons
         }
 
         var settings = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            ".config", "gtk-3.0", "settings.ini");
+            LinuxAssociations.ConfigHome(), "gtk-3.0", "settings.ini");
 
-        if (File.Exists(settings))
+        foreach (var candidate in new[]
+                 {
+                     Path.Combine(LinuxAssociations.ConfigHome(), "gtk-4.0", "settings.ini"),
+                     settings
+                 })
         {
-            var name = File.ReadLines(settings)
+            if (!File.Exists(candidate))
+                continue;
+
+            var name = File.ReadLines(candidate)
                 .Select(line => line.Split('=', 2))
                 .Where(parts => parts.Length == 2 && parts[0].Trim() == "gtk-icon-theme-name")
                 .Select(parts => parts[1].Trim())

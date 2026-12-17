@@ -91,10 +91,24 @@ internal static class LinuxClipboard
         return types?.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [];
     }
 
+    /// <summary>
+    ///     The effect an outside file manager advertised for its clipboard, when the desktop standard
+    ///     <c>x-special/gnome-copied-files</c> format is present. Null when there is none.
+    /// </summary>
+    public static string? ReadEffect() =>
+        ParseEffect(Run("wl-paste", ["--no-newline", "--type", "x-special/gnome-copied-files"])
+                    ?? Run("xclip", ["-selection", "clipboard", "-t", "x-special/gnome-copied-files", "-o"]));
+
+    internal static string? ParseEffect(string? value)
+    {
+        var header = value?.Split('\n', 2)[0].Trim();
+        return header is "cut" or "copy" ? header : null;
+    }
+
     /// <summary>The value compared with a later read, to tell a cut made here from an outside copy.</summary>
     public static string Signature(IReadOnlyList<string> paths) => string.Join('\n', paths);
 
-    private static List<string> Parse(string value)
+    internal static List<string> Parse(string value)
     {
         var paths = new List<string>();
 

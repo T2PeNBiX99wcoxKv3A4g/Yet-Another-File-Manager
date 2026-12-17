@@ -31,7 +31,7 @@ import {
     archiveMenuState,
     getArchiveCapabilities,
 } from "../api/files";
-import {baseName, normalizePath} from "../utils/format";
+import {baseName, normalizePath, pathSeparator} from "../utils/format";
 import {copyText} from "../utils/clipboard";
 import {setLinkSource, useLinkSource} from "../ui/linkSource";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
@@ -494,7 +494,7 @@ export function FileMenu({
                                 allowExisting = false) => {
         const root = folder.replace(/[\\/]+$/, "");
         // A link is written where the folder really is: the host's separator, not a Windows one.
-        const separator = folder.includes("\\") ? "\\" : "/";
+        const separator = pathSeparator(folder);
         const linkPath = (linkName: string) => `${root}${separator}${linkName}`;
         let result = await createLink(kind, source, linkPath(name));
 

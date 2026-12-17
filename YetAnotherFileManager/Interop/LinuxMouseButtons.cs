@@ -31,44 +31,37 @@ internal static partial class LinuxMouseButtons
     /// <summary>GTK_EVENT_SEQUENCE_CLAIMED: stop the press here.</summary>
     private const int SequenceClaimed = 1;
 
-    // The gestures only hold function pointers, so the delegate has to live as long as the app.
+    // The gestures only hold function pointers, so the delegates have to live as long as the app.
     private static readonly PressedHandler Pressed = OnPressed;
-
-    private static Action<string>? _navigate;
+    private static readonly DestroyNotify OnDestroy = Destroyed;
 
     /// <summary>
-    ///     Routes the side buttons of the window with this title to <paramref name="navigate" />,
-    ///     which is called with <c>"back"</c> or <c>"forward"</c>. Returns false when the window or
-    ///     its web view could not be found.
+    ///     Routes the side buttons of this GTK window to <paramref name="navigate" />, which is called
+    ///     with <c>"back"</c> or <c>"forward"</c>. Returns false when the window or its web view
+    ///     could not be found.
     /// </summary>
-    public static bool Attach(string title, Action<string> navigate) =>
+    public static bool Attach(IntPtr window, Action<string> navigate) =>
         Try.Run(() =>
         {
-            var window = FindWindow(title);
-            if (window == IntPtr.Zero)
-                return false;
-
             var webView = FindWebView(window);
             if (webView == IntPtr.Zero)
                 return false;
 
-            _navigate = navigate;
-
             // A gesture that watches one button number does not see the side buttons in GTK3, so a
             // single gesture watches every button and only claims the side ones. Left, middle and
             // right are left unclaimed, so the page still receives them.
-            if (!Watch(webView))
+            if (!Watch(webView, navigate))
                 return false;
 
-            Log.Information("Watching the back and forward mouse buttons of {Title}", title);
+            Log.Information("Watching the back and forward mouse buttons");
             return true;
         }).GetOrElse(ex =>
         {
-            Log.Warning(ex, "Could not watch the mouse buttons of {Title}", title);
+            Log.Warning(ex, "Could not watch the mouse buttons");
             return false;
         });
 
-    private static bool Watch(IntPtr webView)
+    private static bool Watch(IntPtr webView, Action<string> navigate)
     {
         var gesture = gtk_gesture_multi_press_new(webView);
         if (gesture == IntPtr.Zero)
@@ -77,8 +70,17 @@ internal static partial class LinuxMouseButtons
         gtk_gesture_single_set_button(gesture, 0);
         gtk_event_controller_set_propagation_phase(gesture, PhaseCapture);
 
-        var handler = Marshal.GetFunctionPointerForDelegate(Pressed);
-        g_signal_connect_data(gesture, "pressed", handler, IntPtr.Zero, IntPtr.Zero, 0);
+        var handle = GCHandle.Alloc(navigate);
+        var connected = g_signal_connect_data(gesture, "pressed",
+            Marshal.GetFunctionPointerForDelegate(Pressed), GCHandle.ToIntPtr(handle),
+            Marshal.GetFunctionPointerForDelegate(OnDestroy), 0);
+
+        if (connected == 0)
+        {
+            handle.Free();
+            return false;
+        }
+
         return true;
     }
 
@@ -88,19 +90,28 @@ internal static partial class LinuxMouseButtons
 
         // GTK numbers the extra buttons as BTN_SIDE=8, BTN_EXTRA=9, BTN_FORWARD=10 and
         // BTN_BACK=11; different mice use different pairs for back and forward.
-        switch (button)
+        var direction = button switch
         {
-            case 8 or 11:
-                Log.Information("Mouse back button pressed");
-                _navigate?.Invoke("back");
-                gtk_gesture_set_state(gesture, SequenceClaimed);
-                break;
-            case 9 or 10:
-                Log.Information("Mouse forward button pressed");
-                _navigate?.Invoke("forward");
-                gtk_gesture_set_state(gesture, SequenceClaimed);
-                break;
-        }
+            8 or 11 => "back",
+            9 or 10 => "forward",
+            _ => null
+        };
+
+        if (direction is null)
+            return;
+
+        Log.Information("Mouse {Direction} button pressed", direction);
+
+        if (data != IntPtr.Zero && GCHandle.FromIntPtr(data).Target is Action<string> navigate)
+            navigate(direction);
+
+        gtk_gesture_set_state(gesture, SequenceClaimed);
+    }
+
+    private static void Destroyed(IntPtr data, IntPtr closure)
+    {
+        if (data != IntPtr.Zero)
+            GCHandle.FromIntPtr(data).Free();
     }
 
     /// <summary>Depth-first search for the WebKitWebView inside a widget tree.</summary>
@@ -137,47 +148,11 @@ internal static partial class LinuxMouseButtons
         return IntPtr.Zero;
     }
 
-    /// <summary>The toplevel with this exact title, or zero when there is none.</summary>
-    private static IntPtr FindWindow(string title)
-    {
-        var list = gtk_window_list_toplevels();
-        if (list == IntPtr.Zero)
-            return IntPtr.Zero;
-
-        try
-        {
-            for (var node = list; node != IntPtr.Zero; node = Marshal.ReadIntPtr(node, IntPtr.Size))
-            {
-                var window = Marshal.ReadIntPtr(node);
-
-                // A toplevel that is being torn down can still sit in this list for a moment.
-                if (window == IntPtr.Zero || g_type_check_instance_is_a(window, gtk_window_get_type()) == 0)
-                    continue;
-
-                var current = gtk_window_get_title(window);
-                if (current != IntPtr.Zero && Marshal.PtrToStringUTF8(current) == title)
-                    return window;
-            }
-        }
-        finally
-        {
-            g_list_free(list);
-        }
-
-        return IntPtr.Zero;
-    }
-
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate void PressedHandler(IntPtr gesture, int presses, double x, double y, IntPtr data);
 
-    [LibraryImport(GtkLibrary)]
-    private static partial IntPtr gtk_window_list_toplevels();
-
-    [LibraryImport(GtkLibrary)]
-    private static partial IntPtr gtk_window_get_title(IntPtr window);
-
-    [LibraryImport(GtkLibrary)]
-    private static partial IntPtr gtk_window_get_type();
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void DestroyNotify(IntPtr data, IntPtr closure);
 
     [LibraryImport(GtkLibrary)]
     private static partial IntPtr gtk_container_get_type();

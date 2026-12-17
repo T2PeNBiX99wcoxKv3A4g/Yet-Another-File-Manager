@@ -137,6 +137,7 @@ import {
     isRemoteUrl,
     isVideoPath,
     plural,
+    samePath,
     usageTone
 } from "../utils/format";
 import {FontRoles, listFonts} from "../fonts";
@@ -1636,7 +1637,7 @@ export function SettingsView({
         const folder = await requestFolder();
         const paths = settings?.galleryRoots ?? [];
 
-        if (!folder || paths.some((path) => path.toLowerCase() === folder.toLowerCase()))
+        if (!folder || paths.some((path) => samePath(path, folder)))
             return;
 
         await saveGallery([...paths, folder]);

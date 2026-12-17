@@ -33,6 +33,8 @@ internal static class PathProperties
                 ? await OwnershipLinuxAsync(path)
                 : (null, null);
 
+            var unixMode = OperatingSystem.IsWindows() ? (UnixFileMode?)null : File.GetUnixFileMode(path);
+
             return new(
                 path,
                 info.Name,
@@ -43,8 +45,8 @@ internal static class PathProperties
                 ToMilliseconds(info.LastWriteTimeUtc),
                 ToMilliseconds(info.LastAccessTimeUtc),
                 Attributes(path),
-                OperatingSystem.IsWindows() ? null : UnixMode(File.GetUnixFileMode(path)),
-                OperatingSystem.IsWindows() ? null : (int)File.GetUnixFileMode(path),
+                unixMode is { } mode ? UnixMode(mode) : null,
+                unixMode is { } numericMode ? (int)numericMode : null,
                 LinkTarget(info),
                 null,
                 directory ? 0 : Allocation(path, size),
@@ -153,6 +155,13 @@ internal static class PathProperties
     }
 
     [SupportedOSPlatform("linux")]
+    internal static string SimplifyMountPath(string path) =>
+        path.Replace("\\040", " ", StringComparison.Ordinal)
+            .Replace("\\011", "\t", StringComparison.Ordinal)
+            .Replace("\\012", "\n", StringComparison.Ordinal)
+            .Replace("\\134", "\\", StringComparison.Ordinal);
+
+    [SupportedOSPlatform("linux")]
     private static (string? FileSystem, string? MountPoint, string? MountSource, long Free, long Total)
         LinuxVolume(string path)
     {
@@ -167,7 +176,7 @@ internal static class PathProperties
             if (parts.Length < 3)
                 continue;
 
-            var point = parts[1].Replace("\\040", " ");
+            var point = SimplifyMountPath(parts[1]);
             var trimmed = point.TrimEnd('/');
             if (trimmed.Length > 0 && !full.StartsWith(trimmed + "/", StringComparison.Ordinal)
                                     && !string.Equals(full, trimmed, StringComparison.Ordinal))
@@ -176,7 +185,7 @@ internal static class PathProperties
             if (bestPoint is null || point.Length >= bestPoint.Length)
             {
                 bestPoint = point;
-                source = parts[0].Replace("\\040", " ");
+                source = SimplifyMountPath(parts[0]);
                 type = parts[2];
             }
         }
@@ -230,9 +239,8 @@ internal static class PathProperties
             if (process is null)
                 return (null, null);
 
-            var text = await process.StandardOutput.ReadToEndAsync();
-
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+            var output = process.StandardOutput.ReadToEndAsync();
 
             try
             {
@@ -240,9 +248,11 @@ internal static class PathProperties
             }
             catch (OperationCanceledException)
             {
-                // A helper that left its output but did not exit is answered with what it printed.
+                // A helper on a stalled mount must not stay behind holding the caller.
+                Try.Run(() => process.Kill(entireProcessTree: true));
             }
 
+            var text = await output;
             var lines = text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
             return lines.Length >= 2 ? (lines[0], lines[1]) : (null, null);
         }
