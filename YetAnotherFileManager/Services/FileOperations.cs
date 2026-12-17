@@ -23,6 +23,9 @@ internal static partial class FileOperations
     /// <summary>Text previews stop here, so a huge log cannot freeze the details panel.</summary>
     private const int MaxTextPreviewBytes = 256 * 1024;
 
+    /// <summary>A grid tile only needs the opening lines; reading 4 KB keeps a wall of tiles cheap.</summary>
+    private const int MaxTextSnippetBytes = 4 * 1024;
+
     private const uint ShopFilepath = 0x00000002;
 
     /// <summary>
@@ -670,15 +673,22 @@ internal static partial class FileOperations
     }
 
     /// <summary>Reads the start of a text file for the details pane; binary data is refused.</summary>
-    public static async Task<TextPreviewPayload> PreviewTextAsync(string path)
+    public static Task<TextPreviewPayload> PreviewTextAsync(string path) =>
+        PreviewTextCoreAsync(path, MaxTextPreviewBytes);
+
+    /// <summary>Reads only the first lines of a text file for a grid tile.</summary>
+    public static Task<TextPreviewPayload> PreviewTextSnippetAsync(string path) =>
+        PreviewTextCoreAsync(path, MaxTextSnippetBytes);
+
+    private static async Task<TextPreviewPayload> PreviewTextCoreAsync(string path, int maxBytes)
     {
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-            return new(null, false, "The file is no longer there.");
+            return new(null, false, "The file is no longer there.", false);
 
         try
         {
             var info = new FileInfo(path);
-            var take = (int)Math.Min(info.Length, MaxTextPreviewBytes);
+            var take = (int)Math.Min(info.Length, maxBytes);
             var buffer = new byte[take];
 
             await using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite,
@@ -699,20 +709,17 @@ internal static partial class FileOperations
                     Array.Resize(ref buffer, offset);
             }
 
-            var utf16 = buffer.Length >= 2
-                        && (buffer[0] == 0xFF && buffer[1] == 0xFE || buffer[0] == 0xFE && buffer[1] == 0xFF);
+            var truncated = info.Length > maxBytes;
 
-            if (!utf16 && Array.IndexOf(buffer, (byte)0) >= 0)
-                return new(null, false, "This looks like a binary file.");
+            if (!EncodingDetection.TryDecodePlainText(buffer, truncated, out var text))
+                return new(null, false, null, true);
 
-            var truncated = info.Length > MaxTextPreviewBytes;
-            var text = EncodingDetection.DecodeText(buffer, truncated);
-            return new(text, truncated, null);
+            return new(text, truncated, null, false);
         }
         catch (Exception ex)
         {
             Log.Warning(ex, "Could not preview the text of {Path}", path);
-            return new(null, false, ex.Message);
+            return new(null, false, ex.Message, false);
         }
     }
 

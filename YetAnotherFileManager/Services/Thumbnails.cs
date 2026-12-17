@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.Versioning;
 using PhotinoNetUtils.Extensions;
 using PhotinoNetUtils.Utils;
 using YetAnotherFileManager.Interop;
@@ -7,9 +8,10 @@ using YetAnotherFileManager.Interop;
 namespace YetAnotherFileManager.Services;
 
 /// <summary>
-///     The pictures the window shows without a shell: images decoded by the Rust backend and the
-///     first PDF page. The data plane answers them as bytes (WebP for images), so the web view
-///     caches them instead of receiving base64 strings through the native message bridge.
+///     The pictures the window shows without a shell: images decoded by the Rust backend into WebP,
+///     video frames taken from the Windows shell as PNG, and the first PDF page. The data plane
+///     answers them as bytes, so the web view caches them instead of receiving base64 strings
+///     through the native message bridge.
 /// </summary>
 internal static class Thumbnails
 {
@@ -50,7 +52,7 @@ internal static class Thumbnails
         public LinkedListNode<Waiter>? Node;
     }
 
-    /// <summary>The thumbnail for a path as WebP bytes, or null when the backend has none.</summary>
+    /// <summary>The thumbnail for a path (WebP for images, PNG for shell video frames), or null when none exists.</summary>
     public static Task<byte[]?> GetAsync(string path, int size, string version,
         CancellationToken cancellationToken)
     {
@@ -101,7 +103,21 @@ internal static class Thumbnails
             if (!File.Exists(source))
                 return null;
 
-            var bytes = await Task.Run(() => RustNative.Thumbnail(source, size));
+            byte[]? bytes;
+
+            // Images are always decoded by the backend; only video frames use the Windows shell
+            // provider, because the image decoders do not decode video streams.
+            if (IsVideo(source))
+            {
+                if (!OperatingSystem.IsWindows())
+                    return null;
+
+                bytes = await WindowsVideoThumbnailAsync(source, size);
+            }
+            else
+            {
+                bytes = await Task.Run(() => RustNative.Thumbnail(source, size));
+            }
 
             if (bytes is not null)
                 Remember(key, bytes);
@@ -113,6 +129,23 @@ internal static class Thumbnails
             Leave();
         }
     }
+
+    /// <summary>The formats the interface shows as video; these ask the Windows shell for a frame.</summary>
+    private static readonly HashSet<string> VideoExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".mp4", ".m4v", ".mov", ".wmv", ".avi", ".mkv", ".webm", ".ogv", ".mpg", ".mpeg",
+        ".3gp", ".3g2", ".ts", ".m2ts", ".mts", ".flv", ".asf", ".vob", ".rm", ".rmvb"
+    };
+
+    /// <summary>Whether a path names a video the grid and preview show a poster for.</summary>
+    internal static bool IsVideo(string path) => VideoExtensions.Contains(Path.GetExtension(path));
+
+    /// <summary>The media type of the bytes <see cref="GetAsync" /> returns for a path.</summary>
+    internal static string ContentTypeOf(string path) => IsVideo(path) ? "image/png" : "image/webp";
+
+    [SupportedOSPlatform("windows")]
+    private static Task<byte[]?> WindowsVideoThumbnailAsync(string path, int size) =>
+        Task.Run(() => ShellThumbnail.Bytes(path, size));
 
     /// <summary>
     ///     Takes a decode slot, or queues for one. The newest request belongs to a row that just

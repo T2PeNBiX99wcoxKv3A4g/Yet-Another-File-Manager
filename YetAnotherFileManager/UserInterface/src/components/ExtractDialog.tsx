@@ -25,6 +25,8 @@ interface ExtractDialogProps {
     destination: string;
     /** How many archives the run takes; their destination is this one for all of them. */
     count: number;
+    /** Whether the backend says every archive in the run can be extracted. */
+    extractable?: boolean;
     /** Whether the run was already asked to free the archive's space. */
     inPlace: boolean;
     /** Whether every archive in the run can give its space up while extracting. */
@@ -44,8 +46,9 @@ interface ExtractDialogProps {
 export function ExtractDialog({
                                   destination: initialDestination,
                                   count,
+                                  extractable = true,
                                   inPlace: initialInPlace,
-                                  inPlaceAvailable = true,
+                                  inPlaceAvailable = false,
                                   nested: initialNested,
                                   onCancel,
                                   onExtract,
@@ -55,8 +58,9 @@ export function ExtractDialog({
     const [destination, setDestination] = useState(initialDestination);
     // Freeing the space is the delete with the drain: one checkbox, because a drain that kept the
     // archive would have freed nothing.
-    const [freeSpace, setFreeSpace] = useState(inPlaceAvailable && initialInPlace);
-    const [unpackInner, setUnpackInner] = useState(initialNested);
+    const canFreeSpace = extractable && inPlaceAvailable;
+    const [freeSpace, setFreeSpace] = useState(canFreeSpace && initialInPlace);
+    const [unpackInner, setUnpackInner] = useState(extractable && initialNested);
 
     // The destination has the focus, selected whole, so the dialog opens ready to be typed over.
     useDialogKeys({onCancel, initialFocus: destinationInput, stopOtherKeys: false});
@@ -68,14 +72,14 @@ export function ExtractDialog({
     const chosen = destination.trim();
 
     const submit = () => {
-        if (chosen.length === 0)
+        if (!extractable || chosen.length === 0)
             return;
 
         onExtract({
             destination: chosen,
-            deleteAfter: inPlaceAvailable && freeSpace,
-            inPlace: inPlaceAvailable && freeSpace,
-            nested: unpackInner,
+            deleteAfter: canFreeSpace && freeSpace,
+            inPlace: canFreeSpace && freeSpace,
+            nested: extractable && unpackInner,
         });
     };
 
@@ -115,7 +119,7 @@ export function ExtractDialog({
                     </DestinationRow>
                 </Row>
 
-                {inPlaceAvailable && (
+                {canFreeSpace && (
                     <Choice>
                         <input
                             checked={freeSpace}
@@ -130,22 +134,24 @@ export function ExtractDialog({
                         </ChoiceText>
                     </Choice>
                 )}
-                <Choice>
-                    <input
-                        checked={unpackInner}
-                        onChange={(event) => setUnpackInner(event.target.checked)}
-                        type="checkbox"
-                    />
-                    <ChoiceText>
-                        <span>{t("also_unpack_the_archives_inside")}</span>
-                        <Note>
-                            {t("unpacks_the_archives_that_came_out_of_this_one_each_into_a_folder_beside_itself_one_level_only")}
-                        </Note>
-                    </ChoiceText>
-                </Choice>
+                {extractable && (
+                    <Choice>
+                        <input
+                            checked={unpackInner}
+                            onChange={(event) => setUnpackInner(event.target.checked)}
+                            type="checkbox"
+                        />
+                        <ChoiceText>
+                            <span>{t("also_unpack_the_archives_inside")}</span>
+                            <Note>
+                                {t("unpacks_the_archives_that_came_out_of_this_one_each_into_a_folder_beside_itself_one_level_only")}
+                            </Note>
+                        </ChoiceText>
+                    </Choice>
+                )}
                 <Actions>
                     <Button onClick={onCancel} type="button">{t("cancel")}</Button>
-                    <Primary disabled={chosen.length === 0} onClick={submit} type="button">
+                    <Primary disabled={!extractable || chosen.length === 0} onClick={submit} type="button">
                         {t("extract")}
                     </Primary>
                 </Actions>

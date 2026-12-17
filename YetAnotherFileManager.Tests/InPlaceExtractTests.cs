@@ -125,14 +125,27 @@ public sealed class InPlaceExtractTests : IDisposable
     [Fact]
     public void Only_a_zip_or_a_plain_tar_has_a_file_to_cut()
     {
-        Assert.True(InPlaceExtract.Drains(Path.Combine(_root, "a.zip")));
-        Assert.True(InPlaceExtract.Drains(Path.Combine(_root, "a.tar")));
+        Assert.True(InPlaceExtract.Drains(Zip()));
+        Assert.True(InPlaceExtract.Drains(Tar()));
 
         // Another format, a compressed TAR whose offsets live in its stream, and a set of parts.
-        Assert.False(InPlaceExtract.Drains(Path.Combine(_root, "a.7z")));
-        Assert.False(InPlaceExtract.Drains(Path.Combine(_root, "a.rar")));
-        Assert.False(InPlaceExtract.Drains(Path.Combine(_root, "a.tar.gz")));
-        Assert.False(InPlaceExtract.Drains(Path.Combine(_root, "a.zip.001")));
+        var seven = Path.Combine(_root, "bundle.7z");
+        ArchiveEngine.Create(seven, ArchiveFormat.SevenZip, new("lzma2", 5, "none", null),
+            [ArchiveMember.File("readme.txt", Path.Combine(_root, "source", "readme.txt"))]);
+        Assert.False(InPlaceExtract.Drains(seven));
+
+        var rar = Path.Combine(_root, "bundle.rar");
+        File.WriteAllText(rar, "not a RAR archive");
+        Assert.False(InPlaceExtract.Drains(rar));
+
+        var gzip = Path.Combine(_root, "bundle.tar.gz");
+        using (var stream = new GZipStream(File.Create(gzip), CompressionLevel.Fastest))
+            stream.Write("not a tar"u8);
+        Assert.False(InPlaceExtract.Drains(gzip));
+
+        var part = Path.Combine(_root, "bundle.zip.001");
+        File.WriteAllText(part, "not a split ZIP");
+        Assert.False(InPlaceExtract.Drains(part));
     }
 
     [Fact]

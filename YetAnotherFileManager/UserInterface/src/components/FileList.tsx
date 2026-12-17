@@ -69,8 +69,11 @@ import {
     TileMeta,
     TileName,
     TilePreview,
+    TileTextPage,
     Tiles,
 } from "./EntryTiles";
+import {useTextSnippet} from "../api/textPreview";
+import {isTextCandidate, snippetPreviewText} from "../utils/textPreview";
 import {PlaceIcon} from "./PlaceIcon";
 import {DefaultTagColor, inkFor, TagPicker} from "./TagPicker";
 import {BuiltinIcon, iconForName} from "../icons/fileTypes";
@@ -2512,6 +2515,7 @@ export function FileList({
                                         selected={selected}
                                         showCheckboxes={showCheckboxes}
                                         showTarget={showTarget}
+                                        textTiles={!groupOf}
                                     />
                                     <GridSpacer aria-hidden="true"
                                                 style={{height: Math.max(0, gridWindow.total - gridWindow.top - gridWindow.height)}}/>
@@ -2838,6 +2842,7 @@ export function FileList({
                                     selected={selected}
                                     showCheckboxes={showCheckboxes}
                                     showTarget={showTarget}
+                                    textTiles={false}
                                 />
                             </GridBody>
                         </Strip>
@@ -3336,6 +3341,7 @@ const GridTile = memo(function GridTile({
                                             selected,
                                             showCheckboxes,
                                             openOnSingleClick,
+                                            textTiles,
                                             renaming,
                                             onRenameChange,
                                             onRenameCommit,
@@ -3358,6 +3364,8 @@ const GridTile = memo(function GridTile({
     selected: boolean;
     showCheckboxes: boolean;
     openOnSingleClick: boolean;
+    /** The folder's grid shows plain text snippets when no image or video preview exists. */
+    textTiles: boolean;
     renaming?: { value: string } | null;
     onRenameChange?: (value: string) => void;
     onRenameCommit?: () => void;
@@ -3371,6 +3379,9 @@ const GridTile = memo(function GridTile({
     const t = useTranslation();
     const quick = useQuickAccess();
     const previewable = !row.entry.isDirectory && canPreview(row.entry.name);
+    const textCandidate = textTiles && !row.entry.isDirectory && !previewable
+        && !busy && !renaming && isTextCandidate(row.entry.name);
+    const observed = previewable || textCandidate;
     const tileRef = useRef<HTMLDivElement | null>(null);
     const [near, setNear] = useState(false);
     const [visible, setVisible] = useState(false);
@@ -3378,7 +3389,11 @@ const GridTile = memo(function GridTile({
     // The observer stays live in both directions: a tile scrolled out of the strip releases its
     // thumbnail request instead of holding the decoder behind the tiles now in view.
     useEffect(() => {
-        if (!previewable) return;
+        if (!observed) {
+            setNear(false);
+            setVisible(false);
+            return;
+        }
 
         const node = tileRef.current;
         if (!node) return;
@@ -3397,12 +3412,15 @@ const GridTile = memo(function GridTile({
             stopNear();
             stopVisible();
         };
-    }, [previewable]);
+    }, [observed]);
 
     // Visible tiles go ahead of the preload margin around them, and the hook keeps a preview
     // hidden until its pixels are ready, so the fallback icon fills the gap in the meantime.
     const preview = useThumbnail(previewable && near ? row.entry.fullPath : null, 192, row.entry.modified,
         visible ? 0 : 1);
+    const snippet = useTextSnippet(textCandidate && near ? row.entry.fullPath : null, row.entry.modified,
+        visible ? 0 : 1);
+    const textLines = snippet ? snippetPreviewText(snippet) : "";
     const [failed, setFailed] = useState<string | null>(null);
     const [loaded, setLoaded] = useState<string | null>(null);
 
@@ -3479,7 +3497,10 @@ const GridTile = memo(function GridTile({
                         src={source}
                     />
                 )}
-                {!image && (
+                {!image && textLines.length > 0 && (
+                    <TileTextPage>{textLines}</TileTextPage>
+                )}
+                {!image && textLines.length === 0 && (
                     <TileIcon>
                         {row.place && quick.useIcons
                             ? <PlaceIcon place={row.place} size={iconSize}/>
@@ -3563,6 +3584,7 @@ function GridContent({
                          selected,
                          showCheckboxes,
                          openOnSingleClick,
+                         textTiles,
                          renaming,
                          onSelect,
                          onToggle,
@@ -3585,6 +3607,7 @@ function GridContent({
     selected: Set<string>;
     showCheckboxes: boolean;
     openOnSingleClick: boolean;
+    textTiles: boolean;
     renaming?: { path: string; value: string } | null;
     onSelect: (event: ReactMouseEvent, path: string) => void;
     onToggle: (path: string) => void;
@@ -3657,6 +3680,7 @@ function GridContent({
                                 selected={selected.has(row.entry.fullPath)}
                                 showCheckboxes={showCheckboxes}
                                 showTarget={showTarget}
+                                textTiles={textTiles}
                             />
                         ))}
                     </Tiles>

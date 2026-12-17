@@ -133,6 +133,76 @@ fn tar_and_compressed_tar_differ_only_in_place() {
 }
 
 #[test]
+fn game_formats_claim_encoding_only_where_the_reader_honours_codepage() {
+    let root = TempDir::new().expect("a scratch folder");
+
+    // Rockstar IMG and RGSS decode byte names through OpenOptions::codepage (legacy fallback for
+    // RGSS); RPF does the same for its legacy name table. The other game containers store UTF-8 or
+    // UTF-16 names and ignore the option.
+    let rockstar = file(&root, "models.img", b"VER2");
+    let answer = capabilities(&rockstar);
+    assert!(answer.is_archive);
+    assert_eq!("rockstar-img", answer.format);
+    assert!(answer.supports_encoding);
+    assert!(answer.supports_extraction);
+    assert!(!answer.writable);
+    assert!(!answer.supports_in_place);
+
+    let rgss = file(&root, "game.rgssad", b"RGSSAD\0");
+    let answer = capabilities(&rgss);
+    assert!(answer.is_archive);
+    assert_eq!("rgss", answer.format);
+    assert!(answer.supports_encoding);
+    assert!(answer.supports_extraction);
+    assert!(!answer.supports_in_place);
+
+    // A minimal IFF `FORM ... GEN8 ...` header: GameMaker reads UTF-8 names and ignores codepage.
+    let mut gamemaker = b"FORM".to_vec();
+    gamemaker.extend_from_slice(&8u32.to_le_bytes());
+    gamemaker.extend_from_slice(b"GEN8");
+    gamemaker.extend_from_slice(&0u32.to_le_bytes());
+    let data_win = file(&root, "data.win", &gamemaker);
+    let answer = capabilities(&data_win);
+    assert!(answer.is_archive);
+    assert_eq!("gamemaker", answer.format);
+    assert!(!answer.supports_encoding);
+    assert!(answer.supports_extraction);
+    assert!(!answer.supports_in_place);
+
+    for format_id in [
+        Format::RockstarImg,
+        Format::Rpf,
+        Format::Rgss,
+    ] {
+        assert!(format_id.supports_encoding(), "{}", format_id.id());
+    }
+
+    for format_id in [
+        Format::SevenZip,
+        Format::Rar,
+        Format::Tar,
+        Format::Gzip,
+        Format::Bzip2,
+        Format::Xz,
+        Format::Zstd,
+        Format::Vpk,
+        Format::UnityBundle,
+        Format::UnrealPak,
+        Format::GameMaker,
+        Format::IoStore,
+        Format::Bsa,
+        Format::Mpq,
+        Format::GodotPck,
+        Format::RenpyRpa,
+        Format::Asar,
+        Format::Xp3,
+        Format::Ar,
+    ] {
+        assert!(!format_id.supports_encoding(), "{}", format_id.id());
+    }
+}
+
+#[test]
 fn a_read_only_image_and_a_legacy_byte_name_image_are_detected() {
     let root = TempDir::new().expect("a scratch folder");
 

@@ -1,6 +1,6 @@
 import {type PointerEvent as ReactPointerEvent, useEffect, useRef, useState, useSyncExternalStore} from "react";
 import styled from "styled-components";
-import {previewText, type TextPreview} from "../api/files";
+import {previewText, type TextPreview} from "../api/textPreview";
 import {useArchiveEntryPath, useIcon, useMediaUrl, usePdfPreview, useThumbnail} from "../api/icons";
 import {latestSettings, subscribeSettings} from "../api/settings";
 import {readStoredNumber, writeStoredNumber} from "../storage";
@@ -68,14 +68,6 @@ const ImageExtensions = new Set([
     "heic", "heif", "tif", "tiff", "psd", "psb", "tga", "dds", "hdr", "exr", "pcx", "dib", "jxl",
     "qoi", "pnm", "pbm", "pgm", "ppm", "pam", "ff", "cur",
 ]);
-const TextExtensions = new Set([
-    "txt", "text", "log", "md", "markdown", "json", "jsonc", "xml", "yaml", "yml", "toml", "ini",
-    "cfg", "conf", "csv", "tsv", "html", "htm", "css", "scss", "less", "js", "jsx", "mjs", "cjs",
-    "ts", "tsx", "cs", "fs", "vb", "java", "kt", "kts", "py", "rb", "php", "rs", "go", "c", "h", "cpp",
-    "cc", "cxx", "hpp", "hxx", "sh", "bash", "zsh", "fish", "ps1", "psm1", "bat", "cmd", "sql", "lua",
-    "r", "pl", "swift", "dart", "gradle", "properties", "env", "gitignore", "editorconfig",
-]);
-
 /**
  * The right-side details pane shared by the file browser and the recycle bin. The media area shows
  * an image, a playable video/audio file, or the entry's icon; the splitter on its left resizes it.
@@ -105,8 +97,7 @@ export function PreviewPane({
     const [videoHover, setVideoHover] = useState(false);
     const [duration, setDuration] = useState(0);
     const [position, setPosition] = useState(0);
-    const [textPreview, setTextPreview] = useState<TextPreview | null>(null);
-    const [textLoading, setTextLoading] = useState(false);
+    const [textPreview, setTextPreview] = useState<{ path: string; preview: TextPreview } | null>(null);
     const [pdfFailed, setPdfFailed] = useState(false);
     const videoRef = useRef<HTMLVideoElement | null>(null);
     const panelRef = useRef<HTMLElement | null>(null);
@@ -139,8 +130,12 @@ export function PreviewPane({
     const video = !!info && !info.isDirectory && VideoExtensions.has(extension);
     const audio = !!info && !info.isDirectory && AudioExtensions.has(extension);
     const image = !!info && !info.isDirectory && ImageExtensions.has(extension);
-    const text = !!info && !info.isDirectory && TextExtensions.has(extension);
     const pdf = !!info && !info.isDirectory && extension === "pdf";
+    // Plain text is decided by content, so an extensionless file or an unknown suffix still gets
+    // a preview; media and PDFs keep their own preview first.
+    const text = !!info && !info.isDirectory && !video && !audio && !image && !pdf;
+    const shownText = textPreview?.path === previewPath ? textPreview.preview : null;
+    const hasText = shownText?.text != null;
 
     const poster = useThumbnail(video ? previewPath : null, 512, info?.modified ?? 0);
     // The pane is wide enough to want the largest thumbnail the backend holds, not the tile size.
@@ -149,7 +144,7 @@ export function PreviewPane({
     const pdfPreview = usePdfPreview(pdf ? previewPath : null, info?.modified ?? 0);
     // Use the same large/jumbo request the grid uses for its tiles, and scale it like gridIconSize:
     // the preview box is resizable, so the icon follows its height up to the grid's 160px cap.
-    const icon = useIcon(!video && !audio && !image && !text && !pdf ? previewPath : null,
+    const icon = useIcon(!video && !audio && !image && !pdf && !hasText ? previewPath : null,
         info?.isDirectory ?? false, true);
     const iconSize = Math.max(40, Math.min(mediaHeight - 56, 160));
     const {volume, changeVolume: changeVideoVolume, toggleMute: toggleVideoAudio} =
@@ -175,23 +170,20 @@ export function PreviewPane({
     useEffect(() => {
         if (!previewPath || !text) {
             setTextPreview(null);
-            setTextLoading(false);
             return;
         }
 
         let alive = true;
-        setTextLoading(true);
         setTextPreview(null);
 
         void previewText(previewPath).then((preview) => {
-            if (alive) {
-                setTextPreview(preview);
-                setTextLoading(false);
-            }
+            if (alive) setTextPreview({path: previewPath, preview});
         }, () => {
             if (alive) {
-                setTextPreview({text: null, truncated: false, error: t("could_not_read_this_file")});
-                setTextLoading(false);
+                setTextPreview({
+                    path: previewPath,
+                    preview: {text: null, truncated: false, error: t("could_not_read_this_file"), binary: false},
+                });
             }
         });
 
@@ -531,21 +523,13 @@ export function PreviewPane({
                                     )
                                     : pdf
                                         ? <FileIcon size={64}/>
-                                        : text
+                                        : text && shownText?.text != null
                                             ? (
                                                 <TextBox>
-                                                    {textLoading || !textPreview
-                                                        ? <TextNote>{t("loading")}</TextNote>
-                                                        : textPreview.error
-                                                            ? <TextNote>{textPreview.error}</TextNote>
-                                                            : (
-                                                                <>
-                                                                    <Pre>{textPreview.text}</Pre>
-                                                                    {textPreview.truncated && (
-                                                                        <TextNote>{t("showing_the_first_256_kb")}</TextNote>
-                                                                    )}
-                                                                </>
-                                                            )}
+                                                    <Pre>{shownText.text}</Pre>
+                                                    {shownText.truncated && (
+                                                        <TextNote>{t("showing_the_first_256_kb")}</TextNote>
+                                                    )}
                                                 </TextBox>
                                             )
                                             : icon

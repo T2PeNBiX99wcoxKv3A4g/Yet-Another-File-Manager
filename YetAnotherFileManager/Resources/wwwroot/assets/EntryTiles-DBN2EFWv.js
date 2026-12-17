@@ -150,7 +150,28 @@ import{d as e,gn as t,i as n,vn as r,xn as i}from"./panel-C2XFgkgh.js";import{s 
         display: block;
         object-fit: contain;
     }
-`,T=t.div`
+`,T=t.pre`
+    position: absolute;
+    inset: 8px 10px 30px;
+    margin: 0;
+    padding: 7px 8px;
+    overflow: hidden;
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    background: linear-gradient(
+        to bottom,
+        rgba(var(--bg-rgb), 0.82),
+        rgba(var(--bg-rgb), 0.62)
+    );
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: 8px;
+    line-height: 1.45;
+    text-align: left;
+    white-space: pre;
+    pointer-events: none;
+`,E=t.div`
     position: absolute;
     right: 0;
     bottom: 0;
@@ -162,7 +183,7 @@ import{d as e,gn as t,i as n,vn as r,xn as i}from"./panel-C2XFgkgh.js";import{s 
     font-size: 11px;
     background: linear-gradient(to top, rgba(var(--bg-rgb), 0.92), rgba(var(--bg-rgb), 0));
     overflow: hidden;
-`,E=t.span`
+`,D=t.span`
     width: 100%;
     overflow: hidden;
     color: ${({$broken:e})=>e?`#f87171`:`var(--text-secondary)`};
@@ -170,11 +191,11 @@ import{d as e,gn as t,i as n,vn as r,xn as i}from"./panel-C2XFgkgh.js";import{s 
     text-decoration: ${({$broken:e})=>e?`line-through`:`none`};
     text-overflow: ellipsis;
     white-space: nowrap;
-`,D=t.span`
+`,O=t.span`
     font-family: var(--font-mono);
     font-size: 9px;
     color: var(--text-muted);
-`;function O(e){return Math.max(24,Math.min(e-56,160))}var k=t.button`
+`;function k(e){return Math.max(24,Math.min(e-56,160))}var A=t.button`
     display: grid;
     place-items: center;
     width: 16px;
@@ -202,12 +223,12 @@ import{d as e,gn as t,i as n,vn as r,xn as i}from"./panel-C2XFgkgh.js";import{s 
             background: transparent;
         }
     }
-`,A=t.span`
+`,j=t.span`
     width: 7px;
     height: 2px;
     border-radius: 1px;
     background: #fff;
-`,j=t.div`
+`,M=t.div`
     position: sticky;
     top: -12px;
     z-index: 2;
@@ -225,7 +246,7 @@ import{d as e,gn as t,i as n,vn as r,xn as i}from"./panel-C2XFgkgh.js";import{s 
         backdrop-filter: blur(8px);
         -webkit-backdrop-filter: blur(8px);
     }
-`,M=t.button`
+`,N=t.button`
     display: grid;
     place-items: center;
     width: 16px;
@@ -243,4 +264,4 @@ import{d as e,gn as t,i as n,vn as r,xn as i}from"./panel-C2XFgkgh.js";import{s 
         border-color: var(--border-color-focus);
         background: ${({$checked:e})=>e?`rgba(var(--accent-rgb), 0.9)`:`rgba(148, 163, 184, 0.16)`};
     }
-`;export{u as C,O as S,s as T,S as _,y as a,C as b,k as c,f as d,m as f,w as g,T as h,_ as i,M as l,x as m,h as n,g as o,p,v as r,j as s,A as t,d as u,D as v,l as w,b as x,E as y};
+`;export{k as C,s as E,b as S,l as T,S as _,y as a,C as b,A as c,f as d,m as f,w as g,E as h,_ as i,N as l,x as m,h as n,g as o,p,v as r,M as s,j as t,d as u,O as v,u as w,T as x,D as y};

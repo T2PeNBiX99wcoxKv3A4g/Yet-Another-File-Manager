@@ -45,13 +45,13 @@ internal static class EncodingDetection
     internal static string DecodeText(byte[] buffer, bool truncated = false)
     {
         if (StartsWith(buffer, 0xEF, 0xBB, 0xBF))
-            return Encoding.UTF8.GetString(buffer, 3, buffer.Length - 3);
+            return Encoding.UTF8.GetString(buffer, 3, BodyLength(buffer, 3, truncated));
 
         if (StartsWith(buffer, 0xFF, 0xFE))
-            return Encoding.Unicode.GetString(buffer, 2, buffer.Length - 2);
+            return Encoding.Unicode.GetString(buffer, 2, BodyLength(buffer, 2, truncated, 2));
 
         if (StartsWith(buffer, 0xFE, 0xFF))
-            return Encoding.BigEndianUnicode.GetString(buffer, 2, buffer.Length - 2);
+            return Encoding.BigEndianUnicode.GetString(buffer, 2, BodyLength(buffer, 2, truncated, 2));
 
         // Undecorated UTF-8 is what most text is now, and a longer run of legacy bytes is almost
         // never a valid UTF-8 sequence as well.
@@ -63,8 +63,10 @@ internal static class EncodingDetection
 
         foreach (var codePage in LegacyCodePages)
         {
-            // A page that cannot explain the bytes is simply not the right one.
-            if (Strict(codePage, buffer) is not { } text)
+            // A page that cannot explain the bytes is simply not the right one. A truncated sample
+            // may split a double-byte character, which dropping its last byte repairs.
+            var text = Strict(codePage, buffer) ?? (truncated ? Strict(codePage, buffer, 1) : null);
+            if (text is not { })
                 continue;
 
             var quality = (Bad: Badness([text]), Plausibility: Plausibility(text));
@@ -81,6 +83,76 @@ internal static class EncodingDetection
         }
 
         return decoded ?? Encoding.UTF8.GetString(buffer);
+    }
+
+    /// <summary>
+    ///     Decodes a sample when it looks like plain text. A byte order mark names Unicode; without
+    ///     one a NUL byte or a run of control characters gives binary data away. A truncated sample
+    ///     may end in the middle of a character, which is not noise.
+    /// </summary>
+    internal static bool TryDecodePlainText(byte[] buffer, bool truncated, out string text)
+    {
+        text = "";
+
+        if (buffer.Length == 0)
+            return true;
+
+        var utf16 = StartsWith(buffer, 0xFF, 0xFE) || StartsWith(buffer, 0xFE, 0xFF);
+
+        // A text file without a UTF-16 byte order mark does not carry NUL bytes; UTF-16's own
+        // decoded NUL characters are still checked below.
+        if (!utf16 && Array.IndexOf(buffer, (byte)0) >= 0)
+            return false;
+
+        var decoded = DecodeText(buffer, truncated);
+
+        if (HasControlNoise(decoded))
+            return false;
+
+        text = decoded;
+        return true;
+    }
+
+    /// <summary>
+    ///     Whether a reading is broken rather than merely containing a stray control byte: a
+    ///     replacement character means the bytes were not valid for the page, and more than a tiny
+    ///     share of controls (or any in a short sample) reads as binary data. Tabs, line breaks, form
+    ///     feeds and terminal escapes stay allowed because real text contains them.
+    /// </summary>
+    private static bool HasControlNoise(string text)
+    {
+        var chars = 0;
+        var noise = 0;
+
+        foreach (var rune in text.EnumerateRunes())
+        {
+            var value = rune.Value;
+
+            if (value is 0 or 0xFFFD)
+                return true;
+
+            chars++;
+
+            if (value is '\t' or '\n' or '\r' or '\f' or '\u001B')
+                continue;
+
+            if (value < 0x20 || value == 0x7F || value is >= 0x80 and <= 0x9F
+                || value is >= 0xE000 and <= 0xF8FF)
+                noise++;
+        }
+
+        return noise > 4 || noise * 20 > chars;
+    }
+
+    /// <summary>The sample length after a byte order mark, dropping a character split by truncation.</summary>
+    private static int BodyLength(byte[] buffer, int offset, bool truncated, int unit = 1)
+    {
+        var length = buffer.Length - offset;
+
+        if (!truncated)
+            return length;
+
+        return unit == 2 ? length - (length & 1) : Math.Max(0, length - SplitTailBytes(buffer));
     }
 
     /// <summary>

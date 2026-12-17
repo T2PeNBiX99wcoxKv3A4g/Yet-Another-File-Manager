@@ -22,7 +22,7 @@ public sealed class ArchiveCapabilitiesTests : IDisposable
     /// <summary>RAR 4 holding <c>first.txt</c>, the folder <c>docs</c> and <c>second.bin</c>.</summary>
     private const string Rar4 =
         "UmFyIRoHAM+QcwAADQAAAAAAAAAewXQAgCkAEQAAABEAAAACXDstLQU5plgUMAkAIAAAAGZpcnN0LnR4dHRo" +
-        "ZSBmaXJzdCBtZW1iZXIKbAd04IAkAAAAAAAAAAAAAgAAAAAFOaZYFDAEABAAAABkb2NzfxF0AIAqAA4AAAAO" +
+        "ZSBmaXJzdCBtZW1iZXIKbAd04IAkAAAAAAAAAAAAAgAAAAAFOaZYFDAEABAAAABkb2NzvxF0AIAqAA4AAAAO" +
         "AAAAAlhtdRwFOaZYFDAKACAAAABzZWNvbmQuYmluAAH//goNf4AgdGFpbArEPXsAQAcA";
 
     private readonly string _root = Path.Combine(
@@ -273,6 +273,63 @@ public sealed class ArchiveCapabilitiesTests : IDisposable
         var serialized = archiveDocument.RootElement.GetProperty("archive");
         Assert.True(serialized.GetProperty("isArchive").GetBoolean());
         Assert.Equal("zip", serialized.GetProperty("format").GetString());
+        Assert.True(serialized.GetProperty("supportsEncoding").GetBoolean());
         Assert.True(serialized.GetProperty("supportsInPlace").GetBoolean());
+    }
+
+    [Fact]
+    public void Real_listing_payloads_carry_each_formats_encoding_and_extraction_capabilities()
+    {
+        var cases = new (string Path, string Format, bool SupportsEncoding, bool SupportsInPlace)[]
+        {
+            (Zip(), "zip", true, true),
+            (Create("payload.7z", ArchiveFormat.SevenZip, "lzma2"), "7z", false, false),
+            (PlainTar(), "tar", false, true),
+            (Create("payload.tar.gz", ArchiveFormat.Gzip), "gzip", false, false)
+        };
+
+        foreach (var (path, format, supportsEncoding, supportsInPlace) in cases)
+        {
+            var capabilities = Archives.Describe(path);
+            Assert.True(capabilities.IsArchive, path);
+            Assert.Equal(format, capabilities.Format);
+            Assert.Equal(supportsEncoding, capabilities.SupportsEncoding);
+            Assert.True(capabilities.SupportsExtraction);
+            Assert.Equal(supportsInPlace, capabilities.SupportsInPlace);
+
+            var listing = Archives.List(path, "");
+            Assert.Equal(capabilities, listing.Archive);
+
+            using var document = JsonDocument.Parse(
+                JsonSerializer.Serialize(listing, AppJsonContext.Default.FsListPayload));
+            var archive = document.RootElement.GetProperty("archive");
+            Assert.Equal(format, archive.GetProperty("format").GetString());
+            Assert.Equal(supportsEncoding, archive.GetProperty("supportsEncoding").GetBoolean());
+            Assert.True(archive.GetProperty("supportsExtraction").GetBoolean());
+            Assert.Equal(supportsInPlace, archive.GetProperty("supportsInPlace").GetBoolean());
+
+            // The metadata route (used by the data-plane listing path) carries the same object.
+            var meta = new FsListMetaPayload(listing.Path, listing.Parent, listing.Entries.Count, 1,
+                null, new(), new(), [], new(), listing.FolderSizes, listing.ArchiveEncrypted,
+                null, null, listing.Archive);
+            using var metaDocument = JsonDocument.Parse(
+                JsonSerializer.Serialize(meta, AppJsonContext.Default.FsListMetaPayload));
+            var metaArchive = metaDocument.RootElement.GetProperty("archive");
+            Assert.Equal(supportsEncoding, metaArchive.GetProperty("supportsEncoding").GetBoolean());
+            Assert.True(metaArchive.GetProperty("supportsExtraction").GetBoolean());
+            Assert.Equal(supportsInPlace, metaArchive.GetProperty("supportsInPlace").GetBoolean());
+
+            // A path inside an archive is not a file the backend can probe as a new archive.
+            Assert.Equal(ArchiveCapabilities.None, Archives.Describe(Path.Combine(path, "entry.txt")));
+        }
+
+        var rar = Path.Combine(_root, "legacy.rar");
+        File.WriteAllBytes(rar, Convert.FromBase64String(Rar4));
+        var rarListing = Archives.List(rar, "");
+        Assert.NotNull(rarListing.Archive);
+        Assert.Equal("rar", rarListing.Archive!.Format);
+        Assert.False(rarListing.Archive.SupportsEncoding);
+        Assert.True(rarListing.Archive.SupportsExtraction);
+        Assert.False(rarListing.Archive.SupportsInPlace);
     }
 }

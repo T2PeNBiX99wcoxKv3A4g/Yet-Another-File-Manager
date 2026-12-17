@@ -809,7 +809,7 @@ internal sealed record TagColorRequest(string Name, string Color);
 internal sealed record TextPreviewRequest(string Path);
 
 /// <summary>The first part of a text file, or why it cannot be shown as text.</summary>
-internal sealed record TextPreviewPayload(string? Text, bool Truncated, string? Error);
+internal sealed record TextPreviewPayload(string? Text, bool Truncated, string? Error, bool Binary = false);
 
 /// <summary>Persisted tag catalogue record; <c>Directories</c> lets a delete clean the indexes.</summary>
 public sealed class TagRecord

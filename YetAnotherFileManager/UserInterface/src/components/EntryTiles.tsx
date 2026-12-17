@@ -223,6 +223,34 @@ export const TileIcon = styled.span`
     }
 `;
 
+/**
+ * A plain text file's tile shown as a small sheet of paper with its opening lines. The card sits
+ * inside the tile media area so the caption scrim, checkbox and status marks keep their places,
+ * and it ignores pointer events so clicking and dragging still belong to the tile.
+ */
+export const TileTextPage = styled.pre`
+    position: absolute;
+    inset: 8px 10px 30px;
+    margin: 0;
+    padding: 7px 8px;
+    overflow: hidden;
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    background: linear-gradient(
+        to bottom,
+        rgba(var(--bg-rgb), 0.82),
+        rgba(var(--bg-rgb), 0.62)
+    );
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: 8px;
+    line-height: 1.45;
+    text-align: left;
+    white-space: pre;
+    pointer-events: none;
+`;
+
 /** The name sits over the tile, on a scrim, the way the gallery draws its captions. The name and
     its editor share the tile's font, so the editor lands on the same line. */
 export const TileCaption = styled.div`

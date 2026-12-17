@@ -154,6 +154,21 @@ function place(thumb: HTMLDivElement, box: Box) {
 }
 
 /**
+ * The scroll offset a press at `point` on the empty part of a track asks for.
+ *
+ * The thumb centres on the pointer, which is the proportion a drag of the thumb uses: the
+ * thumb's length is taken out before the remainder is spread over its travel. A press past
+ * either end of the track lands on that end, and an axis with nowhere to travel stays put.
+ */
+export function trackOffset(point: number, trackStart: number, bar: Bar): number {
+    if (bar.travel <= 0) return 0;
+
+    const ratio = Math.min(1, Math.max(0, (point - trackStart - bar.length / 2) / bar.travel));
+
+    return ratio * bar.range;
+}
+
+/**
  * Paints or fades out one thumb through the attribute the stylesheet reads, so the fade runs in the
  * engine instead of being stepped here. Hiding also drops the thumb out of hit testing, which is
  * what keeps a bar nobody is looking at from taking a press meant for the content under it.
@@ -439,6 +454,110 @@ export function installScrollbars() {
     };
 
     /**
+     * Takes a press on the empty part of a bar's track: it jumps the scroller so the thumb centres
+     * on the press, then follows the pointer the way a drag of the thumb would.
+     *
+     * The thumb is its own target (`beginDrag`), and anything outside the strip or the track span
+     * stays with the content. The strip has no element of its own, so the press is matched against
+     * the active scroller's box instead of what the engine found under the pointer.
+     */
+    const pressTrack = (event: PointerEvent) => {
+        if (active === null || dragging || event.button !== 0) return;
+
+        const target = event.target;
+        if (target instanceof Node && (thumbs.y.contains(target) || thumbs.x.contains(target))) return;
+
+        const element = active;
+        const metrics = measure(element);
+        const rect = metrics.rect;
+        const x = event.clientX;
+        const y = event.clientY;
+
+        if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return;
+
+        const trackY = rect.top + metrics.borderTop;
+        const trackX = rect.left + metrics.borderLeft;
+        const vertical = metrics.vertical && thumbs.y.dataset.shown === "true"
+            && x >= rect.right - STRIP
+            && y >= trackY && y <= trackY + element.clientHeight;
+        const horizontal = metrics.horizontal && thumbs.x.dataset.shown === "true"
+            && y >= rect.bottom - STRIP
+            && x >= trackX && x <= trackX + element.clientWidth;
+
+        if (!vertical && !horizontal) return;
+
+        // Both bars can claim the corner where their strips cross; the nearer edge owns the
+        // press, which is the bar the pointer is looking at.
+        const axis: Axis = vertical && horizontal
+            ? (rect.right - x <= rect.bottom - y ? "y" : "x")
+            : vertical ? "y" : "x";
+        const bar = barOf(element, metrics, axis);
+
+        if (bar.travel <= 0) return;
+
+        event.preventDefault();
+        event.stopPropagation();
+
+        // A running glide would fight the jump for the same offset, and smooth scrolling would
+        // turn the jump into an animation that ends somewhere else while the pointer drags.
+        cancelSmoothScroll(element);
+
+        const stop = axis === "y" ? trackY : trackX;
+        const previous = element.style.scrollBehavior;
+
+        element.style.scrollBehavior = "auto";
+        hovered = element;
+        dragging = true;
+        lastInteract = performance.now();
+
+        const jump = (point: number) => {
+            const offset = trackOffset(point, stop, bar);
+
+            if (axis === "y") element.scrollTop = offset;
+            else element.scrollLeft = offset;
+        };
+
+        jump(axis === "y" ? y : x);
+
+        const capture = target instanceof Element ? target : null;
+
+        if (capture !== null) capture.setPointerCapture(event.pointerId);
+
+        const move = (moveEvent: PointerEvent) => {
+            if (moveEvent.pointerId !== event.pointerId) return;
+
+            lastInteract = performance.now();
+            jump(axis === "y" ? moveEvent.clientY : moveEvent.clientX);
+        };
+
+        const end = (endEvent?: Event) => {
+            if (endEvent instanceof PointerEvent && endEvent.pointerId !== event.pointerId) return;
+
+            dragging = false;
+            element.style.scrollBehavior = previous;
+
+            window.removeEventListener("pointermove", move);
+            window.removeEventListener("pointerup", end);
+            window.removeEventListener("pointercancel", end);
+            window.removeEventListener("blur", end);
+
+            if (capture !== null) {
+                capture.removeEventListener("lostpointercapture", end);
+
+                if (capture.hasPointerCapture(event.pointerId))
+                    capture.releasePointerCapture(event.pointerId);
+            }
+        };
+
+        window.addEventListener("pointermove", move);
+        window.addEventListener("pointerup", end);
+        window.addEventListener("pointercancel", end);
+        window.addEventListener("blur", end);
+
+        if (capture !== null) capture.addEventListener("lostpointercapture", end);
+    };
+
+    /**
      * The thumb is an element of its own over the content, so a wheel over it has nowhere to go:
      * the browser looks for a scrollable ancestor and finds the window, which never scrolls in this
      * app. The notch is passed on by hand — through the same glide a wheel over the content uses, so
@@ -494,6 +613,7 @@ export function installScrollbars() {
     thumbs.x.addEventListener("wheel", step, {passive: false});
 
     document.addEventListener("pointermove", onPointerMove, {capture: true, passive: true});
+    document.addEventListener("pointerdown", pressTrack, {capture: true, passive: false});
     document.addEventListener("pointerout", onPointerOut, true);
     document.addEventListener("scroll", onScroll, true);
     window.addEventListener("blur", onBlur);

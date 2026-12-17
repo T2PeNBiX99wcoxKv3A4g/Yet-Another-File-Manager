@@ -95,6 +95,21 @@ describe("archive toolbar capabilities", () => {
         expect(state.extractable).toBe(false);
         expect(state.actionsVisible).toBe(false);
     });
+
+    it("requires an explicit extraction capability instead of treating a missing flag as enabled", () => {
+        const state = archiveToolbarState(listingWith({
+            isArchive: true,
+            format: "7z",
+            writable: false,
+            supportsEncoding: false,
+            supportsInPlace: false,
+        } as ArchiveCapabilities));
+
+        expect(state.archived).toBe(true);
+        expect(state.extractable).toBe(false);
+        expect(state.encodable).toBe(false);
+        expect(state.actionsVisible).toBe(false);
+    });
 });
 
 describe("archive context-menu capabilities", () => {
@@ -152,6 +167,36 @@ describe("archive context-menu capabilities", () => {
         expect(writable.archiveView).toBe(true);
         expect(writable.writable).toBe(true);
     });
+
+    it("does not offer extraction for archive entries or nested archives inside an archive view", () => {
+        const nestedArchive: ArchiveCapabilities = {
+            ...extractableArchive,
+            format: "7z",
+        };
+        const state = archiveMenuState(extractableArchive, [
+            {path: "C:\\outer.zip\\notes.txt", isDirectory: false},
+            {path: "C:\\outer.zip\\inner.7z", isDirectory: false},
+            {path: "C:\\outer.zip\\folder", isDirectory: true},
+        ], {"C:\\outer.zip\\inner.7z": nestedArchive});
+
+        expect(state.archiveView).toBe(true);
+        expect(state.extractPaths).toEqual([]);
+        expect(state.supportsInPlace).toBe(false);
+    });
+
+    it("matches capability keys regardless of path case or separator spelling", () => {
+        const zip: ArchiveCapabilities = {
+            ...extractableArchive,
+            format: "zip",
+            supportsInPlace: true,
+        };
+        const state = archiveMenuState(null, [
+            {path: "C:\\Downloads\\Pack.ZIP", isDirectory: false},
+        ], {"c:/downloads/pack.zip": zip});
+
+        expect(state.extractPaths).toEqual(["C:\\Downloads\\Pack.ZIP"]);
+        expect(state.supportsInPlace).toBe(true);
+    });
 });
 
 describe("archive capability RPC", () => {
@@ -203,5 +248,27 @@ describe("archive capability RPC", () => {
     it("skips the host for an empty selection", async () => {
         await expect(getArchiveCapabilities([])).resolves.toEqual({});
         expect(native.request).not.toHaveBeenCalled();
+    });
+
+    it("maps a host-normalized path back to the path the selection asked for", async () => {
+        native.request.mockResolvedValueOnce({
+            entries: [
+                {
+                    path: "c:/users/test/bundle.7z",
+                    isArchive: true,
+                    format: "7z",
+                    writable: false,
+                    supportsEncoding: false,
+                    supportsExtraction: true,
+                    supportsInPlace: false,
+                },
+            ],
+        });
+
+        const result = await getArchiveCapabilities(["C:\\Users\\Test\\bundle.7z"]);
+
+        expect(result["C:\\Users\\Test\\bundle.7z"]?.format).toBe("7z");
+        expect(result["C:\\Users\\Test\\bundle.7z"]?.supportsEncoding).toBe(false);
+        expect(result["c:/users/test/bundle.7z"]).toBeUndefined();
     });
 });

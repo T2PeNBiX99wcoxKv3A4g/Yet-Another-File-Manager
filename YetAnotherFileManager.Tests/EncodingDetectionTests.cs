@@ -58,4 +58,56 @@ public sealed class EncodingDetectionTests
 
         Assert.Equal("先頭の行です。\n二番目の行で", EncodingDetection.DecodeText(bytes[..^4], true));
     }
+
+    [Fact]
+    public void Bom_and_legacy_text_samples_are_plain_text()
+    {
+        const string expected = "Plain text, Ελληνικά, Русский and 日本語.";
+
+        var utf8Bom = EncodingDetection.TryDecodePlainText(
+            [..Encoding.UTF8.GetPreamble(), ..Encoding.UTF8.GetBytes(expected)], false, out var utf8);
+        Assert.True(utf8Bom);
+        Assert.Equal(expected, utf8);
+
+        var utf16Le = EncodingDetection.TryDecodePlainText(
+            [0xFF, 0xFE, ..Encoding.Unicode.GetBytes(expected)], false, out var le);
+        Assert.True(utf16Le);
+        Assert.Equal(expected, le);
+
+        var utf16Be = EncodingDetection.TryDecodePlainText(
+            [0xFE, 0xFF, ..Encoding.BigEndianUnicode.GetBytes(expected)], false, out var be);
+        Assert.True(utf16Be);
+        Assert.Equal(expected, be);
+
+        const string russian = "Привет, мир! Это проверка кодировки файла.";
+        var legacy = EncodingDetection.TryDecodePlainText(
+            Encoding.GetEncoding(1251).GetBytes(russian), false, out var cp1251);
+        Assert.True(legacy);
+        Assert.Equal(russian, cp1251);
+    }
+
+    [Fact]
+    public void Nul_bytes_and_control_noise_are_refused_as_binary()
+    {
+        Assert.True(EncodingDetection.TryDecodePlainText([], false, out var empty));
+        Assert.Equal("", empty);
+
+        Assert.False(EncodingDetection.TryDecodePlainText([0x89, 0x50, 0x4E, 0x47, 0x00, 0x0D], false, out _));
+        Assert.False(EncodingDetection.TryDecodePlainText(
+            [..Encoding.UTF8.GetBytes("plain"), 1, 2, 3, 4, 5, 6], false, out _));
+        Assert.False(EncodingDetection.TryDecodePlainText(
+            [0xFF, 0xFE, 0x00, 0x00, 0x01, 0x00, 0x02, 0x00, 0x03, 0x00], false, out _));
+    }
+
+    [Fact]
+    public void A_truncated_utf16_bom_drops_the_split_byte()
+    {
+        var bytes = new byte[] {0xFF, 0xFE}
+            .Concat(Encoding.Unicode.GetBytes("Hello"))
+            .Append((byte)0x41)
+            .ToArray();
+
+        Assert.True(EncodingDetection.TryDecodePlainText(bytes, true, out var text));
+        Assert.Equal("Hello", text);
+    }
 }

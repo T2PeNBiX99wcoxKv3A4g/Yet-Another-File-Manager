@@ -70,7 +70,7 @@ export function archiveToolbarState(
         extractable,
         encodable,
         supportsInPlace: extractable && archive?.supportsInPlace === true,
-        actionsVisible: archived && archive?.supportsExtraction !== false,
+        actionsVisible: extractable,
     };
 }
 
@@ -112,7 +112,14 @@ export function archiveCapabilityOf(
     capabilities: Record<string, ArchiveCapabilities | undefined> | null | undefined,
     path: string,
 ): ArchiveCapabilities | undefined {
-    return capabilities?.[path];
+    if (!capabilities) return undefined;
+    if (capabilities[path]) return capabilities[path];
+
+    const key = normalizePath(path);
+    for (const [candidate, value] of Object.entries(capabilities))
+        if (value && normalizePath(candidate) === key) return value;
+
+    return undefined;
 }
 
 export interface ArchiveMenuState {
@@ -133,10 +140,14 @@ export function archiveMenuState(
     capabilities: Record<string, ArchiveCapabilities | undefined>,
 ): ArchiveMenuState {
     const archiveView = archiveCapabilities?.isArchive === true;
-    const extractPaths = targets
-        .filter((entry) => !entry.isDirectory
-            && archiveCapabilityOf(capabilities, entry.path)?.isArchive === true
-            && archiveCapabilityOf(capabilities, entry.path)?.supportsExtraction === true)
+    // Entries inside an archive are virtual paths the backend cannot probe as archive files;
+    // extracting one directly would target the enclosing archive, so archive views never offer it.
+    const extractPaths = archiveView ? [] : targets
+        .filter((entry) => {
+            if (entry.isDirectory) return false;
+            const capability = archiveCapabilityOf(capabilities, entry.path);
+            return capability?.isArchive === true && capability.supportsExtraction === true;
+        })
         .map((entry) => entry.path);
 
     return {

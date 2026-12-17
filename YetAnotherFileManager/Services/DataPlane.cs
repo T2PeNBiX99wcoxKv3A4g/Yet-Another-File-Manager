@@ -270,7 +270,7 @@ internal static class DataPlane
         return Block(block, etag is null ? null : $"ETag: {etag}");
     }
 
-    /// <summary>A Rust backend thumbnail as WebP (static or animated); the web view caches it by its ETag.</summary>
+    /// <summary>A backend image thumbnail as WebP or a shell video frame as PNG; cached by its ETag.</summary>
     private static async Task<PhotinoResourceResponse> ThumbnailAsync(QueryValues query)
     {
         var path = query["path"];
@@ -284,7 +284,7 @@ internal static class DataPlane
 
         return bytes is null
             ? AppSchemeHandler.Error(404, "Not Found")
-            : Bytes(bytes, "image/webp", TimeSpan.FromDays(30));
+            : Bytes(bytes, Thumbnails.ContentTypeOf(path), TimeSpan.FromDays(30));
     }
 
     /// <summary>A PDF's first page, rendered by the isolated helper that owns PDFium.</summary>

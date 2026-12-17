@@ -974,10 +974,14 @@ internal partial class FileSystemService : INativeMessageHandler
             }
 
             case "fs.preview.text":
+            case "fs.preview.textSnippet":
             {
                 var path = await ResolveArchiveEntryAsync(context.Payload<TextPreviewRequest>()?.Path ?? "");
-                return context.Reply("fs.preview.text.result",
-                    await FileOperations.PreviewTextAsync(path));
+                var snippet = context.Request.Type == "fs.preview.textSnippet";
+                return context.Reply($"{context.Request.Type}.result",
+                    await (snippet
+                        ? FileOperations.PreviewTextSnippetAsync(path)
+                        : FileOperations.PreviewTextAsync(path)));
             }
 
             case "fs.operation.compress":

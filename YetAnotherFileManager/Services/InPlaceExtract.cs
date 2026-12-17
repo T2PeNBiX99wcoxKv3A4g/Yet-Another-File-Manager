@@ -33,17 +33,12 @@ internal static class InPlaceExtract
     public const long Margin = 2L * 1024 * 1024 * 1024;
 
     /// <summary>
-    ///     The containers the engine can hand back from the back of the file: a ZIP, whose index sits
-    ///     after its members and is read when the file opens, and a plain TAR, whose headers say where
-    ///     each member is. A compressed TAR keeps its offsets in the decompressed stream, so there is
-    ///     no cut to make.
+    ///     The containers the engine can hand back from the back of the file are decided by the
+    ///     engine's own capability probe, not by the file name alone: a ZIP or plain TAR is
+    ///     drainable, a compressed TAR or a split set is not. A caller only reaches here after the
+    ///     backend has already said the archive supports in-place extraction, and this re-checks
+    ///     the same capability for the concrete file before any bytes are cut.
     /// </summary>
-    private static readonly HashSet<string> Drainable = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".zip", ".tar"
-    };
-
-    /// <summary>7-Zip names the parts of a set <c>name.7z.001</c>, <c>.002</c> and so on.</summary>
     private static readonly Regex Part = new(@"\.\d{3}$", RegexOptions.IgnoreCase);
 
     /// <summary>
@@ -53,7 +48,7 @@ internal static class InPlaceExtract
     public static bool Drains(string archivePath) =>
         !string.IsNullOrWhiteSpace(archivePath)
         && !Part.IsMatch(Path.GetFileName(archivePath))
-        && Drainable.Contains(Path.GetExtension(archivePath));
+        && ArchiveEngine.Capabilities(archivePath).SupportsInPlace;
 
     /// <summary>
     ///     Whether the archive and the folder it would be unpacked into are on the same volume. Only

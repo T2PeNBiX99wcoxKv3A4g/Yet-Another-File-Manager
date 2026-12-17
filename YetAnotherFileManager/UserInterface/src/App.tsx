@@ -329,6 +329,7 @@ interface ExtractDialogState {
     inPlace: boolean;
     nested: boolean;
     supportsInPlace: boolean;
+    extractable: boolean;
 }
 
 /**
@@ -4635,33 +4636,47 @@ export default function App() {
      */
     const extractArchivesTo = async (paths: string[], options: ArchiveExtractOptions) => {
         const archives = paths.map(archiveFile);
+        if (archives.length === 0) return;
+
+        const capabilities = await getArchiveCapabilities([...new Set(archives)]);
+        const extractable = archives
+            .map((archive, index) => ({archive, path: paths[index]}))
+            .filter(({archive}) => {
+                const capability = capabilities[archive];
+                return capability?.isArchive === true && capability.supportsExtraction === true;
+            });
+        if (extractable.length === 0) return;
+
+        const selected = extractable.map(({path}) => path);
+        const selectedArchives = extractable.map(({archive}) => archive);
+        const supportsInPlace = selectedArchives.every((archive) =>
+            capabilities[archive]?.supportsInPlace === true);
         const run: ExtractFlags = {
             deleteAfter: options.deleteAfter ?? false,
-            inPlace: options.inPlace ?? false,
+            inPlace: (options.inPlace ?? false) && supportsInPlace,
             nested: options.nested,
         };
 
         if (options.base === "choose") {
-            const first = archives[0] ? await extractionTarget(archives[0], "here") : null;
+            const first = await extractionTarget(selectedArchives[0], "here");
             if (!first) return;
 
-            const capabilities = await getArchiveCapabilities(archives);
-            const supportsInPlace = archives.every((archive) => capabilities[archive]?.supportsInPlace === true);
             // One dialog for the whole selection: its destination is every archive's destination.
             setExtractDialog({
-                paths,
+                paths: selected,
                 destination: first,
-                count: archives.length,
+                count: selectedArchives.length,
                 deleteAfter: run.deleteAfter && supportsInPlace,
-                inPlace: run.inPlace && supportsInPlace,
+                inPlace: run.inPlace,
                 nested: run.nested ?? settings?.extractNestedArchives ?? false,
                 supportsInPlace,
+                extractable: true,
             });
             return;
         }
 
         const targets: { archive: string; target: string }[] = [];
-        for (const archive of archives) {
+        for (const archive of selectedArchives) {
             const target = await extractionTarget(archive, options.base);
             if (target) targets.push({archive, target});
         }
@@ -5663,6 +5678,7 @@ export default function App() {
                     <ExtractDialog
                         count={extractDialog.count}
                         destination={extractDialog.destination}
+                        extractable={extractDialog.extractable}
                         inPlace={extractDialog.inPlace || extractDialog.deleteAfter}
                         inPlaceAvailable={extractDialog.supportsInPlace}
                         nested={extractDialog.nested}
