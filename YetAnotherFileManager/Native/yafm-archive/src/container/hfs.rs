@@ -9,11 +9,16 @@
 //!
 //! Names are Pascal strings in the MacRoman encoding on classic HFS (or the code page the caller
 //! chose) and UTF-16BE on HFS+, where HFSX adds a choice between case-folding and binary key
-//! order. Resource forks are not listed: only the data fork is exposed as the member's bytes, and
-//! extended attributes, the attributes B-tree, hard links and decmpfs-compressed files are left
-//! unread. A decmpfs-compressed file is listed but extraction refuses it with
-//! [`Error::Unsupported`]; the same is true for an HFS+ hard-link stub. Classic HFS names longer
-//! than 31 bytes cannot exist, and HFS+ names of up to 255 UTF-16 code units are kept whole.
+//! order. A file's data fork keeps its plain path (`dir/file`), while a non-empty resource fork is
+//! exposed as an alternate member named with 7-Zip's HFS convention, `dir/file:rsrc`. Extended
+//! attributes from the HFS+ attributes B-tree are exposed as `dir/file:xattr:name`; the same
+//! B-tree supplies the `com.apple.decmpfs` metadata used to decode compressed files (zlib inline
+//! type 3, zlib resource-fork type 4, and stored type 1/3 inline data; other decmpfs types are
+//! refused with [`Error::Unsupported`]). HFS+ indirect-node hard links (`hlnk`/`hfs+`) resolve to
+//! the content of their `iNodeN` file in the private metadata folder. A hard link or compressed
+//! file that cannot be resolved is listed but extraction refuses it with [`Error::Unsupported`].
+//! Classic HFS names longer than 31 bytes cannot exist, and HFS+ names of up to 255 UTF-16 code
+//! units are kept whole.
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -22,6 +27,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use encoding_rs::Encoding;
+use flate2::read::ZlibDecoder;
 
 use super::{Archive, Entry, Method, OpenOptions};
 use crate::error::{Error, Result};
@@ -57,6 +63,20 @@ const CATALOG_MAX_KEY_CLASSIC: u16 = 37;
 const EXTENTS_MAX_KEY_CLASSIC: u16 = 7;
 const CATALOG_MAX_KEY_HFS_PLUS: u16 = 516;
 const EXTENTS_MAX_KEY_HFS_PLUS: u16 = 10;
+const ATTRIBUTES_MAX_KEY_HFS_PLUS: u16 = 266;
+
+/// The fork type stored in extents overflow keys for a resource fork.
+const RESOURCE_FORK_TYPE: u8 = 0xFF;
+/// HFS+ allows at most 127 UTF-16 code units in an attribute name.
+const MAX_ATTR_NAME_UNITS: usize = 127;
+/// Uncompressed size of each decmpfs resource-fork chunk.
+const DECMPFS_CHUNK_SIZE: u64 = 65_536;
+/// Largest inline decmpfs payload this reader will load to decode a type 3 file.
+const DECMPFS_MAX_INLINE_PAYLOAD: u64 = 16 << 20;
+/// Largest uncompressed size this reader accepts for an inline-decoded decmpfs file.
+const DECMPFS_MAX_INLINE_SIZE: u64 = 1 << 30;
+/// Largest resource-fork decmpfs block table this reader will accept.
+const DECMPFS_MAX_BLOCKS: u64 = 1 << 20;
 
 /// Whether the first bytes of a file carry an HFS, HFS+ or HFSX volume signature at offset 1024.
 pub fn signature(head: &[u8]) -> Option<Format> {
@@ -474,11 +494,15 @@ enum TreeFlavor {
     CatHfsPlus,
     ExtClassic,
     ExtHfsPlus,
+    AttrHfsPlus,
 }
 
 impl TreeFlavor {
     fn big_keys(self) -> bool {
-        matches!(self, TreeFlavor::CatHfsPlus | TreeFlavor::ExtHfsPlus)
+        matches!(
+            self,
+            TreeFlavor::CatHfsPlus | TreeFlavor::ExtHfsPlus | TreeFlavor::AttrHfsPlus
+        )
     }
 
     fn expected_max_key_len(self) -> u16 {
@@ -487,6 +511,7 @@ impl TreeFlavor {
             TreeFlavor::CatHfsPlus => CATALOG_MAX_KEY_HFS_PLUS,
             TreeFlavor::ExtClassic => EXTENTS_MAX_KEY_CLASSIC,
             TreeFlavor::ExtHfsPlus => EXTENTS_MAX_KEY_HFS_PLUS,
+            TreeFlavor::AttrHfsPlus => ATTRIBUTES_MAX_KEY_HFS_PLUS,
         }
     }
 }
@@ -836,6 +861,19 @@ impl BTree {
                     return Err(damaged("an HFS+ extents key has the wrong length"));
                 }
             }
+            TreeFlavor::AttrHfsPlus => {
+                need(key, 0, 12)?;
+                let name_len = usize::from(be16(key, 10)?);
+                if name_len > MAX_ATTR_NAME_UNITS {
+                    return Err(damaged(
+                        "an HFS+ attribute key name is longer than 127 code units",
+                    ));
+                }
+                let needed = 12usize
+                    .checked_add(name_len * 2)
+                    .ok_or_else(|| damaged("an HFS+ attribute key length overflows"))?;
+                need(key, 0, needed)?;
+            }
         }
         Ok(())
     }
@@ -924,6 +962,19 @@ impl BTree {
                 }
                 if a[0] != b[0] {
                     return Ok(a[0].cmp(&b[0]));
+                }
+                Ok(be32(a, 6)?.cmp(&be32(b, 6)?))
+            }
+            TreeFlavor::AttrHfsPlus => {
+                let file_a = be32(a, 2)?;
+                let file_b = be32(b, 2)?;
+                if file_a != file_b {
+                    return Ok(file_a.cmp(&file_b));
+                }
+                let name_a = attribute_key_units(a)?;
+                let name_b = attribute_key_units(b)?;
+                if name_a != name_b {
+                    return Ok(name_a.cmp(&name_b));
                 }
                 Ok(be32(a, 6)?.cmp(&be32(b, 6)?))
             }
@@ -1100,6 +1151,21 @@ fn fold_units(units: &[u16]) -> Result<String> {
     Ok(name.chars().flat_map(char::to_lowercase).collect())
 }
 
+fn attribute_key_units(key: &[u8]) -> Result<Vec<u16>> {
+    let len = usize::from(be16(key, 10)?);
+    if len > MAX_ATTR_NAME_UNITS {
+        return Err(damaged(
+            "an HFS+ attribute key name is longer than 127 code units",
+        ));
+    }
+    let bytes = need(key, 12, len * 2)?;
+    let mut units = Vec::with_capacity(len);
+    for pair in bytes.chunks_exact(2) {
+        units.push(u16::from_be_bytes([pair[0], pair[1]]));
+    }
+    Ok(units)
+}
+
 struct WalkState<'a, F> {
     image: &'a mut Image,
     volume: &'a Volume,
@@ -1218,9 +1284,531 @@ fn join_path(prefix: &str, name: &str) -> String {
 }
 
 #[derive(Clone)]
+enum AttributeData {
+    Inline(Vec<u8>),
+    Fork(Fork),
+}
+
+impl AttributeData {
+    fn len(&self) -> u64 {
+        match self {
+            AttributeData::Inline(bytes) => bytes.len() as u64,
+            AttributeData::Fork(fork) => fork.logical_size,
+        }
+    }
+
+    fn copy_range(
+        &self,
+        image: &mut Image,
+        volume: &Volume,
+        start: u64,
+        end: u64,
+        out: &mut dyn Write,
+    ) -> Result<()> {
+        if start >= end {
+            return Ok(());
+        }
+        if end > self.len() {
+            return Err(damaged("an attribute read runs past the end of its data"));
+        }
+        match self {
+            AttributeData::Inline(bytes) => {
+                let from = usize::try_from(start)
+                    .map_err(|_| damaged("an attribute offset overflows"))?;
+                let to =
+                    usize::try_from(end).map_err(|_| damaged("an attribute offset overflows"))?;
+                let data = bytes
+                    .get(from..to)
+                    .ok_or_else(|| damaged("an inline attribute is shorter than its size"))?;
+                out.write_all(data)?;
+                Ok(())
+            }
+            AttributeData::Fork(fork) => fork.copy_range(image, volume, start, end, out),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Attribute {
+    name: String,
+    data: AttributeData,
+}
+
+fn read_attribute_prefix(
+    data: &AttributeData,
+    image: &mut Image,
+    volume: &Volume,
+    offset: u64,
+    len: usize,
+) -> Result<Vec<u8>> {
+    let end = offset
+        .checked_add(len as u64)
+        .ok_or_else(|| damaged("an attribute offset overflows"))?;
+    if end > data.len() {
+        return Err(damaged("an attribute is shorter than its header"));
+    }
+    let mut bytes = vec![0u8; len];
+    match data {
+        AttributeData::Inline(source) => {
+            let from = usize::try_from(offset)
+                .map_err(|_| damaged("an attribute offset overflows"))?;
+            let to = from
+                .checked_add(len)
+                .ok_or_else(|| damaged("an attribute offset overflows"))?;
+            let slice = source
+                .get(from..to)
+                .ok_or_else(|| damaged("an inline attribute is shorter than its size"))?;
+            bytes.copy_from_slice(slice);
+        }
+        AttributeData::Fork(fork) => fork.read(image, volume, offset, &mut bytes)?,
+    }
+    Ok(bytes)
+}
+
+#[derive(Clone)]
+enum DecmpfsStorage {
+    InlineRaw {
+        data: AttributeData,
+        offset: u64,
+    },
+    InlineZlib {
+        payload: Vec<u8>,
+    },
+    ResourceZlib {
+        fork: Fork,
+        blocks: Vec<(u64, u64)>,
+    },
+}
+
+#[derive(Clone)]
+struct DecmpfsContent {
+    size: u64,
+    storage: DecmpfsStorage,
+}
+
+impl DecmpfsContent {
+    fn copy_range(
+        &self,
+        image: &mut Image,
+        volume: &Volume,
+        start: u64,
+        end: u64,
+        out: &mut dyn Write,
+    ) -> Result<()> {
+        if start >= end {
+            return Ok(());
+        }
+        if end > self.size {
+            return Err(damaged("a decmpfs read runs past the file's size"));
+        }
+        match &self.storage {
+            DecmpfsStorage::InlineRaw { data, offset } => {
+                let from = offset
+                    .checked_add(start)
+                    .ok_or_else(|| damaged("a decmpfs offset overflows"))?;
+                let to = offset
+                    .checked_add(end)
+                    .ok_or_else(|| damaged("a decmpfs offset overflows"))?;
+                data.copy_range(image, volume, from, to, out)
+            }
+            DecmpfsStorage::InlineZlib { payload } => {
+                copy_zlib_window(payload, self.size, start, end, out)
+            }
+            DecmpfsStorage::ResourceZlib { fork, blocks } => copy_resource_zlib(
+                fork, blocks, self.size, start, end, image, volume, out,
+            ),
+        }
+    }
+}
+
+fn copy_zlib_window(
+    payload: &[u8],
+    expected: u64,
+    start: u64,
+    end: u64,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let mut decoder = ZlibDecoder::new(payload);
+    let mut buffer = [0u8; COPY_CHUNK];
+    let mut produced = 0u64;
+    loop {
+        let read = decoder
+            .read(&mut buffer)
+            .map_err(|error| damaged(format!("decmpfs zlib data is invalid: {error}")))?;
+        if read == 0 {
+            break;
+        }
+        produced = produced
+            .checked_add(read as u64)
+            .ok_or_else(|| damaged("decmpfs data expands past its declared size"))?;
+        if produced > expected {
+            return Err(damaged(
+                "decmpfs zlib data expands past its declared size",
+            ));
+        }
+        let chunk_start = produced - read as u64;
+        let overlap_start = chunk_start.max(start);
+        let overlap_end = produced.min(end);
+        if overlap_start < overlap_end {
+            let from = (overlap_start - chunk_start) as usize;
+            let to = (overlap_end - chunk_start) as usize;
+            out.write_all(&buffer[from..to])?;
+        }
+    }
+    if produced != expected {
+        return Err(damaged(
+            "decmpfs zlib data is shorter than its declared size",
+        ));
+    }
+    if decoder.total_in() != payload.len() as u64 {
+        return Err(damaged("decmpfs zlib data has trailing bytes"));
+    }
+    Ok(())
+}
+
+fn decode_zlib_exact(input: &[u8], expected: usize) -> Result<Vec<u8>> {
+    let mut decoder = ZlibDecoder::new(input);
+    let mut decoded = Vec::with_capacity(expected);
+    {
+        let mut limited = (&mut decoder).take(expected as u64 + 1);
+        limited
+            .read_to_end(&mut decoded)
+            .map_err(|error| damaged(format!("decmpfs zlib data is invalid: {error}")))?;
+    }
+    if decoded.len() != expected {
+        return Err(damaged(
+            "decmpfs zlib data does not expand to its declared size",
+        ));
+    }
+    if decoder.total_in() != input.len() as u64 {
+        return Err(damaged("decmpfs zlib data has trailing bytes"));
+    }
+    Ok(decoded)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn copy_resource_zlib(
+    fork: &Fork,
+    blocks: &[(u64, u64)],
+    size: u64,
+    start: u64,
+    end: u64,
+    image: &mut Image,
+    volume: &Volume,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let mut position = start;
+    while position < end {
+        let chunk_index = position / DECMPFS_CHUNK_SIZE;
+        let chunk_start = chunk_index
+            .checked_mul(DECMPFS_CHUNK_SIZE)
+            .ok_or_else(|| damaged("a decmpfs chunk offset overflows"))?;
+        let chunk_len = usize::try_from((size - chunk_start).min(DECMPFS_CHUNK_SIZE))
+            .map_err(|_| damaged("a decmpfs chunk is too large"))?;
+        let chunk_end = chunk_start
+            .checked_add(chunk_len as u64)
+            .ok_or_else(|| damaged("a decmpfs chunk offset overflows"))?;
+        let intersection_end = end.min(chunk_end);
+        let &(offset, length) = blocks
+            .get(usize::try_from(chunk_index).map_err(|_| damaged("a decmpfs chunk index overflows"))?)
+            .ok_or_else(|| damaged("a decmpfs resource fork is missing a chunk"))?;
+        let length_usize =
+            usize::try_from(length).map_err(|_| damaged("a decmpfs block is too large"))?;
+        if length_usize == 0 || length_usize > DECMPFS_CHUNK_SIZE as usize + 1 {
+            return Err(damaged("a decmpfs resource block has an invalid length"));
+        }
+        let mut compressed = vec![0u8; length_usize];
+        fork.read(image, volume, offset, &mut compressed)?;
+        let decoded = if compressed[0] & 0x0F == 0x0F {
+            if length_usize != 1 + chunk_len {
+                return Err(damaged(
+                    "a decmpfs stored block does not match its chunk size",
+                ));
+            }
+            compressed[1..].to_vec()
+        } else {
+            decode_zlib_exact(&compressed, chunk_len)?
+        };
+        let from = usize::try_from(position - chunk_start)
+            .map_err(|_| damaged("a decmpfs chunk offset overflows"))?;
+        let to = usize::try_from(intersection_end - chunk_start)
+            .map_err(|_| damaged("a decmpfs chunk offset overflows"))?;
+        let slice = decoded
+            .get(from..to)
+            .ok_or_else(|| damaged("a decmpfs block is shorter than its chunk"))?;
+        out.write_all(slice)?;
+        position = intersection_end;
+    }
+    Ok(())
+}
+
+fn parse_zlib_resource_blocks(
+    fork: &Fork,
+    size: u64,
+    image: &mut Image,
+    volume: &Volume,
+) -> std::result::Result<Vec<(u64, u64)>, String> {
+    if fork.logical_size < 16 {
+        return Err("its resource header is truncated".to_string());
+    }
+    let mut header = [0u8; 16];
+    fork.read(image, volume, 0, &mut header)
+        .map_err(|error| error.to_string())?;
+    let data_offset = u64::from(be32(&header, 0).map_err(|error| error.to_string())?);
+    let data_size = u64::from(be32(&header, 8).map_err(|error| error.to_string())?);
+    if data_offset < 16 {
+        return Err("its resource data offset lies inside its header".to_string());
+    }
+    if data_offset
+        .checked_add(data_size)
+        .is_none_or(|end| end > fork.logical_size)
+    {
+        return Err("its resource data lies outside the fork".to_string());
+    }
+    if data_size < 8 {
+        return Err("its resource data section is too short".to_string());
+    }
+    let mut head = [0u8; 8];
+    fork.read(image, volume, data_offset, &mut head)
+        .map_err(|error| error.to_string())?;
+    let _section_len = be32(&head, 0).map_err(|error| error.to_string())?;
+    let num_blocks = u64::from(u32::from_le_bytes([head[4], head[5], head[6], head[7]]));
+    if num_blocks > DECMPFS_MAX_BLOCKS {
+        return Err("its block table is too large".to_string());
+    }
+    let table_end = 4u64
+        .checked_add(
+            num_blocks
+                .checked_mul(8)
+                .ok_or_else(|| "its block table size overflows".to_string())?,
+        )
+        .ok_or_else(|| "its block table size overflows".to_string())?;
+    let relative_len = data_size
+        .checked_sub(4)
+        .ok_or_else(|| "its data section is too short".to_string())?;
+    if table_end > relative_len {
+        return Err("its block table runs past the data section".to_string());
+    }
+    if size == 0 {
+        if num_blocks != 0 {
+            return Err("its block count does not match its size".to_string());
+        }
+    } else if num_blocks != size.div_ceil(DECMPFS_CHUNK_SIZE) {
+        return Err("its block count does not match its size".to_string());
+    }
+    let mut blocks = Vec::with_capacity(
+        usize::try_from(num_blocks).map_err(|_| "its block table is too large".to_string())?,
+    );
+    let mut entry = [0u8; 8];
+    for index in 0..num_blocks {
+        let at = data_offset
+            .checked_add(8)
+            .and_then(|base| {
+                index
+                    .checked_mul(8)
+                    .and_then(|delta| base.checked_add(delta))
+            })
+            .ok_or_else(|| "its block table offset overflows".to_string())?;
+        fork.read(image, volume, at, &mut entry)
+            .map_err(|error| error.to_string())?;
+        let offset = u64::from(u32::from_le_bytes([
+            entry[0], entry[1], entry[2], entry[3],
+        ]));
+        let length = u64::from(u32::from_le_bytes([
+            entry[4], entry[5], entry[6], entry[7],
+        ]));
+        if offset < table_end {
+            return Err("a resource block overlaps its block table".to_string());
+        }
+        if length == 0 || length > DECMPFS_CHUNK_SIZE + 1 {
+            return Err("a resource block has an invalid length".to_string());
+        }
+        if offset
+            .checked_add(length)
+            .is_none_or(|end| end > relative_len)
+        {
+            return Err("a resource block runs past its data section".to_string());
+        }
+        let physical = data_offset
+            .checked_add(4)
+            .and_then(|base| base.checked_add(offset))
+            .ok_or_else(|| "a resource block offset overflows".to_string())?;
+        blocks.push((physical, length));
+    }
+    Ok(blocks)
+}
+
+fn decmpfs_content(
+    path: &str,
+    attr: Option<&Attribute>,
+    resource: Option<&Fork>,
+    fallback_size: u64,
+    image: &mut Image,
+    volume: &Volume,
+) -> Result<(u64, Content)> {
+    let Some(attr) = attr else {
+        return Ok((
+            fallback_size,
+            Content::Unsupported(format!(
+                "the HFS+ file {path:?} is compressed with decmpfs but has no com.apple.decmpfs attribute"
+            )),
+        ));
+    };
+    if attr.data.len() < 16 {
+        return Ok((
+            fallback_size,
+            Content::Unsupported(format!(
+                "the HFS+ file {path:?} has a decmpfs attribute shorter than its header"
+            )),
+        ));
+    }
+    let Ok(header) = read_attribute_prefix(&attr.data, image, volume, 0, 16) else {
+        return Ok((
+            fallback_size,
+            Content::Unsupported(format!(
+                "the HFS+ file {path:?} has an unreadable decmpfs attribute"
+            )),
+        ));
+    };
+    if &header[0..4] != b"fpmc" {
+        return Ok((
+            fallback_size,
+            Content::Unsupported(format!(
+                "the HFS+ file {path:?} has an invalid decmpfs magic"
+            )),
+        ));
+    }
+    let compression_type = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
+    let size = u64::from_le_bytes([
+        header[8], header[9], header[10], header[11], header[12], header[13], header[14],
+        header[15],
+    ]);
+    let unsupported = |reason: String| -> Result<(u64, Content)> {
+        Ok((size, Content::Unsupported(reason)))
+    };
+    match compression_type {
+        1 => {
+            let available = attr.data.len() - 16;
+            if available < size {
+                return unsupported(format!(
+                    "the HFS+ compressed file {path:?} is shorter than its declared size"
+                ));
+            }
+            if size == 0 {
+                return Ok((0, Content::Empty));
+            }
+            Ok((
+                size,
+                Content::Decmpfs(DecmpfsContent {
+                    size,
+                    storage: DecmpfsStorage::InlineRaw {
+                        data: attr.data.clone(),
+                        offset: 16,
+                    },
+                }),
+            ))
+        }
+        3 => {
+            let available = attr.data.len() - 16;
+            if available == 0 {
+                if size == 0 {
+                    return Ok((0, Content::Empty));
+                }
+                return unsupported(format!(
+                    "the HFS+ compressed file {path:?} has no decmpfs payload"
+                ));
+            }
+            if size > DECMPFS_MAX_INLINE_SIZE {
+                return unsupported(format!(
+                    "the HFS+ compressed file {path:?} is too large to decode inline"
+                ));
+            }
+            let Ok(marker) = read_attribute_prefix(&attr.data, image, volume, 16, 1) else {
+                return unsupported(format!(
+                    "the HFS+ compressed file {path:?} has an unreadable decmpfs payload"
+                ));
+            };
+            if marker[0] & 0x0F == 0x0F {
+                let raw_len = available - 1;
+                if raw_len < size {
+                    return unsupported(format!(
+                        "the HFS+ compressed file {path:?} is shorter than its declared size"
+                    ));
+                }
+                if size == 0 {
+                    return Ok((0, Content::Empty));
+                }
+                Ok((
+                    size,
+                    Content::Decmpfs(DecmpfsContent {
+                        size,
+                        storage: DecmpfsStorage::InlineRaw {
+                            data: attr.data.clone(),
+                            offset: 17,
+                        },
+                    }),
+                ))
+            } else {
+                if available > DECMPFS_MAX_INLINE_PAYLOAD {
+                    return unsupported(format!(
+                        "the HFS+ compressed file {path:?} has an oversized decmpfs payload"
+                    ));
+                }
+                let Ok(payload_len) = usize::try_from(available) else {
+                    return unsupported(format!(
+                        "the HFS+ compressed file {path:?} has an oversized decmpfs payload"
+                    ));
+                };
+                let Ok(payload) =
+                    read_attribute_prefix(&attr.data, image, volume, 16, payload_len)
+                else {
+                    return unsupported(format!(
+                        "the HFS+ compressed file {path:?} has an unreadable decmpfs payload"
+                    ));
+                };
+                Ok((
+                    size,
+                    Content::Decmpfs(DecmpfsContent {
+                        size,
+                        storage: DecmpfsStorage::InlineZlib { payload },
+                    }),
+                ))
+            }
+        }
+        4 => {
+            let Some(fork) = resource else {
+                return unsupported(format!(
+                    "the HFS+ compressed file {path:?} has no resource fork for its decmpfs data"
+                ));
+            };
+            match parse_zlib_resource_blocks(fork, size, image, volume) {
+                Ok(blocks) => Ok((
+                    size,
+                    Content::Decmpfs(DecmpfsContent {
+                        size,
+                        storage: DecmpfsStorage::ResourceZlib {
+                            fork: fork.clone(),
+                            blocks,
+                        },
+                    }),
+                )),
+                Err(reason) => unsupported(format!(
+                    "the HFS+ compressed file {path:?} has an invalid decmpfs resource fork: {reason}"
+                )),
+            }
+        }
+        _ => unsupported(format!(
+            "the HFS+ file {path:?} uses unsupported decmpfs compression type {compression_type}"
+        )),
+    }
+}
+
+#[derive(Clone)]
 enum Content {
     Empty,
     Fork(Fork),
+    Blob(AttributeData),
+    Decmpfs(DecmpfsContent),
     Unsupported(String),
 }
 
@@ -1238,13 +1826,15 @@ struct FolderRecord {
 
 #[derive(Clone)]
 struct FileRecord {
+    id: u32,
     parent: u32,
     name: String,
     modified: Option<i64>,
     attributes: u32,
     data: ForkSpec,
+    resource: ForkSpec,
     compressed: bool,
-    hardlink: bool,
+    hardlink_ref: Option<u32>,
 }
 
 #[derive(Clone)]
@@ -1264,6 +1854,7 @@ struct CatalogBuilder {
     hfs_plus: bool,
     block_size: u64,
     codepage: Option<&'static Encoding>,
+    attributes: HashMap<u32, Vec<Attribute>>,
     folders: HashMap<u32, FolderRecord>,
     files: Vec<FileRecord>,
     files_by_id: HashMap<u32, usize>,
@@ -1274,6 +1865,7 @@ struct CatalogBuilder {
     entries: Vec<Entry>,
     members: Vec<Member>,
     visited_dirs: HashSet<u32>,
+    base_entries: usize,
 }
 
 impl CatalogBuilder {
@@ -1282,6 +1874,7 @@ impl CatalogBuilder {
             hfs_plus,
             block_size,
             codepage,
+            attributes: HashMap::new(),
             folders: HashMap::new(),
             files: Vec::new(),
             files_by_id: HashMap::new(),
@@ -1292,6 +1885,7 @@ impl CatalogBuilder {
             entries: Vec::new(),
             members: Vec::new(),
             visited_dirs: HashSet::new(),
+            base_entries: 0,
         }
     }
 
@@ -1348,8 +1942,10 @@ impl CatalogBuilder {
                 let file_type = need(data, 48, 4)?;
                 let creator = need(data, 52, 4)?;
                 let linked = file_type == b"hlnk".as_slice() && creator == b"hfs+".as_slice();
+                let hardlink_ref = linked.then(|| be32(data, 44)).transpose()?;
                 let compressed = owner_flags & 0x20 != 0;
                 let fork = hfsplus_fork_spec(&data[88..168], id, 0)?;
+                let resource = hfsplus_fork_spec(&data[168..248], id, RESOURCE_FORK_TYPE)?;
                 self.add_file(
                     parent,
                     name,
@@ -1357,8 +1953,9 @@ impl CatalogBuilder {
                     modified,
                     attributes,
                     fork,
+                    resource,
                     compressed,
-                    linked,
+                    hardlink_ref,
                 )
             }
             3 | 4 => {
@@ -1425,7 +2022,27 @@ impl CatalogBuilder {
                     id,
                     0,
                 )?;
-                self.add_file(parent, name, id, modified, 0, fork, false, false)
+                let resource_logical = be32(data, 36)?;
+                let resource_physical = be32(data, 40)?;
+                let resource = classic_fork_spec(
+                    need(data, 86, 12)?,
+                    resource_logical,
+                    resource_physical,
+                    self.block_size,
+                    id,
+                    RESOURCE_FORK_TYPE,
+                )?;
+                self.add_file(
+                    parent,
+                    name,
+                    id,
+                    modified,
+                    0,
+                    fork,
+                    resource,
+                    false,
+                    None,
+                )
             }
             3 | 4 => {
                 if name_len != 0 {
@@ -1496,8 +2113,9 @@ impl CatalogBuilder {
         modified: Option<i64>,
         attributes: u32,
         data: ForkSpec,
+        resource: ForkSpec,
         compressed: bool,
-        hardlink: bool,
+        hardlink_ref: Option<u32>,
     ) -> Result<()> {
         if id == 0 || parent == 0 || id == 2 {
             return Err(damaged("a catalog file has an invalid identifier"));
@@ -1509,13 +2127,15 @@ impl CatalogBuilder {
         }
         let index = self.files.len();
         self.files.push(FileRecord {
+            id,
             parent,
             name,
             modified,
             attributes,
             data,
+            resource,
             compressed,
-            hardlink,
+            hardlink_ref,
         });
         self.files_by_id.insert(id, index);
         self.children
@@ -1621,16 +2241,93 @@ impl CatalogBuilder {
             return Err(damaged("the catalog has no root folder"));
         }
         self.validate_threads()?;
+        let hardlinks = self.hardlink_targets();
         self.visited_dirs.insert(2);
-        self.walk_folder(2, "", 0, image, volume, extents_tree)?;
+        self.walk_folder(2, "", 0, &hardlinks, image, volume, extents_tree)?;
         let total = self.folders.len().saturating_sub(1) + self.files.len();
-        if self.entries.len() != total {
+        if self.base_entries != total {
             return Err(damaged(format!(
                 "{} catalog records are unreachable from the root folder",
-                total.saturating_sub(self.entries.len())
+                total.saturating_sub(self.base_entries)
             )));
         }
         Ok((self.entries, self.members))
+    }
+
+    fn hardlink_targets(&self) -> HashMap<u32, usize> {
+        let Some(metadata_id) = self
+            .folders
+            .iter()
+            .find(|(_, folder)| folder.parent == 2 && is_private_data_folder(&folder.name))
+            .map(|(&id, _)| id)
+        else {
+            return HashMap::new();
+        };
+        let mut targets = HashMap::new();
+        for (index, file) in self.files.iter().enumerate() {
+            if file.parent != metadata_id {
+                continue;
+            }
+            let Some(rest) = file.name.strip_prefix("iNode") else {
+                continue;
+            };
+            if rest.is_empty() || !rest.bytes().all(|byte| byte.is_ascii_digit()) {
+                continue;
+            }
+            if let Ok(reference) = rest.parse::<u32>() {
+                targets.entry(reference).or_insert(index);
+            }
+        }
+        targets
+    }
+
+    fn push_attributes(
+        &mut self,
+        path: &str,
+        id: u32,
+        modified: Option<i64>,
+        attributes: u32,
+    ) -> Result<()> {
+        let Some(attrs) = self.attributes.get(&id).cloned() else {
+            return Ok(());
+        };
+        for attr in attrs {
+            let name = sanitize_attr_name(&attr.name)?;
+            let size = attr.data.len();
+            self.push_entry(
+                format!("{path}:xattr:{name}"),
+                false,
+                size,
+                modified,
+                attributes,
+                Member {
+                    content: Content::Blob(attr.data),
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    fn push_resource(
+        &mut self,
+        path: &str,
+        fork: &Fork,
+        modified: Option<i64>,
+        attributes: u32,
+    ) -> Result<()> {
+        if fork.logical_size == 0 {
+            return Ok(());
+        }
+        self.push_entry(
+            format!("{path}:rsrc"),
+            false,
+            fork.logical_size,
+            modified,
+            attributes,
+            Member {
+                content: Content::Fork(fork.clone()),
+            },
+        )
     }
 
     fn walk_folder(
@@ -1638,6 +2335,7 @@ impl CatalogBuilder {
         id: u32,
         prefix: &str,
         depth: usize,
+        hardlinks: &HashMap<u32, usize>,
         image: &mut Image,
         volume: &Volume,
         extents_tree: &BTree,
@@ -1672,7 +2370,17 @@ impl CatalogBuilder {
                             content: Content::Empty,
                         },
                     )?;
-                    self.walk_folder(folder_id, &path, depth + 1, image, volume, extents_tree)?;
+                    self.base_entries += 1;
+                    self.push_attributes(&path, folder_id, folder.modified, folder.attributes)?;
+                    self.walk_folder(
+                        folder_id,
+                        &path,
+                        depth + 1,
+                        hardlinks,
+                        image,
+                        volume,
+                        extents_tree,
+                    )?;
                 }
                 Child::File(index) => {
                     let file = self
@@ -1681,36 +2389,279 @@ impl CatalogBuilder {
                         .cloned()
                         .ok_or_else(|| damaged("a catalog file record is missing"))?;
                     let path = join_path(prefix, &file.name);
-                    let size = file.data.logical_size;
-                    let content = if file.compressed {
-                        Content::Unsupported(format!(
-                            "the HFS+ file {path:?} is compressed with decmpfs"
-                        ))
-                    } else if file.hardlink {
-                        Content::Unsupported(format!(
-                            "the HFS+ hard link {path:?} is not supported"
-                        ))
-                    } else {
-                        Content::Fork(resolve_fork(
+                    let mut broken_link = None;
+                    let (source_id, source_file) = match file.hardlink_ref {
+                        Some(reference) => {
+                            if reference == 0 {
+                                broken_link = Some(format!(
+                                    "the HFS+ hard link {path:?} has an invalid link reference"
+                                ));
+                                (file.id, file.clone())
+                            } else if let Some(&target_index) = hardlinks.get(&reference) {
+                                let target = self
+                                    .files
+                                    .get(target_index)
+                                    .cloned()
+                                    .ok_or_else(|| {
+                                        damaged("a catalog file record is missing")
+                                    })?;
+                                if target.hardlink_ref.is_some() || target.id == file.id {
+                                    broken_link = Some(format!(
+                                        "the HFS+ hard link {path:?} forms a loop"
+                                    ));
+                                    (file.id, file.clone())
+                                } else {
+                                    (target.id, target)
+                                }
+                            } else {
+                                broken_link = Some(format!(
+                                    "the HFS+ hard link {path:?} has no indirect node iNode{reference}"
+                                ));
+                                (file.id, file.clone())
+                            }
+                        }
+                        None => (file.id, file.clone()),
+                    };
+                    let modified = source_file.modified;
+                    let attributes = source_file.attributes;
+                    let resource_fork = if source_file.resource.logical_size > 0
+                        || source_file.resource.total_blocks > 0
+                    {
+                        Some(resolve_fork(
                             image,
                             volume,
                             Some(extents_tree),
-                            &file.data,
+                            &source_file.resource,
                         )?)
+                    } else {
+                        None
+                    };
+                    let (size, content) = if let Some(reason) = broken_link {
+                        (0, Content::Unsupported(reason))
+                    } else if source_file.compressed {
+                        let attr = self.attributes.get(&source_id).and_then(|attrs| {
+                            attrs
+                                .iter()
+                                .find(|attr| attr.name == "com.apple.decmpfs")
+                        });
+                        decmpfs_content(
+                            &path,
+                            attr,
+                            resource_fork.as_ref(),
+                            source_file.data.logical_size,
+                            image,
+                            volume,
+                        )?
+                    } else {
+                        let fork = resolve_fork(
+                            image,
+                            volume,
+                            Some(extents_tree),
+                            &source_file.data,
+                        )?;
+                        (fork.logical_size, Content::Fork(fork))
                     };
                     self.push_entry(
-                        path,
+                        path.clone(),
                         false,
                         size,
-                        file.modified,
-                        file.attributes,
+                        modified,
+                        attributes,
                         Member { content },
                     )?;
+                    self.base_entries += 1;
+                    if let Some(fork) = &resource_fork {
+                        self.push_resource(&path, fork, modified, attributes)?;
+                    }
+                    self.push_attributes(&path, source_id, modified, attributes)?;
                 }
             }
         }
         Ok(())
     }
+}
+
+fn is_private_data_folder(name: &str) -> bool {
+    name.starts_with("\0\0\0\0HFS+ Private Data")
+        || name.starts_with("\u{2400}\u{2400}\u{2400}\u{2400}HFS+ Private Data")
+}
+
+fn sanitize_attr_name(raw: &str) -> Result<String> {
+    let mut name = String::with_capacity(raw.len());
+    for character in raw.chars() {
+        match character {
+            '/' => name.push(':'),
+            '\0' => name.push('\u{2400}'),
+            _ => name.push(character),
+        }
+    }
+    if name.is_empty() {
+        return Err(damaged("an HFS+ attribute has an empty name"));
+    }
+    Ok(name)
+}
+
+struct RawAttrRecord {
+    file_id: u32,
+    start_block: u32,
+    name: String,
+    data: Vec<u8>,
+}
+
+fn parse_attribute_key(key: &[u8]) -> Result<(u32, u32, String)> {
+    need(key, 0, 12)?;
+    let file_id = be32(key, 2)?;
+    let start_block = be32(key, 6)?;
+    let name_len = usize::from(be16(key, 10)?);
+    if name_len > MAX_ATTR_NAME_UNITS {
+        return Err(damaged(
+            "an HFS+ attribute key name is longer than 127 code units",
+        ));
+    }
+    let expected = 12usize
+        .checked_add(name_len * 2)
+        .ok_or_else(|| damaged("an HFS+ attribute key length overflows"))?;
+    if key.len() != expected {
+        return Err(damaged("an HFS+ attribute key has the wrong length"));
+    }
+    let units = attribute_key_units(key)?;
+    let name = String::from_utf16(&units)
+        .map_err(|_| damaged("an HFS+ attribute name contains an unpaired surrogate"))?;
+    Ok((file_id, start_block, name))
+}
+
+fn build_attributes(
+    records: Vec<RawAttrRecord>,
+    volume: &Volume,
+) -> Result<HashMap<u32, Vec<Attribute>>> {
+    let mut map: HashMap<u32, Vec<Attribute>> = HashMap::new();
+    let mut index = 0usize;
+    while index < records.len() {
+        let file_id = records[index].file_id;
+        let name = records[index].name.clone();
+        let start = index;
+        while index < records.len()
+            && records[index].file_id == file_id
+            && records[index].name == name
+        {
+            index += 1;
+        }
+        let group = &records[start..index];
+        let first = &group[0];
+        if first.data.len() < 4 {
+            return Err(damaged(
+                "an HFS+ attribute record is shorter than its type",
+            ));
+        }
+        match be32(&first.data, 0)? {
+            0x10 => {
+                if first.data.len() < 16 {
+                    return Err(damaged("an HFS+ inline attribute record is truncated"));
+                }
+                let size = be32(&first.data, 12)? as usize;
+                let value = need(&first.data, 16, size)?.to_vec();
+                map.entry(file_id).or_default().push(Attribute {
+                    name,
+                    data: AttributeData::Inline(value),
+                });
+            }
+            0x20 => {
+                if first.data.len() < 88 {
+                    return Err(damaged("an HFS+ fork attribute record is truncated"));
+                }
+                let spec = hfsplus_fork_spec(&first.data[8..88], 0, 0)?;
+                let mut extents = Vec::new();
+                let mut logical = 0u64;
+                append_extents(
+                    volume,
+                    &spec.initial,
+                    &mut logical,
+                    &mut extents,
+                    spec.total_blocks,
+                )?;
+                for record in &group[1..] {
+                    if record.data.len() < 4 {
+                        return Err(damaged(
+                            "an HFS+ attribute record is shorter than its type",
+                        ));
+                    }
+                    if be32(&record.data, 0)? != 0x30 {
+                        continue;
+                    }
+                    if record.data.len() < 72 {
+                        return Err(damaged("an HFS+ attribute extents record is truncated"));
+                    }
+                    if logical >= spec.total_blocks {
+                        break;
+                    }
+                    if u64::from(record.start_block) != logical {
+                        return Err(damaged(
+                            "an HFS+ attribute extents record has the wrong start block",
+                        ));
+                    }
+                    let bytes = &record.data[8..72];
+                    let mut entries = Vec::new();
+                    for extent in 0..8 {
+                        let start = u64::from(be32(bytes, extent * 8)?);
+                        let count = u64::from(be32(bytes, extent * 8 + 4)?);
+                        if count > 0 {
+                            entries.push((start, count));
+                        }
+                    }
+                    append_extents(
+                        volume,
+                        &entries,
+                        &mut logical,
+                        &mut extents,
+                        spec.total_blocks,
+                    )?;
+                }
+                if logical != spec.total_blocks {
+                    return Err(damaged(
+                        "an HFS+ attribute's extents do not cover its blocks",
+                    ));
+                }
+                let covered = logical
+                    .checked_mul(volume.block_size)
+                    .ok_or_else(|| damaged("an HFS+ attribute's byte size overflows"))?;
+                if spec.logical_size > covered {
+                    return Err(damaged(
+                        "an HFS+ attribute's logical size exceeds its extents",
+                    ));
+                }
+                map.entry(file_id).or_default().push(Attribute {
+                    name,
+                    data: AttributeData::Fork(Fork {
+                        logical_size: spec.logical_size,
+                        extents,
+                    }),
+                });
+            }
+            0x30 => {}
+            _ => {}
+        }
+    }
+    Ok(map)
+}
+
+fn parse_attribute_tree(
+    image: &mut Image,
+    volume: &Volume,
+    fork: Fork,
+) -> Result<HashMap<u32, Vec<Attribute>>> {
+    let tree = BTree::open(image, volume, fork, TreeFlavor::AttrHfsPlus, false)?;
+    let mut raw = Vec::new();
+    tree.walk_leaves(image, volume, &mut |key, data| {
+        let (file_id, start_block, name) = parse_attribute_key(key)?;
+        raw.push(RawAttrRecord {
+            file_id,
+            start_block,
+            name,
+            data: data.to_vec(),
+        });
+        Ok(())
+    })?;
+    build_attributes(raw, volume)
 }
 
 fn open_hfsplus(
@@ -1768,6 +2719,7 @@ fn open_hfsplus(
     let alloc_spec = hfsplus_fork_spec(need(&header, 112, 80)?, 6, 0)?;
     let ext_spec = hfsplus_fork_spec(need(&header, 192, 80)?, 3, 0)?;
     let cat_spec = hfsplus_fork_spec(need(&header, 272, 80)?, 4, 0)?;
+    let attr_spec = hfsplus_fork_spec(need(&header, 352, 80)?, 8, 0)?;
 
     let ext_fork = resolve_fork(image, &volume, None, &ext_spec)?;
     let ext_tree = BTree::open(image, &volume, ext_fork, TreeFlavor::ExtHfsPlus, hfsx)?;
@@ -1785,7 +2737,15 @@ fn open_hfsplus(
     alloc_fork.read(image, &volume, 0, &mut bitmap)?;
     volume.bitmap = bitmap;
 
+    let attributes = if attr_spec.total_blocks != 0 || attr_spec.logical_size != 0 {
+        let attr_fork = resolve_fork(image, &volume, Some(&ext_tree), &attr_spec)?;
+        parse_attribute_tree(image, &volume, attr_fork)?
+    } else {
+        HashMap::new()
+    };
+
     let mut builder = CatalogBuilder::new(true, block_size, codepage);
+    builder.attributes = attributes;
     cat_tree.walk_leaves(image, &volume, &mut |key, data| builder.record(key, data))?;
     let (entries, members) = builder.finish(image, &volume, &ext_tree)?;
     Ok((volume, entries, members))
@@ -1973,8 +2933,10 @@ impl Hfs {
         match &member.content {
             Content::Empty => Ok(()),
             Content::Unsupported(reason) => Err(Error::Unsupported(reason.clone())),
-            Content::Fork(fork) => {
-                fork.copy_range(image, volume, start, end, out)
+            Content::Fork(fork) => fork.copy_range(image, volume, start, end, out),
+            Content::Blob(data) => data.copy_range(image, volume, start, end, out),
+            Content::Decmpfs(decmpfs) => {
+                decmpfs.copy_range(image, volume, start, end, out)
             }
         }
     }

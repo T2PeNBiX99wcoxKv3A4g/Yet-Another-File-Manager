@@ -7,14 +7,18 @@
 //! index whose files point into a compact encoded-entry table.
 //!
 //! Read-only support covers versions 1-11: uncompressed entries and entries compressed with Zlib,
-//! Gzip or Zstd, including block-level range reads. Encrypted indexes, frozen indexes, encrypted
-//! members and codecs this crate does not borrow (Oodle, LZ4) are refused explicitly instead of
-//! handing back wrong bytes. IoStore (`.utoc`/`.ucas`) is not implemented yet.
+//! Gzip, Zstd or raw LZ4 blocks, including block-level range reads. Unreal encrypts the index (and
+//! the full directory index in modern paks) and individual members with AES-256-ECB; the key comes
+//! from [`OpenOptions::password`] as either 64 ASCII hex digits (an optional `0x` prefix and
+//! surrounding whitespace are accepted) or 32 raw bytes. Frozen indexes and codecs this crate does
+//! not borrow (Oodle) are refused explicitly instead of handing back wrong bytes. IoStore
+//! (`.utoc`/`.ucas`) is not implemented yet.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
+use aes::cipher::{BlockCipherDecrypt, KeyInit};
 use flate2::read::{GzDecoder, ZlibDecoder};
 use sha1::{Digest, Sha1};
 
@@ -37,6 +41,9 @@ const MAX_STRING: usize = 1 << 20;
 /// How much is read or written at a time while extracting a member.
 const CHUNK: usize = 64 * 1024;
 
+/// The AES block size Unreal uses for encrypted indexes, headers and members.
+const AES_BLOCK: usize = 16;
+
 /// The Unreal archive format this path names, if any.
 ///
 /// Paks have no magic at the start of the file: the signature lives in the footer, whose position
@@ -51,34 +58,50 @@ pub fn signature(path: &Path, _head: &[u8]) -> Option<Format> {
 }
 
 /// Opens a pak and builds its member index without decompressing anything.
-pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {
+pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
     let mut file = File::open(path)?;
     let length = file.metadata()?.len();
     let footer = read_footer(&mut file, length)?
         .ok_or_else(|| Error::Damaged("not an Unreal pak file".to_string()))?;
 
-    if footer.encrypted {
-        return Err(Error::Unsupported("encrypted Unreal pak index".to_string()));
-    }
     if footer.frozen {
         return Err(Error::Unsupported("frozen Unreal pak index".to_string()));
     }
 
+    let key = Key::from_password(options.password.as_deref());
+    let index_cipher = if footer.encrypted {
+        Some(aes_cipher(key.required()?)?)
+    } else {
+        None
+    };
+
     let index_size = usize::try_from(footer.index_size)
         .map_err(|_| Error::Damaged("the Unreal pak index is too large".to_string()))?;
-    let index = read_range(
+    let mut index = read_range(
         &mut file,
         footer.index_offset,
         index_size,
         footer.footer_start,
         "Unreal pak index",
     )?;
+    if let Some(cipher) = &index_cipher {
+        decrypt_index(cipher, &mut index, "index")?;
+    }
     verify_index_hash(&footer, &index)?;
 
-    let drafts = if footer.version >= 10 {
-        parse_modern(&footer, &mut file, &index)?
+    let parsed = if footer.version >= 10 {
+        parse_modern(&footer, &mut file, &index, index_cipher.as_ref())
     } else {
-        parse_legacy(&footer, &index)?
+        parse_legacy(&footer, &index)
+    };
+    let drafts = match parsed {
+        Ok(drafts) => drafts,
+        Err(Error::Damaged(_))
+            if footer.encrypted && footer.index_hash.iter().all(|&byte| byte == 0) =>
+        {
+            return Err(Error::WrongPassword);
+        }
+        Err(error) => return Err(error),
     };
 
     let mut entries = Vec::with_capacity(drafts.len());
@@ -94,7 +117,102 @@ pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {
         file,
         entries,
         members,
+        key,
+        key_validated: footer.encrypted,
     }))
+}
+
+/// What the caller supplied as the pak AES key.
+#[derive(Clone)]
+enum Key {
+    Absent,
+    Invalid,
+    Aes([u8; 32]),
+}
+
+impl Key {
+    fn from_password(password: Option<&str>) -> Self {
+        match password {
+            None => Key::Absent,
+            Some(password) => match parse_key(password) {
+                Some(key) => Key::Aes(key),
+                None => Key::Invalid,
+            },
+        }
+    }
+
+    fn required(&self) -> Result<&[u8; 32]> {
+        match self {
+            Key::Absent => Err(Error::PasswordRequired),
+            Key::Invalid => Err(Error::WrongPassword),
+            Key::Aes(key) => Ok(key),
+        }
+    }
+}
+
+/// Reads a 32-byte Unreal AES key given either as 64 ASCII hex digits (an optional `0x` prefix
+/// and surrounding whitespace are accepted) or as exactly 32 raw bytes.
+fn parse_key(password: &str) -> Option<[u8; 32]> {
+    let raw = password.as_bytes();
+    if raw.len() == 32 {
+        let mut key = [0u8; 32];
+        key.copy_from_slice(raw);
+        return Some(key);
+    }
+    let trimmed = password.trim();
+    let hex = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .unwrap_or(trimmed);
+    if hex.len() != 64 {
+        return None;
+    }
+    let mut key = [0u8; 32];
+    for (index, pair) in hex.as_bytes().chunks_exact(2).enumerate() {
+        let high = hex_digit(pair[0])?;
+        let low = hex_digit(pair[1])?;
+        key[index] = (high << 4) | low;
+    }
+    Some(key)
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn aes_cipher(key: &[u8; 32]) -> Result<aes::Aes256> {
+    aes::Aes256::new_from_slice(key).map_err(|_| Error::WrongPassword)
+}
+
+/// Decrypts a whole AES-256-ECB region in place.
+fn decrypt_blocks(cipher: &aes::Aes256, bytes: &mut [u8]) -> Result<()> {
+    if bytes.len() % AES_BLOCK != 0 {
+        return Err(damaged(
+            "an encrypted Unreal pak block is not a multiple of 16 bytes",
+        ));
+    }
+    for chunk in bytes.chunks_exact_mut(AES_BLOCK) {
+        let mut block = [0u8; AES_BLOCK];
+        block.copy_from_slice(chunk);
+        let block_ref: &mut aes::Block = (&mut block).into();
+        cipher.decrypt_block(block_ref);
+        chunk.copy_from_slice(&block);
+    }
+    Ok(())
+}
+
+fn decrypt_index(cipher: &aes::Aes256, bytes: &mut [u8], what: &str) -> Result<()> {
+    if bytes.len() % AES_BLOCK != 0 {
+        return Err(damaged(format!(
+            "the encrypted Unreal pak {what} is not a multiple of 16 bytes"
+        )));
+    }
+    decrypt_blocks(cipher, bytes)
 }
 
 /// Which footer layout the archive uses. Version 8 exists in two shapes: the early 4-name footer
@@ -305,9 +423,11 @@ fn verify_index_hash(footer: &Footer, index: &[u8]) -> Result<()> {
     hasher.update(index);
     let digest: [u8; 20] = hasher.finalize().into();
     if digest != footer.index_hash {
-        return Err(Error::Damaged(
-            "the Unreal pak index checksum does not match".to_string(),
-        ));
+        return if footer.encrypted {
+            Err(Error::WrongPassword)
+        } else {
+            Err(damaged("the Unreal pak index checksum does not match"))
+        };
     }
     Ok(())
 }
@@ -433,6 +553,7 @@ enum Codec {
     Zlib,
     Gzip,
     Zstd,
+    Lz4,
     Unsupported(String),
 }
 
@@ -442,7 +563,9 @@ impl Codec {
             Codec::Store => Method::Store,
             Codec::Zlib | Codec::Gzip => Method::Deflate,
             Codec::Zstd => Method::Zstd,
-            Codec::Unsupported(_) => Method::Unknown(raw.min(u32::from(u16::MAX)) as u16),
+            Codec::Lz4 | Codec::Unsupported(_) => {
+                Method::Unknown(raw.min(u32::from(u16::MAX)) as u16)
+            }
         }
     }
 }
@@ -464,6 +587,8 @@ struct DraftEntry {
 struct Member {
     data_offset: u64,
     size: u64,
+    /// How many bytes the member occupies on disk, including AES padding when encrypted.
+    stored_size: u64,
     codec: Codec,
     encrypted: bool,
     block_size: u32,
@@ -529,6 +654,16 @@ fn finish_entry(footer: &Footer, name: String, draft: DraftEntry) -> Result<(Ent
                 "the entry {name} has a compression block outside the file"
             )));
         }
+        if draft.encrypted {
+            let padded_end = start
+                .checked_add(align16(end - start)?)
+                .ok_or_else(|| damaged(format!("the entry {name} block overflows")))?;
+            if padded_end > footer.footer_start {
+                return Err(damaged(format!(
+                    "the entry {name} has a compression block outside the file"
+                )));
+            }
+        }
         blocks.push(Block { start, end });
     }
 
@@ -540,6 +675,16 @@ fn finish_entry(footer: &Footer, name: String, draft: DraftEntry) -> Result<(Ent
             return Err(damaged(format!(
                 "the entry {name} lies outside the Unreal pak file"
             )));
+        }
+        if draft.encrypted {
+            let padded_end = data_offset
+                .checked_add(align16(draft.compressed_size)?)
+                .ok_or_else(|| damaged(format!("the entry {name} block overflows")))?;
+            if padded_end > footer.footer_start {
+                return Err(damaged(format!(
+                    "the entry {name} has a compression block outside the file"
+                )));
+            }
         }
         blocks.push(Block {
             start: data_offset,
@@ -569,6 +714,7 @@ fn finish_entry(footer: &Footer, name: String, draft: DraftEntry) -> Result<(Ent
     let member = Member {
         data_offset,
         size: draft.size,
+        stored_size,
         codec: draft.codec,
         encrypted: draft.encrypted,
         block_size: draft.block_size,
@@ -731,6 +877,7 @@ fn resolve_codec(footer: &Footer, raw: u32) -> Codec {
                 "zlib" => Codec::Zlib,
                 "gzip" => Codec::Gzip,
                 "zstd" => Codec::Zstd,
+                "lz4" | "lz4hc" => Codec::Lz4,
                 other => Codec::Unsupported(if other.is_empty() {
                     format!("method {raw}")
                 } else {
@@ -746,6 +893,7 @@ fn parse_modern(
     footer: &Footer,
     file: &mut File,
     primary: &[u8],
+    index_cipher: Option<&aes::Aes256>,
 ) -> Result<Vec<(String, DraftEntry)>> {
     let mut cursor = Cursor::new(primary);
     let mount = cursor.fstring()?;
@@ -799,13 +947,16 @@ fn parse_modern(
 
     let directory_len = usize::try_from(directory_size)
         .map_err(|_| damaged("the Unreal pak directory index is too large"))?;
-    let directory = read_range(
+    let mut directory = read_range(
         file,
         directory_offset,
         directory_len,
         footer.footer_start,
         "full directory index",
     )?;
+    if let Some(cipher) = index_cipher {
+        decrypt_index(cipher, &mut directory, "full directory index")?;
+    }
     let mut directory_cursor = Cursor::new(&directory);
     let directory_count = directory_cursor.u32()? as usize;
     if directory_count > MAX_ENTRIES || directory_count > directory_cursor.remaining() / 8 {
@@ -990,6 +1141,10 @@ struct PakArchive {
     file: File,
     entries: Vec<Entry>,
     members: Vec<Member>,
+    key: Key,
+    /// True when the key opened an encrypted index, so a member decode failure means corruption
+    /// rather than a wrong key.
+    key_validated: bool,
 }
 
 impl Archive for PakArchive {
@@ -1007,7 +1162,15 @@ impl Archive for PakArchive {
             .get(index)
             .ok_or_else(|| damaged(format!("there is no member {index}")))?;
         let size = member.size;
-        read_member(&mut self.file, member, 0, size, out)
+        read_member(
+            &mut self.file,
+            member,
+            0,
+            size,
+            &self.key,
+            self.key_validated,
+            out,
+        )
     }
 
     fn extract_range(
@@ -1025,22 +1188,33 @@ impl Archive for PakArchive {
             return Ok(());
         }
         let want = (member.size - offset).min(len as u64);
-        read_member(&mut self.file, member, offset, want, out)
+        read_member(
+            &mut self.file,
+            member,
+            offset,
+            want,
+            &self.key,
+            self.key_validated,
+            out,
+        )
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn read_member(
     file: &mut File,
     member: &Member,
     offset: u64,
     want: u64,
+    key: &Key,
+    key_validated: bool,
     out: &mut dyn Write,
 ) -> Result<()> {
-    if member.encrypted {
-        return Err(Error::Unsupported(
-            "encrypted Unreal pak member".to_string(),
-        ));
-    }
+    let cipher_key = if member.encrypted {
+        Some(*key.required()?)
+    } else {
+        None
+    };
     if let Codec::Unsupported(name) = &member.codec {
         return Err(Error::Unsupported(format!("Unreal pak compression {name}")));
     }
@@ -1051,8 +1225,15 @@ fn read_member(
     if want == 0 {
         return Ok(());
     }
+    let cipher = match &cipher_key {
+        Some(key) => Some(aes_cipher(key)?),
+        None => None,
+    };
 
     if member.codec == Codec::Store {
+        if let Some(cipher) = &cipher {
+            return copy_encrypted(file, member, offset, want, cipher, out);
+        }
         let start = member
             .data_offset
             .checked_add(offset)
@@ -1106,10 +1287,48 @@ fn read_member(
             .end
             .checked_sub(block.start)
             .ok_or_else(|| damaged("a compressed member block has an invalid range"))?;
-        file.seek(SeekFrom::Start(block.start))?;
-        let source = (&mut *file).take(compressed_len);
         let verify_end = skip == 0 && take == block_full;
-        decode_block(&member.codec, source, skip, take, out, verify_end)?;
+
+        if let Some(cipher) = &cipher {
+            let encrypted_len = align16(compressed_len)?;
+            block
+                .start
+                .checked_add(encrypted_len)
+                .ok_or_else(|| damaged("a compressed member block overflows"))?;
+            file.seek(SeekFrom::Start(block.start))?;
+            let source = DecryptReader::new(
+                (&mut *file).take(encrypted_len),
+                compressed_len,
+                encrypted_len,
+                cipher,
+            );
+            let decoded = decode_block(
+                &member.codec,
+                source,
+                skip,
+                take,
+                block_full,
+                out,
+                verify_end,
+            );
+            match decoded {
+                Ok(()) => {}
+                Err(Error::Damaged(_)) if !key_validated => return Err(Error::WrongPassword),
+                Err(error) => return Err(error),
+            }
+        } else {
+            file.seek(SeekFrom::Start(block.start))?;
+            let source = (&mut *file).take(compressed_len);
+            decode_block(
+                &member.codec,
+                source,
+                skip,
+                take,
+                block_full,
+                out,
+                verify_end,
+            )?;
+        }
     }
     Ok(())
 }
@@ -1129,11 +1348,138 @@ fn copy_exact(file: &mut File, mut remaining: u64, out: &mut dyn Write) -> Resul
     Ok(())
 }
 
+/// Copies a range of an uncompressed but encrypted member, decrypting whole AES-ECB blocks around
+/// the requested slice.
+fn copy_encrypted(
+    file: &mut File,
+    member: &Member,
+    offset: u64,
+    want: u64,
+    cipher: &aes::Aes256,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let end = offset
+        .checked_add(want)
+        .ok_or_else(|| damaged("a member range overflows"))?;
+    let last_block = (end - 1) / AES_BLOCK as u64;
+    let cipher_end = last_block
+        .checked_add(1)
+        .and_then(|blocks| blocks.checked_mul(AES_BLOCK as u64))
+        .ok_or_else(|| damaged("a member block offset overflows"))?;
+    if cipher_end > member.stored_size {
+        return Err(damaged(
+            "an encrypted member range lies past its stored data",
+        ));
+    }
+
+    let mut buffer = vec![0u8; CHUNK];
+    let max_blocks = (CHUNK / AES_BLOCK) as u64;
+    let mut position = offset;
+    while position < end {
+        let block_index = position / AES_BLOCK as u64;
+        let block_start = block_index
+            .checked_mul(AES_BLOCK as u64)
+            .ok_or_else(|| damaged("a member block offset overflows"))?;
+        let skip = (position - block_start) as usize;
+        let blocks_left = last_block - block_index + 1;
+        let read_bytes = (blocks_left.min(max_blocks) as usize) * AES_BLOCK;
+        let file_at = member
+            .data_offset
+            .checked_add(block_start)
+            .ok_or_else(|| damaged("a member offset overflows"))?;
+        file.seek(SeekFrom::Start(file_at))?;
+        file.read_exact(&mut buffer[..read_bytes])
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::UnexpectedEof => damaged("an Unreal pak member is truncated"),
+                _ => Error::Io(error),
+            })?;
+        decrypt_blocks(cipher, &mut buffer[..read_bytes])?;
+        let take = (read_bytes - skip).min((end - position) as usize);
+        out.write_all(&buffer[skip..skip + take])?;
+        position += take as u64;
+    }
+    Ok(())
+}
+
+/// Reads only the encrypted bytes it needs from one compressed block, decrypting whole blocks and
+/// exposing exactly the unpadded compressed stream.
+struct DecryptReader<'a, R: Read> {
+    inner: io::Take<R>,
+    cipher: &'a aes::Aes256,
+    buffer: Vec<u8>,
+    pos: usize,
+    end: usize,
+    plain_remaining: u64,
+    encrypted_remaining: u64,
+}
+
+impl<'a, R: Read> DecryptReader<'a, R> {
+    fn new(
+        inner: io::Take<R>,
+        plain_len: u64,
+        encrypted_len: u64,
+        cipher: &'a aes::Aes256,
+    ) -> Self {
+        Self {
+            inner,
+            cipher,
+            buffer: vec![0u8; CHUNK],
+            pos: 0,
+            end: 0,
+            plain_remaining: plain_len,
+            encrypted_remaining: encrypted_len,
+        }
+    }
+
+    fn refill(&mut self) -> io::Result<()> {
+        let want = if self.encrypted_remaining < self.buffer.len() as u64 {
+            self.encrypted_remaining as usize
+        } else {
+            self.buffer.len()
+        };
+        if want == 0 {
+            self.pos = 0;
+            self.end = 0;
+            return Ok(());
+        }
+        self.inner.read_exact(&mut self.buffer[..want])?;
+        let cipher = self.cipher;
+        decrypt_blocks(cipher, &mut self.buffer[..want])
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
+        self.encrypted_remaining -= want as u64;
+        self.pos = 0;
+        self.end = want;
+        Ok(())
+    }
+}
+
+impl<R: Read> Read for DecryptReader<'_, R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if self.plain_remaining == 0 || out.is_empty() {
+            return Ok(0);
+        }
+        if self.pos >= self.end {
+            self.refill()?;
+            if self.pos >= self.end {
+                return Ok(0);
+            }
+        }
+        let available = self.end - self.pos;
+        let plain = usize::try_from(self.plain_remaining).unwrap_or(usize::MAX);
+        let take = available.min(out.len()).min(plain);
+        out[..take].copy_from_slice(&self.buffer[self.pos..self.pos + take]);
+        self.pos += take;
+        self.plain_remaining -= take as u64;
+        Ok(take)
+    }
+}
+
 fn decode_block<R: Read>(
     codec: &Codec,
     source: R,
     skip: u64,
     take: u64,
+    full: u64,
     out: &mut dyn Write,
     verify_end: bool,
 ) -> Result<()> {
@@ -1144,6 +1490,23 @@ fn decode_block<R: Read>(
             let mut decoder = zstd::stream::read::Decoder::new(source)?;
             pump(&mut decoder, skip, take, out, verify_end)
         }
+        Codec::Lz4 => {
+            let expected = usize::try_from(full)
+                .map_err(|_| damaged("an Unreal pak LZ4 block is too large"))?;
+            let decoded = lz4_decompress(source, expected)?;
+            let start = usize::try_from(skip)
+                .map_err(|_| damaged("an Unreal pak LZ4 block offset is too large"))?;
+            let len = usize::try_from(take)
+                .map_err(|_| damaged("an Unreal pak LZ4 block length is too large"))?;
+            let end = start
+                .checked_add(len)
+                .ok_or_else(|| damaged("a compressed member range overflows"))?;
+            let slice = decoded
+                .get(start..end)
+                .ok_or_else(|| damaged("an Unreal pak LZ4 block is shorter than declared"))?;
+            out.write_all(slice)?;
+            Ok(())
+        }
         Codec::Store => Err(Error::Other(
             "internal error: store is not a compressed block codec".to_string(),
         )),
@@ -1151,6 +1514,130 @@ fn decode_block<R: Read>(
             Err(Error::Unsupported(format!("Unreal pak compression {name}")))
         }
     }
+}
+
+/// Decodes one raw LZ4 block (the format written by `LZ4_compress_default`/HC, without a frame
+/// header or size prefix) into exactly `expected` bytes.
+fn lz4_decompress<R: Read>(mut source: R, expected: usize) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(expected)
+        .map_err(|_| damaged("an Unreal pak LZ4 block is too large to hold in memory"))?;
+    let mut token = match lz4_byte(&mut source)? {
+        Some(byte) => byte,
+        None => {
+            return if expected == 0 {
+                Ok(out)
+            } else {
+                Err(damaged("an Unreal pak LZ4 block is empty but declares output"))
+            };
+        }
+    };
+    let mut literals = [0u8; 4096];
+    loop {
+        let literal_len = lz4_length(&mut source, usize::from(token >> 4))?;
+        if out
+            .len()
+            .checked_add(literal_len)
+            .is_none_or(|len| len > expected)
+        {
+            return Err(damaged(
+                "an Unreal pak LZ4 block expands past its declared size",
+            ));
+        }
+        let mut remaining = literal_len;
+        while remaining > 0 {
+            let take = remaining.min(literals.len());
+            lz4_read_exact(&mut source, &mut literals[..take])?;
+            out.extend_from_slice(&literals[..take]);
+            remaining -= take;
+        }
+
+        let offset_low = match lz4_byte(&mut source)? {
+            Some(byte) => byte,
+            None => break,
+        };
+        let offset = usize::from(u16::from_le_bytes([offset_low, lz4_required(&mut source)?]));
+        if offset == 0 || offset > out.len() {
+            return Err(damaged(
+                "an Unreal pak LZ4 match points before the output",
+            ));
+        }
+        let match_len = lz4_length(&mut source, usize::from(token & 0x0f))?
+            .checked_add(4)
+            .ok_or_else(|| damaged("an Unreal pak LZ4 match length overflows"))?;
+        if out
+            .len()
+            .checked_add(match_len)
+            .is_none_or(|len| len > expected)
+        {
+            return Err(damaged(
+                "an Unreal pak LZ4 block expands past its declared size",
+            ));
+        }
+        for _ in 0..match_len {
+            let byte = out[out.len() - offset];
+            out.push(byte);
+        }
+
+        token = match lz4_byte(&mut source)? {
+            Some(byte) => byte,
+            None => break,
+        };
+    }
+    if out.len() != expected {
+        return Err(damaged(format!(
+            "an Unreal pak LZ4 block expanded to {} bytes, expected {expected}",
+            out.len()
+        )));
+    }
+    Ok(out)
+}
+
+fn lz4_byte<R: Read>(source: &mut R) -> Result<Option<u8>> {
+    let mut byte = [0u8; 1];
+    loop {
+        match source.read(&mut byte) {
+            Ok(0) => return Ok(None),
+            Ok(_) => return Ok(Some(byte[0])),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(decode_error(error)),
+        }
+    }
+}
+
+fn lz4_required<R: Read>(source: &mut R) -> Result<u8> {
+    lz4_byte(source)?.ok_or_else(|| {
+        damaged("an Unreal pak LZ4 block ends in the middle of a sequence")
+    })
+}
+
+fn lz4_length<R: Read>(source: &mut R, base: usize) -> Result<usize> {
+    if base != 15 {
+        return Ok(base);
+    }
+    let mut length = base;
+    loop {
+        let extra = usize::from(lz4_required(source)?);
+        length = length
+            .checked_add(extra)
+            .ok_or_else(|| damaged("an Unreal pak LZ4 length overflows"))?;
+        if extra != 255 {
+            return Ok(length);
+        }
+    }
+}
+
+fn lz4_read_exact<R: Read>(source: &mut R, buffer: &mut [u8]) -> Result<()> {
+    let mut filled = 0;
+    while filled < buffer.len() {
+        match source.read(&mut buffer[filled..]) {
+            Ok(0) => return Err(damaged("an Unreal pak LZ4 literal run is cut short")),
+            Ok(read) => filled += read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(decode_error(error)),
+        }
+    }
+    Ok(())
 }
 
 fn pump<R: Read>(

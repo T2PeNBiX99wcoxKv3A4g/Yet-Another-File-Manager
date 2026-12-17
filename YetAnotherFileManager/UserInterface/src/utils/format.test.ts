@@ -28,6 +28,17 @@ describe("archive paths", () => {
         "N:\\archive.unity3d",
         "N:\\archive.unitypackage",
         "N:\\archive.hex",
+        "N:\\archive.utoc",
+        "N:\\archive.rpf",
+        "N:\\archive.bsa",
+        "N:\\archive.ba2",
+        "N:\\archive.mpq",
+        "N:\\archive.pck",
+        "N:\\archive.rpa",
+        "N:\\archive.asar",
+        "N:\\archive.rgss3a",
+        "N:\\archive.xp3",
+        "N:\\archive.lz4",
     ])("recognizes %s as an archive", (path) => {
         expect(isArchivePath(path)).toBe(true);
         expect(isArchiveLocation(path)).toBe(true);

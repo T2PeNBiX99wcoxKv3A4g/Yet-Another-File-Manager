@@ -10,6 +10,7 @@ pub mod deflate;
 pub mod deflate64;
 pub mod filters;
 pub mod lha;
+pub mod lz4;
 pub mod lzma;
 pub mod lzma2;
 pub mod lzx;

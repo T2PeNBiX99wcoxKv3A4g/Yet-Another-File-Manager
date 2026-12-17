@@ -8,9 +8,10 @@
 //!
 //! The reader exposes one directory per sectioned FFS file, named by its UI section when it has one
 //! and by its GUID otherwise, with its sections as members underneath. Raw files are plain members.
-//! Nested firmware volumes and LZMA-compressed sections are unpacked into the same tree; standard
-//! EFI compression and unknown GUID-defined sections are listed with their payload size and report
-//! [`Error::Unsupported`] when extracted instead of being silently dropped.
+//! Nested firmware volumes, EFI standard/Tiano-compressed sections and LZMA-compressed sections
+//! are unpacked into the same tree; unknown compression types and unknown GUID-defined sections
+//! are listed with their payload size and report [`Error::Unsupported`] when extracted instead of
+//! being silently dropped.
 //!
 //! A UEFI capsule (EFI_CAPSULE_HEADER) is a GUID, a header size, flags and an image size followed by
 //! the capsule image. When the image begins with a firmware volume its files are exposed directly;
@@ -998,12 +999,23 @@ fn parse_compression(
             let children = parse_sections(ctx, &inner_storage, 0, length, depth + 1)?;
             Ok(Node::directory("compressed".to_string(), attrs, children))
         }
-        1 => Ok(Node::unsupported(
-            "compressed".to_string(),
-            uncompressed,
-            "EFI standard compression is not supported".to_string(),
-            attrs,
-        )),
+        1 => {
+            if data_len > DECOMPRESS_LIMIT {
+                return Err(damaged("the standard compressed section input is too large"));
+            }
+            let payload = ctx.read_vec(
+                storage,
+                section_offset + data_offset,
+                usize_from_u64(data_len, "a standard compressed section")?,
+            )?;
+            let children = parse_standard_sections(
+                ctx,
+                &payload,
+                u64::from(uncompressed),
+                depth + 1,
+            )?;
+            Ok(Node::directory("compressed".to_string(), attrs, children))
+        }
         other => Ok(Node::unsupported(
             "compressed".to_string(),
             uncompressed,
@@ -1106,6 +1118,463 @@ fn lzma_error(error: Error) -> Error {
         Error::Damaged(message) => Error::Damaged(message),
         other => Error::Damaged(format!("the LZMA stream is damaged: {other}")),
     }
+}
+
+// EFI standard / Tiano compression: an 8-byte size header followed by an MSB-first bit stream of
+// blocks with canonical Huffman tables for literals/lengths, positions and code lengths.
+const TIANO_NC: usize = 510;
+const TIANO_NPT: usize = 31;
+const TIANO_NT: usize = 19;
+const TIANO_MAXNP: usize = 31;
+const TIANO_CBIT: u16 = 9;
+const TIANO_TBIT: u16 = 5;
+const TIANO_THRESHOLD: usize = 3;
+
+fn tiano_bad_table() -> Error {
+    Error::Damaged("a standard compressed section has a corrupt Huffman table".to_string())
+}
+
+struct TianoBits<'a> {
+    data: &'a [u8],
+    pos: usize,
+    bit_count: u16,
+    bit_buf: u32,
+    sub_bit_buf: u32,
+}
+
+impl<'a> TianoBits<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self {
+            data,
+            pos: 0,
+            bit_count: 0,
+            bit_buf: 0,
+            sub_bit_buf: 0,
+        }
+    }
+
+    fn fill_buf(&mut self, num_bits: u16) {
+        let mut num_bits = num_bits;
+        self.bit_buf = (u64::from(self.bit_buf) << num_bits) as u32;
+        while num_bits > self.bit_count {
+            num_bits -= self.bit_count;
+            self.bit_buf |= ((u64::from(self.sub_bit_buf) << num_bits) & 0xFFFF_FFFF) as u32;
+            if self.pos < self.data.len() {
+                self.sub_bit_buf = u32::from(self.data[self.pos]);
+                self.pos += 1;
+                self.bit_count = 8;
+            } else {
+                self.sub_bit_buf = 0;
+                self.bit_count = 8;
+            }
+        }
+        self.bit_count -= num_bits;
+        self.bit_buf |= self.sub_bit_buf >> self.bit_count;
+    }
+
+    fn get_bits(&mut self, num_bits: u16) -> u32 {
+        if num_bits == 0 {
+            return 0;
+        }
+        let out = self.bit_buf >> (32 - u32::from(num_bits));
+        self.fill_buf(num_bits);
+        out
+    }
+}
+
+struct HufTable {
+    num_char: usize,
+    table_bits: u32,
+    lengths: Vec<u8>,
+    table: Vec<u16>,
+    left: Vec<u16>,
+    right: Vec<u16>,
+    single: Option<u16>,
+}
+
+impl HufTable {
+    fn single(num_char: usize, table_bits: u32, symbol: u16) -> Self {
+        Self {
+            num_char,
+            table_bits,
+            lengths: vec![0u8; num_char],
+            table: vec![symbol; 1usize << table_bits],
+            left: Vec::new(),
+            right: Vec::new(),
+            single: Some(symbol),
+        }
+    }
+
+    fn build(num_char: usize, table_bits: u32, bit_len: &[u8]) -> Result<Self> {
+        if bit_len.len() < num_char {
+            return Err(tiano_bad_table());
+        }
+        let lengths = bit_len[..num_char].to_vec();
+        let mut count = [0u32; 17];
+        for &length in &lengths {
+            if length > 16 {
+                return Err(tiano_bad_table());
+            }
+            count[length as usize] += 1;
+        }
+        let mut start = [0u32; 18];
+        for index in 1..=16 {
+            start[index + 1] = start[index]
+                .checked_add(count[index] << (16 - index))
+                .ok_or_else(tiano_bad_table)?;
+        }
+        if start[17] != 1 << 16 {
+            return Err(tiano_bad_table());
+        }
+        let table_len = 1usize << table_bits;
+        let mut table = vec![0u16; table_len];
+        let mut left = vec![0u16; 2 * num_char - 1];
+        let mut right = vec![0u16; 2 * num_char - 1];
+        let ju_bits = 16 - table_bits;
+        let mut weight = [0u32; 17];
+        for index in 1..=table_bits as usize {
+            start[index] >>= ju_bits;
+            weight[index] = 1u32 << (table_bits as usize - index);
+        }
+        for index in table_bits as usize + 1..=16 {
+            weight[index] = 1u32 << (16 - index);
+        }
+        let mask = 1u32 << (15 - table_bits as usize);
+        let mut avail = num_char;
+
+        #[derive(Clone, Copy)]
+        enum Slot {
+            Table(usize),
+            Left(usize),
+            Right(usize),
+        }
+
+        for (ch, &length) in lengths.iter().enumerate() {
+            let length = length as usize;
+            if length == 0 {
+                continue;
+            }
+            let next = start[length]
+                .checked_add(weight[length])
+                .ok_or_else(tiano_bad_table)?;
+            if length <= table_bits as usize {
+                if start[length] >= next || next > table_len as u32 {
+                    return Err(tiano_bad_table());
+                }
+                for entry in &mut table[start[length] as usize..next as usize] {
+                    *entry = ch as u16;
+                }
+            } else {
+                let mut index3 = start[length];
+                let first = (index3 >> ju_bits) as usize;
+                if first >= table_len {
+                    return Err(tiano_bad_table());
+                }
+                let mut slot = Slot::Table(first);
+                let mut steps = length - table_bits as usize;
+                while steps > 0 {
+                    let current = match slot {
+                        Slot::Table(at) => table[at],
+                        Slot::Left(at) => left[at],
+                        Slot::Right(at) => right[at],
+                    };
+                    let node = if current == 0 {
+                        if avail >= left.len() {
+                            return Err(tiano_bad_table());
+                        }
+                        left[avail] = 0;
+                        right[avail] = 0;
+                        let node = avail as u16;
+                        avail += 1;
+                        match slot {
+                            Slot::Table(at) => table[at] = node,
+                            Slot::Left(at) => left[at] = node,
+                            Slot::Right(at) => right[at] = node,
+                        }
+                        node
+                    } else {
+                        if current < num_char as u16 {
+                            return Err(tiano_bad_table());
+                        }
+                        current
+                    };
+                    slot = if index3 & mask != 0 {
+                        Slot::Right(node as usize)
+                    } else {
+                        Slot::Left(node as usize)
+                    };
+                    index3 <<= 1;
+                    steps -= 1;
+                }
+                match slot {
+                    Slot::Table(at) => table[at] = ch as u16,
+                    Slot::Left(at) => left[at] = ch as u16,
+                    Slot::Right(at) => right[at] = ch as u16,
+                }
+            }
+            start[length] = next;
+        }
+        Ok(Self {
+            num_char,
+            table_bits,
+            lengths,
+            table,
+            left,
+            right,
+            single: None,
+        })
+    }
+
+    fn decode(&self, bits: &mut TianoBits<'_>) -> Result<u16> {
+        if let Some(symbol) = self.single {
+            return Ok(symbol);
+        }
+        let index = (bits.bit_buf >> (32 - self.table_bits)) as usize;
+        let mut value = *self.table.get(index).ok_or_else(tiano_bad_table)?;
+        if value as usize >= self.num_char {
+            let mut mask = 1u32 << (31 - self.table_bits);
+            loop {
+                let at = value as usize;
+                if at >= self.left.len() {
+                    return Err(tiano_bad_table());
+                }
+                value = if bits.bit_buf & mask != 0 {
+                    self.right[at]
+                } else {
+                    self.left[at]
+                };
+                mask >>= 1;
+                if (value as usize) < self.num_char {
+                    break;
+                }
+                if mask == 0 {
+                    return Err(tiano_bad_table());
+                }
+            }
+        }
+        let symbol = value as usize;
+        if symbol >= self.lengths.len() {
+            return Err(tiano_bad_table());
+        }
+        let length = self.lengths[symbol];
+        if length == 0 {
+            return Err(tiano_bad_table());
+        }
+        bits.fill_buf(u16::from(length));
+        Ok(value)
+    }
+}
+
+fn read_pt_len(
+    bits: &mut TianoBits<'_>,
+    num_char: usize,
+    nbit: u16,
+    special: Option<usize>,
+) -> Result<HufTable> {
+    let number = bits.get_bits(nbit) as usize;
+    if number == 0 {
+        let symbol = bits.get_bits(nbit) as u16;
+        if usize::from(symbol) >= num_char {
+            return Err(tiano_bad_table());
+        }
+        return Ok(HufTable::single(num_char, 8, symbol));
+    }
+    let mut lengths = vec![0u8; TIANO_NPT];
+    let mut index = 0usize;
+    while index < number && index < TIANO_NPT {
+        let first = bits.get_bits(3) as usize;
+        let mut code_length = first;
+        if first == 7 {
+            loop {
+                if bits.get_bits(1) == 0 {
+                    break;
+                }
+                code_length += 1;
+                if code_length > 16 {
+                    return Err(tiano_bad_table());
+                }
+            }
+        }
+        lengths[index] = code_length as u8;
+        index += 1;
+        if Some(index) == special {
+            let mut zeros = bits.get_bits(2) as usize;
+            while zeros > 0 && index < TIANO_NPT {
+                lengths[index] = 0;
+                index += 1;
+                zeros -= 1;
+            }
+        }
+    }
+    while index < num_char && index < TIANO_NPT {
+        lengths[index] = 0;
+        index += 1;
+    }
+    HufTable::build(num_char, 8, &lengths)
+}
+
+fn read_clen(bits: &mut TianoBits<'_>, extra: &HufTable) -> Result<HufTable> {
+    let number = bits.get_bits(TIANO_CBIT) as usize;
+    if number == 0 {
+        let symbol = bits.get_bits(TIANO_CBIT) as u16;
+        if usize::from(symbol) >= TIANO_NC {
+            return Err(tiano_bad_table());
+        }
+        return Ok(HufTable::single(TIANO_NC, 12, symbol));
+    }
+    let mut lengths = vec![0u8; TIANO_NC];
+    let mut index = 0usize;
+    while index < number && index < TIANO_NC {
+        let symbol = extra.decode(bits)? as usize;
+        if symbol <= 2 {
+            let count = match symbol {
+                0 => 1,
+                1 => bits.get_bits(4) as usize + 3,
+                _ => bits.get_bits(TIANO_CBIT) as usize + 20,
+            };
+            index = (index + count).min(TIANO_NC);
+        } else {
+            let length = symbol - 2;
+            if length > 16 {
+                return Err(tiano_bad_table());
+            }
+            lengths[index] = length as u8;
+            index += 1;
+        }
+    }
+    HufTable::build(TIANO_NC, 12, &lengths)
+}
+
+fn decode_p(bits: &mut TianoBits<'_>, table: &HufTable) -> Result<usize> {
+    let value = u32::from(table.decode(bits)?);
+    if value <= 1 {
+        return Ok(value as usize);
+    }
+    let extra = value - 1;
+    let position = (1u32 << extra) + bits.get_bits(extra as u16);
+    Ok(position as usize)
+}
+
+fn decode_tiano(payload: &[u8], pbit: u32) -> Result<Vec<u8>> {
+    if payload.len() < 8 {
+        return Err(damaged(
+            "the standard compressed stream is shorter than its header",
+        ));
+    }
+    let compressed_size = u64::from(u32::from_le_bytes(
+        payload[0..4].try_into().expect("four bytes"),
+    ));
+    let original_size = u64::from(u32::from_le_bytes(
+        payload[4..8].try_into().expect("four bytes"),
+    ));
+    if original_size > DECOMPRESS_LIMIT {
+        return Err(damaged(
+            "the standard compressed section expands past the reader limit",
+        ));
+    }
+    let compressed_size =
+        usize_from_u64(compressed_size, "a standard compressed stream")?;
+    if compressed_size > payload.len() - 8 {
+        return Err(damaged(
+            "the standard compressed stream is shorter than its header claims",
+        ));
+    }
+    let original_size = usize_from_u64(original_size, "a standard compressed section")?;
+    if original_size == 0 {
+        return Ok(Vec::new());
+    }
+    let mut bits = TianoBits::new(&payload[8..8 + compressed_size]);
+    bits.fill_buf(32);
+    let mut out = Vec::new();
+    let mut block_size = 0u16;
+    let mut c_table: Option<HufTable> = None;
+    let mut p_table: Option<HufTable> = None;
+    while out.len() < original_size {
+        if block_size == 0 {
+            block_size = bits.get_bits(16) as u16;
+            let extra = read_pt_len(&mut bits, TIANO_NT, TIANO_TBIT, Some(3))?;
+            let c = read_clen(&mut bits, &extra)?;
+            let p = read_pt_len(&mut bits, TIANO_MAXNP, pbit as u16, None)?;
+            c_table = Some(c);
+            p_table = Some(p);
+        }
+        block_size = block_size.wrapping_sub(1);
+        let c_table = c_table
+            .as_ref()
+            .ok_or_else(|| damaged("the standard compressed stream has no block header"))?;
+        let p_table = p_table
+            .as_ref()
+            .ok_or_else(|| damaged("the standard compressed stream has no block header"))?;
+        let symbol = c_table.decode(&mut bits)? as usize;
+        if symbol < 256 {
+            out.push(symbol as u8);
+        } else {
+            let length = symbol - (256 - TIANO_THRESHOLD);
+            let distance = decode_p(&mut bits, p_table)?
+                .checked_add(1)
+                .ok_or_else(|| damaged("a standard compressed match overflows"))?;
+            let mut source = out.len().checked_sub(distance).ok_or_else(|| {
+                damaged("a standard compressed match points before the output")
+            })?;
+            for _ in 0..length {
+                if out.len() >= original_size {
+                    break;
+                }
+                let byte = *out
+                    .get(source)
+                    .ok_or_else(|| damaged("a standard compressed match runs past the output"))?;
+                out.push(byte);
+                source += 1;
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn decode_standard_candidate(payload: &[u8], expected: u64, pbit: u32) -> Result<Vec<u8>> {
+    let decoded = decode_tiano(payload, pbit)?;
+    if decoded.len() as u64 != expected {
+        return Err(damaged(
+            "the standard compressed section size does not match its header",
+        ));
+    }
+    Ok(decoded)
+}
+
+fn parse_standard_sections(
+    ctx: &mut Ctx<'_>,
+    payload: &[u8],
+    expected: u64,
+    depth: usize,
+) -> Result<Vec<Node>> {
+    // EFI standard compression uses a 4-bit position table size; some Tiano tools emit 5 bits.
+    // Try the standard width first and fall back when the stream or its sections do not decode.
+    let entries_before = ctx.entries;
+    let mut first_error = None;
+    for pbit in [4u32, 5] {
+        let decoded = match decode_standard_candidate(payload, expected, pbit) {
+            Ok(decoded) => decoded,
+            Err(error) => {
+                first_error.get_or_insert(error);
+                continue;
+            }
+        };
+        let length = decoded.len() as u64;
+        let nested_storage = Storage::Memory {
+            data: Arc::new(decoded),
+            base: 0,
+        };
+        ctx.entries = entries_before;
+        match parse_sections(ctx, &nested_storage, 0, length, depth) {
+            Ok(children) => return Ok(children),
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    Err(first_error.unwrap_or_else(|| {
+        damaged("the standard compressed section does not contain a section stream")
+    }))
 }
 
 fn find_ui_name(nodes: &[Node]) -> Option<String> {

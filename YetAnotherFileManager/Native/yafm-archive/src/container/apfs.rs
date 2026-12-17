@@ -5,11 +5,14 @@
 //! maps resolve those virtual OIDs to physical blocks; a volume superblock (`APSB`) then points at
 //! the volume's own object map and the root of its file-system B-tree.
 //!
-//! This reader handles the ordinary single-volume, unencrypted, unsealed layout: the newest valid
-//! superblock in the checkpoint descriptor area is mounted, the volume's B-tree is walked, and
-//! inodes, directory records, file extents and embedded symlink attributes are turned into archive
-//! entries. Fusion, encrypted, sealed, compressed and dataless data are refused explicitly so no
-//! member ever comes back with the wrong bytes.
+//! This reader handles ordinary unencrypted, unsealed volumes: the newest valid superblock in the
+//! checkpoint descriptor area is mounted, every volume's B-tree is walked, and inodes, directory
+//! records, file extents and embedded symlink attributes are turned into archive entries.
+//! Containers with one volume keep their original paths; containers with several volumes prefix
+//! each volume's entries with its volume name (or `volume<N>` when unnamed). Unsupported volumes in
+//! a multi-volume container are listed as unsupported members instead of being silently omitted.
+//! Fusion, encrypted, sealed, compressed and dataless data are refused explicitly so no member ever
+//! comes back with the wrong bytes.
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -92,6 +95,8 @@ const APFS_SF_DATALESS: u32 = 0x4000_0000;
 const INODE_HAS_UNCOMPRESSED_SIZE: u64 = 0x0004_0000;
 
 const ROOT_DIR_INO_NUM: u64 = 2;
+const VOLUME_NAME_OFFSET: usize = 704;
+const VOLUME_NAME_LEN: usize = 256;
 const DEPTH_LIMIT: usize = 64;
 const COPY_CHUNK: usize = 64 * 1024;
 
@@ -1081,7 +1086,7 @@ impl EntryBuilder {
     }
 }
 
-fn build_entries(data: &TreeData) -> Result<(Vec<Entry>, Vec<Member>)> {
+fn build_entries(data: &TreeData) -> Result<(Vec<Entry>, Vec<Member>, Inode)> {
     let root = data
         .inodes
         .get(&ROOT_DIR_INO_NUM)
@@ -1091,6 +1096,7 @@ fn build_entries(data: &TreeData) -> Result<(Vec<Entry>, Vec<Member>)> {
             "the APFS root inode is not a directory".to_string(),
         ));
     }
+    let root = root.clone();
     let mut builder = EntryBuilder::new();
     let mut visited = HashSet::new();
     visited.insert(ROOT_DIR_INO_NUM);
@@ -1102,7 +1108,7 @@ fn build_entries(data: &TreeData) -> Result<(Vec<Entry>, Vec<Member>)> {
         &mut visited,
         &mut builder,
     )?;
-    Ok((builder.entries, builder.members))
+    Ok((builder.entries, builder.members, root))
 }
 
 fn add_directory(
@@ -1317,14 +1323,17 @@ impl Apfs {
         let entry = entries
             .get(index)
             .ok_or_else(|| Error::Damaged(format!("there is no member {index}")))?;
+        let member = members
+            .get(index)
+            .ok_or_else(|| Error::Damaged(format!("there is no member {index}")))?;
+        if let Content::Unsupported(reason) = &member.content {
+            return Err(Error::Unsupported(reason.clone()));
+        }
         let size = entry.size;
         if start >= size {
             return Ok(());
         }
         let end = start.saturating_add(limit).min(size);
-        let member = members
-            .get(index)
-            .ok_or_else(|| Error::Damaged(format!("there is no member {index}")))?;
         match &member.content {
             Content::Empty => Ok(()),
             Content::Inline(bytes) => {
@@ -1458,7 +1467,136 @@ fn read_exact_at(file: &mut File, length: u64, offset: u64, bytes: &mut [u8]) ->
     })
 }
 
-/// Opens an APFS container image and walks its single volume's file-system tree.
+enum VolumeMount {
+    Mounted {
+        entries: Vec<Entry>,
+        members: Vec<Member>,
+        root: Inode,
+    },
+    Unsupported {
+        reason: String,
+    },
+}
+
+fn read_volume_superblock(
+    disk: &mut Disk,
+    container_omap: &Omap,
+    volume_oid: u64,
+) -> Result<Vec<u8>> {
+    let volume_entry = omap_lookup(disk, container_omap, volume_oid)?.ok_or_else(|| {
+        Error::Damaged(format!(
+            "the APFS volume superblock for OID {volume_oid} is missing"
+        ))
+    })?;
+    let volume_block = disk.read_object(volume_entry.paddr)?;
+    if le32(&volume_block, 32) != APFS_MAGIC {
+        return Err(Error::Damaged(
+            "the APFS volume superblock has the wrong magic".to_string(),
+        ));
+    }
+    if le32(&volume_block, 24) & OBJECT_TYPE_MASK != OBJECT_TYPE_FS {
+        return Err(Error::Damaged(
+            "the APFS volume superblock has the wrong object type".to_string(),
+        ));
+    }
+    Ok(volume_block)
+}
+
+fn volume_name(block: &[u8]) -> Option<String> {
+    let field = block.get(VOLUME_NAME_OFFSET..VOLUME_NAME_OFFSET + VOLUME_NAME_LEN)?;
+    let end = field
+        .iter()
+        .position(|&byte| byte == 0)
+        .unwrap_or(field.len());
+    if end == 0 {
+        return None;
+    }
+    let name = String::from_utf8_lossy(&field[..end]);
+    let trimmed = name.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn volume_prefix(name: Option<&str>, index: usize, used: &mut HashSet<String>) -> String {
+    let cleaned = name
+        .unwrap_or("")
+        .chars()
+        .map(|c| {
+            if c.is_control() || c == '/' || c == '\\' {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect::<String>();
+    let cleaned = cleaned.trim();
+    let base = if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        format!("volume{}", index + 1)
+    } else {
+        cleaned.to_string()
+    };
+    if used.insert(base.clone()) {
+        return base;
+    }
+    let mut number = 2u32;
+    loop {
+        let candidate = format!("{base}_{number}");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+        number += 1;
+    }
+}
+
+fn mount_volume(
+    disk: &mut Disk,
+    volume_block: &[u8],
+    block_size: u64,
+    block_count: u64,
+    container_bytes: u64,
+) -> Result<VolumeMount> {
+    let fs_flags = le64(volume_block, 264);
+    let incompat = le64(volume_block, 56);
+    let unsupported = if fs_flags & 0x03 != APFS_FS_UNENCRYPTED {
+        Some("an encrypted APFS volume".to_string())
+    } else if incompat & APFS_INCOMPAT_SEALED_VOLUME != 0 {
+        Some("a sealed APFS volume".to_string())
+    } else if incompat & APFS_INCOMPAT_INCOMPLETE_RESTORE != 0 {
+        Some("an APFS volume with an incomplete restore".to_string())
+    } else {
+        let unknown = incompat & !APFS_SUPPORTED_INCOMPAT;
+        (unknown != 0).then(|| format!("APFS volume incompatible features {unknown:#x}"))
+    };
+    if let Some(reason) = unsupported {
+        return Ok(VolumeMount::Unsupported { reason });
+    }
+    let volume_omap_oid = le64(volume_block, 128);
+    let root_tree_oid = le64(volume_block, 136);
+    if volume_omap_oid == 0 || root_tree_oid == 0 {
+        return Err(Error::Damaged(
+            "the APFS volume superblock has no object map or root tree".to_string(),
+        ));
+    }
+    let volume_xid = le64(volume_block, 16);
+    let volume_omap = open_omap(disk, volume_omap_oid, volume_xid, "volume")?;
+    let ctx = ParseContext {
+        block_size,
+        block_count,
+        container_bytes,
+        hashed_drec: incompat
+            & (APFS_INCOMPAT_CASE_INSENSITIVE | APFS_INCOMPAT_NORMALIZATION_INSENSITIVE)
+            != 0,
+    };
+    let mut data = TreeData::default();
+    walk_fs_tree(disk, &volume_omap, root_tree_oid, &ctx, &mut data)?;
+    let (entries, members, root) = build_entries(&data)?;
+    Ok(VolumeMount::Mounted {
+        entries,
+        members,
+        root,
+    })
+}
+
+/// Opens an APFS container image and walks its volumes' file-system trees.
 pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {
     let mut file = File::open(path)?;
     let length = file.metadata()?.len();
@@ -1550,73 +1688,101 @@ pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {
             "an APFS container with no volumes".to_string(),
         ));
     }
-    if latest.fs_oids.len() > 1 {
-        return Err(Error::Unsupported(
-            "an APFS container with multiple volumes".to_string(),
-        ));
+    let container_omap = open_omap(&mut disk, latest.omap_oid, latest.xid, "container")?;
+    let mut used_prefixes = HashSet::new();
+    let mut volumes = Vec::with_capacity(latest.fs_oids.len());
+    for (index, &volume_oid) in latest.fs_oids.iter().enumerate() {
+        let volume_block = read_volume_superblock(&mut disk, &container_omap, volume_oid)?;
+        let name = volume_name(&volume_block);
+        let prefix = volume_prefix(name.as_deref(), index, &mut used_prefixes);
+        let mount = mount_volume(
+            &mut disk,
+            &volume_block,
+            block_size,
+            latest.block_count,
+            container_bytes,
+        )?;
+        volumes.push((prefix, mount));
     }
 
-    let container_omap = open_omap(&mut disk, latest.omap_oid, latest.xid, "container")?;
-    let volume_oid = latest.fs_oids[0];
-    let volume_entry = omap_lookup(&mut disk, &container_omap, volume_oid)?.ok_or_else(|| {
-        Error::Damaged(format!(
-            "the APFS volume superblock for OID {volume_oid} is missing"
-        ))
-    })?;
-    let volume_block = disk.read_object(volume_entry.paddr)?;
-    if le32(&volume_block, 32) != APFS_MAGIC {
-        return Err(Error::Damaged(
-            "the APFS volume superblock has the wrong magic".to_string(),
-        ));
+    if volumes.len() == 1 {
+        let (_, mount) = volumes.pop().expect("one volume");
+        return match mount {
+            VolumeMount::Mounted {
+                entries,
+                members,
+                ..
+            } => Ok(Box::new(Apfs {
+                disk,
+                entries,
+                members,
+            })),
+            VolumeMount::Unsupported { reason } => Err(Error::Unsupported(reason)),
+        };
     }
-    if le32(&volume_block, 24) & OBJECT_TYPE_MASK != OBJECT_TYPE_FS {
-        return Err(Error::Damaged(
-            "the APFS volume superblock has the wrong object type".to_string(),
-        ));
+
+    let mut entries = Vec::new();
+    let mut members = Vec::new();
+    let mut unsupported_reasons = Vec::new();
+    let mut supported = 0usize;
+    for (prefix, mount) in volumes {
+        match mount {
+            VolumeMount::Mounted {
+                entries: local_entries,
+                members: local_members,
+                root,
+            } => {
+                supported += 1;
+                let index = entries.len();
+                entries.push(Entry {
+                    index,
+                    name: prefix.clone(),
+                    is_directory: true,
+                    size: 0,
+                    compressed: 0,
+                    crc32: 0,
+                    method: Method::Store,
+                    encrypted: false,
+                    modified: modified_ms(&root),
+                    attributes: u32::from(root.mode),
+                });
+                members.push(Member {
+                    content: Content::Empty,
+                });
+                for (mut entry, member) in local_entries.into_iter().zip(local_members) {
+                    entry.index = entries.len();
+                    entry.name = format!("{prefix}/{}", entry.name);
+                    entries.push(entry);
+                    members.push(member);
+                }
+            }
+            VolumeMount::Unsupported { reason } => {
+                unsupported_reasons.push(format!("{prefix}: {reason}"));
+                let index = entries.len();
+                entries.push(Entry {
+                    index,
+                    name: prefix,
+                    is_directory: false,
+                    size: 0,
+                    compressed: 0,
+                    crc32: 0,
+                    method: Method::Unknown(0),
+                    encrypted: false,
+                    modified: None,
+                    attributes: 0,
+                });
+                members.push(Member {
+                    content: Content::Unsupported(reason),
+                });
+            }
+        }
     }
-    let fs_flags = le64(&volume_block, 264);
-    if fs_flags & 0x03 != APFS_FS_UNENCRYPTED {
-        return Err(Error::Unsupported(
-            "an encrypted APFS volume".to_string(),
-        ));
-    }
-    let incompat = le64(&volume_block, 56);
-    if incompat & APFS_INCOMPAT_SEALED_VOLUME != 0 {
-        return Err(Error::Unsupported(
-            "a sealed APFS volume".to_string(),
-        ));
-    }
-    if incompat & APFS_INCOMPAT_INCOMPLETE_RESTORE != 0 {
-        return Err(Error::Unsupported(
-            "an APFS volume with an incomplete restore".to_string(),
-        ));
-    }
-    let unknown = incompat & !APFS_SUPPORTED_INCOMPAT;
-    if unknown != 0 {
+    if supported == 0 {
         return Err(Error::Unsupported(format!(
-            "APFS volume incompatible features {unknown:#x}"
+            "an APFS container whose volumes are all unsupported ({})",
+            unsupported_reasons.join("; ")
         )));
     }
-    let volume_omap_oid = le64(&volume_block, 128);
-    let root_tree_oid = le64(&volume_block, 136);
-    if volume_omap_oid == 0 || root_tree_oid == 0 {
-        return Err(Error::Damaged(
-            "the APFS volume superblock has no object map or root tree".to_string(),
-        ));
-    }
-    let volume_xid = le64(&volume_block, 16);
-    let volume_omap = open_omap(&mut disk, volume_omap_oid, volume_xid, "volume")?;
-    let ctx = ParseContext {
-        block_size,
-        block_count: latest.block_count,
-        container_bytes,
-        hashed_drec: incompat
-            & (APFS_INCOMPAT_CASE_INSENSITIVE | APFS_INCOMPAT_NORMALIZATION_INSENSITIVE)
-            != 0,
-    };
-    let mut data = TreeData::default();
-    walk_fs_tree(&mut disk, &volume_omap, root_tree_oid, &ctx, &mut data)?;
-    let (entries, members) = build_entries(&data)?;
     Ok(Box::new(Apfs {
         disk,
         entries,

@@ -3,7 +3,7 @@
 //! TAR has no index, but it does have one fixed-size header per member, so opening scans the headers
 //! (no decompression) and builds the index once. A member can then be read by seeking to its data
 //! block, which is what makes a large uncompressed TAR cheap to page through. The `.tar.gz`,
-//! `.tar.bz2`, `.tar.xz` and `.tar.zst` names are the same container behind a codec.
+//! `.tar.bz2`, `.tar.xz`, `.tar.zst` and `.tar.lz4` names are the same container behind a codec.
 //!
 //! A stream that does not hold a TAR is still one member: a `.gz` of a text file opens with that
 //! file inside, named after the archive with the compressor's extension removed, which is what the
@@ -55,7 +55,7 @@ pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {
     let rest = BufReader::with_capacity(WINDOW, Cursor::new(head).chain(file));
     let mut decoder = kind.decoder(rest)?;
     let mut peel = vec![0u8; BLOCK];
-    let read = read_up_to(&mut decoder, &mut peel)?;
+    let read = read_up_to(&mut decoder, &mut peel).map_err(io_error)?;
     peel.truncate(read);
 
     if is_tar(&peel) {
@@ -282,6 +282,7 @@ enum Kind {
     Xz,
     Zstd,
     Lzma,
+    Lz4,
     Z,
 }
 
@@ -300,6 +301,9 @@ impl Kind {
         if head.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) {
             return Some(Kind::Zstd);
         }
+        if head.starts_with(&[0x04, 0x22, 0x4D, 0x18]) {
+            return Some(Kind::Lz4);
+        }
         if head.starts_with(&[0x1F, 0x9D]) {
             return Some(Kind::Z);
         }
@@ -309,6 +313,9 @@ impl Kind {
         let name = file_name(path).to_ascii_lowercase();
         if name.ends_with(".lzma") || name.ends_with(".lzma86") {
             return Some(Kind::Lzma);
+        }
+        if name.ends_with(".lz4") {
+            return Some(Kind::Lz4);
         }
         if name.ends_with(".z") && !name.ends_with(".gz") {
             return Some(Kind::Z);
@@ -323,6 +330,7 @@ impl Kind {
             Kind::Xz => Format::Xz,
             Kind::Zstd => Format::Zstd,
             Kind::Lzma => Format::Lzma,
+            Kind::Lz4 => Format::Lz4,
             Kind::Z => Format::Compress,
         }
     }
@@ -341,6 +349,7 @@ impl Kind {
     fn decoder<I: BufRead + Send + 'static>(self, input: I) -> Result<Reader> {
         Ok(match self {
             Kind::Gzip => Box::new(Gzip::new(input)?),
+            Kind::Lz4 => codec::lz4::decoder(Box::new(input), None)?,
             Kind::Z => codec::z::decoder(Box::new(input), None)?,
             // bzip2, xz, zstd and the `.lzma` header are the codecs' own business.
             other => codec::decoder(other.method(), Box::new(input), None)?,
@@ -415,7 +424,7 @@ fn index<S: Skippable>(input: &mut S) -> Result<Vec<(Entry, Spot)>> {
 
     loop {
         let mut block = [0u8; BLOCK];
-        let read = read_up_to(input, &mut block)?;
+        let read = read_up_to(input, &mut block).map_err(io_error)?;
         if read == 0 {
             break;
         }
@@ -699,7 +708,7 @@ fn file_name(path: &Path) -> String {
 fn without_compressor(path: &Path) -> String {
     let name = file_name(path);
     let lower = name.to_ascii_lowercase();
-    for suffix in [".gz", ".bz2", ".xz", ".zst", ".lzma", ".z"] {
+    for suffix in [".gz", ".bz2", ".xz", ".zst", ".lzma", ".lz4", ".z"] {
         if lower.ends_with(suffix) && name.len() > suffix.len() {
             return name[..name.len() - suffix.len()].to_string();
         }

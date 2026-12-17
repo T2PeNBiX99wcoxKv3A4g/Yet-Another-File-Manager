@@ -15,16 +15,27 @@
 //! byte before the optional alignment. `UnityWeb` compresses its block with LZMA behind a 13-byte
 //! properties-plus-size header; `UnityRaw` stores it as is.
 //!
-//! Encrypted bundles (`UsesAssetBundleEncryption`), unknown flags, LZHAM compression, streamed
-//! storage blocks and bundle versions outside the known layouts are rejected with
-//! [`Error::Unsupported`] rather than guessed at. Standalone `.unitypackage` files are gzip-compressed
-//! TAR archives, which the existing gzip/TAR reader already handles.
+//! Unity China (`UnityCN`) protected `UnityFS` bundles are also read when the caller supplies the
+//! 16-byte key as `OpenOptions::password` (either 16 raw UTF-8 bytes or 32 hexadecimal digits).
+//! The key is validated and transformed with single-block AES-128-ECB encryption;
+//! the 70-byte key header sits immediately after the archive header fields, before any version-7
+//! alignment padding. Only storage blocks whose metadata flags carry `0x100` are obfuscated: the
+//! token, match-offset and length-extension bytes of their compressed LZ4 stream are transformed,
+//! while literal runs, the blocks-info table and the archive header remain plaintext. Encryption is
+//! recognized by the version-dependent archive flag (`0x200` on pre-2020.3.34/2021.3.2/2022.1.1
+//! builds, `0x1400` otherwise). A missing key reports [`Error::PasswordRequired`], a key that fails
+//! the header signature check reports [`Error::WrongPassword`], and a malformed key reports
+//! [`Error::Unsupported`]. Unknown flags, LZHAM compression, streamed storage blocks and bundle
+//! versions outside the known layouts are rejected with [`Error::Unsupported`] rather than guessed
+//! at. Standalone `.unitypackage` files are gzip-compressed TAR archives, which the existing
+//! gzip/TAR reader already handles.
 
 use std::collections::{HashSet, VecDeque};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
+use aes::cipher::{BlockCipherEncrypt, KeyInit};
 use lzma_rust2::LzmaReader;
 
 use super::{Archive, Entry, Method, OpenOptions};
@@ -40,12 +51,18 @@ const BLOCKS_AND_DIRECTORY_INFO_COMBINED: u32 = 0x40;
 const BLOCKS_INFO_AT_END: u32 = 0x80;
 const OLD_WEB_PLUGIN_COMPATIBILITY: u32 = 0x100;
 const BLOCK_INFO_NEED_PADDING_AT_START: u32 = 0x200;
+const ENCRYPTION_FLAG_V1: u32 = 0x200;
 const ENCRYPTION_FLAGS: u32 = 0x1400;
 const KNOWN_FLAGS: u32 = COMPRESSION_MASK
     | BLOCKS_AND_DIRECTORY_INFO_COMBINED
     | BLOCKS_INFO_AT_END
     | OLD_WEB_PLUGIN_COMPATIBILITY
     | BLOCK_INFO_NEED_PADDING_AT_START;
+const MODERN_KNOWN_FLAGS: u32 = KNOWN_FLAGS | ENCRYPTION_FLAGS;
+
+const UNITYCN_SIGNATURE: &[u8; 16] = b"#$unity3dchina!@";
+const UNITYCN_MANJUU_SIGNATURE: &[u8; 16] = b"#$manjuuunity*!@";
+const UNITYCN_ENCRYPTED_BLOCK_FLAG: u16 = 0x100;
 
 const MAX_HEADER_STRING: usize = 1024;
 const MAX_PATH: usize = 64 << 10;
@@ -66,10 +83,10 @@ pub fn signature(head: &[u8]) -> Option<Format> {
     }
 }
 
-pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {
+pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
     let mut file = File::open(path)?;
     let length = file.metadata()?.len();
-    let parsed = parse(&mut file, length)?;
+    let parsed = parse(&mut file, length, options.password.as_deref())?;
 
     let mut cache = BlockCache::new();
     if let Some(bytes) = parsed.preload {
@@ -82,6 +99,7 @@ pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {
         members: parsed.members,
         blocks: parsed.blocks,
         cache,
+        unity_cn: parsed.unity_cn,
     }))
 }
 
@@ -124,6 +142,8 @@ struct Block {
     compression: Compression,
     /// A classic `UnityWeb` block has a 13-byte LZMA header (properties plus size).
     legacy_lzma_header: bool,
+    /// A UnityCN storage block carries metadata flag `0x100` and is decrypted before decompression.
+    encrypted: bool,
     logical_start: u64,
     logical_end: u64,
 }
@@ -133,6 +153,7 @@ struct Parsed {
     members: Vec<Member>,
     blocks: Vec<Block>,
     preload: Option<Vec<u8>>,
+    unity_cn: Option<UnityCnDecryptor>,
 }
 
 struct UnityArchive {
@@ -141,6 +162,7 @@ struct UnityArchive {
     members: Vec<Member>,
     blocks: Vec<Block>,
     cache: BlockCache,
+    unity_cn: Option<UnityCnDecryptor>,
 }
 
 impl Archive for UnityArchive {
@@ -244,7 +266,7 @@ impl UnityArchive {
                 .blocks
                 .get(index)
                 .ok_or_else(|| damaged(format!("there is no storage block {index}")))?;
-            let data = read_block(&mut self.file, &block)?;
+            let data = read_block(&mut self.file, &block, index, self.unity_cn.as_ref())?;
             self.cache.put(index, data);
         }
 
@@ -300,7 +322,7 @@ impl BlockCache {
 }
 
 /// Reads the header far enough to know which Unity bundle layout the file uses.
-fn parse(file: &mut File, length: u64) -> Result<Parsed> {
+fn parse(file: &mut File, length: u64, password: Option<&str>) -> Result<Parsed> {
     if length < 8 {
         return Err(damaged("the file is too short to hold a Unity bundle header"));
     }
@@ -333,6 +355,7 @@ fn parse(file: &mut File, length: u64) -> Result<Parsed> {
             &unity_version,
             &unity_revision,
             false,
+            password,
         ),
         "UnityWeb" | "UnityRaw" => {
             if version == 6 {
@@ -342,6 +365,7 @@ fn parse(file: &mut File, length: u64) -> Result<Parsed> {
                     &unity_version,
                     &unity_revision,
                     true,
+                    password,
                 )
             } else if (1..=5).contains(&version) {
                 parse_classic(&mut source, version, &signature)
@@ -362,6 +386,7 @@ fn parse_fs(
     unity_version: &str,
     unity_revision: &str,
     legacy_extra_byte: bool,
+    password: Option<&str>,
 ) -> Result<Parsed> {
     if !(6..=9).contains(&version) {
         return Err(Error::Unsupported(format!(
@@ -383,27 +408,47 @@ fn parse_fs(
         source.skip(1)?;
     }
 
-    if flags & ENCRYPTION_FLAGS != 0 {
-        return Err(Error::Unsupported(
-            "encrypted Unity asset bundles are not supported".to_string(),
-        ));
-    }
-    if flags & BLOCK_INFO_NEED_PADDING_AT_START != 0
-        && bundle_version_is_old(unity_revision)
-            .or_else(|| bundle_version_is_old(unity_version))
-            .unwrap_or(false)
-    {
-        return Err(Error::Unsupported(
-            "encrypted Unity asset bundles are not supported".to_string(),
-        ));
-    }
-    let unknown = flags & !KNOWN_FLAGS;
+    let old_flags = bundle_version_is_old(unity_revision)
+        .or_else(|| bundle_version_is_old(unity_version))
+        .unwrap_or(false);
+    // Older Unity versions used 0x200 both for UnityCN encryption and, after the alignment fix,
+    // for BlockInfoNeedPaddingAtStart. Newer versions moved UnityCN to 0x400/0x1000.
+    let unity_cn = if old_flags {
+        flags & ENCRYPTION_FLAG_V1 != 0
+    } else {
+        flags & ENCRYPTION_FLAGS != 0
+    };
+    let known_flags = if old_flags {
+        KNOWN_FLAGS
+    } else {
+        MODERN_KNOWN_FLAGS
+    };
+    let unknown = flags & !known_flags;
     if unknown != 0 {
         return Err(Error::Unsupported(format!(
             "Unity bundle header flags {unknown:#x} are not supported"
         )));
     }
     let info_compression = Compression::from_code(flags & COMPRESSION_MASK)?;
+    let padding_at_start = !old_flags && flags & BLOCK_INFO_NEED_PADDING_AT_START != 0;
+
+    let mut unity_cn_decryptor = None;
+    if unity_cn {
+        if legacy_extra_byte {
+            return Err(Error::Unsupported(
+                "UnityCN-encrypted UnityWeb/UnityRaw bundles are not supported".to_string(),
+            ));
+        }
+        let key = parse_unity_cn_key(password)?;
+        if flags & BLOCKS_INFO_AT_END != 0 {
+            return Err(Error::Unsupported(
+                "UnityCN-encrypted bundles with blocks-info at the end are not supported"
+                    .to_string(),
+            ));
+        }
+        let header = read_unity_cn_header(source)?;
+        unity_cn_decryptor = Some(UnityCnDecryptor::from_header(&header, &key)?);
+    }
 
     if version >= 7 {
         source.align(16)?;
@@ -446,7 +491,7 @@ fn parse_fs(
     )?;
 
     let mut data_pos = if info_at_end { header_end } else { info_end };
-    if flags & BLOCK_INFO_NEED_PADDING_AT_START != 0 {
+    if padding_at_start {
         data_pos = align_up(data_pos, 16)?;
     }
     if data_pos > source.length {
@@ -457,7 +502,8 @@ fn parse_fs(
         return Err(damaged("the bundle's data starts past its storage area"));
     }
 
-    let (block_metas, raw_nodes) = parse_blocks_info(&info, version)?;
+    let unity_cn_blocks = unity_cn_decryptor.is_some();
+    let (block_metas, raw_nodes) = parse_blocks_info(&info, version, unity_cn_blocks)?;
     let mut total = 0u64;
     for block in &block_metas {
         total = total
@@ -472,6 +518,7 @@ fn parse_fs(
         members,
         blocks,
         preload: None,
+        unity_cn: unity_cn_decryptor,
     })
 }
 
@@ -479,6 +526,7 @@ struct BlockMeta {
     uncompressed: u64,
     compressed: u64,
     compression: Compression,
+    encrypted: bool,
     offset: Option<u64>,
 }
 
@@ -489,7 +537,11 @@ struct RawNode {
     path: String,
 }
 
-fn parse_blocks_info(info: &[u8], version: u32) -> Result<(Vec<BlockMeta>, Vec<RawNode>)> {
+fn parse_blocks_info(
+    info: &[u8],
+    version: u32,
+    allow_encrypted_blocks: bool,
+) -> Result<(Vec<BlockMeta>, Vec<RawNode>)> {
     let mut reader = Bytes::new(info);
     reader.take(16)?; // uncompressed data hash
 
@@ -520,7 +572,19 @@ fn parse_blocks_info(info: &[u8], version: u32) -> Result<(Vec<BlockMeta>, Vec<R
             None
         };
 
-        if flags & !(COMPRESSION_MASK as u16) != 0 {
+        let encrypted = flags & UNITYCN_ENCRYPTED_BLOCK_FLAG != 0;
+        if encrypted && !allow_encrypted_blocks {
+            return Err(Error::Unsupported(format!(
+                "Unity storage block flags {flags:#x} are not supported"
+            )));
+        }
+        let allowed = (COMPRESSION_MASK as u16)
+            | if encrypted {
+                UNITYCN_ENCRYPTED_BLOCK_FLAG
+            } else {
+                0
+            };
+        if flags & !allowed != 0 {
             return Err(Error::Unsupported(format!(
                 "Unity storage block flags {flags:#x} are not supported"
             )));
@@ -545,6 +609,7 @@ fn parse_blocks_info(info: &[u8], version: u32) -> Result<(Vec<BlockMeta>, Vec<R
             uncompressed,
             compressed,
             compression,
+            encrypted,
             offset,
         });
     }
@@ -613,6 +678,7 @@ fn build_blocks(metas: Vec<BlockMeta>, data_start: u64, data_limit: u64) -> Resu
             uncompressed_size: meta.uncompressed,
             compression: meta.compression,
             legacy_lzma_header: false,
+            encrypted: meta.encrypted,
             logical_start: logical,
             logical_end,
         });
@@ -760,6 +826,7 @@ fn parse_classic(source: &mut Source, version: u32, signature: &str) -> Result<P
         uncompressed_size: content_len,
         compression,
         legacy_lzma_header: is_web,
+        encrypted: false,
         logical_start: 0,
         logical_end: content_len,
     }];
@@ -768,10 +835,16 @@ fn parse_classic(source: &mut Source, version: u32, signature: &str) -> Result<P
         members,
         blocks,
         preload: Some(content),
+        unity_cn: None,
     })
 }
 
-fn read_block(file: &mut File, block: &Block) -> Result<Vec<u8>> {
+fn read_block(
+    file: &mut File,
+    block: &Block,
+    index: usize,
+    unity_cn: Option<&UnityCnDecryptor>,
+) -> Result<Vec<u8>> {
     let compressed_len = usize::try_from(block.compressed_size)
         .map_err(|_| damaged("a storage block is too large for this machine"))?;
     if compressed_len == 0 && block.uncompressed_size != 0 {
@@ -784,6 +857,14 @@ fn read_block(file: &mut File, block: &Block) -> Result<Vec<u8>> {
     compressed.resize(compressed_len, 0);
     if compressed_len > 0 {
         read_exact_at(file, block.file_offset, &mut compressed)?;
+    }
+    if block.encrypted {
+        let decryptor = unity_cn.ok_or_else(|| {
+            Error::Unsupported(
+                "a UnityCN-encrypted storage block needs a UnityCN key".to_string(),
+            )
+        })?;
+        decryptor.decrypt_block(&mut compressed, index)?;
     }
 
     match block.compression {
@@ -1038,6 +1119,12 @@ impl Source<'_> {
         Ok(u32::from_be_bytes(bytes))
     }
 
+    fn bytes16(&mut self) -> Result<[u8; 16]> {
+        let mut bytes = [0u8; 16];
+        self.read(&mut bytes)?;
+        Ok(bytes)
+    }
+
     fn i32(&mut self) -> Result<i32> {
         let mut bytes = [0u8; 4];
         self.read(&mut bytes)?;
@@ -1177,6 +1264,190 @@ impl<'a> Bytes<'a> {
         self.pos += end + 1;
         Ok(&rest[..end])
     }
+}
+
+struct UnityCnHeader {
+    info_data: [u8; 16],
+    info_key: [u8; 16],
+    signature_data: [u8; 16],
+    signature_key: [u8; 16],
+}
+
+struct UnityCnDecryptor {
+    index: [u8; 16],
+    substitute: [u8; 16],
+}
+
+impl UnityCnDecryptor {
+    fn from_header(header: &UnityCnHeader, key: &[u8; 16]) -> Result<Self> {
+        let cipher = aes::Aes128::new_from_slice(key)
+            .map_err(|_| damaged("a UnityCN key of 16 bytes could not be loaded"))?;
+        let signature = mask_with_aes(&cipher, &header.signature_key, &header.signature_data);
+        if &signature != UNITYCN_SIGNATURE && &signature != UNITYCN_MANJUU_SIGNATURE {
+            return Err(Error::WrongPassword);
+        }
+
+        let material = mask_with_aes(&cipher, &header.info_key, &header.info_data);
+        let mut nibbles = [0u8; 32];
+        for (i, byte) in material.iter().enumerate() {
+            nibbles[i * 2] = byte >> 4;
+            nibbles[i * 2 + 1] = byte & 0x0F;
+        }
+        let mut index = [0u8; 16];
+        index.copy_from_slice(&nibbles[..16]);
+        let mut substitute = [0u8; 16];
+        for i in 0..16 {
+            substitute[(i % 4) * 4 + i / 4] = nibbles[16 + i];
+        }
+        Ok(Self { index, substitute })
+    }
+
+    /// Decrypts one LZ4-compressed storage block in place. `block_index` is the storage block's
+    /// position in the blocks-info table; only its low eight bits influence the byte masks.
+    fn decrypt_block(&self, data: &mut [u8], block_index: usize) -> Result<()> {
+        let mut sequence = block_index;
+        let mut offset = 0usize;
+        while offset < data.len() {
+            let used = self.decrypt_sequence(data, offset, sequence)?;
+            if used == 0 {
+                return Err(damaged("a UnityCN-encrypted stream made no progress"));
+            }
+            offset = offset
+                .checked_add(used)
+                .ok_or_else(|| damaged("a UnityCN-encrypted stream offset overflows"))?;
+            sequence = sequence.wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    fn decrypt_sequence(
+        &self,
+        data: &mut [u8],
+        base: usize,
+        mut counter_index: usize,
+    ) -> Result<usize> {
+        let remaining = data.len() - base;
+        let mut local = 0usize;
+        let token = self.decrypt_byte(data, base, &mut local, &mut counter_index)?;
+        let mut byte_high = usize::from(token >> 4);
+        let byte_low = token & 0x0F;
+
+        if byte_high == 0x0F {
+            loop {
+                let b = self.decrypt_byte(data, base, &mut local, &mut counter_index)?;
+                byte_high = byte_high
+                    .checked_add(usize::from(b))
+                    .ok_or_else(|| damaged("a UnityCN literal length overflows"))?;
+                if b != 0xFF {
+                    break;
+                }
+            }
+        }
+
+        local = local
+            .checked_add(byte_high)
+            .ok_or_else(|| damaged("a UnityCN literal length overflows"))?;
+        if local < remaining {
+            self.decrypt_byte(data, base, &mut local, &mut counter_index)?;
+            self.decrypt_byte(data, base, &mut local, &mut counter_index)?;
+            if byte_low == 0x0F {
+                loop {
+                    let b = self.decrypt_byte(data, base, &mut local, &mut counter_index)?;
+                    if b != 0xFF {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(local)
+    }
+
+    fn decrypt_byte(
+        &self,
+        data: &mut [u8],
+        base: usize,
+        local: &mut usize,
+        counter_index: &mut usize,
+    ) -> Result<u8> {
+        let position = base
+            .checked_add(*local)
+            .ok_or_else(|| damaged("a UnityCN byte offset overflows"))?;
+        let slot = data.get_mut(position).ok_or_else(|| {
+            damaged("a UnityCN-encrypted stream ends inside a token or match")
+        })?;
+        let counter = *counter_index as u8;
+        let mask = self.substitute[usize::from((counter >> 2) & 3) + 4]
+            .wrapping_add(self.substitute[usize::from(counter & 3)])
+            .wrapping_add(self.substitute[usize::from((counter >> 4) & 3) + 8])
+            .wrapping_add(self.substitute[usize::from(counter >> 6) + 12]);
+        let value = *slot;
+        let low = self.index[usize::from(value & 0x0F)].wrapping_sub(mask) & 0x0F;
+        let high = self.index[usize::from(value >> 4)].wrapping_sub(mask);
+        let decrypted = ((high & 0x0F) << 4) | low;
+        *slot = decrypted;
+        *local += 1;
+        *counter_index = counter_index.wrapping_add(1);
+        Ok(decrypted)
+    }
+}
+
+fn read_unity_cn_header(source: &mut Source) -> Result<UnityCnHeader> {
+    let _unknown = source.u32()?;
+    let info_data = source.bytes16()?;
+    let info_key = source.bytes16()?;
+    source.skip(1)?;
+    let signature_data = source.bytes16()?;
+    let signature_key = source.bytes16()?;
+    source.skip(1)?;
+    Ok(UnityCnHeader {
+        info_data,
+        info_key,
+        signature_data,
+        signature_key,
+    })
+}
+
+fn parse_unity_cn_key(password: Option<&str>) -> Result<[u8; 16]> {
+    let Some(password) = password.filter(|text| !text.is_empty()) else {
+        return Err(Error::PasswordRequired);
+    };
+    let bytes = password.as_bytes();
+    if bytes.len() == 32 && bytes.iter().all(u8::is_ascii_hexdigit) {
+        let mut key = [0u8; 16];
+        for (i, slot) in key.iter_mut().enumerate() {
+            let high = (bytes[i * 2] as char)
+                .to_digit(16)
+                .ok_or_else(invalid_unity_cn_key)?;
+            let low = (bytes[i * 2 + 1] as char)
+                .to_digit(16)
+                .ok_or_else(invalid_unity_cn_key)?;
+            *slot = ((high << 4) | low) as u8;
+        }
+        return Ok(key);
+    }
+    if bytes.len() == 16 {
+        let mut key = [0u8; 16];
+        key.copy_from_slice(bytes);
+        return Ok(key);
+    }
+    Err(invalid_unity_cn_key())
+}
+
+fn invalid_unity_cn_key() -> Error {
+    Error::Unsupported(
+        "the UnityCN key must be 16 bytes of UTF-8 text or 32 hexadecimal digits".to_string(),
+    )
+}
+
+fn mask_with_aes(cipher: &aes::Aes128, source: &[u8; 16], data: &[u8; 16]) -> [u8; 16] {
+    let mut block = *source;
+    let block_ref: &mut aes::Block = (&mut block).into();
+    cipher.encrypt_block(block_ref);
+    let mut output = [0u8; 16];
+    for (slot, (left, right)) in output.iter_mut().zip(data.iter().zip(block.iter())) {
+        *slot = left ^ right;
+    }
+    output
 }
 
 /// Unity builds before the 2020.3/2021.3/2022.1 fixes shared flag bit `0x200` with the legacy

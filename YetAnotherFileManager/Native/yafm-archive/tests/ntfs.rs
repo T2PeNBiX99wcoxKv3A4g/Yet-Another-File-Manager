@@ -67,6 +67,7 @@ const ATTR_VOLUME_INFORMATION: u32 = 0x70;
 const ATTR_DATA: u32 = 0x80;
 const ATTR_INDEX_ROOT: u32 = 0x90;
 const ATTR_INDEX_ALLOCATION: u32 = 0xA0;
+const ATTR_REPARSE_POINT: u32 = 0xC0;
 const ATTR_FLAG_COMPRESSED: u16 = 0x0001;
 const ATTR_FLAG_SPARSE: u16 = 0x8000;
 const RECORD_IN_USE: u16 = 0x0001;
@@ -1314,4 +1315,428 @@ fn ntfs_reads_data_extents_named_by_attribute_list() {
         read_range(&mut *archive, index, CLUSTER as u64 - 4, 12),
         [vec![0u8; 4], b"PART-1".to_vec(), vec![0u8; 2]].concat()
     );
+}
+
+// ---------------------------------------------------------------- alternate data streams fixture
+
+const STREAM_MAIN: &[u8] = b"main-data\n";
+const ZONE_STREAM: &[u8] = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+const META_STREAM: &[u8] = b"meta-value";
+const SPLIT_MAIN: &[u8] = b"split-main";
+const SPLIT_NOTE: &[u8] = b"from-extension";
+const COMP_MAIN: &[u8] = b"comp-main";
+const COMP_STREAM_SIZE: usize = 8192;
+const DIR_STREAM: &[u8] = b"dir-stream";
+const INNER_DATA: &[u8] = b"inner\n";
+
+fn streams_image() -> Vec<u8> {
+    let mut image = Image::new();
+
+    let mut split_payload = vec![0u8; 2 * CLUSTER];
+    split_payload[..8].copy_from_slice(b"STREAM-0");
+    split_payload[CLUSTER..CLUSTER + 8].copy_from_slice(b"STREAM-1");
+    let split_base = image.alloc_clusters(&split_payload);
+    let split_size = (2 * CLUSTER) as u64;
+
+    let comp_content: Vec<u8> = (0..COMP_STREAM_SIZE)
+        .map(|at| b'a' + (at % 16) as u8)
+        .collect();
+    let comp_packed = ms_compress::lznt1::compress(&comp_content).expect("LZNT1 bytes");
+    assert!(comp_packed.len() <= CLUSTER);
+    let comp_lcn = image.alloc_cluster(&comp_packed);
+
+    let mft_records = 13usize;
+    let mft_clusters = mft_records * RECORD / CLUSTER;
+    let mft_lcn = image.reserve_clusters(mft_clusters);
+
+    let root_entries = vec![
+        index_entry(
+            6,
+            Some(&file_name_value(
+                5,
+                1_700_000_100_000,
+                STREAM_MAIN.len() as u64,
+                STREAM_MAIN.len() as u64,
+                0x20,
+                "document.bin",
+                1,
+            )),
+            None,
+            false,
+        ),
+        index_entry(
+            7,
+            Some(&file_name_value(
+                5,
+                1_700_000_110_000,
+                SPLIT_MAIN.len() as u64,
+                SPLIT_MAIN.len() as u64,
+                0x20,
+                "split.bin",
+                1,
+            )),
+            None,
+            false,
+        ),
+        index_entry(
+            9,
+            Some(&file_name_value(
+                5,
+                1_700_000_120_000,
+                0,
+                0,
+                0x20,
+                "reparse-link",
+                1,
+            )),
+            None,
+            false,
+        ),
+        index_entry(
+            10,
+            Some(&file_name_value(
+                5,
+                1_700_000_130_000,
+                COMP_MAIN.len() as u64,
+                COMP_MAIN.len() as u64,
+                0x20,
+                "compressed-stream.bin",
+                1,
+            )),
+            None,
+            false,
+        ),
+        index_entry(
+            11,
+            Some(&file_name_value(5, 1_700_000_140_000, 0, 0, 0x10, "folder", 1)),
+            None,
+            false,
+        ),
+        index_entry(0, None, None, true),
+    ];
+    let root_index = index_root_value(&root_entries, false);
+    let folder_entries = vec![
+        index_entry(
+            12,
+            Some(&file_name_value(
+                11,
+                1_700_000_150_000,
+                INNER_DATA.len() as u64,
+                INNER_DATA.len() as u64,
+                0x20,
+                "inner.txt",
+                1,
+            )),
+            None,
+            false,
+        ),
+        index_entry(0, None, None, true),
+    ];
+    let folder_index = index_root_value(&folder_entries, false);
+
+    let mut list = vec![0u8; 64];
+    put_u32(&mut list, 0, ATTR_DATA);
+    put_u16(&mut list, 4, 32);
+    put_u64(&mut list, 16, 7);
+    put_u32(&mut list, 32, ATTR_DATA);
+    put_u16(&mut list, 36, 32);
+    put_u64(&mut list, 48, 8);
+
+    let mut records: Vec<Option<Vec<u8>>> = vec![None; mft_records];
+    records[0] = Some(mft_record(
+        1,
+        RECORD_IN_USE,
+        &[mft_data_attribute(mft_lcn, mft_clusters, mft_records)],
+        0,
+        0x0100,
+    ));
+    records[5] = Some(mft_record(
+        1,
+        RECORD_IN_USE | RECORD_DIRECTORY,
+        &[resident_attribute(ATTR_INDEX_ROOT, 0, "", &root_index)],
+        0,
+        0x0500,
+    ));
+    records[6] = Some(mft_record(
+        2,
+        RECORD_IN_USE,
+        &[
+            resident_attribute(
+                ATTR_STANDARD_INFORMATION,
+                0,
+                "",
+                &standard_information(1_700_000_100_000, 0x20),
+            ),
+            resident_attribute(
+                ATTR_FILE_NAME,
+                0,
+                "",
+                &file_name_value(
+                    5,
+                    1_700_000_100_000,
+                    STREAM_MAIN.len() as u64,
+                    STREAM_MAIN.len() as u64,
+                    0x20,
+                    "document.bin",
+                    1,
+                ),
+            ),
+            resident_attribute(ATTR_DATA, 0, "", STREAM_MAIN),
+            resident_attribute(ATTR_DATA, 0, "Zone.Identifier", ZONE_STREAM),
+            resident_attribute(ATTR_DATA, 0, "meta", META_STREAM),
+        ],
+        0,
+        0x0600,
+    ));
+    records[7] = Some(mft_record(
+        2,
+        RECORD_IN_USE,
+        &[
+            resident_attribute(
+                ATTR_STANDARD_INFORMATION,
+                0,
+                "",
+                &standard_information(1_700_000_110_000, 0x20),
+            ),
+            resident_attribute(
+                ATTR_FILE_NAME,
+                0,
+                "",
+                &file_name_value(
+                    5,
+                    1_700_000_110_000,
+                    SPLIT_MAIN.len() as u64,
+                    SPLIT_MAIN.len() as u64,
+                    0x20,
+                    "split.bin",
+                    1,
+                ),
+            ),
+            resident_attribute(ATTR_ATTRIBUTE_LIST, 0, "", &list),
+            resident_attribute(ATTR_DATA, 0, "", SPLIT_MAIN),
+            nonresident_attribute(
+                ATTR_DATA,
+                0,
+                "payload",
+                0,
+                0,
+                0,
+                CLUSTER as u64,
+                split_size,
+                split_size,
+                &[(1, Some(split_base))],
+                None,
+            ),
+        ],
+        0,
+        0x0700,
+    ));
+    records[8] = Some(mft_record(
+        1,
+        RECORD_IN_USE,
+        &[
+            nonresident_attribute(
+                ATTR_DATA,
+                0,
+                "payload",
+                1,
+                1,
+                0,
+                CLUSTER as u64,
+                split_size,
+                split_size,
+                &[(1, Some(split_base + 1))],
+                None,
+            ),
+            resident_attribute(ATTR_DATA, 0, "note", SPLIT_NOTE),
+        ],
+        7,
+        0x0800,
+    ));
+    records[9] = Some(mft_record(
+        2,
+        RECORD_IN_USE,
+        &[
+            resident_attribute(
+                ATTR_STANDARD_INFORMATION,
+                0,
+                "",
+                &standard_information(1_700_000_120_000, 0x20),
+            ),
+            resident_attribute(
+                ATTR_FILE_NAME,
+                0,
+                "",
+                &file_name_value(5, 1_700_000_120_000, 0, 0, 0x20, "reparse-link", 1),
+            ),
+            resident_attribute(ATTR_REPARSE_POINT, 0, "", &[0u8; 16]),
+        ],
+        0,
+        0x0900,
+    ));
+    records[10] = Some(mft_record(
+        2,
+        RECORD_IN_USE,
+        &[
+            resident_attribute(
+                ATTR_STANDARD_INFORMATION,
+                0,
+                "",
+                &standard_information(1_700_000_130_000, 0x20),
+            ),
+            resident_attribute(
+                ATTR_FILE_NAME,
+                0,
+                "",
+                &file_name_value(
+                    5,
+                    1_700_000_130_000,
+                    COMP_MAIN.len() as u64,
+                    COMP_MAIN.len() as u64,
+                    0x20,
+                    "compressed-stream.bin",
+                    1,
+                ),
+            ),
+            resident_attribute(ATTR_DATA, 0, "", COMP_MAIN),
+            nonresident_attribute(
+                ATTR_DATA,
+                ATTR_FLAG_COMPRESSED,
+                "packed",
+                0,
+                15,
+                4,
+                CLUSTER as u64,
+                COMP_STREAM_SIZE as u64,
+                COMP_STREAM_SIZE as u64,
+                &[(1, Some(comp_lcn)), (15, None)],
+                Some(comp_packed.len() as u64),
+            ),
+        ],
+        0,
+        0x0A00,
+    ));
+    records[11] = Some(mft_record(
+        2,
+        RECORD_IN_USE | RECORD_DIRECTORY,
+        &[
+            resident_attribute(
+                ATTR_STANDARD_INFORMATION,
+                0,
+                "",
+                &standard_information(1_700_000_140_000, 0x10),
+            ),
+            resident_attribute(
+                ATTR_FILE_NAME,
+                0,
+                "",
+                &file_name_value(5, 1_700_000_140_000, 0, 0, 0x10, "folder", 1),
+            ),
+            resident_attribute(ATTR_DATA, 0, "dirinfo", DIR_STREAM),
+            resident_attribute(ATTR_INDEX_ROOT, 0, "", &folder_index),
+        ],
+        0,
+        0x0B00,
+    ));
+    records[12] = Some(mft_record(
+        2,
+        RECORD_IN_USE,
+        &[
+            resident_attribute(
+                ATTR_STANDARD_INFORMATION,
+                0,
+                "",
+                &standard_information(1_700_000_150_000, 0x20),
+            ),
+            resident_attribute(
+                ATTR_FILE_NAME,
+                0,
+                "",
+                &file_name_value(
+                    11,
+                    1_700_000_150_000,
+                    INNER_DATA.len() as u64,
+                    INNER_DATA.len() as u64,
+                    0x20,
+                    "inner.txt",
+                    1,
+                ),
+            ),
+            resident_attribute(ATTR_DATA, 0, "", INNER_DATA),
+        ],
+        0,
+        0x0C00,
+    ));
+
+    write_records(&mut image, mft_lcn, &records);
+    image.finish(mft_lcn)
+}
+
+#[test]
+fn ntfs_exposes_named_data_streams_and_reparse_files() {
+    let (_dir, path) = write("streams.ntfs", &streams_image());
+    let mut archive = open(&path, OpenOptions::default()).expect("an image");
+    assert_eq!(
+        names(&*archive),
+        vec![
+            "document.bin".to_string(),
+            "document.bin:Zone.Identifier".to_string(),
+            "document.bin:meta".to_string(),
+            "split.bin".to_string(),
+            "split.bin:note".to_string(),
+            "split.bin:payload".to_string(),
+            "reparse-link".to_string(),
+            "compressed-stream.bin".to_string(),
+            "compressed-stream.bin:packed".to_string(),
+            "folder".to_string(),
+            "folder:dirinfo".to_string(),
+            "folder/inner.txt".to_string(),
+        ]
+    );
+
+    assert_eq!(read_named(&mut *archive, "document.bin"), STREAM_MAIN);
+    assert_eq!(
+        read_named(&mut *archive, "document.bin:Zone.Identifier"),
+        ZONE_STREAM
+    );
+    assert_eq!(
+        read_named(&mut *archive, "document.bin:meta"),
+        META_STREAM
+    );
+
+    let payload = entry(&*archive, "split.bin:payload");
+    assert_eq!(archive.entries()[payload].size, 2 * CLUSTER as u64);
+    let mut expected = vec![0u8; 2 * CLUSTER];
+    expected[..8].copy_from_slice(b"STREAM-0");
+    expected[CLUSTER..CLUSTER + 8].copy_from_slice(b"STREAM-1");
+    assert_eq!(read_all(&mut *archive, payload), expected);
+    assert_eq!(
+        read_range(&mut *archive, payload, CLUSTER as u64 - 4, 12),
+        [vec![0u8; 4], b"STREAM-1".to_vec()].concat()
+    );
+    assert_eq!(read_named(&mut *archive, "split.bin"), SPLIT_MAIN);
+    assert_eq!(read_named(&mut *archive, "split.bin:note"), SPLIT_NOTE);
+
+    let link = entry(&*archive, "reparse-link");
+    assert!(!archive.entries()[link].is_directory);
+    assert_eq!(archive.entries()[link].size, 0);
+    assert!(read_all(&mut *archive, link).is_empty());
+
+    assert_eq!(
+        read_named(&mut *archive, "compressed-stream.bin"),
+        COMP_MAIN
+    );
+    let packed = entry(&*archive, "compressed-stream.bin:packed");
+    assert_eq!(archive.entries()[packed].size, COMP_STREAM_SIZE as u64);
+    let comp_content: Vec<u8> = (0..COMP_STREAM_SIZE)
+        .map(|at| b'a' + (at % 16) as u8)
+        .collect();
+    assert_eq!(read_all(&mut *archive, packed), comp_content);
+    assert_eq!(
+        read_range(&mut *archive, packed, 4090, 30),
+        comp_content[4090..4120]
+    );
+
+    assert_eq!(read_named(&mut *archive, "folder:dirinfo"), DIR_STREAM);
+    assert_eq!(read_named(&mut *archive, "folder/inner.txt"), INNER_DATA);
 }

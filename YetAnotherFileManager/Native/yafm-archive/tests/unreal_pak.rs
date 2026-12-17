@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
 
+use aes::cipher::{BlockCipherEncrypt, KeyInit};
 use flate2::write::{GzEncoder, ZlibEncoder};
 use flate2::Compression;
 use tempfile::TempDir;
@@ -15,6 +16,52 @@ use yafm_archive::container::unreal_pak::signature;
 use yafm_archive::{detect, open, Archive, Error, Format, Method, OpenOptions};
 
 const MAGIC: u32 = 0x5A6F12E1;
+
+/// 32 ASCII bytes, usable both as a raw 32-byte AES key and through its 64-digit hex form.
+const FIXTURE_KEY: &[u8; 32] = b"0123456789abcdef0123456789abcdef";
+const FIXTURE_KEY_HEX: &str = "3031323334353637383961626364656630313233343536373839616263646566";
+const WRONG_KEY_HEX: &str = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+
+fn open_with(path: &std::path::Path, password: Option<&str>) -> Result<Box<dyn Archive>, Error> {
+    open(
+        path,
+        OpenOptions {
+            password: password.map(str::to_string),
+            ..OpenOptions::default()
+        },
+    )
+}
+
+fn aes_encrypt_ecb(key: &[u8; 32], mut data: Vec<u8>) -> Vec<u8> {
+    if data.len() % 16 != 0 {
+        data.resize(data.len().next_multiple_of(16), 0);
+    }
+    let cipher = aes::Aes256::new_from_slice(key).expect("an AES-256 key");
+    for chunk in data.chunks_exact_mut(16) {
+        let mut block = [0u8; 16];
+        block.copy_from_slice(chunk);
+        let block_ref: &mut aes::Block = (&mut block).into();
+        cipher.encrypt_block(block_ref);
+        chunk.copy_from_slice(&block);
+    }
+    data
+}
+
+/// Pads to the AES block size when encrypted, hashes the padded plaintext and then encrypts it,
+/// matching UnrealPak's index writing order.
+fn seal_index(bytes: &[u8], encrypted: bool) -> (Vec<u8>, [u8; 20]) {
+    let mut plain = bytes.to_vec();
+    if encrypted && plain.len() % 16 != 0 {
+        plain.resize(plain.len().next_multiple_of(16), 0);
+    }
+    let hash = sha1(&plain);
+    let stored = if encrypted {
+        aes_encrypt_ecb(FIXTURE_KEY, plain)
+    } else {
+        plain
+    };
+    (stored, hash)
+}
 
 fn write(name: &str, bytes: &[u8]) -> (TempDir, PathBuf) {
     let dir = tempfile::tempdir().expect("a temporary folder");
@@ -90,8 +137,77 @@ fn compress(codec: Comp, data: &[u8]) -> Vec<u8> {
             encoder.write_all(data).expect("gzip compression");
             encoder.finish().expect("gzip stream")
         }
+        Comp::Lz4 => lz4_block_compress(data),
         Comp::Store | Comp::Oodle => data.to_vec(),
     }
+}
+
+fn lz4_emit_length(out: &mut Vec<u8>, mut length: usize) {
+    while length >= 255 {
+        out.push(255);
+        length -= 255;
+    }
+    out.push(length as u8);
+}
+
+/// A tiny raw LZ4 block compressor for fixtures; matches stay within the 64 KiB offset window and
+/// leave at least five trailing literals.
+fn lz4_block_compress(input: &[u8]) -> Vec<u8> {
+    if input.is_empty() {
+        return vec![0];
+    }
+    let mut out = Vec::new();
+    let mut anchor = 0usize;
+    let match_limit = input.len().saturating_sub(5);
+    let mut pos = 0usize;
+    while pos + 4 <= match_limit {
+        let search_start = pos.saturating_sub(65535);
+        let mut best_start = 0usize;
+        let mut best_len = 0usize;
+        for candidate in search_start..pos {
+            let mut length = 0usize;
+            let max_len = match_limit - pos;
+            while length < max_len
+                && input[candidate + length] == input[pos + length]
+            {
+                length += 1;
+            }
+            if length >= 4 && length > best_len {
+                best_len = length;
+                best_start = candidate;
+                if best_len == max_len {
+                    break;
+                }
+            }
+        }
+        if best_len >= 4 {
+            let literals = &input[anchor..pos];
+            let match_extra = best_len - 4;
+            out.push(
+                ((literals.len().min(15) as u8) << 4)
+                    | (match_extra.min(15) as u8),
+            );
+            if literals.len() >= 15 {
+                lz4_emit_length(&mut out, literals.len() - 15);
+            }
+            out.extend_from_slice(literals);
+            out.extend_from_slice(&((pos - best_start) as u16).to_le_bytes());
+            if match_extra >= 15 {
+                lz4_emit_length(&mut out, match_extra - 15);
+            }
+            pos += best_len;
+            anchor = pos;
+        } else {
+            pos += 1;
+        }
+    }
+    let literals = &input[anchor..];
+    out.push((literals.len().min(15) as u8) << 4);
+    if literals.len() >= 15 {
+        lz4_emit_length(&mut out, literals.len() - 15);
+    }
+    out.extend_from_slice(literals);
+    out
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -99,6 +215,7 @@ enum Comp {
     Store,
     Zlib,
     Gzip,
+    Lz4,
     Oodle,
 }
 
@@ -144,6 +261,14 @@ impl TestEntry {
         }
     }
 
+    fn lz4(name: &str, data: &[u8], block_size: usize) -> Self {
+        Self {
+            codec: Comp::Lz4,
+            block_size,
+            ..Self::store(name, data)
+        }
+    }
+
     fn oodle(name: &str, data: &[u8]) -> Self {
         Self {
             codec: Comp::Oodle,
@@ -156,6 +281,11 @@ impl TestEntry {
             encrypted: true,
             ..Self::store(name, data)
         }
+    }
+
+    fn encrypt(mut self) -> Self {
+        self.encrypted = true;
+        self
     }
 
     fn utf16_name(mut self) -> Self {
@@ -179,6 +309,13 @@ fn raw_method(codec: Comp, version: u32) -> u32 {
         Comp::Store => 0,
         Comp::Zlib => 1,
         Comp::Gzip => 2,
+        Comp::Lz4 => {
+            if version >= 8 {
+                5
+            } else {
+                4
+            }
+        }
         Comp::Oodle => {
             if version >= 8 {
                 3
@@ -252,7 +389,7 @@ fn prepare(entry: &TestEntry, version: u32, v8_four: bool, offset: u64) -> Prepa
     let raw = raw_method(entry.codec, version);
     let chunks: Vec<Vec<u8>> = match entry.codec {
         Comp::Store | Comp::Oodle => vec![entry.data.clone()],
-        Comp::Zlib | Comp::Gzip => {
+        Comp::Zlib | Comp::Gzip | Comp::Lz4 => {
             if entry.block_size > 0 {
                 entry
                     .data
@@ -298,12 +435,24 @@ fn prepare(entry: &TestEntry, version: u32, v8_four: bool, offset: u64) -> Prepa
         };
         let end = start + chunk.len() as u64;
         pairs.push((start, end));
-        cursor += chunk.len() as u64;
+        cursor += if entry.encrypted {
+            chunk.len().next_multiple_of(16) as u64
+        } else {
+            chunk.len() as u64
+        };
     }
-    let mut stored: Vec<u8> = chunks.iter().flatten().copied().collect();
-    if entry.encrypted && stored.len() % 16 != 0 {
-        stored.resize(stored.len().next_multiple_of(16), 0);
-    }
+    let stored = if entry.encrypted {
+        let mut plain = Vec::new();
+        for chunk in &chunks {
+            let padded = chunk.len().next_multiple_of(16);
+            let start = plain.len();
+            plain.extend_from_slice(chunk);
+            plain.resize(start + padded, 0);
+        }
+        aes_encrypt_ecb(FIXTURE_KEY, plain)
+    } else {
+        chunks.iter().flatten().copied().collect()
+    };
     Prepared {
         raw,
         chunks,
@@ -367,10 +516,10 @@ fn build_legacy(
     }
 
     let index_offset = data.len() as u64;
-    let index_size = index.len() as u64;
-    let hash = sha1(&index);
+    let (stored_index, hash) = seal_index(&index, encrypted_index);
+    let index_size = stored_index.len() as u64;
     let mut out = data;
-    out.extend_from_slice(&index);
+    out.extend_from_slice(&stored_index);
 
     match version {
         1..=3 => {
@@ -420,6 +569,15 @@ fn build_legacy(
 }
 
 fn build_modern(version: u32, mount: &str, entries: &[TestEntry]) -> Vec<u8> {
+    build_modern_with(version, mount, entries, false)
+}
+
+fn build_modern_with(
+    version: u32,
+    mount: &str,
+    entries: &[TestEntry],
+    encrypted_index: bool,
+) -> Vec<u8> {
     let mut data = Vec::new();
     let mut encoded = Vec::new();
     let mut non_encoded = Vec::new();
@@ -540,7 +698,10 @@ fn build_modern(version: u32, mount: &str, entries: &[TestEntry]) -> Vec<u8> {
 
     let path_hash_index = vec![0u8; 8];
     let mount_bytes = fstring(mount, false);
-    let directory_size = directory_index.len() as u64;
+    let (path_hash_blob, phi_hash) = seal_index(&path_hash_index, encrypted_index);
+    let (directory_blob, fdi_hash) = seal_index(&directory_index, encrypted_index);
+    let path_hash_size = path_hash_blob.len() as u64;
+    let directory_size = directory_blob.len() as u64;
     let encoded_size = encoded.len() as u32;
 
     let primary = |phi_offset: u64, fdi_offset: u64, phi_hash: &[u8; 20], fdi_hash: &[u8; 20]| {
@@ -550,7 +711,7 @@ fn build_modern(version: u32, mount: &str, entries: &[TestEntry]) -> Vec<u8> {
         out.extend_from_slice(&0u64.to_le_bytes());
         out.extend_from_slice(&1u32.to_le_bytes());
         out.extend_from_slice(&phi_offset.to_le_bytes());
-        out.extend_from_slice(&(path_hash_index.len() as u64).to_le_bytes());
+        out.extend_from_slice(&path_hash_size.to_le_bytes());
         out.extend_from_slice(phi_hash);
         out.extend_from_slice(&1u32.to_le_bytes());
         out.extend_from_slice(&fdi_offset.to_le_bytes());
@@ -565,20 +726,24 @@ fn build_modern(version: u32, mount: &str, entries: &[TestEntry]) -> Vec<u8> {
 
     let placeholder = primary(0, 0, &[0u8; 20], &[0u8; 20]);
     let index_offset = data.len() as u64;
-    let phi_offset = index_offset + placeholder.len() as u64;
-    let fdi_offset = phi_offset + path_hash_index.len() as u64;
-    let phi_hash = sha1(&path_hash_index);
-    let fdi_hash = sha1(&directory_index);
+    let stored_primary_len = if encrypted_index {
+        placeholder.len().next_multiple_of(16)
+    } else {
+        placeholder.len()
+    };
+    let phi_offset = index_offset + stored_primary_len as u64;
+    let fdi_offset = phi_offset + path_hash_size;
     let primary = primary(phi_offset, fdi_offset, &phi_hash, &fdi_hash);
-    let index_size = primary.len() as u64;
-    let index_hash = sha1(&primary);
+    assert_eq!(primary.len(), placeholder.len());
+    let (primary_blob, index_hash) = seal_index(&primary, encrypted_index);
+    let index_size = primary_blob.len() as u64;
 
     let mut out = data;
-    out.extend_from_slice(&primary);
-    out.extend_from_slice(&path_hash_index);
-    out.extend_from_slice(&directory_index);
+    out.extend_from_slice(&primary_blob);
+    out.extend_from_slice(&path_hash_blob);
+    out.extend_from_slice(&directory_blob);
     out.extend_from_slice(&[0u8; 16]);
-    out.push(0);
+    out.push(u8::from(encrypted_index));
     out.extend_from_slice(&MAGIC.to_le_bytes());
     out.extend_from_slice(&version.to_le_bytes());
     out.extend_from_slice(&index_offset.to_le_bytes());
@@ -761,31 +926,231 @@ fn versions_10_and_11_read_encoded_and_non_encoded_entries() {
 }
 
 #[test]
-fn encrypted_index_and_members_and_oodle_are_unsupported() {
-    let entries = [TestEntry::store("a.txt", b"a")];
-    let encrypted_index = build_legacy(4, false, "../../../", &entries, true, false);
-    let (_dir, path) = write("encrypted-index.pak", &encrypted_index);
-    assert_eq!(detect(&path).expect("format"), Format::UnrealPak);
-    match open(&path, OpenOptions::default()) {
-        Err(Error::Unsupported(message)) => assert!(message.contains("encrypted")),
-        _ => panic!("expected Unsupported for an encrypted index"),
-    }
-
+fn encrypted_index_requires_key_and_decrypts_members() {
+    let payload = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ repeated repeated repeated";
+    let secret_bytes = b"hidden payload crossing aes block boundaries";
     let entries = [
-        TestEntry::encrypted("secret.txt", b"hidden"),
-        TestEntry::oodle("oodle.bin", b"oodle bytes"),
+        TestEntry::store("plain.txt", b"plain"),
+        TestEntry::encrypted("secret.bin", secret_bytes),
+        TestEntry::zlib("packed.zlib", payload, 16).encrypt(),
+        TestEntry::lz4("packed.lz4", payload, 16).encrypt(),
     ];
-    let bytes = build_pak(8, false, "../../../", &entries);
-    let (_dir, path) = write("unsupported-members.pak", &bytes);
-    let mut archive = open(&path, OpenOptions::default()).expect("listed unsupported members");
-    let secret = entry(&*archive, "secret.txt");
-    assert!(archive.entries()[secret].encrypted);
-    let mut out = Vec::new();
+    let bytes = build_legacy(8, false, "../../../", &entries, true, false);
+    let (_dir, path) = write("encrypted-index.pak", &bytes);
+    assert_eq!(detect(&path).expect("format"), Format::UnrealPak);
+
     assert!(matches!(
-        archive.extract(secret, &mut out),
-        Err(Error::Unsupported(_))
+        open_with(&path, None),
+        Err(Error::PasswordRequired)
+    ));
+    assert!(matches!(
+        open_with(&path, Some(WRONG_KEY_HEX)),
+        Err(Error::WrongPassword)
+    ));
+    assert!(matches!(
+        open_with(&path, Some("not a 32-byte key or 64-hex key")),
+        Err(Error::WrongPassword)
     ));
 
+    let mut archive = open_with(&path, Some(FIXTURE_KEY_HEX)).expect("encrypted index with key");
+    assert_eq!(
+        names(&*archive),
+        [
+            "plain.txt",
+            "secret.bin",
+            "packed.zlib",
+            "packed.lz4"
+        ]
+    );
+    let plain = entry(&*archive, "plain.txt");
+    assert!(!archive.entries()[plain].encrypted);
+    assert_eq!(read_all(&mut *archive, plain), b"plain");
+
+    let secret = entry(&*archive, "secret.bin");
+    assert!(archive.entries()[secret].encrypted);
+    assert_eq!(read_all(&mut *archive, secret), secret_bytes);
+    assert_eq!(read_range(&mut *archive, secret, 5, 20), &secret_bytes[5..25]);
+    assert_eq!(read_range(&mut *archive, secret, 30, 100), &secret_bytes[30..]);
+
+    let zlib = entry(&*archive, "packed.zlib");
+    assert!(archive.entries()[zlib].encrypted);
+    assert_eq!(read_all(&mut *archive, zlib), payload);
+    assert_eq!(read_range(&mut *archive, zlib, 20, 33), &payload[20..53]);
+
+    let lz4 = entry(&*archive, "packed.lz4");
+    assert!(archive.entries()[lz4].encrypted);
+    assert_eq!(read_all(&mut *archive, lz4), payload);
+    assert_eq!(read_range(&mut *archive, lz4, 40, 31), &payload[40..71]);
+
+    let raw_key = std::str::from_utf8(FIXTURE_KEY).expect("ASCII fixture key");
+    let mut raw_archive = open_with(&path, Some(raw_key)).expect("raw 32-byte key");
+    let raw_secret = entry(&*raw_archive, "secret.bin");
+    assert_eq!(read_all(&mut *raw_archive, raw_secret), secret_bytes);
+}
+
+#[test]
+fn encrypted_modern_index_decrypts_primary_and_directory() {
+    let payload = b"modern encrypted pak payload with repeated repeated words";
+    let entries = [
+        TestEntry::store("Content/plain.txt", b"plain"),
+        TestEntry::zlib("Content/secret.bin", payload, 16).encrypt(),
+        TestEntry::lz4("Content/secret.lz4", payload, 16).encrypt(),
+    ];
+    let bytes = build_modern_with(11, "../../../Game/", &entries, true);
+    let (_dir, path) = write("modern-encrypted.pak", &bytes);
+    assert_eq!(detect(&path).expect("format"), Format::UnrealPak);
+    assert!(matches!(
+        open_with(&path, None),
+        Err(Error::PasswordRequired)
+    ));
+    assert!(matches!(
+        open_with(&path, Some(WRONG_KEY_HEX)),
+        Err(Error::WrongPassword)
+    ));
+
+    let mut archive = open_with(&path, Some(FIXTURE_KEY_HEX)).expect("a modern encrypted pak");
+    assert_eq!(
+        names(&*archive),
+        [
+            "Game/Content/plain.txt",
+            "Game/Content/secret.bin",
+            "Game/Content/secret.lz4"
+        ]
+    );
+    let plain = entry(&*archive, "Game/Content/plain.txt");
+    assert_eq!(read_all(&mut *archive, plain), b"plain");
+    let secret = entry(&*archive, "Game/Content/secret.bin");
+    assert!(archive.entries()[secret].encrypted);
+    assert_eq!(read_all(&mut *archive, secret), payload);
+    assert_eq!(read_range(&mut *archive, secret, 10, 25), &payload[10..35]);
+    let lz4 = entry(&*archive, "Game/Content/secret.lz4");
+    assert_eq!(read_all(&mut *archive, lz4), payload);
+}
+
+#[test]
+fn encrypted_members_without_encrypted_index_use_the_same_key() {
+    let payload = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ repeated repeated repeated";
+    let entries = [
+        TestEntry::encrypted(
+            "secret.txt",
+            b"hidden payload crossing aes block boundaries",
+        ),
+        TestEntry::zlib("packed.zlib", payload, 16).encrypt(),
+        TestEntry::lz4("packed.lz4", payload, 16).encrypt(),
+    ];
+    let bytes = build_pak(8, false, "../../../", &entries);
+    let (_dir, path) = write("encrypted-members.pak", &bytes);
+
+    let mut archive = open_with(&path, None).expect("listed encrypted members");
+    let secret = entry(&*archive, "secret.txt");
+    assert!(archive.entries()[secret].encrypted);
+    let zlib = entry(&*archive, "packed.zlib");
+    let lz4 = entry(&*archive, "packed.lz4");
+    for index in [secret, zlib, lz4] {
+        let mut out = Vec::new();
+        assert!(matches!(
+            archive.extract(index, &mut out),
+            Err(Error::PasswordRequired)
+        ));
+        let mut out = Vec::new();
+        assert!(matches!(
+            archive.extract_range(index, 0, 4, &mut out),
+            Err(Error::PasswordRequired)
+        ));
+    }
+
+    let mut malformed_key = open_with(&path, Some("bad key")).expect("listed encrypted members");
+    let mut out = Vec::new();
+    assert!(matches!(
+        malformed_key.extract(secret, &mut out),
+        Err(Error::WrongPassword)
+    ));
+
+    let mut wrong = open_with(&path, Some(WRONG_KEY_HEX)).expect("listed encrypted members");
+    let mut out = Vec::new();
+    assert!(matches!(
+        wrong.extract(zlib, &mut out),
+        Err(Error::WrongPassword)
+    ));
+    let mut out = Vec::new();
+    assert!(matches!(
+        wrong.extract(lz4, &mut out),
+        Err(Error::WrongPassword)
+    ));
+
+    let mut archive = open_with(&path, Some(FIXTURE_KEY_HEX)).expect("encrypted members with key");
+    let secret = entry(&*archive, "secret.txt");
+    assert_eq!(
+        read_all(&mut *archive, secret),
+        b"hidden payload crossing aes block boundaries"
+    );
+    assert_eq!(read_range(&mut *archive, secret, 3, 17), b"den payload cross");
+    let zlib = entry(&*archive, "packed.zlib");
+    assert_eq!(read_all(&mut *archive, zlib), payload);
+    assert_eq!(read_range(&mut *archive, zlib, 15, 30), &payload[15..45]);
+    let lz4 = entry(&*archive, "packed.lz4");
+    assert_eq!(read_all(&mut *archive, lz4), payload);
+    assert_eq!(read_range(&mut *archive, lz4, 50, 100), &payload[50..]);
+}
+
+#[test]
+fn lz4_compressed_entries_decode_blocks_and_ranges() {
+    let payload = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ repeated repeated repeated words words words";
+    for (version, name) in [(8, "lz4-v8.pak"), (11, "lz4-v11.pak")] {
+        let entries = [
+            TestEntry::store("plain.txt", b"plain"),
+            TestEntry::lz4("multi.lz4", payload, 24),
+            TestEntry::lz4("single.lz4", payload, 0),
+        ];
+        let bytes = build_pak(version, false, "../../../", &entries);
+        let (_dir, path) = write(name, &bytes);
+        assert_eq!(detect(&path).expect("format"), Format::UnrealPak);
+        let mut archive = open_with(&path, None).expect("an LZ4 pak");
+        assert_eq!(names(&*archive), ["plain.txt", "multi.lz4", "single.lz4"]);
+
+        let multi = entry(&*archive, "multi.lz4");
+        assert_eq!(archive.entries()[multi].method, Method::Unknown(5));
+        assert_eq!(archive.entries()[multi].size, payload.len() as u64);
+        assert_eq!(read_all(&mut *archive, multi), payload);
+        assert_eq!(read_range(&mut *archive, multi, 0, 10), &payload[0..10]);
+        assert_eq!(read_range(&mut *archive, multi, 20, 50), &payload[20..70]);
+        assert_eq!(
+            read_range(&mut *archive, multi, (payload.len() - 5) as u64, 100),
+            &payload[payload.len() - 5..]
+        );
+
+        let single = entry(&*archive, "single.lz4");
+        assert_eq!(read_all(&mut *archive, single), payload);
+        assert_eq!(read_range(&mut *archive, single, 40, 35), &payload[40..75]);
+    }
+}
+
+#[test]
+fn malformed_lz4_block_is_damaged_at_extract() {
+    let payload = b"repeated repeated repeated repeated bytes for lz4 fixture";
+    let bytes = build_pak(8, false, "../../../", &[TestEntry::lz4("broken.bin", payload, 0)]);
+    let mut broken = bytes;
+    // Version 8 header of a single compressed block: 24 + 4 + 20 + 4 + 16 + 5 bytes.
+    let block_at = 73;
+    broken[block_at] = 0xF0;
+    broken[block_at + 1] = 0xFF;
+    broken[block_at + 2] = 0xFF;
+    let (_dir, path) = write("broken-lz4.pak", &broken);
+    let mut archive = open_with(&path, None).expect("listed a malformed LZ4 member");
+    let index = entry(&*archive, "broken.bin");
+    let mut out = Vec::new();
+    assert!(matches!(
+        archive.extract(index, &mut out),
+        Err(Error::Damaged(_))
+    ));
+}
+
+#[test]
+fn oodle_and_legacy_custom_codecs_are_unsupported() {
+    let entries = [TestEntry::oodle("oodle.bin", b"oodle bytes")];
+    let bytes = build_pak(8, false, "../../../", &entries);
+    let (_dir, path) = write("oodle.pak", &bytes);
+    let mut archive = open(&path, OpenOptions::default()).expect("listed an Oodle member");
     let oodle = entry(&*archive, "oodle.bin");
     let mut out = Vec::new();
     assert!(matches!(

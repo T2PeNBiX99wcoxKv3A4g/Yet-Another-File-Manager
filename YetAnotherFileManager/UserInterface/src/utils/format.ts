@@ -407,6 +407,8 @@ const archiveExtensions = [
     ".hfs", ".hfsx", ".ntfs", ".apfs",
     ".swf", ".pmd", ".ppmd", ".simg", ".ihex", ".hex", ".b64", ".lpimg", ".mslz", ".mub",
     ".vpk", ".pak", ".unity3d", ".assetbundle", ".unitybundle", ".unitypackage",
+    ".utoc", ".rpf", ".bsa", ".ba2", ".mpq", ".pck", ".rpa", ".asar",
+    ".rgssad", ".rgss2a", ".rgss3a", ".xp3", ".lz4",
     ".001",
 ];
 

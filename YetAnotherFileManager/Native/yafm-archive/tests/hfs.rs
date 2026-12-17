@@ -1174,3 +1174,757 @@ fn classic_hfs_rejects_truncation_and_damage() {
     assert!(matches!(open(&path, OpenOptions::default()), Err(Error::Damaged(_))));
     drop(dir);
 }
+
+// ---------------------------------------------------------------- forks, attributes and decmpfs fixtures
+
+fn put_u32_le(bytes: &mut [u8], at: usize, value: u32) {
+    bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+fn zlib_compress(bytes: &[u8]) -> Vec<u8> {
+    let mut encoder =
+        flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(bytes).expect("zlib input");
+    encoder.finish().expect("zlib stream")
+}
+
+fn decmpfs_value(compression_type: u32, size: u64, payload: &[u8]) -> Vec<u8> {
+    let mut value = Vec::with_capacity(16 + payload.len());
+    value.extend_from_slice(b"fpmc");
+    value.extend_from_slice(&compression_type.to_le_bytes());
+    value.extend_from_slice(&size.to_le_bytes());
+    value.extend_from_slice(payload);
+    value
+}
+
+fn decmpfs_zlib_resource(content: &[u8]) -> Vec<u8> {
+    let chunks: Vec<Vec<u8>> = content.chunks(65536).map(zlib_compress).collect();
+    let table_size = 4 + chunks.len() * 8;
+    let blocks_len: usize = chunks.iter().map(Vec::len).sum();
+    let data_size2 = table_size + blocks_len;
+    let data_size = 4 + data_size2;
+    let data_offset = 0x100usize;
+    let map_offset = data_offset + data_size;
+    let mut fork = vec![0u8; map_offset];
+    put_u32(&mut fork, 0, data_offset as u32);
+    put_u32(&mut fork, 4, map_offset as u32);
+    put_u32(&mut fork, 8, data_size as u32);
+    put_u32(&mut fork, 12, 0);
+    put_u32(&mut fork, data_offset, data_size2 as u32);
+    put_u32_le(&mut fork, data_offset + 4, chunks.len() as u32);
+    let mut cursor = table_size;
+    for (index, chunk) in chunks.iter().enumerate() {
+        let entry_at = data_offset + 8 + index * 8;
+        put_u32_le(&mut fork, entry_at, cursor as u32);
+        put_u32_le(&mut fork, entry_at + 4, chunk.len() as u32);
+        cursor += chunk.len();
+    }
+    let mut at = data_offset + 4 + table_size;
+    for chunk in &chunks {
+        fork[at..at + chunk.len()].copy_from_slice(chunk);
+        at += chunk.len();
+    }
+    assert_eq!(at, map_offset);
+    fork
+}
+
+fn attr_inline_record(value: &[u8]) -> Vec<u8> {
+    let mut data = vec![0u8; 16];
+    put_u32(&mut data, 0, 0x10);
+    put_u32(&mut data, 12, value.len() as u32);
+    data.extend_from_slice(value);
+    data
+}
+
+struct PlusAttrRec {
+    file_id: u32,
+    start_block: u32,
+    name: String,
+    data: Vec<u8>,
+}
+
+fn plus_attr_btree(mut records: Vec<PlusAttrRec>) -> Vec<u8> {
+    records.sort_by(|a, b| {
+        a.file_id
+            .cmp(&b.file_id)
+            .then_with(|| utf16_units(&a.name).cmp(&utf16_units(&b.name)))
+            .then_with(|| a.start_block.cmp(&b.start_block))
+    });
+    let node_size = 4096usize;
+    let encoded: Vec<Vec<u8>> = records
+        .iter()
+        .map(|record| {
+            let units = utf16_units(&record.name);
+            let mut key = vec![0u8; 2];
+            key.extend_from_slice(&record.file_id.to_be_bytes());
+            key.extend_from_slice(&record.start_block.to_be_bytes());
+            key.extend_from_slice(&(units.len() as u16).to_be_bytes());
+            for unit in units {
+                key.extend_from_slice(&unit.to_be_bytes());
+            }
+            let mut out = Vec::new();
+            out.extend_from_slice(&(key.len() as u16).to_be_bytes());
+            out.extend_from_slice(&key);
+            out.extend_from_slice(&record.data);
+            out
+        })
+        .collect();
+    let leaf = make_node(node_size, 0xFF, 1, 0, 0, &encoded);
+    let header = header_node(
+        1,
+        1,
+        records.len() as u32,
+        1,
+        1,
+        node_size,
+        266,
+        2,
+        0,
+        0x6,
+    );
+    let mut bytes = header;
+    bytes.extend_from_slice(&leaf);
+    bytes
+}
+
+#[derive(Clone, Default)]
+struct ForkLayout {
+    logical_size: u64,
+    total_blocks: u32,
+    extents: Vec<(u32, u32)>,
+}
+
+fn alloc_fork_layout(cursor: &mut u32, content: &[u8]) -> ForkLayout {
+    let blocks = content.len().div_ceil(512) as u32;
+    if blocks == 0 {
+        return ForkLayout::default();
+    }
+    let start = *cursor;
+    *cursor += blocks;
+    ForkLayout {
+        logical_size: content.len() as u64,
+        total_blocks: blocks,
+        extents: vec![(start, blocks)],
+    }
+}
+
+#[derive(Clone, Default)]
+struct FeatureLayout {
+    data_rsrc_data: ForkLayout,
+    data_rsrc_rsrc: ForkLayout,
+    nested_data: ForkLayout,
+    nested_rsrc: ForkLayout,
+    fork_zlib_rsrc: ForkLayout,
+    linked_data: ForkLayout,
+    linked_rsrc: ForkLayout,
+    xattr_data: ForkLayout,
+}
+
+fn plus_feature_file_record(
+    id: u32,
+    mode: u16,
+    owner_flags: u8,
+    link: Option<([u8; 4], [u8; 4], u32)>,
+    data: &ForkLayout,
+    resource: &ForkLayout,
+) -> Vec<u8> {
+    let mut record = vec![0u8; 248];
+    put_u16(&mut record, 0, 2);
+    put_u16(&mut record, 2, 2);
+    put_u32(&mut record, 8, id);
+    for at in [12, 16, 20, 24, 28] {
+        put_u32(&mut record, at, TEST_HFS_SECS);
+    }
+    record[41] = owner_flags;
+    put_u16(&mut record, 42, mode);
+    if let Some((file_type, creator, reference)) = link {
+        record[48..52].copy_from_slice(&file_type);
+        record[52..56].copy_from_slice(&creator);
+        put_u32(&mut record, 44, reference);
+    }
+    let data_fork = plus_fork_bytes(data.logical_size, data.total_blocks, &data.extents);
+    record[88..168].copy_from_slice(&data_fork);
+    let resource_fork =
+        plus_fork_bytes(resource.logical_size, resource.total_blocks, &resource.extents);
+    record[168..248].copy_from_slice(&resource_fork);
+    record
+}
+
+struct FeatureFixture {
+    bytes: Vec<u8>,
+    data_rsrc_data: Vec<u8>,
+    data_rsrc_resource: Vec<u8>,
+    nested_data: Vec<u8>,
+    nested_resource: Vec<u8>,
+    inline_zlib: Vec<u8>,
+    inline_zlib_attr: Vec<u8>,
+    inline_raw: Vec<u8>,
+    fork_zlib: Vec<u8>,
+    fork_zlib_resource: Vec<u8>,
+    linked_data: Vec<u8>,
+    linked_resource: Vec<u8>,
+    xattr_data: Vec<u8>,
+}
+
+fn plus_features_image() -> FeatureFixture {
+    let block_size = 512usize;
+    let total_blocks = 1024usize;
+
+    let data_rsrc_data: Vec<u8> = (0..700).map(|at| ((at * 7 + 1) % 251) as u8).collect();
+    let data_rsrc_resource: Vec<u8> = (0..850).map(|at| ((at * 13 + 5) % 251) as u8).collect();
+    let nested_data: Vec<u8> = (0..600).map(|at| ((at * 11 + 9) % 251) as u8).collect();
+    let nested_resource: Vec<u8> = (0..120).map(|at| ((at * 5 + 3) % 251) as u8).collect();
+    let inline_zlib: Vec<u8> = (0..5000).map(|at| ((at * 3 + 2) % 251) as u8).collect();
+    let inline_zlib_payload = zlib_compress(&inline_zlib);
+    let inline_raw = b"inline raw decmpfs data".to_vec();
+    let mut inline_raw_payload = vec![0xFF];
+    inline_raw_payload.extend_from_slice(&inline_raw);
+    let fork_zlib: Vec<u8> = (0..70_000)
+        .map(|at| b'a' + (at % 16) as u8)
+        .collect();
+    let fork_zlib_resource = decmpfs_zlib_resource(&fork_zlib);
+    let linked_data: Vec<u8> = (0..600).map(|at| ((at * 17 + 7) % 251) as u8).collect();
+    let linked_resource: Vec<u8> = (0..200).map(|at| ((at * 19 + 3) % 251) as u8).collect();
+    let xattr_data = b"xattr data content".to_vec();
+
+    let build_records = |layout: &FeatureLayout| -> Vec<PlusRec> {
+        vec![
+            PlusRec {
+                parent: 1,
+                name: "TestVol".to_string(),
+                data: plus_folder_record(2, 0o040755),
+            },
+            PlusRec {
+                parent: 2,
+                name: "nested".to_string(),
+                data: plus_folder_record(20, 0o040755),
+            },
+            PlusRec {
+                parent: 2,
+                name: "\0\0\0\0HFS+ Private Data".to_string(),
+                data: plus_folder_record(30, 0o040755),
+            },
+            PlusRec {
+                parent: 20,
+                name: "withrsrc.bin".to_string(),
+                data: plus_feature_file_record(
+                    21,
+                    0o100644,
+                    0,
+                    None,
+                    &layout.nested_data,
+                    &layout.nested_rsrc,
+                ),
+            },
+            PlusRec {
+                parent: 2,
+                name: "data_rsrc.bin".to_string(),
+                data: plus_feature_file_record(
+                    16,
+                    0o100644,
+                    0,
+                    None,
+                    &layout.data_rsrc_data,
+                    &layout.data_rsrc_rsrc,
+                ),
+            },
+            PlusRec {
+                parent: 2,
+                name: "fork_zlib.bin".to_string(),
+                data: plus_feature_file_record(
+                    19,
+                    0o100644,
+                    0x20,
+                    None,
+                    &ForkLayout::default(),
+                    &layout.fork_zlib_rsrc,
+                ),
+            },
+            PlusRec {
+                parent: 2,
+                name: "inline_raw.txt".to_string(),
+                data: plus_feature_file_record(
+                    18,
+                    0o100644,
+                    0x20,
+                    None,
+                    &ForkLayout::default(),
+                    &ForkLayout::default(),
+                ),
+            },
+            PlusRec {
+                parent: 2,
+                name: "inline_zlib.txt".to_string(),
+                data: plus_feature_file_record(
+                    17,
+                    0o100644,
+                    0x20,
+                    None,
+                    &ForkLayout::default(),
+                    &ForkLayout::default(),
+                ),
+            },
+            PlusRec {
+                parent: 2,
+                name: "linked.bin".to_string(),
+                data: plus_feature_file_record(
+                    23,
+                    0o100644,
+                    0,
+                    Some((*b"hlnk", *b"hfs+", 123)),
+                    &ForkLayout::default(),
+                    &ForkLayout::default(),
+                ),
+            },
+            PlusRec {
+                parent: 30,
+                name: "iNode123".to_string(),
+                data: plus_feature_file_record(
+                    31,
+                    0o100640,
+                    0,
+                    None,
+                    &layout.linked_data,
+                    &layout.linked_rsrc,
+                ),
+            },
+            PlusRec {
+                parent: 2,
+                name: "unsupported.bin".to_string(),
+                data: plus_feature_file_record(
+                    22,
+                    0o100644,
+                    0x20,
+                    None,
+                    &ForkLayout::default(),
+                    &ForkLayout::default(),
+                ),
+            },
+            PlusRec {
+                parent: 2,
+                name: "xattr.bin".to_string(),
+                data: plus_feature_file_record(
+                    24,
+                    0o100644,
+                    0,
+                    None,
+                    &layout.xattr_data,
+                    &ForkLayout::default(),
+                ),
+            },
+        ]
+    };
+
+    let placeholder_catalog =
+        plus_catalog_btree(build_records(&FeatureLayout::default()), 2048, false);
+    let cat_blocks = (placeholder_catalog.len() / block_size) as u32;
+    let catalog_start = 16u32;
+    let attr_start = catalog_start + cat_blocks;
+
+    let attr_records = vec![
+        PlusAttrRec {
+            file_id: 17,
+            start_block: 0,
+            name: "com.apple.decmpfs".to_string(),
+            data: attr_inline_record(&decmpfs_value(3, inline_zlib.len() as u64, &inline_zlib_payload)),
+        },
+        PlusAttrRec {
+            file_id: 18,
+            start_block: 0,
+            name: "com.apple.decmpfs".to_string(),
+            data: attr_inline_record(&decmpfs_value(3, inline_raw.len() as u64, &inline_raw_payload)),
+        },
+        PlusAttrRec {
+            file_id: 19,
+            start_block: 0,
+            name: "com.apple.decmpfs".to_string(),
+            data: attr_inline_record(&decmpfs_value(4, fork_zlib.len() as u64, &[])),
+        },
+        PlusAttrRec {
+            file_id: 20,
+            start_block: 0,
+            name: "user.folder".to_string(),
+            data: attr_inline_record(b"folder-attr"),
+        },
+        PlusAttrRec {
+            file_id: 22,
+            start_block: 0,
+            name: "com.apple.decmpfs".to_string(),
+            data: attr_inline_record(&decmpfs_value(8, 123, &[])),
+        },
+        PlusAttrRec {
+            file_id: 24,
+            start_block: 0,
+            name: "user.test".to_string(),
+            data: attr_inline_record(b"value-1"),
+        },
+    ];
+    let attrs = plus_attr_btree(attr_records);
+    let attr_blocks = (attrs.len() / block_size) as u32;
+
+    let data_start = attr_start + attr_blocks;
+    let mut cursor = data_start;
+    let layout = FeatureLayout {
+        data_rsrc_data: alloc_fork_layout(&mut cursor, &data_rsrc_data),
+        data_rsrc_rsrc: alloc_fork_layout(&mut cursor, &data_rsrc_resource),
+        nested_data: alloc_fork_layout(&mut cursor, &nested_data),
+        nested_rsrc: alloc_fork_layout(&mut cursor, &nested_resource),
+        fork_zlib_rsrc: alloc_fork_layout(&mut cursor, &fork_zlib_resource),
+        linked_data: alloc_fork_layout(&mut cursor, &linked_data),
+        linked_rsrc: alloc_fork_layout(&mut cursor, &linked_resource),
+        xattr_data: alloc_fork_layout(&mut cursor, &xattr_data),
+        ..FeatureLayout::default()
+    };
+    assert!(
+        (cursor as usize) < total_blocks,
+        "feature fixture ran out of blocks"
+    );
+
+    let catalog = plus_catalog_btree(build_records(&layout), 2048, false);
+    assert_eq!(catalog.len(), placeholder_catalog.len());
+    assert_eq!((catalog.len() / block_size) as u32, cat_blocks);
+    let extents = plus_extents_btree(None);
+    assert_eq!(extents.len(), 2 * block_size);
+
+    let mut image = vec![0u8; block_size * total_blocks];
+    let header_at = 1024usize;
+    image[header_at..header_at + 2].copy_from_slice(b"H+");
+    put_u16(&mut image, header_at + 2, 4);
+    put_u32(&mut image, header_at + 4, 0x100);
+    put_u32(&mut image, header_at + 16, TEST_HFS_SECS);
+    put_u32(&mut image, header_at + 20, TEST_HFS_SECS);
+    put_u32(&mut image, header_at + 32, 9);
+    put_u32(&mut image, header_at + 36, 3);
+    put_u32(&mut image, header_at + 40, block_size as u32);
+    put_u32(&mut image, header_at + 44, total_blocks as u32);
+    put_u32(&mut image, header_at + 64, 32);
+    let alloc_fork = plus_fork_bytes(512, 1, &[(8, 1)]);
+    let ext_fork = plus_fork_bytes(extents.len() as u64, 2, &[(4, 2)]);
+    let cat_fork =
+        plus_fork_bytes(catalog.len() as u64, cat_blocks, &[(catalog_start, cat_blocks)]);
+    let attr_fork =
+        plus_fork_bytes(attrs.len() as u64, attr_blocks, &[(attr_start, attr_blocks)]);
+    image[header_at + 112..header_at + 192].copy_from_slice(&alloc_fork);
+    image[header_at + 192..header_at + 272].copy_from_slice(&ext_fork);
+    image[header_at + 272..header_at + 352].copy_from_slice(&cat_fork);
+    image[header_at + 352..header_at + 432].copy_from_slice(&attr_fork);
+
+    image[4 * block_size..4 * block_size + extents.len()].copy_from_slice(&extents);
+    image[catalog_start as usize * block_size
+        ..catalog_start as usize * block_size + catalog.len()]
+        .copy_from_slice(&catalog);
+    image[attr_start as usize * block_size
+        ..attr_start as usize * block_size + attrs.len()]
+        .copy_from_slice(&attrs);
+    let alloc_at = 8 * block_size;
+    image[alloc_at..alloc_at + total_blocks.div_ceil(8)].fill(0xFF);
+
+    let write_fork = |image: &mut [u8], layout: &ForkLayout, data: &[u8]| {
+        if data.is_empty() {
+            assert_eq!(layout.total_blocks, 0);
+            return;
+        }
+        let (start, count) = layout.extents[0];
+        assert_eq!(count, layout.total_blocks);
+        let at = start as usize * block_size;
+        image[at..at + data.len()].copy_from_slice(data);
+    };
+    write_fork(&mut image, &layout.data_rsrc_data, &data_rsrc_data);
+    write_fork(&mut image, &layout.data_rsrc_rsrc, &data_rsrc_resource);
+    write_fork(&mut image, &layout.nested_data, &nested_data);
+    write_fork(&mut image, &layout.nested_rsrc, &nested_resource);
+    write_fork(&mut image, &layout.fork_zlib_rsrc, &fork_zlib_resource);
+    write_fork(&mut image, &layout.linked_data, &linked_data);
+    write_fork(&mut image, &layout.linked_rsrc, &linked_resource);
+    write_fork(&mut image, &layout.xattr_data, &xattr_data);
+
+    let inline_zlib_attr =
+        decmpfs_value(3, inline_zlib.len() as u64, &inline_zlib_payload);
+    FeatureFixture {
+        bytes: image,
+        data_rsrc_data,
+        data_rsrc_resource,
+        nested_data,
+        nested_resource,
+        inline_zlib,
+        inline_zlib_attr,
+        inline_raw,
+        fork_zlib,
+        fork_zlib_resource,
+        linked_data,
+        linked_resource,
+        xattr_data,
+    }
+}
+
+#[test]
+fn hfs_plus_exposes_forks_decmpfs_xattrs_and_hardlinks() {
+    let fixture = plus_features_image();
+    let (dir, path) = write("features.hfs", &fixture.bytes);
+    let mut archive = open(&path, OpenOptions::default()).expect("the HFS+ image opens");
+    assert_eq!(
+        names(archive.as_ref()),
+        vec![
+            "␀␀␀␀HFS+ Private Data".to_string(),
+            "␀␀␀␀HFS+ Private Data/iNode123".to_string(),
+            "␀␀␀␀HFS+ Private Data/iNode123:rsrc".to_string(),
+            "data_rsrc.bin".to_string(),
+            "data_rsrc.bin:rsrc".to_string(),
+            "fork_zlib.bin".to_string(),
+            "fork_zlib.bin:rsrc".to_string(),
+            "fork_zlib.bin:xattr:com.apple.decmpfs".to_string(),
+            "inline_raw.txt".to_string(),
+            "inline_raw.txt:xattr:com.apple.decmpfs".to_string(),
+            "inline_zlib.txt".to_string(),
+            "inline_zlib.txt:xattr:com.apple.decmpfs".to_string(),
+            "linked.bin".to_string(),
+            "linked.bin:rsrc".to_string(),
+            "nested".to_string(),
+            "nested:xattr:user.folder".to_string(),
+            "nested/withrsrc.bin".to_string(),
+            "nested/withrsrc.bin:rsrc".to_string(),
+            "unsupported.bin".to_string(),
+            "unsupported.bin:xattr:com.apple.decmpfs".to_string(),
+            "xattr.bin".to_string(),
+            "xattr.bin:xattr:user.test".to_string(),
+        ]
+    );
+
+    assert_eq!(
+        read_named(archive.as_mut(), "data_rsrc.bin"),
+        fixture.data_rsrc_data
+    );
+    assert_eq!(
+        range_named(archive.as_mut(), "data_rsrc.bin", 500, 80),
+        fixture.data_rsrc_data[500..580]
+    );
+    assert_eq!(
+        read_named(archive.as_mut(), "data_rsrc.bin:rsrc"),
+        fixture.data_rsrc_resource
+    );
+    assert_eq!(
+        range_named(archive.as_mut(), "data_rsrc.bin:rsrc", 500, 100),
+        fixture.data_rsrc_resource[500..600]
+    );
+    let rsrc_entry = entry(archive.as_ref(), "data_rsrc.bin:rsrc");
+    assert_eq!(
+        archive.entries()[rsrc_entry].size,
+        fixture.data_rsrc_resource.len() as u64
+    );
+    assert!(!archive.entries()[rsrc_entry].is_directory);
+
+    assert_eq!(
+        read_named(archive.as_mut(), "nested/withrsrc.bin"),
+        fixture.nested_data
+    );
+    assert_eq!(
+        read_named(archive.as_mut(), "nested/withrsrc.bin:rsrc"),
+        fixture.nested_resource
+    );
+    assert_eq!(
+        read_named(archive.as_mut(), "nested:xattr:user.folder"),
+        b"folder-attr"
+    );
+    assert!(archive.entries()[entry(archive.as_ref(), "nested")].is_directory);
+
+    let inline_zlib = entry(archive.as_ref(), "inline_zlib.txt");
+    assert_eq!(archive.entries()[inline_zlib].size, 5000);
+    assert_eq!(read_all(archive.as_mut(), inline_zlib), fixture.inline_zlib);
+    assert_eq!(
+        read_range(archive.as_mut(), inline_zlib, 250, 40),
+        fixture.inline_zlib[250..290]
+    );
+    assert_eq!(
+        read_named(archive.as_mut(), "inline_zlib.txt:xattr:com.apple.decmpfs"),
+        fixture.inline_zlib_attr
+    );
+
+    let inline_raw = entry(archive.as_ref(), "inline_raw.txt");
+    assert_eq!(read_all(archive.as_mut(), inline_raw), fixture.inline_raw);
+    assert_eq!(
+        read_range(archive.as_mut(), inline_raw, 7, 9),
+        fixture.inline_raw[7..16]
+    );
+
+    let fork_zlib = entry(archive.as_ref(), "fork_zlib.bin");
+    assert_eq!(
+        archive.entries()[fork_zlib].size,
+        fixture.fork_zlib.len() as u64
+    );
+    assert_eq!(read_all(archive.as_mut(), fork_zlib), fixture.fork_zlib);
+    assert_eq!(
+        read_range(archive.as_mut(), fork_zlib, 65_530, 40),
+        fixture.fork_zlib[65_530..65_570]
+    );
+    assert_eq!(
+        read_range(archive.as_mut(), fork_zlib, 70_000, 10),
+        Vec::<u8>::new()
+    );
+    assert_eq!(
+        read_named(archive.as_mut(), "fork_zlib.bin:rsrc"),
+        fixture.fork_zlib_resource
+    );
+
+    let linked = entry(archive.as_ref(), "linked.bin");
+    assert_eq!(archive.entries()[linked].size, fixture.linked_data.len() as u64);
+    assert_eq!(archive.entries()[linked].attributes, 0o100640);
+    assert_eq!(read_all(archive.as_mut(), linked), fixture.linked_data);
+    assert_eq!(
+        read_named(archive.as_mut(), "linked.bin:rsrc"),
+        fixture.linked_resource
+    );
+    assert_eq!(
+        read_named(archive.as_mut(), "␀␀␀␀HFS+ Private Data/iNode123"),
+        fixture.linked_data
+    );
+
+    let unsupported = entry(archive.as_ref(), "unsupported.bin");
+    assert_eq!(archive.entries()[unsupported].size, 123);
+    let mut out = Vec::new();
+    match archive.extract(unsupported, &mut out) {
+        Err(Error::Unsupported(reason)) => assert!(
+            reason.contains("compression type 8"),
+            "{reason}"
+        ),
+        other => panic!("expected Unsupported, got {other:?}"),
+    }
+    assert_eq!(
+        read_named(archive.as_mut(), "unsupported.bin:xattr:com.apple.decmpfs").len(),
+        16
+    );
+
+    assert_eq!(read_named(archive.as_mut(), "xattr.bin"), fixture.xattr_data);
+    assert_eq!(
+        read_named(archive.as_mut(), "xattr.bin:xattr:user.test"),
+        b"value-1"
+    );
+    let attr_entry = entry(archive.as_ref(), "xattr.bin:xattr:user.test");
+    assert_eq!(archive.entries()[attr_entry].size, 7);
+    // Reading the decmpfs metadata member still returns its original bytes.
+    let decmpfs_meta =
+        read_named(archive.as_mut(), "inline_zlib.txt:xattr:com.apple.decmpfs");
+    assert_eq!(&decmpfs_meta[..4], b"fpmc");
+    drop(dir);
+}
+
+fn classic_file_record_both(
+    id: u32,
+    data_logical: u32,
+    data_physical: u32,
+    data_extents: &[(u16, u16)],
+    resource_logical: u32,
+    resource_physical: u32,
+    resource_extents: &[(u16, u16)],
+) -> Vec<u8> {
+    let mut record = vec![0u8; 102];
+    record[0] = 2;
+    put_u32(&mut record, 20, id);
+    put_u32(&mut record, 26, data_logical);
+    put_u32(&mut record, 30, data_physical);
+    put_u32(&mut record, 36, resource_logical);
+    put_u32(&mut record, 40, resource_physical);
+    put_u32(&mut record, 44, TEST_HFS_SECS);
+    put_u32(&mut record, 48, TEST_HFS_SECS);
+    record[74..86].copy_from_slice(&classic_extents(data_extents));
+    record[86..98].copy_from_slice(&classic_extents(resource_extents));
+    record
+}
+
+fn classic_resource_image() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let block_size = 512usize;
+    let total_blocks = 64usize;
+    let alloc_offset = 16 * 512usize;
+    let data = b"classic data fork content".to_vec();
+    let resource = b"classic resource payload".to_vec();
+
+    let build_records = |data_base: usize| -> Vec<ClassicRec> {
+        vec![
+            ClassicRec {
+                parent: 1,
+                name: b"ClassicVol".to_vec(),
+                data: classic_dir_record(2),
+            },
+            ClassicRec {
+                parent: 2,
+                name: b"both.txt".to_vec(),
+                data: classic_file_record_both(
+                    16,
+                    data.len() as u32,
+                    512,
+                    &[(data_base as u16, 1)],
+                    resource.len() as u32,
+                    512,
+                    &[(data_base as u16 + 1, 1)],
+                ),
+            },
+        ]
+    };
+    let placeholder = classic_catalog_btree(build_records(0), 512);
+    let node_count = placeholder.len() / 512;
+    let data_base = 1 + node_count;
+    let catalog = classic_catalog_btree(build_records(data_base), 512);
+    assert_eq!(catalog.len(), placeholder.len());
+    let extents_tree = header_node(0, 0, 0, 0, 0, 512, 7, 1, 0, 0);
+
+    let mut image = vec![0u8; alloc_offset + block_size * total_blocks];
+    let bitmap_at = 4 * 512usize;
+    image[bitmap_at..bitmap_at + total_blocks.div_ceil(8)].fill(0xFF);
+
+    let mdb_at = 1024usize;
+    image[mdb_at..mdb_at + 2].copy_from_slice(b"BD");
+    put_u32(&mut image, mdb_at + 2, TEST_HFS_SECS);
+    put_u32(&mut image, mdb_at + 6, TEST_HFS_SECS);
+    put_u16(&mut image, mdb_at + 10, 0x0100);
+    put_u16(&mut image, mdb_at + 14, 4);
+    put_u16(&mut image, mdb_at + 18, total_blocks as u16);
+    put_u32(&mut image, mdb_at + 20, block_size as u32);
+    put_u32(&mut image, mdb_at + 24, block_size as u32);
+    put_u16(&mut image, mdb_at + 28, 16);
+    put_u32(&mut image, mdb_at + 30, 32);
+    image[mdb_at + 36] = 10;
+    image[mdb_at + 37..mdb_at + 47].copy_from_slice(b"ClassicVol");
+    put_u32(&mut image, mdb_at + 130, extents_tree.len() as u32);
+    image[mdb_at + 134..mdb_at + 146].copy_from_slice(&classic_extents(&[(0, 1)]));
+    put_u32(&mut image, mdb_at + 146, catalog.len() as u32);
+    image[mdb_at + 150..mdb_at + 162]
+        .copy_from_slice(&classic_extents(&[(1, node_count as u16)]));
+
+    let write_block = |image: &mut [u8], block: usize, bytes: &[u8]| {
+        let at = alloc_offset + block * block_size;
+        image[at..at + bytes.len()].copy_from_slice(bytes);
+    };
+    write_block(&mut image, 0, &extents_tree);
+    write_block(&mut image, 1, &catalog);
+    write_block(&mut image, data_base, &data);
+    write_block(&mut image, data_base + 1, &resource);
+    (image, data, resource)
+}
+
+#[test]
+fn classic_hfs_resource_fork_is_listed_and_extracted() {
+    let (bytes, data, resource) = classic_resource_image();
+    let (dir, path) = write("classic-rsrc.hfs", &bytes);
+    let mut archive = open(&path, OpenOptions::default()).expect("the HFS image opens");
+    assert_eq!(
+        names(archive.as_ref()),
+        vec!["both.txt".to_string(), "both.txt:rsrc".to_string()]
+    );
+    assert_eq!(read_named(archive.as_mut(), "both.txt"), data);
+    assert_eq!(
+        range_named(archive.as_mut(), "both.txt", 8, 6),
+        data[8..14]
+    );
+    assert_eq!(
+        read_named(archive.as_mut(), "both.txt:rsrc"),
+        resource
+    );
+    assert_eq!(
+        range_named(archive.as_mut(), "both.txt:rsrc", 10, 8),
+        resource[10..18]
+    );
+    assert_eq!(
+        archive.entries()[entry(archive.as_ref(), "both.txt:rsrc")].size,
+        resource.len() as u64
+    );
+    drop(dir);
+}

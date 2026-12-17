@@ -153,6 +153,106 @@ fn lzma_stream(data: &[u8]) -> Vec<u8> {
     stream
 }
 
+struct BitWriter {
+    bytes: Vec<u8>,
+    current: u8,
+    bits: u8,
+}
+
+impl BitWriter {
+    fn new() -> Self {
+        Self {
+            bytes: Vec::new(),
+            current: 0,
+            bits: 0,
+        }
+    }
+
+    fn put(&mut self, value: u32, count: u32) {
+        for shift in (0..count).rev() {
+            self.current = (self.current << 1) | ((value >> shift) & 1) as u8;
+            self.bits += 1;
+            if self.bits == 8 {
+                self.bytes.push(self.current);
+                self.current = 0;
+                self.bits = 0;
+            }
+        }
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        if self.bits > 0 {
+            self.current <<= 8 - self.bits;
+            self.bytes.push(self.current);
+        }
+        self.bytes
+    }
+}
+
+fn tiano_stream(data: &[u8], pbit: u32) -> Vec<u8> {
+    assert!(data.len() <= usize::from(u16::MAX));
+    let mut bits = BitWriter::new();
+    bits.put(data.len() as u32, 16);
+    // Single extra code-length symbol 10 -> every C length entry is 8 (10 - 2).
+    bits.put(0, 5);
+    bits.put(10, 5);
+    // 256 entries of length 8; each consumes zero bits from the single-symbol extra table.
+    bits.put(256, 9);
+    // Single unused position symbol 0.
+    bits.put(0, pbit);
+    bits.put(0, pbit);
+    for &byte in data {
+        bits.put(u32::from(byte), 8);
+    }
+    let body = bits.finish();
+    let mut stream = Vec::new();
+    stream.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    stream.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    stream.extend_from_slice(&body);
+    stream
+}
+
+/// Compresses a RAW section with a twenty-byte `A` payload using literals and a copy match.
+fn tiano_match_stream(pbit: u32) -> Vec<u8> {
+    let output_len = 24u32;
+    let symbols = [0u16, 1, 2, 3, 24, 25, 65, 269];
+    let mut bits = BitWriter::new();
+    bits.put(9, 16);
+    // Extra table: symbol 0 and symbol 5 both get one-bit codes.
+    bits.put(6, 5);
+    bits.put(1, 3);
+    bits.put(0, 3);
+    bits.put(0, 3);
+    bits.put(2, 2);
+    bits.put(1, 3);
+    // Char&Len length array: symbols 0,1,2,3,24,25,65,269 have length 3 (entry symbol 5).
+    bits.put(270, 9);
+    for index in 0..=269u16 {
+        bits.put(if symbols.contains(&index) { 1 } else { 0 }, 1);
+    }
+    // Position table: four two-bit symbols; the match uses symbol 2 and a one bit offset.
+    bits.put(4, pbit);
+    bits.put(2, 3);
+    bits.put(2, 3);
+    bits.put(2, 3);
+    bits.put(2, 3);
+    for symbol in [24u16, 0, 0, 25, 65, 65, 65, 65, 269] {
+        let code = symbols
+            .iter()
+            .position(|candidate| *candidate == symbol)
+            .expect("a coded symbol") as u32;
+        bits.put(code, 3);
+    }
+    bits.put(2, 2);
+    bits.put(1, 1);
+    let body = bits.finish();
+    let mut stream = Vec::new();
+    stream.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    stream.extend_from_slice(&output_len.to_le_bytes());
+    stream.extend_from_slice(&body);
+    stream
+}
+
 fn ffs_file(guid: &[u8; 16], file_type: u8, attributes: u8, data: &[u8]) -> Vec<u8> {
     let size = 24 + data.len();
     assert!(size < 0x00FF_FFFF);
@@ -382,7 +482,7 @@ fn an_lzma_guid_defined_section_is_decompressed() {
 fn compression_sections_and_unsupported_sections_are_exposed() {
     let inner = sections(&[section(0x19, b"inner-raw")]);
     let plain = compression_section(0, inner.len() as u32, &inner);
-    let standard = compression_section(1, 1234, b"not-really-compressed");
+    let unknown_kind = compression_section(2, 1234, b"not-really-compressed");
     let unknown_guid = guid(0x92);
     let guided = guided_section(&unknown_guid, b"vendor-bytes", true);
 
@@ -401,7 +501,7 @@ fn compression_sections_and_unsupported_sections_are_exposed() {
         0,
         &sections(&[
             section(0x15, &ui_payload("Opaque")),
-            standard,
+            unknown_kind,
             guided,
         ]),
     );
@@ -412,11 +512,11 @@ fn compression_sections_and_unsupported_sections_are_exposed() {
     let raw_index = index_of(archive.as_ref(), "Plain Packed/compressed/RAW.bin");
     assert_eq!(read_all(archive.as_mut(), raw_index), b"inner-raw");
 
-    let standard_index = index_of(archive.as_ref(), "Opaque/compressed");
-    assert_eq!(archive.entries()[standard_index].size, 1234);
+    let unknown_index = index_of(archive.as_ref(), "Opaque/compressed");
+    assert_eq!(archive.entries()[unknown_index].size, 1234);
     let mut sink = Vec::new();
-    match archive.extract(standard_index, &mut sink) {
-        Err(Error::Unsupported(reason)) => assert!(reason.contains("standard compression")),
+    match archive.extract(unknown_index, &mut sink) {
+        Err(Error::Unsupported(reason)) => assert!(reason.contains("compression type 2")),
         other => panic!("expected Unsupported, got {other:?}"),
     }
 
@@ -427,6 +527,120 @@ fn compression_sections_and_unsupported_sections_are_exposed() {
             assert!(reason.contains(&guid_text(&unknown_guid)))
         }
         other => panic!("expected Unsupported, got {other:?}"),
+    }
+}
+
+#[test]
+fn standard_compression_sections_are_decompressed_and_name_nested_sections() {
+    let inner = sections(&[
+        section(0x15, &ui_payload("Inner Driver")),
+        section(0x19, b"standard-payload"),
+    ]);
+    let compressed = tiano_stream(&inner, 4);
+    let file = ffs_file(
+        &guid(0x71),
+        0x02,
+        0,
+        &sections(&[compression_section(1, inner.len() as u32, &compressed)]),
+    );
+    let image = firmware_volume(&[file], false);
+    let (_dir, path) = write("standard.fd", &image);
+
+    let mut archive = open(&path, OpenOptions::default()).expect("the compressed firmware volume");
+    let packed = index_of(archive.as_ref(), "Inner Driver");
+    assert!(archive.entries()[packed].is_directory);
+    let raw_index = index_of(archive.as_ref(), "Inner Driver/compressed/RAW.bin");
+    assert_eq!(read_all(archive.as_mut(), raw_index), b"standard-payload");
+    let ui_index = index_of(archive.as_ref(), "Inner Driver/compressed/UI.txt");
+    assert_eq!(
+        read_all(archive.as_mut(), ui_index),
+        ui_payload("Inner Driver")
+    );
+}
+
+#[test]
+fn tiano_five_bit_position_tables_are_decompressed() {
+    let inner = sections(&[
+        section(0x15, &ui_payload("Tiano Packed")),
+        section(0x19, b"tiano-payload"),
+    ]);
+    let compressed = tiano_stream(&inner, 5);
+    let file = ffs_file(
+        &guid(0x72),
+        0x02,
+        0,
+        &sections(&[compression_section(1, inner.len() as u32, &compressed)]),
+    );
+    let image = firmware_volume(&[file], false);
+    let (_dir, path) = write("tiano.fd", &image);
+
+    let mut archive = open(&path, OpenOptions::default()).expect("the Tiano firmware volume");
+    let raw_index = index_of(archive.as_ref(), "Tiano Packed/compressed/RAW.bin");
+    assert_eq!(read_all(archive.as_mut(), raw_index), b"tiano-payload");
+}
+
+#[test]
+fn standard_compression_copy_matches_are_decoded() {
+    let decoded_len = 24u32;
+    let compressed = tiano_match_stream(4);
+    let file = ffs_file(
+        &guid(0x73),
+        0x02,
+        0,
+        &sections(&[
+            section(0x15, &ui_payload("Matched Packed")),
+            compression_section(1, decoded_len, &compressed),
+        ]),
+    );
+    let image = firmware_volume(&[file], false);
+    let (_dir, path) = write("matched.fd", &image);
+
+    let mut archive = open(&path, OpenOptions::default()).expect("the matched firmware volume");
+    let raw_index = index_of(archive.as_ref(), "Matched Packed/compressed/RAW.bin");
+    assert_eq!(
+        read_all(archive.as_mut(), raw_index),
+        b"AAAAAAAAAAAAAAAAAAAA"
+    );
+}
+
+#[test]
+fn damaged_standard_compression_is_rejected() {
+    let short = compression_section(1, 100, b"short");
+    let file = ffs_file(
+        &guid(0x74),
+        0x02,
+        0,
+        &sections(&[
+            section(0x15, &ui_payload("Bad Standard")),
+            short,
+        ]),
+    );
+    let image = firmware_volume(&[file], false);
+    let (_dir, path) = write("bad-standard.fd", &image);
+    match open(&path, OpenOptions::default()) {
+        Err(Error::Damaged(_)) => {}
+        Err(other) => panic!("expected Damaged, got {other:?}"),
+        Ok(_) => panic!("expected Damaged, but the image opened"),
+    }
+
+    let inner = sections(&[section(0x19, b"size-mismatch")]);
+    let compressed = tiano_stream(&inner, 4);
+    let mismatch = compression_section(1, inner.len() as u32 + 1, &compressed);
+    let file = ffs_file(
+        &guid(0x75),
+        0x02,
+        0,
+        &sections(&[
+            section(0x15, &ui_payload("Wrong Size")),
+            mismatch,
+        ]),
+    );
+    let image = firmware_volume(&[file], false);
+    let (_dir, path) = write("wrong-size.fd", &image);
+    match open(&path, OpenOptions::default()) {
+        Err(Error::Damaged(_)) => {}
+        Err(other) => panic!("expected Damaged, got {other:?}"),
+        Ok(_) => panic!("expected Damaged, but the image opened"),
     }
 }
 

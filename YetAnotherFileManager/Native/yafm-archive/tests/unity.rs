@@ -194,6 +194,311 @@ fn build_fs(
     out
 }
 
+/// A bare AES-128-ECB single-block encryption, matching UnityCN's key-vector transform.
+fn unity_cn_mask(key: &[u8; 16], source: &[u8; 16], data: &[u8; 16]) -> [u8; 16] {
+    use aes::cipher::{BlockCipherEncrypt, KeyInit};
+
+    let cipher = aes::Aes128::new_from_slice(key).expect("an AES-128 key");
+    let mut block = *source;
+    let block_ref: &mut aes::Block = (&mut block).into();
+    cipher.encrypt_block(block_ref);
+    let mut output = [0u8; 16];
+    for i in 0..16 {
+        output[i] = data[i] ^ block[i];
+    }
+    output
+}
+
+fn unity_cn_block_mask(counter: u8, substitute: &[u8; 16]) -> u8 {
+    substitute[usize::from((counter >> 2) & 3) + 4]
+        .wrapping_add(substitute[usize::from(counter & 3)])
+        .wrapping_add(substitute[usize::from((counter >> 4) & 3) + 8])
+        .wrapping_add(substitute[usize::from(counter >> 6) + 12])
+}
+
+fn unity_cn_encrypt_byte(
+    bytes: &mut [u8],
+    base: usize,
+    local: &mut usize,
+    counter: &mut usize,
+    index: &[u8; 16],
+    substitute: &[u8; 16],
+) -> u8 {
+    let position = base + *local;
+    let original = bytes[position];
+    let mask = unity_cn_block_mask(*counter as u8, substitute);
+    let inverse = |plain_nibble: u8| -> u8 {
+        (0..16u8)
+            .find(|&i| (index[usize::from(i)].wrapping_sub(mask) & 0x0F) == plain_nibble)
+            .expect("the fixture's index table is a permutation")
+    };
+    let low = inverse(original & 0x0F);
+    let high = inverse(original >> 4);
+    bytes[position] = (high << 4) | low;
+    *local += 1;
+    *counter = counter.wrapping_add(1);
+    original
+}
+
+fn unity_cn_encrypt_sequence(
+    bytes: &mut [u8],
+    base: usize,
+    mut counter_index: usize,
+    index: &[u8; 16],
+    substitute: &[u8; 16],
+) -> usize {
+    let remaining = bytes.len() - base;
+    let mut local = 0usize;
+    let token = unity_cn_encrypt_byte(
+        bytes,
+        base,
+        &mut local,
+        &mut counter_index,
+        index,
+        substitute,
+    );
+    let mut byte_high = usize::from(token >> 4);
+    let byte_low = token & 0x0F;
+    if byte_high == 0x0F {
+        loop {
+            let b = unity_cn_encrypt_byte(
+                bytes,
+                base,
+                &mut local,
+                &mut counter_index,
+                index,
+                substitute,
+            );
+            byte_high += usize::from(b);
+            if b != 0xFF {
+                break;
+            }
+        }
+    }
+    local += byte_high;
+    if local < remaining {
+        unity_cn_encrypt_byte(
+            bytes,
+            base,
+            &mut local,
+            &mut counter_index,
+            index,
+            substitute,
+        );
+        unity_cn_encrypt_byte(
+            bytes,
+            base,
+            &mut local,
+            &mut counter_index,
+            index,
+            substitute,
+        );
+        if byte_low == 0x0F {
+            loop {
+                let b = unity_cn_encrypt_byte(
+                    bytes,
+                    base,
+                    &mut local,
+                    &mut counter_index,
+                    index,
+                    substitute,
+                );
+                if b != 0xFF {
+                    break;
+                }
+            }
+        }
+    }
+    local
+}
+
+fn unity_cn_encrypt_block(
+    bytes: &mut [u8],
+    block_index: usize,
+    index: &[u8; 16],
+    substitute: &[u8; 16],
+) {
+    let mut sequence = block_index;
+    let mut offset = 0usize;
+    while offset < bytes.len() {
+        let used = unity_cn_encrypt_sequence(bytes, offset, sequence, index, substitute);
+        assert!(used > 0, "the UnityCN fixture stream makes progress");
+        offset += used;
+        sequence = sequence.wrapping_add(1);
+    }
+}
+
+/// Builds a `UnityFS` bundle protected by the standard UnityCN 70-byte key header and per-block
+/// LZ4 token obfuscation. `old_flags` selects the legacy 0x200 flag vocabulary and layout.
+#[allow(clippy::too_many_arguments)]
+fn build_fs_unity_cn(
+    version: u32,
+    revision: &str,
+    flags: u32,
+    old_flags: bool,
+    blocks: &[FsBlock],
+    nodes: &[(&str, i64, i64, u32)],
+    key: [u8; 16],
+    index: [u8; 16],
+    substitute: [u8; 16],
+) -> Vec<u8> {
+    let mut info = Vec::new();
+    info.extend_from_slice(&[0u8; 16]);
+    info.extend_from_slice(&(blocks.len() as i32).to_be_bytes());
+    let mut block_offset = 0u64;
+    for block in blocks {
+        info.extend_from_slice(&block.uncompressed_size.to_be_bytes());
+        info.extend_from_slice(&(block.compressed.len() as u32).to_be_bytes());
+        info.extend_from_slice(&block.flags.to_be_bytes());
+        if version >= 9 {
+            info.extend_from_slice(&block_offset.to_be_bytes());
+            block_offset += block.compressed.len() as u64;
+        }
+    }
+    info.extend_from_slice(&(nodes.len() as i32).to_be_bytes());
+    for (path, offset, size, node_flags) in nodes {
+        info.extend_from_slice(&offset.to_be_bytes());
+        info.extend_from_slice(&size.to_be_bytes());
+        info.extend_from_slice(&node_flags.to_be_bytes());
+        info.extend_from_slice(path.as_bytes());
+        info.push(0);
+    }
+    let info_compression = flags & 0x3F;
+    let compressed_info = compress_unity(&info, info_compression);
+
+    let mut encrypted_blocks = Vec::with_capacity(blocks.len());
+    for (block_index, block) in blocks.iter().enumerate() {
+        let mut bytes = block.compressed.clone();
+        if block.flags & 0x100 != 0 {
+            assert!(matches!(block.flags & 0x3F, 2 | 3));
+            unity_cn_encrypt_block(&mut bytes, block_index, &index, &substitute);
+        }
+        encrypted_blocks.push(bytes);
+    }
+
+    let mut nibbles = [0u8; 32];
+    nibbles[..16].copy_from_slice(&index);
+    for i in 0..16 {
+        nibbles[16 + i] = substitute[(i % 4) * 4 + i / 4];
+    }
+    let mut info_plain = [0u8; 16];
+    for i in 0..16 {
+        info_plain[i] = (nibbles[i * 2] << 4) | nibbles[i * 2 + 1];
+    }
+    let info_key = [0x5Au8; 16];
+    let info_data = unity_cn_mask(&key, &info_key, &info_plain);
+    let signature_key = [0xA5u8; 16];
+    let signature_data = unity_cn_mask(&key, &signature_key, b"#$unity3dchina!@");
+
+    let mut out = Vec::new();
+    out.extend_from_slice(b"UnityFS\0");
+    out.extend_from_slice(&version.to_be_bytes());
+    out.extend_from_slice(b"5.x.x\0");
+    out.extend_from_slice(revision.as_bytes());
+    out.push(0);
+    let size_pos = out.len();
+    out.extend_from_slice(&0i64.to_be_bytes());
+    out.extend_from_slice(&(compressed_info.len() as u32).to_be_bytes());
+    out.extend_from_slice(&(info.len() as u32).to_be_bytes());
+    out.extend_from_slice(&flags.to_be_bytes());
+    out.extend_from_slice(&0u32.to_be_bytes());
+    out.extend_from_slice(&info_data);
+    out.extend_from_slice(&info_key);
+    out.push(0);
+    out.extend_from_slice(&signature_data);
+    out.extend_from_slice(&signature_key);
+    out.push(0);
+    if version >= 7 {
+        align16(&mut out);
+    }
+    if flags & 0x80 != 0 {
+        for encrypted in &encrypted_blocks {
+            out.extend_from_slice(encrypted);
+        }
+        out.extend_from_slice(&compressed_info);
+    } else {
+        out.extend_from_slice(&compressed_info);
+        if !old_flags && flags & 0x200 != 0 {
+            align16(&mut out);
+        }
+        for encrypted in &encrypted_blocks {
+            out.extend_from_slice(encrypted);
+        }
+    }
+    let total = out.len() as i64;
+    out[size_pos..size_pos + 8].copy_from_slice(&total.to_be_bytes());
+    out
+}
+
+fn hex_key(key: &[u8; 16]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut text = String::with_capacity(32);
+    for byte in key {
+        text.push(DIGITS[usize::from(byte >> 4)] as char);
+        text.push(DIGITS[usize::from(byte & 0x0F)] as char);
+    }
+    text
+}
+
+fn password_options(password: Option<&str>) -> OpenOptions {
+    OpenOptions {
+        password: password.map(str::to_string),
+        ..OpenOptions::default()
+    }
+}
+
+/// Builds the multi-block UnityCN fixture used by the decryption tests.
+fn unity_cn_fixture(
+    flags: u32,
+    revision: &str,
+    old_flags: bool,
+    key: [u8; 16],
+) -> Vec<u8> {
+    const INDEX: [u8; 16] = [3, 14, 0, 9, 7, 2, 15, 5, 11, 1, 13, 4, 8, 12, 6, 10];
+    const SUBSTITUTE: [u8; 16] = [9, 3, 14, 7, 2, 11, 5, 0, 13, 6, 1, 15, 4, 10, 8, 12];
+    let matched = b"hello world hello world!";
+    let matched_compressed = vec![
+        0xC7, b'h', b'e', b'l', b'l', b'o', b' ', b'w', b'o', b'r', b'l', b'd', b' ', 0x0C,
+        0x00, 0x10, b'!',
+    ];
+    let long_data = b"abcdefghijklmnopqrstuvwxyz0123";
+    let plain_data = b"plain";
+    let blocks = vec![
+        FsBlock {
+            uncompressed_size: matched.len() as u32,
+            flags: 0x100 | 3, // UnityCN-encrypted LZ4HC block
+            compressed: matched_compressed,
+        },
+        FsBlock {
+            uncompressed_size: long_data.len() as u32,
+            flags: 0x100 | 2, // UnityCN-encrypted LZ4 block with extension byte
+            compressed: lz4_literals(long_data),
+        },
+        block(plain_data, 2), // an unencrypted block in the same bundle
+    ];
+    build_fs_unity_cn(
+        7,
+        revision,
+        flags,
+        old_flags,
+        &blocks,
+        &[
+            ("matched.txt", 0, matched.len() as i64, 0),
+            ("long.txt", matched.len() as i64, long_data.len() as i64, 0),
+            ("cross.bin", 20, 10, 0),
+            (
+                "plain.txt",
+                (matched.len() + long_data.len()) as i64,
+                plain_data.len() as i64,
+                0,
+            ),
+        ],
+        key,
+        INDEX,
+        SUBSTITUTE,
+    )
+}
+
 /// Builds a classic pre-version-6 `UnityRaw` or `UnityWeb` bundle.
 fn build_classic(signature: &str, version: u32, nodes: &[(&str, &[u8])]) -> Vec<u8> {
     let unpadded = 4 + nodes
@@ -488,7 +793,7 @@ fn damaged_truncated_and_unsupported_unity_bundles_are_rejected() {
     let (_dir, path) = write("encrypted.unity3d", &encrypted);
     assert!(matches!(
         open(&path, OpenOptions::default()),
-        Err(Error::Unsupported(_))
+        Err(Error::PasswordRequired)
     ));
 
     let mut legacy_encrypted = build_fs(7, 0x240, &[block(data, 0)], &[("a.bin", 0, 8, 0)]);
@@ -497,7 +802,7 @@ fn damaged_truncated_and_unsupported_unity_bundles_are_rejected() {
     let (_dir, path) = write("legacy-encrypted.unity3d", &legacy_encrypted);
     assert!(matches!(
         open(&path, OpenOptions::default()),
-        Err(Error::Unsupported(_))
+        Err(Error::PasswordRequired)
     ));
 
     let unknown_flag = build_fs(7, 0x840, &[block(data, 0)], &[("a.bin", 0, 8, 0)]);
@@ -562,5 +867,132 @@ fn damaged_truncated_and_unsupported_unity_bundles_are_rejected() {
     assert!(matches!(
         archive.extract(0, &mut out),
         Err(Error::Damaged(_))
+    ));
+}
+
+#[test]
+fn unitycn_encrypted_bundle_decrypts_with_supplied_key() {
+    let key = *b"yafm-unitycn-key";
+    let raw_key = std::str::from_utf8(&key).expect("an ASCII key");
+    let hex = hex_key(&key);
+    let variants: [(u32, &str, bool); 4] = [
+        (0x40 | 3 | 0x400, "2022.3.0f1", false),
+        (0x40 | 3 | 0x1000, "2022.3.0f1", false),
+        (0x40 | 3 | 0x1400, "2022.3.0f1", false),
+        (0x40 | 3 | 0x200, "2019.4.40f1", true),
+    ];
+    for (index, (flags, revision, old_flags)) in variants.into_iter().enumerate() {
+        let bytes = unity_cn_fixture(flags, revision, old_flags, key);
+        let (_dir, path) = write(&format!("unitycn-{index}.unity3d"), &bytes);
+        assert_eq!(detect(&path).expect("a format"), Format::UnityBundle);
+
+        for password in [raw_key.to_string(), hex.clone(), hex.to_uppercase()] {
+            let mut archive =
+                open(&path, password_options(Some(&password))).expect("a decrypted bundle");
+            assert_eq!(archive.format(), Format::UnityBundle);
+            assert_eq!(
+                names(&*archive),
+                ["matched.txt", "long.txt", "cross.bin", "plain.txt"]
+            );
+            let matched = entry(&*archive, "matched.txt");
+            assert_eq!(read_all(&mut *archive, matched), b"hello world hello world!");
+            let long = entry(&*archive, "long.txt");
+            assert_eq!(
+                read_all(&mut *archive, long),
+                b"abcdefghijklmnopqrstuvwxyz0123"
+            );
+            let cross = entry(&*archive, "cross.bin");
+            assert_eq!(read_all(&mut *archive, cross), b"rld!abcdef");
+            assert_eq!(read_range(&mut *archive, cross, 2, 6), b"d!abcd");
+            let plain = entry(&*archive, "plain.txt");
+            assert_eq!(read_all(&mut *archive, plain), b"plain");
+        }
+    }
+}
+
+#[test]
+fn unitycn_key_errors_are_distinct() {
+    let key = *b"yafm-unitycn-key";
+    let bytes = unity_cn_fixture(0x40 | 3 | 0x400, "2022.3.5f1", false, key);
+    let (_dir, path) = write("key-errors.unity3d", &bytes);
+
+    assert!(matches!(
+        open(&path, OpenOptions::default()),
+        Err(Error::PasswordRequired)
+    ));
+    assert!(matches!(
+        open(&path, password_options(Some(""))),
+        Err(Error::PasswordRequired)
+    ));
+
+    let wrong_key = *b"yafm-unitycn-kez";
+    let wrong_raw = std::str::from_utf8(&wrong_key).expect("an ASCII key");
+    assert!(matches!(
+        open(&path, password_options(Some(wrong_raw))),
+        Err(Error::WrongPassword)
+    ));
+    let wrong_hex = hex_key(&wrong_key);
+    assert!(matches!(
+        open(&path, password_options(Some(&wrong_hex))),
+        Err(Error::WrongPassword)
+    ));
+
+    for malformed in ["short", "not-hex-not-hex-not-hex-not-hex-zz"] {
+        let error = match open(&path, password_options(Some(malformed))) {
+            Err(error) => error,
+            Ok(_) => panic!("malformed key {malformed:?} opened the bundle"),
+        };
+        assert!(
+            matches!(&error, Error::Unsupported(message) if message.contains("UnityCN")),
+            "unexpected malformed-key error: {error}"
+        );
+    }
+}
+
+#[test]
+fn damaged_and_unsupported_unitycn_variants_are_reported() {
+    let key = *b"yafm-unitycn-key";
+    let raw_key = std::str::from_utf8(&key).expect("an ASCII key");
+    let good = unity_cn_fixture(0x40 | 3 | 0x400, "2022.3.0f1", false, key);
+
+    // Cut inside the 70-byte UnityCN key header, keeping the declared bundle size consistent with
+    // the truncated file so parsing reaches the header read.
+    let mut cut = good[..60].to_vec();
+    let cut_size = cut.len() as i64;
+    cut[29..37].copy_from_slice(&cut_size.to_be_bytes());
+    let (_dir, path) = write("cut-header.unity3d", &cut);
+    assert!(matches!(
+        open(&path, password_options(Some(raw_key))),
+        Err(Error::Damaged(_))
+    ));
+
+    // The UnityCN layout does not support blocks-info placed at the end of the file.
+    let unsupported = build_fs(
+        7,
+        0x40 | 0x80 | 0x400,
+        &[block(b"01234567", 0)],
+        &[("a.bin", 0, 8, 0)],
+    );
+    let (_dir, path) = write("at-end-unitycn.unity3d", &unsupported);
+    assert!(matches!(
+        open(&path, password_options(Some(raw_key))),
+        Err(Error::Unsupported(_))
+    ));
+
+    // A 0x100 storage block flag is only accepted when the archive is UnityCN-encrypted.
+    let stray_block_flag = build_fs(
+        7,
+        0x40,
+        &[FsBlock {
+            uncompressed_size: 8,
+            flags: 0x100,
+            compressed: b"01234567".to_vec(),
+        }],
+        &[("a.bin", 0, 8, 0)],
+    );
+    let (_dir, path) = write("stray-block-flag.unity3d", &stray_block_flag);
+    assert!(matches!(
+        open(&path, password_options(Some(raw_key))),
+        Err(Error::Unsupported(_))
     ));
 }

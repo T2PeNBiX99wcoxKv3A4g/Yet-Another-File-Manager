@@ -76,6 +76,16 @@ pub enum Format {
     Vpk,
     UnityBundle,
     UnrealPak,
+    IoStore,
+    Rpf,
+    Bsa,
+    Mpq,
+    GodotPck,
+    RenpyRpa,
+    Asar,
+    Rgss,
+    Xp3,
+    Lz4,
     Split,
     Unknown(String),
 }
@@ -135,6 +145,16 @@ impl Format {
             ".macho" => Format::MachO,
             ".unity3d" | ".assetbundle" | ".unitybundle" => Format::UnityBundle,
             ".pak" => Format::UnrealPak,
+            ".utoc" | ".ucas" => Format::IoStore,
+            ".rpf" => Format::Rpf,
+            ".bsa" | ".ba2" => Format::Bsa,
+            ".mpq" => Format::Mpq,
+            ".pck" => Format::GodotPck,
+            ".rpa" => Format::RenpyRpa,
+            ".asar" => Format::Asar,
+            ".rgssad" | ".rgss2a" | ".rgss3a" => Format::Rgss,
+            ".xp3" => Format::Xp3,
+            ".lz4" => Format::Lz4,
             ".001" => Format::Split,
             _ => return None,
         })
@@ -235,6 +255,10 @@ fn signature(path: &Path, head: &[u8]) -> Option<Format> {
         return Some(Format::Zstd);
     }
 
+    if head.starts_with(&[0x04, 0x22, 0x4D, 0x18]) {
+        return Some(Format::Lz4);
+    }
+
     if head.starts_with(&[0x1F, 0x9D]) {
         return Some(Format::Compress);
     }
@@ -327,11 +351,22 @@ fn signature(path: &Path, head: &[u8]) -> Option<Format> {
         return Some(found);
     }
 
-    if let Some(found) = crate::container::rockstar_img::signature(path, head) {
-        return Some(found);
-    }
-
-    if let Some(found) = crate::container::unreal_pak::signature(path, head) {
+    for found in [
+        crate::container::rockstar_img::signature(path, head),
+        crate::container::unreal_pak::signature(path, head),
+        crate::container::iostore::signature(path, head),
+        crate::container::rpf::signature(path, head),
+        crate::container::bsa::signature(path, head),
+        crate::container::mpq::signature(path, head),
+        crate::container::godot::signature(path, head),
+        crate::container::renpy::signature(path, head),
+        crate::container::asar::signature(path, head),
+        crate::container::rgss::signature(path, head),
+        crate::container::xp3::signature(path, head),
+    ]
+    .into_iter()
+    .flatten()
+    {
         return Some(found);
     }
 

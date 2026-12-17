@@ -7,6 +7,8 @@
 pub mod apfs;
 pub mod ar;
 pub mod arj;
+pub mod asar;
+pub mod bsa;
 pub mod cab;
 pub mod chm;
 pub mod compound;
@@ -17,20 +19,26 @@ pub mod executable;
 pub mod ext;
 pub mod fat;
 pub mod flv;
+pub mod godot;
 pub mod hfs;
 pub mod hxs;
 pub mod inplace;
+pub mod iostore;
 pub mod iso;
 pub mod lp;
 pub mod lzh;
 pub mod macho;
+pub mod mpq;
 pub mod mslz;
 pub mod nsis;
 pub mod ntfs;
 pub mod partition;
 pub mod ppmd;
 pub mod rar;
+pub mod renpy;
+pub mod rgss;
 pub mod rockstar_img;
+pub mod rpf;
 pub mod sevenz;
 pub mod sparse;
 pub mod squashfs;
@@ -44,6 +52,7 @@ pub mod unreal_pak;
 pub mod vpk;
 pub mod wim;
 pub mod xar;
+pub mod xp3;
 pub mod zip;
 
 use std::io::{Read, Write};
@@ -228,6 +237,16 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
         Format::Vpk => vpk::open(path, options),
         Format::UnityBundle => unity::open(path, options),
         Format::UnrealPak => unreal_pak::open(path, options),
+        Format::IoStore => iostore::open(path, options),
+        Format::Rpf => rpf::open(path, options),
+        Format::Bsa => bsa::open(path, options),
+        Format::Mpq => mpq::open(path, options),
+        Format::GodotPck => godot::open(path, options),
+        Format::RenpyRpa => renpy::open(path, options),
+        Format::Asar => asar::open(path, options),
+        Format::Rgss => rgss::open(path, options),
+        Format::Xp3 => xp3::open(path, options),
+        Format::Lz4 => tar::open(path, options),
         other => Err(Error::Unsupported(format!("{other:?}"))),
     }
 }

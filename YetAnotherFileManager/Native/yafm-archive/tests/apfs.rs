@@ -340,11 +340,22 @@ fn key_order(key: &[u8], hashed: bool) -> (u64, u8, Vec<u8>) {
 }
 
 fn nx_superblock(xid: u64, omap_oid: u64, fusion: bool) -> Vec<u8> {
+    nx_superblock_with(xid, omap_oid, fusion, &[FS_OID], BLOCK_COUNT as u64)
+}
+
+fn nx_superblock_with(
+    xid: u64,
+    omap_oid: u64,
+    fusion: bool,
+    volumes: &[u64],
+    block_count: u64,
+) -> Vec<u8> {
+    assert!(volumes.len() <= 100);
     let mut block = vec![0u8; BLOCK];
     object_header(&mut block, 1, xid, 0x4000_0001, 0);
     put_u32(&mut block, 32, 0x4253_584E);
     put_u32(&mut block, 36, BLOCK_SIZE as u32);
-    put_u64(&mut block, 40, BLOCK_COUNT as u64);
+    put_u64(&mut block, 40, block_count);
     put_u64(&mut block, 48, 0);
     put_u64(&mut block, 56, 0);
     put_u64(&mut block, 64, if fusion { 0x100 } else { 0 });
@@ -355,7 +366,9 @@ fn nx_superblock(xid: u64, omap_oid: u64, fusion: bool) -> Vec<u8> {
     put_u64(&mut block, 120, 0);
     put_u64(&mut block, 160, omap_oid);
     put_u32(&mut block, 180, 100);
-    put_u64(&mut block, 184, FS_OID);
+    for (index, &oid) in volumes.iter().enumerate() {
+        put_u64(&mut block, 184 + index * 8, oid);
+    }
     seal(&mut block);
     block
 }
@@ -372,6 +385,7 @@ fn omap_object(oid: u64, xid: u64, tree_oid: u64) -> Vec<u8> {
     block
 }
 
+#[allow(clippy::too_many_arguments)]
 fn volume_superblock(
     o_oid: u64,
     xid: u64,
@@ -380,6 +394,29 @@ fn volume_superblock(
     encrypted: bool,
     sealed: bool,
     hashed: bool,
+) -> Vec<u8> {
+    volume_superblock_named(
+        o_oid,
+        xid,
+        omap_oid,
+        root_tree_oid,
+        encrypted,
+        sealed,
+        hashed,
+        "TestVol",
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn volume_superblock_named(
+    o_oid: u64,
+    xid: u64,
+    omap_oid: u64,
+    root_tree_oid: u64,
+    encrypted: bool,
+    sealed: bool,
+    hashed: bool,
+    name: &str,
 ) -> Vec<u8> {
     let mut block = vec![0u8; BLOCK];
     object_header(&mut block, o_oid, xid, 0x0000_000D, 0);
@@ -390,7 +427,9 @@ fn volume_superblock(
     put_u64(&mut block, 128, omap_oid);
     put_u64(&mut block, 136, root_tree_oid);
     put_u64(&mut block, 264, if encrypted { 0 } else { 0x01 });
-    block[704..711].copy_from_slice(b"TestVol");
+    let bytes = name.as_bytes();
+    assert!(bytes.len() < 256, "a volume name fits the APFS field");
+    block[704..704 + bytes.len()].copy_from_slice(bytes);
     seal(&mut block);
     block
 }
@@ -833,6 +872,290 @@ fn rejects_encrypted_unsupported_truncated_and_damaged_images() {
         Err(Error::Damaged(_)) => {}
         Err(other) => panic!("expected a damaged error, got {other:?}"),
         Ok(_) => panic!("expected a damaged error, got an archive"),
+    }
+}
+
+struct VolumeSpec<'a> {
+    oid: u64,
+    name: &'a str,
+    encrypted: bool,
+    sealed: bool,
+    hashed: bool,
+    file_name: &'a str,
+    content: &'a [u8],
+}
+
+impl<'a> VolumeSpec<'a> {
+    fn plain(oid: u64, name: &'a str, file_name: &'a str, content: &'a [u8]) -> Self {
+        Self {
+            oid,
+            name,
+            encrypted: false,
+            sealed: false,
+            hashed: false,
+            file_name,
+            content,
+        }
+    }
+}
+
+fn build_multi_volume_image(specs: &[VolumeSpec<'_>]) -> Vec<u8> {
+    const MULTI_BLOCKS: usize = 64;
+    const MULTI_XID: u64 = 12;
+    assert!(!specs.is_empty());
+    let block_count = MULTI_BLOCKS as u64;
+    let mut blocks = vec![vec![0u8; BLOCK]; MULTI_BLOCKS];
+    let oids: Vec<u64> = specs.iter().map(|spec| spec.oid).collect();
+    blocks[0] = nx_superblock_with(MULTI_XID - 1, 2, false, &oids, block_count);
+    blocks[1] = nx_superblock_with(MULTI_XID, 2, false, &oids, block_count);
+    blocks[2] = omap_object(2, MULTI_XID, 3);
+
+    let mut container_entries = Vec::new();
+    for (index, spec) in specs.iter().enumerate() {
+        let base = 4 + index * 5;
+        assert!(base + 4 < MULTI_BLOCKS);
+        let super_paddr = base;
+        let volume_omap_paddr = base + 1;
+        let volume_omap_tree_paddr = base + 2;
+        let root_tree_paddr = base + 3;
+        let data_paddr = base + 4;
+        assert!(spec.content.len() <= BLOCK);
+        container_entries.push((spec.oid, super_paddr as u64));
+        blocks[super_paddr] = volume_superblock_named(
+            spec.oid,
+            MULTI_XID,
+            volume_omap_paddr as u64,
+            ROOT_TREE_OID,
+            spec.encrypted,
+            spec.sealed,
+            spec.hashed,
+            spec.name,
+        );
+        let volume_omap_spec = TreeInfoSpec {
+            node_size: BLOCK_SIZE as u32,
+            key_size: 16,
+            val_size: 16,
+            longest_key: 16,
+            longest_val: 16,
+            key_count: 1,
+            node_count: 1,
+        };
+        blocks[volume_omap_paddr] = omap_object(
+            volume_omap_paddr as u64,
+            MULTI_XID,
+            volume_omap_tree_paddr as u64,
+        );
+        blocks[volume_omap_tree_paddr] = fixed_node(
+            volume_omap_tree_paddr as u64,
+            MULTI_XID,
+            0x0007,
+            0,
+            16,
+            16,
+            &[(
+                omap_key(ROOT_TREE_OID, MULTI_XID),
+                omap_value(root_tree_paddr as u64),
+            )],
+            Some(volume_omap_spec),
+        );
+        let mtime = 1_700_000_000_123_456_789u64;
+        let mut items: Vec<(Vec<u8>, Vec<u8>)> = vec![
+            (
+                inode_key(2),
+                inode_value(1, 2, 0o040755, 0, mtime, 0, false),
+            ),
+            (
+                inode_key(16),
+                inode_value(
+                    2,
+                    16,
+                    0o100644,
+                    spec.content.len() as u64,
+                    mtime,
+                    0,
+                    true,
+                ),
+            ),
+            (
+                drec_key(2, spec.file_name, spec.hashed, 0x1001),
+                drec_value(16, false),
+            ),
+            (
+                extent_key(16, 0),
+                extent_value(BLOCK as u64, data_paddr as u64),
+            ),
+        ];
+        items.sort_by(|a, b| {
+            key_order(&a.0, spec.hashed).cmp(&key_order(&b.0, spec.hashed))
+        });
+        let max_key = items.iter().map(|(key, _)| key.len()).max().unwrap_or(0) as u32;
+        let max_val = items.iter().map(|(_, val)| val.len()).max().unwrap_or(0) as u32;
+        let info = TreeInfoSpec {
+            node_size: BLOCK_SIZE as u32,
+            key_size: 0,
+            val_size: 0,
+            longest_key: max_key,
+            longest_val: max_val,
+            key_count: items.len() as u64,
+            node_count: 1,
+        };
+        blocks[root_tree_paddr] =
+            var_node(ROOT_TREE_OID, MULTI_XID, 0x0003, 0, &items, Some(info));
+        blocks[data_paddr][..spec.content.len()].copy_from_slice(spec.content);
+    }
+    container_entries.sort_by_key(|entry| entry.0);
+    let container_tree_entries: Vec<(Vec<u8>, Vec<u8>)> = container_entries
+        .into_iter()
+        .map(|(oid, paddr)| (omap_key(oid, MULTI_XID), omap_value(paddr)))
+        .collect();
+    let container_spec = TreeInfoSpec {
+        node_size: BLOCK_SIZE as u32,
+        key_size: 16,
+        val_size: 16,
+        longest_key: 16,
+        longest_val: 16,
+        key_count: container_tree_entries.len() as u64,
+        node_count: 1,
+    };
+    blocks[3] = fixed_node(
+        3,
+        MULTI_XID,
+        0x0007,
+        0,
+        16,
+        16,
+        &container_tree_entries,
+        Some(container_spec),
+    );
+    blocks.concat()
+}
+
+#[test]
+fn reads_multiple_unencrypted_volumes_with_prefixed_paths() {
+    let image = build_multi_volume_image(&[
+        VolumeSpec::plain(100, "System", "hello.txt", b"system-hello"),
+        VolumeSpec::plain(101, "Data", "hello.txt", b"data-hello"),
+    ]);
+    let (_dir, path) = write("multi.apfs", &image);
+    let mut archive = open(&path, OpenOptions::default()).expect("a multi-volume APFS archive");
+    assert_eq!(
+        names(archive.as_ref()),
+        vec![
+            "System".to_string(),
+            "System/hello.txt".to_string(),
+            "Data".to_string(),
+            "Data/hello.txt".to_string(),
+        ]
+    );
+    let system_dir = find(archive.as_ref(), "System");
+    assert!(archive.entries()[system_dir].is_directory);
+    assert_eq!(archive.entries()[system_dir].attributes, u32::from(0o040755u16));
+    let system_hello = find(archive.as_ref(), "System/hello.txt");
+    assert_eq!(read_all(archive.as_mut(), system_hello), b"system-hello");
+    let data_hello = find(archive.as_ref(), "Data/hello.txt");
+    assert_eq!(read_all(archive.as_mut(), data_hello), b"data-hello");
+}
+
+#[test]
+fn multi_volume_fallbacks_deduplicate_and_sanitize_names() {
+    let image = build_multi_volume_image(&[
+        VolumeSpec::plain(100, "", "f.txt", b"one"),
+        VolumeSpec::plain(101, "Same", "f.txt", b"two"),
+        VolumeSpec::plain(102, "Same", "f.txt", b"three"),
+        VolumeSpec::plain(103, "My/Vol", "f.txt", b"four"),
+    ]);
+    let (_dir, path) = write("names.apfs", &image);
+    let mut archive = open(&path, OpenOptions::default()).expect("a multi-volume APFS archive");
+    assert_eq!(
+        names(archive.as_ref()),
+        vec![
+            "volume1".to_string(),
+            "volume1/f.txt".to_string(),
+            "Same".to_string(),
+            "Same/f.txt".to_string(),
+            "Same_2".to_string(),
+            "Same_2/f.txt".to_string(),
+            "My_Vol".to_string(),
+            "My_Vol/f.txt".to_string(),
+        ]
+    );
+    for (path, expected) in [
+        ("volume1/f.txt", b"one".as_slice()),
+        ("Same/f.txt", b"two".as_slice()),
+        ("Same_2/f.txt", b"three".as_slice()),
+        ("My_Vol/f.txt", b"four".as_slice()),
+    ] {
+        let index = find(archive.as_ref(), path);
+        assert_eq!(read_all(archive.as_mut(), index), expected);
+    }
+}
+
+#[test]
+fn mixed_supported_and_unsupported_volumes_keep_clear_placeholders() {
+    let image = build_multi_volume_image(&[
+        VolumeSpec::plain(100, "Plain", "plain.txt", b"plain-data"),
+        VolumeSpec {
+            oid: 101,
+            name: "Secret",
+            encrypted: true,
+            sealed: false,
+            hashed: false,
+            file_name: "secret.txt",
+            content: b"secret-data",
+        },
+    ]);
+    let (_dir, path) = write("mixed.apfs", &image);
+    let mut archive = open(&path, OpenOptions::default()).expect("a mixed APFS archive");
+    assert_eq!(
+        names(archive.as_ref()),
+        vec![
+            "Plain".to_string(),
+            "Plain/plain.txt".to_string(),
+            "Secret".to_string(),
+        ]
+    );
+    let plain = find(archive.as_ref(), "Plain/plain.txt");
+    assert_eq!(read_all(archive.as_mut(), plain), b"plain-data");
+    let secret = find(archive.as_ref(), "Secret");
+    assert!(!archive.entries()[secret].is_directory);
+    assert_eq!(archive.entries()[secret].method, Method::Unknown(0));
+    match read_all_result(archive.as_mut(), secret) {
+        Err(Error::Unsupported(reason)) => assert!(reason.contains("encrypt")),
+        other => panic!("expected an unsupported volume error, got {other:?}"),
+    }
+}
+
+#[test]
+fn rejects_multi_volume_container_when_every_volume_is_unsupported() {
+    let image = build_multi_volume_image(&[
+        VolumeSpec {
+            oid: 100,
+            name: "One",
+            encrypted: true,
+            sealed: false,
+            hashed: false,
+            file_name: "a.txt",
+            content: b"a",
+        },
+        VolumeSpec {
+            oid: 101,
+            name: "Two",
+            encrypted: false,
+            sealed: true,
+            hashed: false,
+            file_name: "b.txt",
+            content: b"b",
+        },
+    ]);
+    let (_dir, path) = write("unsupported-multi.apfs", &image);
+    match open(&path, OpenOptions::default()) {
+        Err(Error::Unsupported(message)) => {
+            assert!(message.contains("unsupported"));
+            assert!(message.contains("encrypt"));
+            assert!(message.contains("sealed"));
+        }
+        Err(other) => panic!("expected an unsupported error, got {other:?}"),
+        Ok(_) => panic!("expected an unsupported error, got an archive"),
     }
 }
 

@@ -10,9 +10,15 @@
 //! `$INDEX_ALLOCATION`, and a block's child links are the last eight bytes of its entries. File
 //! data is described by mapping pairs, whose sparse runs read as zeroes; compressed files are
 //! decoded one LZNT1 compression unit at a time, so extracting a range does not touch the units
-//! before it. Alternate data streams are skipped: only the unnamed `$DATA` stream is exposed.
+//! before it. A file's unnamed `$DATA` stream keeps its plain path (`dir/file`), while each named
+//! `$DATA` stream is exposed as a separate member named `dir/file:streamname` (the Windows and
+//! 7-Zip alternate-stream convention). Named streams can be resident, sparse, fragmented across
+//! `$ATTRIBUTE_LIST` extension records or LZNT1-compressed, just like the unnamed stream.
+//! Reparse-point files without an unnamed `$DATA` stream are still listed as empty files; their
+//! reparse metadata is not decoded. Encrypted files and dirty volumes are refused with
+//! [`Error::Unsupported`].
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -51,6 +57,7 @@ const ATTR_VOLUME_INFORMATION: u32 = 0x70;
 const ATTR_DATA: u32 = 0x80;
 const ATTR_INDEX_ROOT: u32 = 0x90;
 const ATTR_INDEX_ALLOCATION: u32 = 0xA0;
+const ATTR_REPARSE_POINT: u32 = 0xC0;
 const ATTR_END: u32 = 0xFFFF_FFFF;
 
 const ATTR_FLAG_COMPRESSED: u16 = 0x0001;
@@ -642,6 +649,7 @@ fn gather_stream(
 }
 
 /// The values a member needs from `$STANDARD_INFORMATION` and `$FILE_NAME`.
+#[derive(Clone, Copy)]
 struct Meta {
     modified: Option<i64>,
     attributes: u32,
@@ -864,6 +872,21 @@ fn validate_entry_name(name: &str) -> Result<()> {
         || name.contains('\0')
     {
         return Err(damaged(format!("a directory entry has an invalid name {name:?}")));
+    }
+    Ok(())
+}
+
+fn validate_stream_name(name: &str) -> Result<()> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+    {
+        return Err(damaged(format!(
+            "a data stream has an invalid name {name:?}"
+        )));
     }
     Ok(())
 }
@@ -1189,6 +1212,7 @@ impl Walker {
                     continue;
                 }
                 self.push_entry(&path, true, 0, meta, false, Member::empty());
+                self.push_named_streams(child_number, &attrs, &path, meta)?;
                 self.directory(child_number, &path, depth + 1)?;
             } else {
                 let (size, content, encrypted) = build_file_content(child_number, &attrs, &self.fs.geo)?;
@@ -1200,7 +1224,40 @@ impl Walker {
                     encrypted,
                     Member { content },
                 );
+                self.push_named_streams(child_number, &attrs, &path, meta)?;
             }
+        }
+        Ok(())
+    }
+
+    fn push_named_streams(
+        &mut self,
+        number: u64,
+        attrs: &[Attribute],
+        path: &str,
+        meta: Meta,
+    ) -> Result<()> {
+        let names: BTreeSet<&str> = attrs
+            .iter()
+            .filter(|attr| attr.kind == ATTR_DATA && !attr.name.is_empty())
+            .map(|attr| attr.name.as_str())
+            .collect();
+        let geo = self.fs.geo;
+        for name in names {
+            validate_stream_name(name)?;
+            let (size, content, encrypted) =
+                build_named_stream_content(number, attrs, name, &geo)?;
+            if self.entries.len() >= ENTRY_LIMIT {
+                return Err(damaged("the NTFS image has too many entries"));
+            }
+            self.push_entry(
+                &format!("{path}:{name}"),
+                false,
+                size,
+                meta,
+                encrypted,
+                Member { content },
+            );
         }
         Ok(())
     }
@@ -1421,9 +1478,40 @@ fn build_file_content(
     attrs: &[Attribute],
     geo: &Geometry,
 ) -> Result<(u64, Content, bool)> {
-    let stream = gather_stream(attrs, ATTR_DATA, "", number, geo)?.ok_or_else(|| {
-        damaged(format!("file record {number} has no unnamed $DATA attribute"))
+    let Some(stream) = gather_stream(attrs, ATTR_DATA, "", number, geo)? else {
+        let has_other = attrs.iter().any(|attr| {
+            attr.kind == ATTR_REPARSE_POINT
+                || (attr.kind == ATTR_DATA && !attr.name.is_empty())
+        });
+        if has_other {
+            return Ok((0, Content::Empty, false));
+        }
+        return Err(damaged(format!(
+            "file record {number} has no unnamed $DATA attribute"
+        )));
+    };
+    build_stream_content(attrs, stream, geo)
+}
+
+fn build_named_stream_content(
+    number: u64,
+    attrs: &[Attribute],
+    name: &str,
+    geo: &Geometry,
+) -> Result<(u64, Content, bool)> {
+    let stream = gather_stream(attrs, ATTR_DATA, name, number, geo)?.ok_or_else(|| {
+        damaged(format!(
+            "file record {number} has no named $DATA stream {name:?}"
+        ))
     })?;
+    build_stream_content(attrs, stream, geo)
+}
+
+fn build_stream_content(
+    attrs: &[Attribute],
+    stream: DataStream,
+    geo: &Geometry,
+) -> Result<(u64, Content, bool)> {
     let size = stream.data_size;
     if is_encrypted(attrs, &stream) {
         return Ok((
