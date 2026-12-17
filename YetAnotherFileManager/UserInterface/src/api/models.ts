@@ -18,14 +18,20 @@ export function modelBaseUrl(base: string): string {
     return base.replace(/\/+$/, "");
 }
 
-/** The loopback URL of one raw model file, for a given data route base. */
-export function modelRequestUrl(base: string, path: string): string {
-    return `${modelBaseUrl(base)}/model?path=${encodeURIComponent(path)}`;
+/** The loopback URL of one raw model file, or its converted GLB, for a given data route base. */
+export function modelRequestUrl(base: string, path: string, format?: "glb"): string {
+    return `${modelBaseUrl(base)}/model?path=${encodeURIComponent(path)}` +
+        (format ? `&format=${format}` : "");
 }
 
 /** The loopback URL of the raw model file for the app's data route base. */
-export async function modelUrl(path: string): Promise<string> {
-    return modelRequestUrl(await dataBase(), path);
+export async function modelUrl(path: string, format?: "glb"): Promise<string> {
+    return modelRequestUrl(await dataBase(), path, format);
+}
+
+/** The loopback URL converting a `.blend` file to binary glTF for the app's data route base. */
+export async function modelGlbUrl(path: string): Promise<string> {
+    return modelUrl(path, "glb");
 }
 
 /** A resource path relative to the model, with URL escapes decoded and separators normalized. */

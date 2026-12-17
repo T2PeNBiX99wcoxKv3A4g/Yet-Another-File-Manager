@@ -12,6 +12,7 @@ vi.mock("./icons", () => ({dataBase: async () => "http://127.0.0.1:5000/tok/"}))
 
 import {
     fetchModelInfo,
+    modelGlbUrl,
     modelRequestUrl,
     modelResourceRequestUrl,
     modelResourceUrl,
@@ -38,11 +39,17 @@ describe("model URL helpers", () => {
             .toBe("http://127.0.0.1:5000/tok/model?path=C%3A%5Cmodels%5Ca%20b%26c.glb");
         expect(modelRequestUrl("", "/models/cube.stl"))
             .toBe("/model?path=%2Fmodels%2Fcube.stl");
+        expect(modelRequestUrl("http://127.0.0.1:5000/tok///", "C:\\models\\a b&c.blend", "glb"))
+            .toBe("http://127.0.0.1:5000/tok/model?path=C%3A%5Cmodels%5Ca%20b%26c.blend&format=glb");
     });
 
     it("resolves the model URL through the shared data base", async () => {
         await expect(modelUrl("C:\\a\\b.obj"))
             .resolves.toBe("http://127.0.0.1:5000/tok/model?path=C%3A%5Ca%5Cb.obj");
+        await expect(modelUrl("C:\\a\\b.blend", "glb"))
+            .resolves.toBe("http://127.0.0.1:5000/tok/model?path=C%3A%5Ca%5Cb.blend&format=glb");
+        await expect(modelGlbUrl("C:\\a\\b.blend"))
+            .resolves.toBe("http://127.0.0.1:5000/tok/model?path=C%3A%5Ca%5Cb.blend&format=glb");
     });
 
     it("encodes relative resources and normalizes their path", () => {

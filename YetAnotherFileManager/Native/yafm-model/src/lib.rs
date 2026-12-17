@@ -289,6 +289,20 @@ pub fn thumbnail_png(path: &Path, size: u32) -> Result<Vec<u8>> {
     render::render_png(&scene, size)
 }
 
+/// Parses a `.blend` file's mesh geometry and encodes it as a binary glTF (GLB) document.
+///
+/// Geometry is exported in glTF's Y-up coordinate space with object transforms applied and
+/// computed normals. Like the other formats, results are capped by [`MAX_VERTICES`] and
+/// [`MAX_TRIANGLES`]. Returns an error if the file has no usable mesh geometry.
+pub fn glb(path: &Path) -> Result<Vec<u8>> {
+    if is_blend(path) {
+        return formats::blend::glb(path);
+    }
+    Err(ModelError::Unsupported(
+        "GLB export is only supported for .blend files".into(),
+    ))
+}
+
 fn is_blend(path: &Path) -> bool {
     path.extension()
         .and_then(|value| value.to_str())

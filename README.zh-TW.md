@@ -53,8 +53,9 @@
 - **模型預覽** — 3D 模型的縮圖由 Rust `yafm-model` 後端渲染為 PNG，在清單、格狀與預覽欄顯示
   （STL、OBJ+MTL、PLY、glTF/GLB/VRM、3MF、OFF、FBX、DAE、3DS、AMF）；詳細面板使用 Three.js
   互動檢視器，支援拖曳旋轉、滾輪／雙指縮放與雙擊重設，WebGL 或 loader 無法使用時退回靜態縮圖。
-  Blender `.blend`（未壓縮、gzip 或 zstd）會擷取檔案內嵌的 `TEST` 預覽圖，在格狀顯示縮圖並在
-  詳細面板顯示靜態預覽。目前只顯示材質基礎色，不渲染圖片貼圖或播放動畫。
+  Blender `.blend`（未壓縮、gzip 或 zstd）在格狀使用檔案內嵌的 `TEST` 預覽圖作為縮圖，並在
+  詳細面板由 Rust 擷取網格轉換為 GLB，以 Three.js 檢視器互動檢視；沒有可用幾何資料的檔案退回
+  靜態內嵌預覽。目前只顯示材質基礎色，不渲染圖片貼圖、修改器、骨架變形或播放動畫。
 - **佔用徽章** — 被其他程式開啟的檔案、DLL/.so 與資料夾會在剪下、處理中徽章旁顯示正在使用的
   程式名稱，tooltip 列出 PID 與執行檔路徑。Windows 使用刪除權限鎖探測＋批次 Restart Manager
   查詢；Linux 每次只為可見批次掃描一次 `/proc` 的檔案描述符、映射檔案、工作目錄與鎖。資料夾只檢查

@@ -1,5 +1,6 @@
 pub mod amf;
 pub mod blend;
+pub mod blend_geometry;
 pub mod dae;
 pub mod fbx;
 pub mod gltf;

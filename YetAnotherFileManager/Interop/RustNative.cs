@@ -44,6 +44,8 @@ internal static unsafe class RustNative
         new(() => Resolve<ModelProbeDelegate>(Library, "yafm_model_probe"));
     private static readonly Lazy<ModelThumbnailDelegate> ModelThumbnailNative =
         new(() => Resolve<ModelThumbnailDelegate>(Library, "yafm_model_thumbnail"));
+    private static readonly Lazy<ModelGlbDelegate> ModelGlbNative =
+        new(() => Resolve<ModelGlbDelegate>(Library, "yafm_model_glb"));
     private static readonly Lazy<VideoProbeDelegate> VideoProbeNative =
         new(() => Resolve<VideoProbeDelegate>(Library, "yafm_video_probe"));
     private static readonly Lazy<VideoThumbnailDelegate> VideoThumbnailNative =
@@ -218,6 +220,38 @@ internal static unsafe class RustNative
         {
             var status = ModelThumbnailNative.Value((ushort*)pointer, (nuint)path.Length, (uint)size, out result,
                 out length);
+
+            if (status != 0 || result is null || length == 0)
+            {
+                if (result is not null)
+                    FreeBufferNative(result, length);
+
+                return null;
+            }
+        }
+
+        try
+        {
+            return new ReadOnlySpan<byte>(result, (int)length).ToArray();
+        }
+        finally
+        {
+            FreeBufferNative(result, length);
+        }
+    }
+
+    /// <summary>
+    ///     A 3D model converted to binary glTF by the native model engine, or null when the file
+    ///     cannot be read or converted.
+    /// </summary>
+    public static byte[]? ModelGlb(string path)
+    {
+        byte* result = null;
+        nuint length = 0;
+
+        fixed (char* pointer = path)
+        {
+            var status = ModelGlbNative.Value((ushort*)pointer, (nuint)path.Length, out result, out length);
 
             if (status != 0 || result is null || length == 0)
             {
@@ -684,6 +718,9 @@ internal static unsafe class RustNative
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int ModelThumbnailDelegate(ushort* path, nuint pathLength, uint size, out byte* result,
         out nuint length);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int ModelGlbDelegate(ushort* path, nuint pathLength, out byte* result, out nuint length);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int VideoProbeDelegate(ushort* path, nuint pathLength, out byte* result,

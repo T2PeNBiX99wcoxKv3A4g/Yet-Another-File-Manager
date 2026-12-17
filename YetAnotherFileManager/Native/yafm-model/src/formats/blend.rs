@@ -12,6 +12,7 @@ use std::path::Path;
 
 use flate2::read::GzDecoder;
 
+use crate::formats::blend_geometry;
 use crate::formats::invalid;
 use crate::render::encode_rgba_png;
 use crate::{Probe, Result};
@@ -319,6 +320,9 @@ fn resize_rgba(pixels: &[u8], source_width: u32, source_height: u32, width: u32,
 }
 
 pub(crate) fn probe(path: &Path) -> Result<Probe> {
+    if let Ok(info) = blend_geometry::probe(path) {
+        return Ok(info);
+    }
     let _ = extract_preview(path)?;
     Ok(Probe {
         format: "blend".to_string(),
@@ -331,6 +335,10 @@ pub(crate) fn probe(path: &Path) -> Result<Probe> {
         height: 0.0,
         depth: 0.0,
     })
+}
+
+pub(crate) fn glb(path: &Path) -> Result<Vec<u8>> {
+    blend_geometry::glb(path)
 }
 
 pub(crate) fn thumbnail_png(path: &Path, size: u32) -> Result<Vec<u8>> {

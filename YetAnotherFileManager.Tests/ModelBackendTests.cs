@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Text;
 using System.Text.Json;
 using Photino.NET;
@@ -39,9 +40,10 @@ public sealed class ModelBackendTests : IDisposable
         throw new FileNotFoundException($"The model fixture {name} was not found above {AppContext.BaseDirectory}.");
     }
 
-    private static string Query(string path, string? resource = null) =>
+    private static string Query(string path, string? resource = null, string? format = null) =>
         $"?path={Uri.EscapeDataString(path)}" +
-        (resource is null ? "" : $"&resource={Uri.EscapeDataString(resource)}");
+        (resource is null ? "" : $"&resource={Uri.EscapeDataString(resource)}") +
+        (format is null ? "" : $"&format={Uri.EscapeDataString(format)}");
 
     private static string Header(PhotinoResourceResponse response, string name)
     {
@@ -98,7 +100,11 @@ public sealed class ModelBackendTests : IDisposable
         Assert.NotNull(blendProbe);
         using var blendInfo = JsonDocument.Parse(blendProbe!);
         Assert.Equal("blend", blendInfo.RootElement.GetProperty("format").GetString());
-        Assert.Equal(0, blendInfo.RootElement.GetProperty("meshes").GetInt32());
+        Assert.Equal(2, blendInfo.RootElement.GetProperty("meshes").GetInt32());
+        Assert.Equal(490, blendInfo.RootElement.GetProperty("vertices").GetInt32());
+        Assert.Equal(972, blendInfo.RootElement.GetProperty("triangles").GetInt32());
+        Assert.Equal(2, blendInfo.RootElement.GetProperty("materials").GetInt32());
+        Assert.InRange(blendInfo.RootElement.GetProperty("width").GetDouble(), 1.99, 2.01);
         var blendThumbnail = RustNative.ModelThumbnail(blend, 128);
         Assert.NotNull(blendThumbnail);
         Assert.True(blendThumbnail!.AsSpan().StartsWith(PngSignature));
@@ -186,6 +192,69 @@ public sealed class ModelBackendTests : IDisposable
 
         var noPath = await DataPlane.HandleAsync("/data/model", "", null);
         Assert.Equal(400, noPath.StatusCode);
+    }
+
+    [Fact]
+    public void Model_glb_wrapper_converts_and_frees_the_native_buffer()
+    {
+        var blend = Fixture("sample.blend");
+        var glb = RustNative.ModelGlb(blend);
+
+        Assert.NotNull(glb);
+        Assert.True(glb!.Length > 20);
+        Assert.Equal("glTF", Encoding.ASCII.GetString(glb, 0, 4));
+        Assert.Equal(2u, BinaryPrimitives.ReadUInt32LittleEndian(glb.AsSpan(4)));
+        Assert.Equal((uint)glb.Length, BinaryPrimitives.ReadUInt32LittleEndian(glb.AsSpan(8)));
+
+        Assert.Null(RustNative.ModelGlb(Path.Combine(_root, "missing.blend")));
+
+        var corrupt = Path.Combine(_root, "corrupt.blend");
+        File.WriteAllText(corrupt, "not a blend");
+        Assert.Null(RustNative.ModelGlb(corrupt));
+    }
+
+    [Fact]
+    public async Task Model_route_converts_blend_to_glb_and_keeps_raw_serving()
+    {
+        var blend = Fixture("sample.blend");
+        var response = await DataPlane.HandleAsync("/data/model", Query(blend, format: "glb"), null);
+
+        Assert.Equal(200, response.StatusCode);
+        Assert.Equal("model/gltf-binary", Header(response, "Content-Type"));
+        Assert.Contains("Cache-Control: no-store", response.Headers ?? "");
+
+        var bytes = await BodyAsync(response);
+        Assert.True(bytes.Length > 20);
+        Assert.Equal("glTF", Encoding.ASCII.GetString(bytes, 0, 4));
+        Assert.Equal(2u, BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(4)));
+        Assert.Equal((uint)bytes.Length, BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(8)));
+        Assert.Equal(bytes.Length.ToString(), Header(response, "Content-Length"));
+
+        var cached = await DataPlane.HandleAsync("/data/model", Query(blend, format: "glb"), null);
+        Assert.Equal(200, cached.StatusCode);
+        Assert.Equal(bytes, await BodyAsync(cached));
+
+        var raw = await DataPlane.HandleAsync("/data/model", Query(blend), null);
+        Assert.Equal(200, raw.StatusCode);
+        Assert.Equal("application/octet-stream", Header(raw, "Content-Type"));
+        Assert.Equal(await File.ReadAllBytesAsync(blend), await BodyAsync(raw));
+
+        var noPath = await DataPlane.HandleAsync("/data/model", "?format=glb", null);
+        Assert.Equal(400, noPath.StatusCode);
+
+        var missing = await DataPlane.HandleAsync("/data/model",
+            Query(Path.Combine(_root, "missing.blend"), format: "glb"), null);
+        Assert.Equal(404, missing.StatusCode);
+
+        var corrupt = Path.Combine(_root, "corrupt.blend");
+        await File.WriteAllTextAsync(corrupt, "not a blend");
+        var bad = await DataPlane.HandleAsync("/data/model", Query(corrupt, format: "glb"), null);
+        Assert.Equal(415, bad.StatusCode);
+
+        var notes = Path.Combine(_root, "notes.txt");
+        await File.WriteAllTextAsync(notes, "hello");
+        var unsupported = await DataPlane.HandleAsync("/data/model", Query(notes, format: "glb"), null);
+        Assert.Equal(415, unsupported.StatusCode);
     }
 
     [Fact]

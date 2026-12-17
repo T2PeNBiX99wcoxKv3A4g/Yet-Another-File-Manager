@@ -101,11 +101,32 @@ impl FbxNode {
 }
 
 pub fn parse(data: &[u8]) -> Result<Scene> {
-    let roots = if data.starts_with(MAGIC) {
-        parse_binary(data)?
-    } else {
-        parse_ascii(data)?
-    };
+    if data.starts_with(MAGIC) {
+        if data.len() < 27 {
+            return Err(invalid("FBX binary header is truncated"));
+        }
+        let version = u32::from_le_bytes([data[23], data[24], data[25], data[26]]);
+        // FBX switched to 64-bit node headers in 7500. Some hand-written 7.4 files use
+        // 64-bit headers as well, so fall back to the other layout when parsing fails.
+        let preferred = version >= 7500;
+        let binary = |wide: bool| -> Result<Scene> {
+            let roots = parse_binary(data, wide)?;
+            if roots.is_empty() {
+                return Err(invalid("FBX contains no nodes"));
+            }
+            let root = FbxNode {
+                name: String::new(),
+                props: Vec::new(),
+                children: roots,
+            };
+            extract(&root)
+        };
+        return match binary(preferred) {
+            Ok(scene) => Ok(scene),
+            Err(first) => binary(!preferred).map_err(|_| first),
+        };
+    }
+    let roots = parse_ascii(data)?;
     if roots.is_empty() {
         return Err(invalid("FBX contains no nodes"));
     }
@@ -117,12 +138,7 @@ pub fn parse(data: &[u8]) -> Result<Scene> {
     extract(&root)
 }
 
-fn parse_binary(data: &[u8]) -> Result<Vec<FbxNode>> {
-    if data.len() < 27 {
-        return Err(invalid("FBX binary header is truncated"));
-    }
-    let version = u32::from_le_bytes([data[23], data[24], data[25], data[26]]);
-    let wide = version >= 7000;
+fn parse_binary(data: &[u8], wide: bool) -> Result<Vec<FbxNode>> {
     let mut position = 27_usize;
     let mut roots = Vec::new();
     let mut node_count = 0_usize;
@@ -208,6 +224,14 @@ fn parse_binary_node(
                 let bytes = take(data, &mut cursor, 2)?;
                 FbxProp::Int(i16::from_le_bytes([bytes[0], bytes[1]]) as i64)
             }
+            b'Z' => {
+                let bytes = take(data, &mut cursor, 1)?;
+                FbxProp::Int(bytes[0] as i8 as i64)
+            }
+            b'B' => {
+                let bytes = take(data, &mut cursor, 1)?;
+                FbxProp::Int((bytes[0] != 0) as i64)
+            }
             b'C' => {
                 let bytes = take(data, &mut cursor, 1)?;
                 FbxProp::Int((bytes[0] != 0) as i64)
@@ -246,7 +270,7 @@ fn parse_binary_node(
                 take(data, &mut cursor, length)?;
                 FbxProp::Raw
             }
-            b'f' | b'd' | b'i' | b'l' | b'b' => {
+            b'f' | b'd' | b'i' | b'l' | b'b' | b'c' => {
                 let bytes = take(data, &mut cursor, 4)?;
                 let length = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as u64;
                 let bytes = take(data, &mut cursor, 4)?;
@@ -256,7 +280,7 @@ fn parse_binary_node(
                     u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
                 let element_size = match kind {
                     b'f' | b'i' => 4,
-                    b'b' => 1,
+                    b'b' | b'c' => 1,
                     b'd' | b'l' => 8,
                     _ => unreachable!(),
                 };
@@ -267,9 +291,7 @@ fn parse_binary_node(
                     .checked_mul(element_size)
                     .filter(|&size| size <= MAX_ARRAY_BYTES)
                     .ok_or_else(|| invalid("FBX array is too large"))?;
-                let raw = if encoding == 0 {
-                    take(data, &mut cursor, raw_length)?.to_vec()
-                } else if encoding == 1 {
+                let raw = if encoding == 1 {
                     let compressed = take(data, &mut cursor, compressed_length)?;
                     let mut decoder = ZlibDecoder::new(compressed).take(raw_length as u64 + 1);
                     let mut output = Vec::with_capacity(raw_length.min(16 * 1024 * 1024));
@@ -281,6 +303,8 @@ fn parse_binary_node(
                     }
                     output.truncate(raw_length);
                     output
+                } else if encoding == 0 || compressed_length == raw_length {
+                    take(data, &mut cursor, raw_length)?.to_vec()
                 } else {
                     return Err(invalid("FBX array has an unknown encoding"));
                 };
@@ -313,6 +337,13 @@ fn parse_binary_node(
                         let mut values = Vec::with_capacity(length as usize);
                         for chunk in raw.chunks_exact(1) {
                             values.push((chunk[0] != 0) as i64);
+                        }
+                        FbxProp::Ints(values)
+                    }
+                    b'c' => {
+                        let mut values = Vec::with_capacity(length as usize);
+                        for chunk in raw.chunks_exact(1) {
+                            values.push(chunk[0] as i64);
                         }
                         FbxProp::Ints(values)
                     }
@@ -700,17 +731,23 @@ fn extract(root: &FbxNode) -> Result<Scene> {
     let local_matrices: HashMap<i64, Mat4> = models
         .iter()
         .map(|model| {
+            // FBX applies Euler axes in the listed order (X first for XYZ), while
+            // from_trs_order multiplies them in sequence, so hand it the reversed order.
+            let reversed = match model.rotation_order {
+                1 => 2,
+                2 => 1,
+                3 => 4,
+                4 => 3,
+                5 => 0,
+                _ => 5,
+            };
             (
                 model.id,
                 math::from_trs_order(
-                    [
-                        model.translation[0],
-                        model.translation[1],
-                        model.translation[2],
-                    ],
-                    [model.rotation[0], model.rotation[1], model.rotation[2]],
-                    [model.scale[0], model.scale[1], model.scale[2]],
-                    model.rotation_order,
+                    model.translation,
+                    model.rotation,
+                    model.scale,
+                    reversed,
                 ),
             )
         })

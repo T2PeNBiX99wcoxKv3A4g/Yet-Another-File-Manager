@@ -30,6 +30,12 @@ internal static class DataPlane
     ///     film into the managed heap.
     /// </summary>
     private const long MaxRangeBytes = 8 * 1024 * 1024;
+    private const int MaxGlbCacheEntries = 8;
+    private const long MaxGlbCacheBytes = 64L * 1024 * 1024;
+
+    private static readonly object GlbCacheLock = new();
+    private static readonly Dictionary<string, GlbCacheEntry> GlbCache = new(StringComparer.OrdinalIgnoreCase);
+    private static long _glbSequence;
 
     /// <summary>Answers one route; the path is <c>/data/…</c> as the page asked for it.</summary>
     public static async Task<PhotinoResourceResponse> HandleAsync(string path, string query, string? requestHeaders)
@@ -367,7 +373,89 @@ internal static class DataPlane
         if (!File.Exists(target))
             return AppSchemeHandler.Error(404, "Not Found");
 
+        if (resource.Length == 0 && string.Equals(query["format"], "glb", StringComparison.OrdinalIgnoreCase))
+        {
+            var glb = await ConvertGlbAsync(target);
+            return glb is null
+                ? AppSchemeHandler.Error(415, "Unsupported Media Type")
+                : new PhotinoResourceResponse
+                {
+                    StatusCode = 200,
+                    Headers = $"Content-Type: model/gltf-binary\r\nCache-Control: no-store\r\n" +
+                              $"Content-Length: {glb.Length}",
+                    Body = new MemoryStream(glb)
+                };
+        }
+
         return await FileRangeAsync(target, ModelType(target), request["Range"], allowOrigin: true);
+    }
+
+    /// <summary>
+    ///     The converted GLB of a model, reusing one in-memory result per path while its length and
+    ///     modification time stay unchanged; concurrent requests share the conversion.
+    /// </summary>
+    private static Task<byte[]?> ConvertGlbAsync(string path)
+    {
+        var info = new FileInfo(path);
+        var length = info.Length;
+        var ticks = info.LastWriteTimeUtc.Ticks;
+
+        lock (GlbCacheLock)
+        {
+            if (GlbCache.TryGetValue(path, out var cached) && cached.Length == length &&
+                cached.ModifiedTicks == ticks)
+                return cached.Conversion;
+
+            var entry = new GlbCacheEntry { Length = length, ModifiedTicks = ticks, Sequence = ++_glbSequence };
+            entry.Conversion = Task.Run(() =>
+            {
+                var bytes = RustNative.ModelGlb(path);
+                if (bytes is not null)
+                {
+                    lock (GlbCacheLock)
+                        entry.Bytes = bytes;
+                }
+
+                return bytes;
+            });
+            GlbCache[path] = entry;
+            TrimGlbCache();
+            return entry.Conversion;
+        }
+    }
+
+    private static void TrimGlbCache()
+    {
+        while (GlbCache.Count > MaxGlbCacheEntries)
+        {
+            var oldest = GlbCache.MinBy(pair => pair.Value.Sequence);
+
+            if (oldest.Key is null)
+                break;
+
+            GlbCache.Remove(oldest.Key);
+        }
+
+        while (GlbCache.Count > 1 &&
+               GlbCache.Values.Sum(entry => (long)(entry.Bytes?.Length ?? 0)) > MaxGlbCacheBytes)
+        {
+            var oldest = GlbCache.Where(pair => pair.Value.Bytes is not null)
+                .MinBy(pair => pair.Value.Sequence);
+
+            if (oldest.Key is null)
+                break;
+
+            GlbCache.Remove(oldest.Key);
+        }
+    }
+
+    private sealed class GlbCacheEntry
+    {
+        public long Length { get; init; }
+        public long ModifiedTicks { get; init; }
+        public long Sequence { get; init; }
+        public Task<byte[]?> Conversion { get; set; } = null!;
+        public byte[]? Bytes { get; set; }
     }
 
     /// <summary>A model's metadata as UTF-8 JSON, probed by the native model engine.</summary>

@@ -4,9 +4,9 @@ import type {LoadingManager, Material, Mesh, Object3D, Texture, WebGLRenderer} f
 import {dataBase} from "../api/icons";
 import {
     fetchModelInfo,
+    modelRequestUrl,
     modelResourceRequestUrl,
     modelResourceUrl,
-    modelUrl,
     type ModelInfo,
 } from "../api/models";
 import {baseName, extensionOf} from "../utils/format";
@@ -62,7 +62,8 @@ async function loadModelObject(THREE: ThreeModule, extension: string, manager: L
     switch (extension) {
         case ".glb":
         case ".gltf":
-        case ".vrm": {
+        case ".vrm":
+        case ".blend": {
             const {GLTFLoader} = await import("three/addons/loaders/GLTFLoader.js");
             const gltf = await new GLTFLoader(manager).loadAsync(url);
             return gltf.scene;
@@ -153,12 +154,13 @@ function infoFacts(info: ModelInfo): string[] {
 }
 
 /**
- * Interactive Three.js preview of a model file. Three.js and the format loaders are imported only
- * when a model is selected, so opening the app pays nothing for them. The poster stays visible
- * until the model is on screen and becomes the fallback when loading or WebGL fails.
+ * Interactive Three.js preview of a model file. A `.blend` is fetched converted to binary glTF.
+ * Three.js and the format loaders are imported only when a model is selected, so opening the app
+ * pays nothing for them. The poster stays visible until the model is on screen and becomes the
+ * fallback when loading or WebGL fails.
  */
 export function ModelViewer({path, poster, version = 0, className}: ModelViewerProps) {
-    const staticOnly = extensionOf(path) === ".blend";
+    const isBlend = extensionOf(path) === ".blend";
     const hostRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const resetRef = useRef<(() => void) | null>(null);
@@ -187,7 +189,6 @@ export function ModelViewer({path, poster, version = 0, className}: ModelViewerP
         setReady(false);
         setFailed(false);
         resetRef.current = null;
-        if (staticOnly) return () => { disposed = true; };
 
         const fail = () => {
             if (disposed) return;
@@ -199,7 +200,7 @@ export function ModelViewer({path, poster, version = 0, className}: ModelViewerP
         void (async () => {
             try {
                 const base = await dataBase();
-                const url = await modelUrl(path);
+                const url = modelRequestUrl(base, path, isBlend ? "glb" : undefined);
                 if (disposed) return;
 
                 const host = hostRef.current;
@@ -415,14 +416,13 @@ export function ModelViewer({path, poster, version = 0, className}: ModelViewerP
             resetRef.current = null;
             disposeAll();
         };
-    }, [path, version]);
+    }, [path, version, isBlend]);
 
-    const facts = (ready || staticOnly) && info ? infoFacts(info) : [];
+    const facts = (ready || isBlend) && info ? infoFacts(info) : [];
 
     return (
-        <Root $static={staticOnly} className={className}
-              onDoubleClick={() => resetRef.current?.()} ref={hostRef}>
-            {!staticOnly && <canvas aria-label="3D model preview" ref={canvasRef}/>}
+        <Root className={className} onDoubleClick={() => resetRef.current?.()} ref={hostRef}>
+            <canvas aria-label="3D model preview" ref={canvasRef}/>
             {!ready && (
                 poster
                     ? <Poster alt="" decoding="async" draggable={false} src={poster}/>
@@ -441,18 +441,18 @@ export function ModelViewer({path, poster, version = 0, className}: ModelViewerP
     );
 }
 
-const Root = styled.div<{ $static?: boolean }>`
+const Root = styled.div`
     position: absolute;
     inset: 0;
     overflow: hidden;
-    cursor: ${({$static}) => $static ? "default" : "grab"};
+    cursor: grab;
     touch-action: none;
     background:
         radial-gradient(circle at 50% 42%, rgba(var(--accent-rgb), 0.14), transparent 62%),
         linear-gradient(180deg, rgba(var(--bg-rgb), 0.12), rgba(var(--bg-rgb), 0.4));
 
     &:active {
-        cursor: ${({$static}) => $static ? "default" : "grabbing"};
+        cursor: grabbing;
     }
 
     canvas {

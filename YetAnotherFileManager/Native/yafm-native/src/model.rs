@@ -109,6 +109,38 @@ pub unsafe extern "C" fn yafm_model_thumbnail(
     })
 }
 
+/// Parses a `.blend` file's mesh geometry and returns a binary glTF (GLB) document in
+/// `*out_ptr`/`*out_len`.
+///
+/// Returns `0` on success and a negative value when the arguments are invalid, the path is
+/// bad, or the file has no usable mesh geometry. The caller must release the buffer with
+/// [`crate::yafm_free`].
+#[no_mangle]
+pub unsafe extern "C" fn yafm_model_glb(
+    path_utf16: *const u16,
+    path_len: usize,
+    out_ptr: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    reset_outputs(out_ptr, out_len);
+    if path_utf16.is_null() || out_ptr.is_null() || out_len.is_null() {
+        return BAD_ARGUMENT;
+    }
+    caught(|| {
+        let path = match utf16_path(path_utf16, path_len) {
+            Ok(path) => path,
+            Err(code) => return code,
+        };
+        match yafm_model::glb(Path::new(&path)) {
+            Ok(glb) => {
+                give_bytes(glb, out_ptr, out_len);
+                0
+            }
+            Err(_) => FAILED,
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

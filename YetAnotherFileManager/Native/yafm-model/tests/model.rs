@@ -174,7 +174,12 @@ fn blend_extracts_embedded_preview_and_compressed_variants() {
     let path = fixture("sample.blend");
     let info = probe(&path).unwrap();
     assert_eq!(info.format, "blend");
-    assert_eq!((info.meshes, info.vertices, info.triangles), (0, 0, 0));
+    assert_eq!((info.meshes, info.vertices, info.triangles), (2, 490, 972));
+    assert_eq!(info.materials, 2);
+    assert_eq!(info.animations, 0);
+    assert!((info.width - 2.0).abs() < 1e-3);
+    assert!((info.height - 2.0).abs() < 1e-3);
+    assert!((info.depth - 2.0).abs() < 1e-3);
 
     let png = thumbnail_png(&path, 64).unwrap();
     let (width, height, pixels) = decode_png(&png);
