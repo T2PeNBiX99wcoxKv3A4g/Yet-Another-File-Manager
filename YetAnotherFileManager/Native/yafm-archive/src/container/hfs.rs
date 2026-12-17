@@ -12,11 +12,13 @@
 //! order. A file's data fork keeps its plain path (`dir/file`), while a non-empty resource fork is
 //! exposed as an alternate member named with 7-Zip's HFS convention, `dir/file:rsrc`. Extended
 //! attributes from the HFS+ attributes B-tree are exposed as `dir/file:xattr:name`; the same
-//! B-tree supplies the `com.apple.decmpfs` metadata used to decode compressed files (zlib inline
-//! type 3, zlib resource-fork type 4, and stored type 1/3 inline data; other decmpfs types are
-//! refused with [`Error::Unsupported`]). HFS+ indirect-node hard links (`hlnk`/`hfs+`) resolve to
-//! the content of their `iNodeN` file in the private metadata folder. A hard link or compressed
-//! file that cannot be resolved is listed but extraction refuses it with [`Error::Unsupported`].
+//! B-tree supplies the `com.apple.decmpfs` metadata used to decode compressed files: stored inline
+//! types 1/3/9, inline zlib/LZVN/LZFSE types 3/7/11, and resource-fork chunked types 4/8/10/12
+//! (zlib, LZVN, stored raw and LZFSE). The pure-Rust LZVN and LZFSE decoders validate exact sizes,
+//! end markers and trailing input; LZBitmap types 13/14 and dataless placeholders remain refused
+//! with [`Error::Unsupported`]. HFS+ indirect-node hard links (`hlnk`/`hfs+`) resolve to the
+//! content of their `iNodeN` file in the private metadata folder. A hard link or compressed file
+//! that cannot be resolved is listed but extraction refuses it with [`Error::Unsupported`].
 //! Classic HFS names longer than 31 bytes cannot exist, and HFS+ names of up to 255 UTF-16 code
 //! units are kept whole.
 
@@ -77,6 +79,10 @@ const DECMPFS_MAX_INLINE_PAYLOAD: u64 = 16 << 20;
 const DECMPFS_MAX_INLINE_SIZE: u64 = 1 << 30;
 /// Largest resource-fork decmpfs block table this reader will accept.
 const DECMPFS_MAX_BLOCKS: u64 = 1 << 20;
+/// Largest compressed input chunk (LZVN/LZFSE) a decmpfs block may hold.
+const DECMPFS_MAX_CODEC_INPUT: usize = 69_632;
+/// Largest weighted size this reader decodes inline for LZVN/LZFSE.
+const DECMPFS_MAX_INLINE_DECODED: u64 = 64 << 20;
 
 /// Whether the first bytes of a file carry an HFS, HFS+ or HFSX volume signature at offset 1024.
 pub fn signature(head: &[u8]) -> Option<Format> {
@@ -1374,7 +1380,16 @@ enum DecmpfsStorage {
     InlineZlib {
         payload: Vec<u8>,
     },
-    ResourceZlib {
+    InlineLzvn {
+        payload: Vec<u8>,
+        decoded_size: usize,
+    },
+    InlineLzfse {
+        payload: Vec<u8>,
+        decoded_size: usize,
+    },
+    Resource {
+        codec: ResourceCodec,
         fork: Fork,
         blocks: Vec<(u64, u64)>,
     },
@@ -1384,6 +1399,37 @@ enum DecmpfsStorage {
 struct DecmpfsContent {
     size: u64,
     storage: DecmpfsStorage,
+}
+
+struct ForkSource<'a> {
+    fork: &'a Fork,
+    image: &'a mut Image,
+    volume: &'a Volume,
+}
+
+impl DataSource for ForkSource<'_> {
+    fn len(&self) -> u64 {
+        self.fork.logical_size
+    }
+
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        self.fork.read(self.image, self.volume, offset, buf)
+    }
+}
+
+fn copy_decoded_window(
+    decoded: &[u8],
+    start: u64,
+    end: u64,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let from = usize::try_from(start).map_err(|_| damaged("a decmpfs offset overflows"))?;
+    let to = usize::try_from(end).map_err(|_| damaged("a decmpfs offset overflows"))?;
+    let slice = decoded
+        .get(from..to)
+        .ok_or_else(|| damaged("decoded decmpfs data is shorter than its declared size"))?;
+    out.write_all(slice)?;
+    Ok(())
 }
 
 impl DecmpfsContent {
@@ -1414,9 +1460,32 @@ impl DecmpfsContent {
             DecmpfsStorage::InlineZlib { payload } => {
                 copy_zlib_window(payload, self.size, start, end, out)
             }
-            DecmpfsStorage::ResourceZlib { fork, blocks } => copy_resource_zlib(
-                fork, blocks, self.size, start, end, image, volume, out,
-            ),
+            DecmpfsStorage::InlineLzvn {
+                payload,
+                decoded_size,
+            } => {
+                let decoded = decode_lzvn_exact(payload, *decoded_size)?;
+                copy_decoded_window(&decoded, start, end, out)
+            }
+            DecmpfsStorage::InlineLzfse {
+                payload,
+                decoded_size,
+            } => {
+                let decoded = decode_lzfse_exact(payload, *decoded_size)?;
+                copy_decoded_window(&decoded, start, end, out)
+            }
+            DecmpfsStorage::Resource {
+                codec,
+                fork,
+                blocks,
+            } => {
+                let mut source = ForkSource {
+                    fork,
+                    image: &mut *image,
+                    volume,
+                };
+                copy_resource_chunks(*codec, &mut source, blocks, self.size, start, end, out)
+            }
         }
     }
 }
@@ -1466,7 +1535,7 @@ fn copy_zlib_window(
     Ok(())
 }
 
-fn decode_zlib_exact(input: &[u8], expected: usize) -> Result<Vec<u8>> {
+pub(crate) fn decode_zlib_exact(input: &[u8], expected: usize) -> Result<Vec<u8>> {
     let mut decoder = ZlibDecoder::new(input);
     let mut decoded = Vec::with_capacity(expected);
     {
@@ -1486,82 +1555,964 @@ fn decode_zlib_exact(input: &[u8], expected: usize) -> Result<Vec<u8>> {
     Ok(decoded)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn copy_resource_zlib(
-    fork: &Fork,
-    blocks: &[(u64, u64)],
-    size: u64,
-    start: u64,
-    end: u64,
-    image: &mut Image,
-    volume: &Volume,
-    out: &mut dyn Write,
-) -> Result<()> {
-    let mut position = start;
-    while position < end {
-        let chunk_index = position / DECMPFS_CHUNK_SIZE;
-        let chunk_start = chunk_index
-            .checked_mul(DECMPFS_CHUNK_SIZE)
-            .ok_or_else(|| damaged("a decmpfs chunk offset overflows"))?;
-        let chunk_len = usize::try_from((size - chunk_start).min(DECMPFS_CHUNK_SIZE))
-            .map_err(|_| damaged("a decmpfs chunk is too large"))?;
-        let chunk_end = chunk_start
-            .checked_add(chunk_len as u64)
-            .ok_or_else(|| damaged("a decmpfs chunk offset overflows"))?;
-        let intersection_end = end.min(chunk_end);
-        let &(offset, length) = blocks
-            .get(usize::try_from(chunk_index).map_err(|_| damaged("a decmpfs chunk index overflows"))?)
-            .ok_or_else(|| damaged("a decmpfs resource fork is missing a chunk"))?;
-        let length_usize =
-            usize::try_from(length).map_err(|_| damaged("a decmpfs block is too large"))?;
-        if length_usize == 0 || length_usize > DECMPFS_CHUNK_SIZE as usize + 1 {
-            return Err(damaged("a decmpfs resource block has an invalid length"));
-        }
-        let mut compressed = vec![0u8; length_usize];
-        fork.read(image, volume, offset, &mut compressed)?;
-        let decoded = if compressed[0] & 0x0F == 0x0F {
-            if length_usize != 1 + chunk_len {
-                return Err(damaged(
-                    "a decmpfs stored block does not match its chunk size",
-                ));
-            }
-            compressed[1..].to_vec()
-        } else {
-            decode_zlib_exact(&compressed, chunk_len)?
-        };
-        let from = usize::try_from(position - chunk_start)
-            .map_err(|_| damaged("a decmpfs chunk offset overflows"))?;
-        let to = usize::try_from(intersection_end - chunk_start)
-            .map_err(|_| damaged("a decmpfs chunk offset overflows"))?;
-        let slice = decoded
-            .get(from..to)
-            .ok_or_else(|| damaged("a decmpfs block is shorter than its chunk"))?;
-        out.write_all(slice)?;
-        position = intersection_end;
-    }
-    Ok(())
+/// A random-access byte source for compressed payloads and resource forks.
+pub(crate) trait DataSource {
+    fn len(&self) -> u64;
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<()>;
 }
 
-fn parse_zlib_resource_blocks(
-    fork: &Fork,
+/// A borrowed byte slice used as a [`DataSource`].
+pub(crate) struct SliceSource<'a>(pub &'a [u8]);
+
+impl DataSource for SliceSource<'_> {
+    fn len(&self) -> u64 {
+        self.0.len() as u64
+    }
+
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        if buf.is_empty() {
+            return Ok(());
+        }
+        let end = offset
+            .checked_add(buf.len() as u64)
+            .ok_or_else(|| damaged("a source read offset overflows"))?;
+        if end > self.0.len() as u64 {
+            return Err(damaged("a source read runs past its data"));
+        }
+        let from =
+            usize::try_from(offset).map_err(|_| damaged("a source read offset overflows"))?;
+        let to = usize::try_from(end).map_err(|_| damaged("a source read offset overflows"))?;
+        buf.copy_from_slice(&self.0[from..to]);
+        Ok(())
+    }
+}
+
+fn little_u16(bytes: &[u8], at: usize) -> Result<u16> {
+    let bytes = need(bytes, at, 2)?;
+    Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
+}
+
+fn little_u32(bytes: &[u8], at: usize) -> Result<u32> {
+    let bytes = need(bytes, at, 4)?;
+    Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+}
+
+fn little_u64(bytes: &[u8], at: usize) -> Result<u64> {
+    let bytes = need(bytes, at, 8)?;
+    Ok(u64::from_le_bytes([
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+    ]))
+}
+
+#[derive(Clone, Copy)]
+enum LzvnKind {
+    SmallDistance,
+    MediumDistance,
+    LargeDistance,
+    PreviousDistance,
+    SmallMatch,
+    LargeMatch,
+    SmallLiteral,
+    LargeLiteral,
+    Nop,
+    End,
+}
+
+fn lzvn_kind(opc: u8) -> Option<LzvnKind> {
+    let kind = match opc {
+        6 => LzvnKind::End,
+        14 | 22 => LzvnKind::Nop,
+        224 => LzvnKind::LargeLiteral,
+        225..=239 => LzvnKind::SmallLiteral,
+        240 => LzvnKind::LargeMatch,
+        241..=255 => LzvnKind::SmallMatch,
+        160..=191 => LzvnKind::MediumDistance,
+        7 | 15 | 23 | 31 | 39 | 47 | 55 | 63 | 71 | 79 | 87 | 95 | 103 | 111 | 135 | 143
+        | 151 | 159 | 199 | 207 => LzvnKind::LargeDistance,
+        70 | 78 | 86 | 94 | 102 | 110 | 134 | 142 | 150 | 158 | 198 | 206 => {
+            LzvnKind::PreviousDistance
+        }
+        _ if (opc & 7) <= 5
+            && (opc <= 0x6D
+                || (0x80..=0x9D).contains(&opc)
+                || (0xC0..=0xCD).contains(&opc)) =>
+        {
+            LzvnKind::SmallDistance
+        }
+        _ => return None,
+    };
+    Some(kind)
+}
+
+/// Decodes one raw LZVN stream, requiring `expected` output bytes, an end marker and no trailing
+/// input bytes.
+pub(crate) fn decode_lzvn_exact(input: &[u8], expected: usize) -> Result<Vec<u8>> {
+    let mut src = 0usize;
+    let mut dst = Vec::new();
+    let mut distance = 0usize;
+    let mut ended = false;
+    while !ended {
+        if src >= input.len() {
+            return Err(damaged("an LZVN stream ends without its end marker"));
+        }
+        let opc = input[src];
+        let kind = lzvn_kind(opc).ok_or_else(|| damaged("an LZVN stream has an invalid opcode"))?;
+        if matches!(kind, LzvnKind::End) {
+            if input.len() - src < 8 {
+                return Err(damaged("an LZVN stream's end marker is truncated"));
+            }
+            src += 8;
+            ended = true;
+            continue;
+        }
+        if matches!(kind, LzvnKind::Nop) {
+            if input.len() - src <= 1 {
+                return Err(damaged("an LZVN stream is truncated"));
+            }
+            src += 1;
+            continue;
+        }
+
+        let mut opc_len = 1usize;
+        let mut literal_len = 0usize;
+        let mut match_len = 0usize;
+        let mut new_distance = None;
+        let mut has_match = true;
+
+        match kind {
+            LzvnKind::SmallLiteral => literal_len = usize::from(opc & 0x0F),
+            LzvnKind::LargeLiteral => {
+                if input.len() - src <= 2 {
+                    return Err(damaged("an LZVN stream is truncated"));
+                }
+                opc_len = 2;
+                literal_len = usize::from(input[src + 1]) + 16;
+                has_match = false;
+            }
+            LzvnKind::SmallMatch => {
+                match_len = usize::from(opc & 0x0F);
+            }
+            LzvnKind::LargeMatch => {
+                if input.len() - src <= 2 {
+                    return Err(damaged("an LZVN stream is truncated"));
+                }
+                opc_len = 2;
+                match_len = usize::from(input[src + 1]) + 16;
+            }
+            LzvnKind::SmallDistance => {
+                opc_len = 2;
+                literal_len = usize::from((opc >> 6) & 0x03);
+                match_len = usize::from((opc >> 3) & 0x07) + 3;
+                if input.len() - src <= opc_len + literal_len {
+                    return Err(damaged("an LZVN stream is truncated"));
+                }
+                new_distance =
+                    Some((usize::from(opc & 0x07) << 8) | usize::from(input[src + 1]));
+            }
+            LzvnKind::MediumDistance => {
+                opc_len = 3;
+                literal_len = usize::from((opc >> 3) & 0x03);
+                if input.len() - src <= opc_len + literal_len {
+                    return Err(damaged("an LZVN stream is truncated"));
+                }
+                let opc23 = usize::from(u16::from_le_bytes([input[src + 1], input[src + 2]]));
+                match_len = (((usize::from(opc & 0x07) << 2) | (opc23 & 0x03)) + 3) as usize;
+                new_distance = Some((opc23 >> 2) & 0x3FFF);
+            }
+            LzvnKind::LargeDistance => {
+                opc_len = 3;
+                literal_len = usize::from((opc >> 6) & 0x03);
+                match_len = usize::from((opc >> 3) & 0x07) + 3;
+                if input.len() - src <= opc_len + literal_len {
+                    return Err(damaged("an LZVN stream is truncated"));
+                }
+                new_distance = Some(usize::from(u16::from_le_bytes([
+                    input[src + 1],
+                    input[src + 2],
+                ])));
+            }
+            LzvnKind::PreviousDistance => {
+                literal_len = usize::from((opc >> 6) & 0x03);
+                match_len = usize::from((opc >> 3) & 0x07) + 3;
+                if input.len() - src <= opc_len + literal_len {
+                    return Err(damaged("an LZVN stream is truncated"));
+                }
+            }
+            LzvnKind::Nop | LzvnKind::End => unreachable!(),
+        }
+        if !has_match
+            && !matches!(kind, LzvnKind::SmallLiteral | LzvnKind::LargeLiteral)
+        {
+            return Err(damaged("an LZVN stream has an invalid literal opcode"));
+        }
+        if matches!(kind, LzvnKind::SmallLiteral | LzvnKind::LargeLiteral) {
+            has_match = false;
+            if input.len() - src <= opc_len + literal_len {
+                return Err(damaged("an LZVN stream is truncated"));
+            }
+        } else if !matches!(
+            kind,
+            LzvnKind::SmallDistance | LzvnKind::MediumDistance | LzvnKind::LargeDistance
+        ) && !matches!(kind, LzvnKind::PreviousDistance)
+            && input.len() - src <= opc_len
+        {
+            return Err(damaged("an LZVN stream is truncated"));
+        }
+        let literal_start = src + opc_len;
+        if literal_len > 0 {
+            if literal_len > expected.saturating_sub(dst.len()) {
+                return Err(damaged("an LZVN stream expands past its declared size"));
+            }
+            dst.extend_from_slice(&input[literal_start..literal_start + literal_len]);
+        }
+        src = literal_start + literal_len;
+        if !has_match {
+            continue;
+        }
+        if let Some(value) = new_distance {
+            distance = value;
+        }
+        if distance == 0 || distance > dst.len() {
+            return Err(damaged("an LZVN match references before the output"));
+        }
+        if match_len > expected.saturating_sub(dst.len()) {
+            return Err(damaged("an LZVN stream expands past its declared size"));
+        }
+        for _ in 0..match_len {
+            let byte = dst[dst.len() - distance];
+            dst.push(byte);
+        }
+    }
+    if !ended {
+        return Err(damaged("an LZVN stream ends without its end marker"));
+    }
+    if dst.len() != expected {
+        return Err(damaged(
+            "an LZVN stream does not expand to its declared size",
+        ));
+    }
+    if src != input.len() {
+        return Err(damaged("an LZVN stream has trailing bytes"));
+    }
+    Ok(dst)
+}
+
+const LZFSE_ENDOFSTREAM: u32 = 0x2478_7662;
+const LZFSE_UNCOMPRESSED: u32 = 0x2D78_7662;
+const LZFSE_COMPRESSED_V1: u32 = 0x3178_7662;
+const LZFSE_COMPRESSED_V2: u32 = 0x3278_7662;
+const LZFSE_COMPRESSED_LZVN: u32 = 0x6E78_7662;
+
+const LZFSE_L_EXTRA_BITS: [u8; 20] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 3, 5, 8,
+];
+const LZFSE_L_BASE_VALUE: [i32; 20] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 20, 28, 60,
+];
+const LZFSE_M_EXTRA_BITS: [u8; 20] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 5, 8, 11,
+];
+const LZFSE_M_BASE_VALUE: [i32; 20] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 24, 56, 312,
+];
+const LZFSE_D_EXTRA_BITS: [u8; 64] = [
+    0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7, 7,
+    7, 7, 8, 8, 8, 8, 9, 9, 9, 9, 10, 10, 10, 10, 11, 11, 11, 11, 12, 12, 12, 12, 13, 13, 13, 13,
+    14, 14, 14, 14, 15, 15, 15, 15,
+];
+const LZFSE_D_BASE_VALUE: [i32; 64] = [
+    0, 1, 2, 3, 4, 6, 8, 10, 12, 16, 20, 24, 28, 36, 44, 52, 60, 76, 92, 108, 124, 156, 188, 220,
+    252, 316, 380, 444, 508, 636, 764, 892, 1020, 1276, 1532, 1788, 2044, 2556, 3068, 3580, 4092,
+    5116, 6140, 7164, 8188, 10236, 12284, 14332, 16380, 20476, 24572, 28668, 32764, 40956, 49148,
+    57340, 65532, 81916, 98300, 114684, 131068, 163836, 196604, 229372,
+];
+const LZFSE_FREQ_NBITS: [u8; 32] = [
+    2, 3, 2, 5, 2, 3, 2, 8, 2, 3, 2, 5, 2, 3, 2, 14, 2, 3, 2, 5, 2, 3, 2, 8, 2, 3, 2, 5, 2, 3,
+    2, 14,
+];
+const LZFSE_FREQ_VALUE: [i16; 32] = [
+    0, 2, 1, 4, 0, 3, 1, -1, 0, 2, 1, 5, 0, 3, 1, -1, 0, 2, 1, 6, 0, 3, 1, -1, 0, 2, 1, 7, 0,
+    3, 1, -1,
+];
+
+fn fse_mask(bits: u32) -> u64 {
+    if bits == 0 {
+        0
+    } else if bits >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << bits) - 1
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct FseDecodeEntry {
+    k: u8,
+    symbol: u8,
+    delta: i32,
+}
+
+#[derive(Clone, Copy, Default)]
+struct FseValueEntry {
+    total_bits: u8,
+    value_bits: u8,
+    delta: i32,
+    vbase: i32,
+}
+
+struct FseInStream {
+    accum: u64,
+    nbits: i32,
+}
+
+impl FseInStream {
+    fn init(input: &[u8], n: i32, pos: &mut usize) -> Result<Self> {
+        if !(-7..=0).contains(&n) {
+            return Err(damaged("an LZFSE block has an invalid bit alignment"));
+        }
+        let (accum, nbits) = if n != 0 {
+            if *pos < 8 {
+                return Err(damaged("an LZFSE payload is truncated"));
+            }
+            *pos -= 8;
+            let mut bytes = [0u8; 8];
+            bytes.copy_from_slice(&input[*pos..*pos + 8]);
+            (u64::from_le_bytes(bytes), n + 64)
+        } else {
+            if *pos < 7 {
+                return Err(damaged("an LZFSE payload is truncated"));
+            }
+            *pos -= 7;
+            let mut bytes = [0u8; 8];
+            bytes[..7].copy_from_slice(&input[*pos..*pos + 7]);
+            (u64::from_le_bytes(bytes), n + 56)
+        };
+        if !(56..=63).contains(&nbits) || (accum >> nbits) != 0 {
+            return Err(damaged("an LZFSE payload has invalid leading bits"));
+        }
+        Ok(Self { accum, nbits })
+    }
+
+    fn flush(&mut self, input: &[u8], pos: &mut usize) -> Result<()> {
+        let nbits = (63 - self.nbits) & !7;
+        if nbits > 0 {
+            let bytes = usize::try_from(nbits / 8)
+                .map_err(|_| damaged("an LZFSE bit count overflows"))?;
+            if *pos < bytes {
+                return Err(damaged("an LZFSE payload is truncated"));
+            }
+            *pos -= bytes;
+            let mut incoming = 0u64;
+            for index in 0..bytes {
+                incoming |= u64::from(input[*pos + index]) << (8 * index);
+            }
+            self.accum = (self.accum << nbits) | incoming;
+            self.nbits += nbits;
+        }
+        if !(56..=63).contains(&self.nbits) || self.accum >> self.nbits != 0 {
+            return Err(damaged("an LZFSE payload has invalid leading bits"));
+        }
+        Ok(())
+    }
+
+    fn pull(&mut self, n: i32) -> Result<u64> {
+        if n < 0 || n > self.nbits {
+            return Err(damaged("an LZFSE payload is truncated"));
+        }
+        self.nbits -= n;
+        let result = self.accum >> self.nbits;
+        self.accum &= fse_mask(self.nbits as u32);
+        Ok(result)
+    }
+}
+
+fn fse_init_decoder_table(
+    nstates: usize,
+    nsymbols: usize,
+    freq: &[u16],
+) -> Result<Vec<FseDecodeEntry>> {
+    if freq.len() < nsymbols {
+        return Err(damaged("an LZFSE frequency table is too short"));
+    }
+    let total: usize = freq[..nsymbols]
+        .iter()
+        .try_fold(0usize, |sum, &value| sum.checked_add(usize::from(value)))
+        .ok_or_else(|| damaged("an LZFSE frequency table overflows"))?;
+    if total != nstates {
+        return Err(damaged("an LZFSE frequency table has the wrong total"));
+    }
+    let n_clz = (nstates as u32).leading_zeros() as i32;
+    let nstates_i = i32::try_from(nstates)
+        .map_err(|_| damaged("an LZFSE frequency table is too large"))?;
+    let mut table = Vec::with_capacity(nstates);
+    for (symbol, &value) in freq[..nsymbols].iter().enumerate() {
+        let f = i32::from(value);
+        if f == 0 {
+            continue;
+        }
+        let k = (f as u32).leading_zeros() as i32 - n_clz;
+        let j0 = ((2 * nstates_i) >> k) - f;
+        for j in 0..f {
+            let (bits, delta) = if j < j0 {
+                (k, ((f + j) << k) - nstates_i)
+            } else {
+                (k - 1, (j - j0) << (k - 1))
+            };
+            table.push(FseDecodeEntry {
+                k: bits as u8,
+                symbol: symbol as u8,
+                delta,
+            });
+        }
+    }
+    if table.len() != nstates {
+        return Err(damaged("an LZFSE frequency table has the wrong total"));
+    }
+    Ok(table)
+}
+
+fn fse_init_value_decoder_table(
+    nstates: usize,
+    nsymbols: usize,
+    freq: &[u16],
+    extra_bits: &[u8],
+    base_values: &[i32],
+) -> Result<Vec<FseValueEntry>> {
+    if freq.len() < nsymbols || extra_bits.len() < nsymbols || base_values.len() < nsymbols {
+        return Err(damaged("an LZFSE value table is too short"));
+    }
+    let total: usize = freq[..nsymbols]
+        .iter()
+        .try_fold(0usize, |sum, &value| sum.checked_add(usize::from(value)))
+        .ok_or_else(|| damaged("an LZFSE frequency table overflows"))?;
+    if total != nstates {
+        return Err(damaged("an LZFSE frequency table has the wrong total"));
+    }
+    let n_clz = (nstates as u32).leading_zeros() as i32;
+    let nstates_i = i32::try_from(nstates)
+        .map_err(|_| damaged("an LZFSE frequency table is too large"))?;
+    let mut table = Vec::with_capacity(nstates);
+    for symbol in 0..nsymbols {
+        let f = i32::from(freq[symbol]);
+        if f == 0 {
+            continue;
+        }
+        let k = (f as u32).leading_zeros() as i32 - n_clz;
+        let j0 = ((2 * nstates_i) >> k) - f;
+        let value_bits = extra_bits[symbol];
+        let vbase = base_values[symbol];
+        for j in 0..f {
+            let (total_bits, delta) = if j < j0 {
+                (k + i32::from(value_bits), ((f + j) << k) - nstates_i)
+            } else {
+                (
+                    (k - 1) + i32::from(value_bits),
+                    (j - j0) << (k - 1),
+                )
+            };
+            table.push(FseValueEntry {
+                total_bits: total_bits as u8,
+                value_bits,
+                delta,
+                vbase,
+            });
+        }
+    }
+    if table.len() != nstates {
+        return Err(damaged("an LZFSE frequency table has the wrong total"));
+    }
+    Ok(table)
+}
+
+fn fse_decode_symbol(
+    table: &[FseDecodeEntry],
+    state: &mut usize,
+    stream: &mut FseInStream,
+) -> Result<u8> {
+    let entry = *table
+        .get(*state)
+        .ok_or_else(|| damaged("an LZFSE FSE state is out of range"))?;
+    let bits = stream.pull(i32::from(entry.k))? as i32;
+    let next = entry.delta + bits;
+    if next < 0 || next as usize >= table.len() {
+        return Err(damaged("an LZFSE FSE state is out of range"));
+    }
+    *state = next as usize;
+    Ok(entry.symbol)
+}
+
+fn fse_decode_value(
+    table: &[FseValueEntry],
+    state: &mut usize,
+    stream: &mut FseInStream,
+) -> Result<i32> {
+    let entry = *table
+        .get(*state)
+        .ok_or_else(|| damaged("an LZFSE FSE state is out of range"))?;
+    let bits = stream.pull(i32::from(entry.total_bits))?;
+    let value_bits = u32::from(entry.value_bits);
+    let next = entry.delta + (bits >> value_bits) as i32;
+    if next < 0 || next as usize >= table.len() {
+        return Err(damaged("an LZFSE FSE state is out of range"));
+    }
+    *state = next as usize;
+    let value = entry.vbase + (bits & fse_mask(value_bits)) as i32;
+    Ok(value)
+}
+
+struct LzfseHeader {
+    n_raw_bytes: usize,
+    n_literals: usize,
+    n_matches: usize,
+    literal_payload_bytes: usize,
+    lmd_payload_bytes: usize,
+    literal_bits: i32,
+    literal_states: [usize; 4],
+    lmd_bits: i32,
+    l_state: usize,
+    m_state: usize,
+    d_state: usize,
+    l_freq: [u16; 20],
+    m_freq: [u16; 20],
+    d_freq: [u16; 64],
+    literal_freq: [u16; 256],
+}
+
+fn lzfse_get_field(value: u64, offset: u32, bits: u32) -> u64 {
+    if bits == 0 {
+        0
+    } else if bits >= 64 {
+        value >> offset
+    } else {
+        (value >> offset) & ((1u64 << bits) - 1)
+    }
+}
+
+fn lzfse_peek_bits_le(bytes: &[u8], bit_pos: usize, nbits: usize) -> Result<u64> {
+    if nbits == 0 {
+        return Ok(0);
+    }
+    let end_bit = bit_pos
+        .checked_add(nbits)
+        .ok_or_else(|| damaged("an LZFSE frequency table overflows"))?;
+    if end_bit > bytes.len().saturating_mul(8) {
+        return Err(damaged("an LZFSE frequency table is truncated"));
+    }
+    let first_byte = bit_pos / 8;
+    let shift = bit_pos % 8;
+    let needed = (shift + nbits + 7) / 8;
+    let mut accum = 0u64;
+    for index in 0..needed {
+        accum |= u64::from(bytes[first_byte + index]) << (8 * index);
+    }
+    Ok((accum >> shift) & fse_mask(nbits as u32))
+}
+
+fn parse_lzfse_v1_header(input: &[u8]) -> Result<(LzfseHeader, usize)> {
+    // The C structure is 770 bytes of fields plus two bytes of tail padding.
+    const HEADER_SIZE: usize = 772;
+    if input.len() < HEADER_SIZE {
+        return Err(damaged("an LZFSE V1 block header is truncated"));
+    }
+    if little_u32(input, 0)? != LZFSE_COMPRESSED_V1 {
+        return Err(damaged("an LZFSE V1 block has the wrong magic"));
+    }
+    let n_raw_bytes = little_u32(input, 4)? as usize;
+    let _n_payload_bytes = little_u32(input, 8)? as usize;
+    let n_literals = little_u32(input, 12)? as usize;
+    let n_matches = little_u32(input, 16)? as usize;
+    let literal_payload_bytes = little_u32(input, 20)? as usize;
+    let lmd_payload_bytes = little_u32(input, 24)? as usize;
+    let literal_bits = little_u32(input, 28)? as i32;
+    let mut literal_states = [0usize; 4];
+    for (index, state) in literal_states.iter_mut().enumerate() {
+        *state = usize::from(little_u16(input, 32 + index * 2)?);
+    }
+    let lmd_bits = little_u32(input, 40)? as i32;
+    let l_state = usize::from(little_u16(input, 44)?);
+    let m_state = usize::from(little_u16(input, 46)?);
+    let d_state = usize::from(little_u16(input, 48)?);
+    let mut l_freq = [0u16; 20];
+    for (index, slot) in l_freq.iter_mut().enumerate() {
+        *slot = little_u16(input, 50 + index * 2)?;
+    }
+    let mut m_freq = [0u16; 20];
+    for (index, slot) in m_freq.iter_mut().enumerate() {
+        *slot = little_u16(input, 90 + index * 2)?;
+    }
+    let mut d_freq = [0u16; 64];
+    for (index, slot) in d_freq.iter_mut().enumerate() {
+        *slot = little_u16(input, 130 + index * 2)?;
+    }
+    let mut literal_freq = [0u16; 256];
+    for (index, slot) in literal_freq.iter_mut().enumerate() {
+        *slot = little_u16(input, 258 + index * 2)?;
+    }
+    Ok((
+        LzfseHeader {
+            n_raw_bytes,
+            n_literals,
+            n_matches,
+            literal_payload_bytes,
+            lmd_payload_bytes,
+            literal_bits,
+            literal_states,
+            lmd_bits,
+            l_state,
+            m_state,
+            d_state,
+            l_freq,
+            m_freq,
+            d_freq,
+            literal_freq,
+        },
+        HEADER_SIZE,
+    ))
+}
+
+fn decode_lzfse_freq_tables(bytes: &[u8]) -> Result<([u16; 20], [u16; 20], [u16; 64], [u16; 256])> {
+    let mut freqs = [0u16; 20 + 20 + 64 + 256];
+    let mut bit_pos = 0usize;
+    let total_bits = bytes.len().saturating_mul(8);
+    for slot in freqs.iter_mut() {
+        if bit_pos >= total_bits {
+            return Err(damaged("an LZFSE frequency table is truncated"));
+        }
+        let available = total_bits - bit_pos;
+        let low = lzfse_peek_bits_le(bytes, bit_pos, available.min(5))? as usize;
+        let nbits = usize::from(LZFSE_FREQ_NBITS[low]);
+        if nbits > 14 || bit_pos + nbits > total_bits {
+            return Err(damaged("an LZFSE frequency table is truncated"));
+        }
+        let bits = lzfse_peek_bits_le(bytes, bit_pos, nbits)? as u32;
+        let value = match nbits {
+            8 => 8 + ((bits >> 4) & 0xF),
+            14 => 24 + ((bits >> 4) & 0x3FF),
+            _ => {
+                let value = LZFSE_FREQ_VALUE[low];
+                if value < 0 {
+                    return Err(damaged("an LZFSE frequency table is invalid"));
+                }
+                value as u32
+            }
+        };
+        if value > 1047 {
+            return Err(damaged("an LZFSE frequency table value is too large"));
+        }
+        *slot = value as u16;
+        bit_pos += nbits;
+    }
+    let used = (bit_pos + 7) / 8;
+    if used != bytes.len() || bytes.len().saturating_mul(8) - bit_pos >= 8 {
+        return Err(damaged("an LZFSE frequency table has trailing bits"));
+    }
+    let mut l_freq = [0u16; 20];
+    let mut m_freq = [0u16; 20];
+    let mut d_freq = [0u16; 64];
+    let mut literal_freq = [0u16; 256];
+    let mut at = 0usize;
+    l_freq.copy_from_slice(&freqs[at..at + 20]);
+    at += 20;
+    m_freq.copy_from_slice(&freqs[at..at + 20]);
+    at += 20;
+    d_freq.copy_from_slice(&freqs[at..at + 64]);
+    at += 64;
+    literal_freq.copy_from_slice(&freqs[at..at + 256]);
+    Ok((l_freq, m_freq, d_freq, literal_freq))
+}
+
+fn parse_lzfse_v2_header(input: &[u8]) -> Result<(LzfseHeader, usize)> {
+    if input.len() < 32 {
+        return Err(damaged("an LZFSE V2 block header is truncated"));
+    }
+    if little_u32(input, 0)? != LZFSE_COMPRESSED_V2 {
+        return Err(damaged("an LZFSE V2 block has the wrong magic"));
+    }
+    let n_raw_bytes = little_u32(input, 4)? as usize;
+    let v0 = little_u64(input, 8)?;
+    let v1 = little_u64(input, 16)?;
+    let v2 = little_u64(input, 24)?;
+    let header_size = usize::try_from(v2 & 0xFFFF_FFFF)
+        .map_err(|_| damaged("an LZFSE V2 header size overflows"))?;
+    if !(32..=input.len()).contains(&header_size) {
+        return Err(damaged("an LZFSE V2 block header is truncated"));
+    }
+    let n_literals = lzfse_get_field(v0, 0, 20) as usize;
+    let literal_payload_bytes = lzfse_get_field(v0, 20, 20) as usize;
+    let n_matches = lzfse_get_field(v0, 40, 20) as usize;
+    let literal_bits = lzfse_get_field(v0, 60, 3) as i32 - 7;
+    let mut literal_states = [0usize; 4];
+    for (index, state) in literal_states.iter_mut().enumerate() {
+        *state = lzfse_get_field(v1, index as u32 * 10, 10) as usize;
+    }
+    let lmd_payload_bytes = lzfse_get_field(v1, 40, 20) as usize;
+    let lmd_bits = lzfse_get_field(v1, 60, 3) as i32 - 7;
+    let l_state = lzfse_get_field(v2, 32, 10) as usize;
+    let m_state = lzfse_get_field(v2, 42, 10) as usize;
+    let d_state = lzfse_get_field(v2, 52, 10) as usize;
+    let (l_freq, m_freq, d_freq, literal_freq) =
+        decode_lzfse_freq_tables(&input[32..header_size])?;
+    Ok((
+        LzfseHeader {
+            n_raw_bytes,
+            n_literals,
+            n_matches,
+            literal_payload_bytes,
+            lmd_payload_bytes,
+            literal_bits,
+            literal_states,
+            lmd_bits,
+            l_state,
+            m_state,
+            d_state,
+            l_freq,
+            m_freq,
+            d_freq,
+            literal_freq,
+        },
+        header_size,
+    ))
+}
+
+fn decode_lzfse_compressed_block(
+    block: &[u8],
+    out: &mut Vec<u8>,
+    expected: usize,
+) -> Result<usize> {
+    let magic = little_u32(block, 0)?;
+    let (header, header_size) = if magic == LZFSE_COMPRESSED_V1 {
+        parse_lzfse_v1_header(block)?
+    } else if magic == LZFSE_COMPRESSED_V2 {
+        parse_lzfse_v2_header(block)?
+    } else {
+        return Err(damaged("an LZFSE block has the wrong magic"));
+    };
+    if header.n_literals > 40_000
+        || header.n_matches > 10_000
+        || header.n_literals % 4 != 0
+        || header.literal_states.iter().any(|&state| state >= 1024)
+        || header.l_state >= 64
+        || header.m_state >= 64
+        || header.d_state >= 256
+    {
+        return Err(damaged("an LZFSE block header is invalid"));
+    }
+    let payload_bytes = header
+        .literal_payload_bytes
+        .checked_add(header.lmd_payload_bytes)
+        .ok_or_else(|| damaged("an LZFSE block payload size overflows"))?;
+    let end = header_size
+        .checked_add(payload_bytes)
+        .ok_or_else(|| damaged("an LZFSE block size overflows"))?;
+    if end > block.len() {
+        return Err(damaged("an LZFSE block payload is truncated"));
+    }
+    let literal_payload = &block[header_size..header_size + header.literal_payload_bytes];
+    let lmd_payload =
+        &block[header_size + header.literal_payload_bytes..end];
+
+    let literal_table =
+        fse_init_decoder_table(1024, 256, &header.literal_freq)?;
+    let l_table = fse_init_value_decoder_table(
+        64,
+        20,
+        &header.l_freq,
+        &LZFSE_L_EXTRA_BITS,
+        &LZFSE_L_BASE_VALUE,
+    )?;
+    let m_table = fse_init_value_decoder_table(
+        64,
+        20,
+        &header.m_freq,
+        &LZFSE_M_EXTRA_BITS,
+        &LZFSE_M_BASE_VALUE,
+    )?;
+    let d_table = fse_init_value_decoder_table(
+        256,
+        64,
+        &header.d_freq,
+        &LZFSE_D_EXTRA_BITS,
+        &LZFSE_D_BASE_VALUE,
+    )?;
+
+    let mut literals = vec![0u8; header.n_literals];
+    let mut lit_pos = literal_payload.len();
+    let mut lit_stream = FseInStream::init(literal_payload, header.literal_bits, &mut lit_pos)?;
+    let mut lit_states = header.literal_states;
+    let mut index = 0usize;
+    while index < literals.len() {
+        lit_stream.flush(literal_payload, &mut lit_pos)?;
+        for offset in 0..4 {
+            let symbol = fse_decode_symbol(&literal_table, &mut lit_states[offset], &mut lit_stream)?;
+            literals[index + offset] = symbol;
+        }
+        index += 4;
+    }
+
+    let block_start = out.len();
+    let mut lmd_pos = lmd_payload.len();
+    let mut lmd_stream = FseInStream::init(lmd_payload, header.lmd_bits, &mut lmd_pos)?;
+    let mut l_state = header.l_state;
+    let mut m_state = header.m_state;
+    let mut d_state = header.d_state;
+    let mut lit_index = 0usize;
+    let mut distance = -1i32;
+    for _ in 0..header.n_matches {
+        lmd_stream.flush(lmd_payload, &mut lmd_pos)?;
+        let literal_len = fse_decode_value(&l_table, &mut l_state, &mut lmd_stream)?;
+        let match_len = fse_decode_value(&m_table, &mut m_state, &mut lmd_stream)?;
+        let new_distance = fse_decode_value(&d_table, &mut d_state, &mut lmd_stream)?;
+        if literal_len < 0
+            || literal_len > 315
+            || match_len < 0
+            || match_len > 2359
+            || new_distance < 0
+            || new_distance > 262_139
+        {
+            return Err(damaged("an LZFSE match triplet is out of range"));
+        }
+        if new_distance != 0 {
+            distance = new_distance;
+        }
+        let literal_len = literal_len as usize;
+        let match_len = match_len as usize;
+        if lit_index
+            .checked_add(literal_len)
+            .is_none_or(|end| end > literals.len())
+        {
+            return Err(damaged("an LZFSE block reads past its literals"));
+        }
+        if distance <= 0 {
+            return Err(damaged("an LZFSE block has an invalid match distance"));
+        }
+        let distance_usize = distance as usize;
+        if distance_usize > out.len().saturating_add(literal_len) {
+            return Err(damaged("an LZFSE match references before the output"));
+        }
+        let produced = out
+            .len()
+            .checked_sub(block_start)
+            .and_then(|done| done.checked_add(literal_len))
+            .and_then(|done| done.checked_add(match_len))
+            .ok_or_else(|| damaged("an LZFSE block output size overflows"))?;
+        if produced > header.n_raw_bytes || out.len().saturating_add(literal_len + match_len) > expected {
+            return Err(damaged("an LZFSE block expands past its declared size"));
+        }
+        out.extend_from_slice(&literals[lit_index..lit_index + literal_len]);
+        lit_index += literal_len;
+        for _ in 0..match_len {
+            let byte = out[out.len() - distance_usize];
+            out.push(byte);
+        }
+    }
+    if out.len() - block_start != header.n_raw_bytes {
+        return Err(damaged(
+            "an LZFSE block does not expand to its declared size",
+        ));
+    }
+    Ok(end)
+}
+
+/// Decodes one LZFSE stream, requiring `expected` output bytes, an end marker and no trailing
+/// input bytes.
+pub(crate) fn decode_lzfse_exact(input: &[u8], expected: usize) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    let mut ended = false;
+    while pos < input.len() {
+        let magic = little_u32(input, pos)?;
+        match magic {
+            LZFSE_ENDOFSTREAM => {
+                pos += 4;
+                ended = true;
+                break;
+            }
+            LZFSE_UNCOMPRESSED => {
+                let n_raw = little_u32(input, pos + 4)? as usize;
+                pos += 8;
+                if n_raw > input.len() - pos {
+                    return Err(damaged("an LZFSE raw block is truncated"));
+                }
+                if out.len().saturating_add(n_raw) > expected {
+                    return Err(damaged("an LZFSE stream expands past its declared size"));
+                }
+                out.extend_from_slice(&input[pos..pos + n_raw]);
+                pos += n_raw;
+            }
+            LZFSE_COMPRESSED_LZVN => {
+                let n_raw = little_u32(input, pos + 4)? as usize;
+                let n_payload = little_u32(input, pos + 8)? as usize;
+                pos += 12;
+                if n_payload > input.len() - pos {
+                    return Err(damaged("an LZFSE LZVN block is truncated"));
+                }
+                let decoded = decode_lzvn_exact(&input[pos..pos + n_payload], n_raw)?;
+                if out.len().saturating_add(decoded.len()) > expected {
+                    return Err(damaged("an LZFSE stream expands past its declared size"));
+                }
+                out.extend_from_slice(&decoded);
+                pos += n_payload;
+            }
+            LZFSE_COMPRESSED_V1 | LZFSE_COMPRESSED_V2 => {
+                let consumed = decode_lzfse_compressed_block(&input[pos..], &mut out, expected)?;
+                pos += consumed;
+            }
+            _ => return Err(damaged("an LZFSE stream has an unknown block magic")),
+        }
+    }
+    if !ended {
+        return Err(damaged("an LZFSE stream ends without its end marker"));
+    }
+    if pos != input.len() {
+        return Err(damaged("an LZFSE stream has trailing bytes"));
+    }
+    if out.len() != expected {
+        return Err(damaged(
+            "an LZFSE stream does not expand to its declared size",
+        ));
+    }
+    Ok(out)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResourceCodec {
+    Zlib,
+    Lzvn,
+    Lzfse,
+    RawMarked,
+}
+
+fn source_read_checked(
+    source: &mut dyn DataSource,
+    offset: u64,
+    bytes: &mut [u8],
+) -> std::result::Result<(), String> {
+    let end = offset
+        .checked_add(bytes.len() as u64)
+        .ok_or_else(|| "a source read offset overflows".to_string())?;
+    if end > source.len() {
+        return Err("a source read runs past its data".to_string());
+    }
+    source.read_at(offset, bytes).map_err(|error| error.to_string())
+}
+
+pub(crate) fn parse_zlib_resource_blocks_source(
+    source: &mut dyn DataSource,
     size: u64,
-    image: &mut Image,
-    volume: &Volume,
 ) -> std::result::Result<Vec<(u64, u64)>, String> {
-    if fork.logical_size < 16 {
+    if source.len() < 16 {
         return Err("its resource header is truncated".to_string());
     }
     let mut header = [0u8; 16];
-    fork.read(image, volume, 0, &mut header)
-        .map_err(|error| error.to_string())?;
-    let data_offset = u64::from(be32(&header, 0).map_err(|error| error.to_string())?);
-    let data_size = u64::from(be32(&header, 8).map_err(|error| error.to_string())?);
+    source_read_checked(source, 0, &mut header)?;
+    let data_offset = u64::from(u32::from_be_bytes([header[0], header[1], header[2], header[3]]));
+    let data_size = u64::from(u32::from_be_bytes([header[8], header[9], header[10], header[11]]));
     if data_offset < 16 {
         return Err("its resource data offset lies inside its header".to_string());
     }
     if data_offset
         .checked_add(data_size)
-        .is_none_or(|end| end > fork.logical_size)
+        .is_none_or(|end| end > source.len())
     {
         return Err("its resource data lies outside the fork".to_string());
     }
@@ -1569,9 +2520,7 @@ fn parse_zlib_resource_blocks(
         return Err("its resource data section is too short".to_string());
     }
     let mut head = [0u8; 8];
-    fork.read(image, volume, data_offset, &mut head)
-        .map_err(|error| error.to_string())?;
-    let _section_len = be32(&head, 0).map_err(|error| error.to_string())?;
+    source_read_checked(source, data_offset, &mut head)?;
     let num_blocks = u64::from(u32::from_le_bytes([head[4], head[5], head[6], head[7]]));
     if num_blocks > DECMPFS_MAX_BLOCKS {
         return Err("its block table is too large".to_string());
@@ -1609,14 +2558,9 @@ fn parse_zlib_resource_blocks(
                     .and_then(|delta| base.checked_add(delta))
             })
             .ok_or_else(|| "its block table offset overflows".to_string())?;
-        fork.read(image, volume, at, &mut entry)
-            .map_err(|error| error.to_string())?;
-        let offset = u64::from(u32::from_le_bytes([
-            entry[0], entry[1], entry[2], entry[3],
-        ]));
-        let length = u64::from(u32::from_le_bytes([
-            entry[4], entry[5], entry[6], entry[7],
-        ]));
+        source_read_checked(source, at, &mut entry)?;
+        let offset = u64::from(u32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]));
+        let length = u64::from(u32::from_le_bytes([entry[4], entry[5], entry[6], entry[7]]));
         if offset < table_end {
             return Err("a resource block overlaps its block table".to_string());
         }
@@ -1636,6 +2580,168 @@ fn parse_zlib_resource_blocks(
         blocks.push((physical, length));
     }
     Ok(blocks)
+}
+
+pub(crate) fn parse_absolute_resource_blocks_source(
+    source: &mut dyn DataSource,
+    size: u64,
+) -> std::result::Result<Vec<(u64, u64)>, String> {
+    if size == 0 && source.len() == 0 {
+        return Ok(Vec::new());
+    }
+    let count = if size == 0 {
+        0
+    } else {
+        size.div_ceil(DECMPFS_CHUNK_SIZE)
+    };
+    if count > DECMPFS_MAX_BLOCKS {
+        return Err("its block count is too large".to_string());
+    }
+    let table_len = count
+        .checked_add(1)
+        .and_then(|entries| entries.checked_mul(4))
+        .ok_or_else(|| "its offset table size overflows".to_string())?;
+    if source.len() < table_len {
+        return Err("its offset table is truncated".to_string());
+    }
+    let count_usize =
+        usize::try_from(count).map_err(|_| "its block count is too large".to_string())?;
+    let mut offsets = Vec::with_capacity(count_usize + 1);
+    for index in 0..=count {
+        let mut word = [0u8; 4];
+        source_read_checked(source, index * 4, &mut word)?;
+        offsets.push(u64::from(u32::from_le_bytes(word)));
+    }
+    if offsets[0] < table_len {
+        return Err("its first chunk overlaps its offset table".to_string());
+    }
+    if offsets[count_usize] > source.len() {
+        return Err("its last chunk runs past the fork".to_string());
+    }
+    let mut blocks = Vec::with_capacity(count_usize);
+    for index in 0..count_usize {
+        let start = offsets[index];
+        let end = offsets[index + 1];
+        if end < start || start < table_len {
+            return Err("its chunk offsets run backwards".to_string());
+        }
+        if end == start {
+            return Err("a resource chunk has zero length".to_string());
+        }
+        if end > source.len() {
+            return Err("a resource chunk runs past the fork".to_string());
+        }
+        blocks.push((start, end - start));
+    }
+    Ok(blocks)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn copy_resource_chunks(
+    codec: ResourceCodec,
+    source: &mut dyn DataSource,
+    blocks: &[(u64, u64)],
+    size: u64,
+    start: u64,
+    end: u64,
+    out: &mut dyn Write,
+) -> Result<()> {
+    if start >= end {
+        return Ok(());
+    }
+    if end > size {
+        return Err(damaged("a decmpfs read runs past the file's size"));
+    }
+    let max_input = match codec {
+        ResourceCodec::Zlib | ResourceCodec::RawMarked => DECMPFS_CHUNK_SIZE as usize + 1,
+        ResourceCodec::Lzvn | ResourceCodec::Lzfse => DECMPFS_MAX_CODEC_INPUT,
+    };
+    let mut position = start;
+    while position < end {
+        let chunk_index = position / DECMPFS_CHUNK_SIZE;
+        let chunk_start = chunk_index
+            .checked_mul(DECMPFS_CHUNK_SIZE)
+            .ok_or_else(|| damaged("a decmpfs chunk offset overflows"))?;
+        let chunk_len = usize::try_from((size - chunk_start).min(DECMPFS_CHUNK_SIZE))
+            .map_err(|_| damaged("a decmpfs chunk is too large"))?;
+        let chunk_end = chunk_start
+            .checked_add(chunk_len as u64)
+            .ok_or_else(|| damaged("a decmpfs chunk offset overflows"))?;
+        let intersection_end = end.min(chunk_end);
+        let chunk_index_usize = usize::try_from(chunk_index)
+            .map_err(|_| damaged("a decmpfs chunk index overflows"))?;
+        let &(offset, length) = blocks
+            .get(chunk_index_usize)
+            .ok_or_else(|| damaged("a decmpfs resource fork is missing a chunk"))?;
+        let length_usize =
+            usize::try_from(length).map_err(|_| damaged("a decmpfs block is too large"))?;
+        if length_usize == 0 || length_usize > max_input {
+            return Err(damaged("a decmpfs resource block has an invalid length"));
+        }
+        let mut compressed = vec![0u8; length_usize];
+        source.read_at(offset, &mut compressed)?;
+        let decoded = match codec {
+            ResourceCodec::Zlib => {
+                if compressed[0] & 0x0F == 0x0F {
+                    if length_usize != 1 + chunk_len {
+                        return Err(damaged(
+                            "a decmpfs stored block does not match its chunk size",
+                        ));
+                    }
+                    compressed[1..].to_vec()
+                } else {
+                    decode_zlib_exact(&compressed, chunk_len)?
+                }
+            }
+            ResourceCodec::Lzvn => {
+                if compressed[0] == 0x06 {
+                    if length_usize != 1 + chunk_len {
+                        return Err(damaged(
+                            "a decmpfs stored block does not match its chunk size",
+                        ));
+                    }
+                    compressed[1..].to_vec()
+                } else {
+                    decode_lzvn_exact(&compressed, chunk_len)?
+                }
+            }
+            ResourceCodec::Lzfse => {
+                if compressed[0] == 0xFF {
+                    if length_usize != 1 + chunk_len {
+                        return Err(damaged(
+                            "a decmpfs stored block does not match its chunk size",
+                        ));
+                    }
+                    compressed[1..].to_vec()
+                } else {
+                    decode_lzfse_exact(&compressed, chunk_len)?
+                }
+            }
+            ResourceCodec::RawMarked => {
+                if compressed[0] != 0xCC {
+                    return Err(damaged(
+                        "a decmpfs raw resource chunk is missing its marker",
+                    ));
+                }
+                if length_usize != 1 + chunk_len {
+                    return Err(damaged(
+                        "a decmpfs stored block does not match its chunk size",
+                    ));
+                }
+                compressed[1..].to_vec()
+            }
+        };
+        let from = usize::try_from(position - chunk_start)
+            .map_err(|_| damaged("a decmpfs chunk offset overflows"))?;
+        let to = usize::try_from(intersection_end - chunk_start)
+            .map_err(|_| damaged("a decmpfs chunk offset overflows"))?;
+        let slice = decoded
+            .get(from..to)
+            .ok_or_else(|| damaged("a decmpfs block is shorter than its chunk"))?;
+        out.write_all(slice)?;
+        position = intersection_end;
+    }
+    Ok(())
 }
 
 fn decmpfs_content(
@@ -1775,18 +2881,166 @@ fn decmpfs_content(
                 ))
             }
         }
-        4 => {
-            let Some(fork) = resource else {
+        7 | 11 => {
+            let available = attr.data.len() - 16;
+            if available == 0 {
+                if size == 0 {
+                    return Ok((0, Content::Empty));
+                }
                 return unsupported(format!(
-                    "the HFS+ compressed file {path:?} has no resource fork for its decmpfs data"
+                    "the HFS+ compressed file {path:?} has no decmpfs payload"
+                ));
+            }
+            if size > DECMPFS_MAX_INLINE_DECODED {
+                return unsupported(format!(
+                    "the HFS+ compressed file {path:?} is too large to decode inline"
+                ));
+            }
+            let Ok(marker) = read_attribute_prefix(&attr.data, image, volume, 16, 1) else {
+                return unsupported(format!(
+                    "the HFS+ compressed file {path:?} has an unreadable decmpfs payload"
                 ));
             };
-            match parse_zlib_resource_blocks(fork, size, image, volume) {
+            let raw_marker = if compression_type == 7 { 0x06 } else { 0xFF };
+            if marker[0] == raw_marker {
+                let raw_len = available - 1;
+                if raw_len != size {
+                    return unsupported(format!(
+                        "the HFS+ compressed file {path:?} does not match its declared size"
+                    ));
+                }
+                if size == 0 {
+                    return Ok((0, Content::Empty));
+                }
+                return Ok((
+                    size,
+                    Content::Decmpfs(DecmpfsContent {
+                        size,
+                        storage: DecmpfsStorage::InlineRaw {
+                            data: attr.data.clone(),
+                            offset: 17,
+                        },
+                    }),
+                ));
+            }
+            if available > DECMPFS_MAX_INLINE_PAYLOAD {
+                return unsupported(format!(
+                    "the HFS+ compressed file {path:?} has an oversized decmpfs payload"
+                ));
+            }
+            let Ok(payload_len) = usize::try_from(available) else {
+                return unsupported(format!(
+                    "the HFS+ compressed file {path:?} has an oversized decmpfs payload"
+                ));
+            };
+            let Ok(payload) = read_attribute_prefix(&attr.data, image, volume, 16, payload_len)
+            else {
+                return unsupported(format!(
+                    "the HFS+ compressed file {path:?} has an unreadable decmpfs payload"
+                ));
+            };
+            let Ok(decoded_size) = usize::try_from(size) else {
+                return unsupported(format!(
+                    "the HFS+ compressed file {path:?} is too large to decode inline"
+                ));
+            };
+            let storage = if compression_type == 7 {
+                DecmpfsStorage::InlineLzvn {
+                    payload,
+                    decoded_size,
+                }
+            } else {
+                DecmpfsStorage::InlineLzfse {
+                    payload,
+                    decoded_size,
+                }
+            };
+            Ok((size, Content::Decmpfs(DecmpfsContent { size, storage })))
+        }
+        9 => {
+            let available = attr.data.len() - 16;
+            if available == 0 {
+                if size == 0 {
+                    return Ok((0, Content::Empty));
+                }
+                return unsupported(format!(
+                    "the HFS+ compressed file {path:?} has no decmpfs payload"
+                ));
+            }
+            let Ok(marker) = read_attribute_prefix(&attr.data, image, volume, 16, 1) else {
+                return unsupported(format!(
+                    "the HFS+ compressed file {path:?} has an unreadable decmpfs payload"
+                ));
+            };
+            if marker[0] != 0xCC {
+                return unsupported(format!(
+                    "the HFS+ compressed file {path:?} has an invalid raw decmpfs marker"
+                ));
+            }
+            let raw_len = available - 1;
+            if raw_len != size {
+                return unsupported(format!(
+                    "the HFS+ compressed file {path:?} does not match its declared size"
+                ));
+            }
+            if size == 0 {
+                return Ok((0, Content::Empty));
+            }
+            Ok((
+                size,
+                Content::Decmpfs(DecmpfsContent {
+                    size,
+                    storage: DecmpfsStorage::InlineRaw {
+                        data: attr.data.clone(),
+                        offset: 17,
+                    },
+                }),
+            ))
+        }
+        4 | 8 | 10 | 12 | 14 => {
+            if compression_type == 14 {
+                return unsupported(format!(
+                    "the HFS+ file {path:?} uses unsupported decmpfs compression type 14 (LZBITMAP)"
+                ));
+            }
+            let Some(fork) = resource else {
+                return unsupported(format!(
+                    "the HFS+ compressed file {path:?} uses decmpfs compression type {compression_type} but has no resource fork for its data"
+                ));
+            };
+            let (codec, parsed) = if compression_type == 4 {
+                let mut source = ForkSource {
+                    fork,
+                    image: &mut *image,
+                    volume,
+                };
+                (
+                    ResourceCodec::Zlib,
+                    parse_zlib_resource_blocks_source(&mut source, size),
+                )
+            } else {
+                let codec = match compression_type {
+                    8 => ResourceCodec::Lzvn,
+                    10 => ResourceCodec::RawMarked,
+                    _ => ResourceCodec::Lzfse,
+                };
+                let mut source = ForkSource {
+                    fork,
+                    image: &mut *image,
+                    volume,
+                };
+                (
+                    codec,
+                    parse_absolute_resource_blocks_source(&mut source, size),
+                )
+            };
+            match parsed {
                 Ok(blocks) => Ok((
                     size,
                     Content::Decmpfs(DecmpfsContent {
                         size,
-                        storage: DecmpfsStorage::ResourceZlib {
+                        storage: DecmpfsStorage::Resource {
+                            codec,
                             fork: fork.clone(),
                             blocks,
                         },

@@ -557,6 +557,16 @@ fn encrypted_entries_unknown_codecs_and_index_methods_are_unsupported() {
         Err(Error::Unsupported(_))
     ));
 
+    // The same method behind the payload-obfuscation flag is also reported as unsupported.
+    let mut obfuscated_method = build_file(&[Item::new("a.txt", b"a")], false, false, Obfuscation::None);
+    let offset = v1_index_offset(&obfuscated_method);
+    obfuscated_method[offset] = 0x82;
+    let (_dir, method_path) = write("obf-method.xp3", &obfuscated_method);
+    assert!(matches!(
+        open(&method_path, OpenOptions::default()),
+        Err(Error::Unsupported(_))
+    ));
+
     // An empty archive with a valid empty index still opens.
     let empty = build_file(&[], false, false, Obfuscation::None);
     let (_dir, empty_path) = write("empty.xp3", &empty);
@@ -782,4 +792,77 @@ fn damaged_truncated_and_corrupt_xp3_files_are_rejected() {
         archive.extract(0, &mut Vec::new()),
         Err(Error::Damaged(_))
     ));
+}
+
+#[test]
+fn embedded_xp3_archives_resolve_offsets_from_the_header_base() {
+    let payload = b"compressed embedded payload compressed embedded payload";
+    let entries = [
+        Item::new("dir/embedded.txt", b"embedded store body"),
+        Item::new("packed/embedded.bin", payload).zlib(),
+    ];
+    let archive = build_file(&entries, false, false, Obfuscation::None);
+    // Start the signature across the 1 MiB scan-block boundary to exercise the overlap window.
+    let prefix_len = (1usize << 20) - 5;
+    let mut wrapped = vec![0xCCu8; prefix_len];
+    wrapped.extend_from_slice(&archive);
+    let (_dir, path) = write("wrapper.bin", &wrapped);
+    assert_eq!(xp3::signature(&path, &wrapped[..MAGIC.len()]), None);
+
+    let mut opened = xp3::open(&path, OpenOptions::default()).expect("an embedded XP3 archive");
+    assert_eq!(
+        names(&*opened),
+        ["dir/embedded.txt", "packed/embedded.bin"]
+    );
+    assert_eq!(read_all(&mut *opened, 0), b"embedded store body");
+    assert_eq!(read_all(&mut *opened, 1), payload);
+    assert_eq!(read_range(&mut *opened, 1, 11, 8), payload[11..19]);
+    assert_eq!(read_range(&mut *opened, 0, 9, 6), b"store ");
+
+    // A compressed, obfuscated version 2 index embedded in an executable-style wrapper.
+    let v2_entries = [Item::new("v2/data.txt", b"v2 embedded body").zlib()];
+    let v2 = build_file(
+        &v2_entries,
+        true,
+        true,
+        Obfuscation::Payload {
+            flag: 0x81,
+            key: 0xFF,
+        },
+    );
+    let mut executable = b"MZ\x90\x00fake executable bytes".to_vec();
+    executable.extend_from_slice(&v2);
+    let (_dir2, path2) = write("game.exe", &executable);
+    let mut opened2 =
+        xp3::open(&path2, OpenOptions::default()).expect("an embedded v2 XP3 archive");
+    assert_eq!(names(&*opened2), ["v2/data.txt"]);
+    assert_eq!(read_all(&mut *opened2, 0), b"v2 embedded body");
+    assert_eq!(read_range(&mut *opened2, 0, 3, 8), b"embedded");
+}
+
+#[test]
+fn large_compressed_entries_stream_range_reads_across_segments() {
+    let total = (32usize << 20) + 4096;
+    let split = total - 16;
+    let data: Vec<u8> = (0..total).map(|index| (index % 251) as u8).collect();
+    let entries = [Item::new("large/mixed.bin", &data)
+        .zlib()
+        .split(split, 2)];
+    let bytes = build_file(&entries, false, false, Obfuscation::None);
+    let (_dir, path) = write("large.xp3", &bytes);
+
+    let mut archive = xp3::open(&path, OpenOptions::default()).expect("a large XP3 archive");
+    assert_eq!(archive.entries()[0].size, total as u64);
+    assert!(archive.entries()[0].compressed < (1u64 << 20));
+    assert_eq!(read_range(&mut *archive, 0, 0, 32), data[..32]);
+    assert_eq!(
+        read_range(&mut *archive, 0, (split - 20) as u64, 64),
+        data[split - 20..total]
+    );
+    assert_eq!(
+        read_range(&mut *archive, 0, (total - 5) as u64, 100),
+        data[total - 5..]
+    );
+    assert_eq!(read_range(&mut *archive, 0, total as u64, 10), b"");
+    assert_eq!(read_range(&mut *archive, 0, 100, 0), b"");
 }

@@ -14,9 +14,10 @@
 //!   36-byte record each with optional zlib data. Texture records describe a DDS image as mip
 //!   chunks; the member is exposed as a complete DDS file whose 148-byte header (always the
 //!   extended DX10 form) is rebuilt from the record's dimensions, mip count, DXGI format and
-//!   cubemap bit, followed by the decoded chunks in record order. Version 2 (`GNRL`) and version 3
-//!   (`DX10`) carry extra header words; version 3's compression method word selects zlib (0) or
-//!   LZ4 blocks (3). LZ4-block chunks are listed and report `Unsupported` when extracted.
+//!   cubemap bit, followed by the decoded chunks in record order. Version 2 (Starfield, `GNRL` and
+//!   `DX10`) carries an extra 8-byte header extension; version 3 (`GNRL` and `DX10`) adds a
+//!   compression method word selecting zlib (0) or raw LZ4 blocks (3). Version 7/8 (Fallout 4
+//!   next-gen) use the plain 24-byte header and zlib.
 //!
 //! All offsets, sizes and record counts are checked against the file length with checked
 //! arithmetic before use. Compressed members are decoded as streams and validated against their
@@ -92,8 +93,8 @@ pub fn signature(_path: &Path, head: &[u8]) -> Option<Format> {
 fn ba2_header_size(version: u32, kind: &[u8]) -> Option<usize> {
     match (version, kind) {
         (1 | 7 | 8, b"GNRL" | b"DX10") => Some(24),
-        (2, b"GNRL") => Some(32),
-        (3, b"DX10") => Some(36),
+        (2, b"GNRL" | b"DX10") => Some(32),
+        (3, b"GNRL" | b"DX10") => Some(36),
         _ => None,
     }
 }
@@ -1351,9 +1352,9 @@ fn stream_ba2_general(
             let mut reader = ZlibDecoder::new((&mut *file).take(u64::from(packed)));
             decode_stream(&mut reader, unpacked, skip, take, out)
         }
-        Ba2Codec::Lz4Block => Err(Error::Unsupported(
-            "BA2 v3 LZ4 block compression".to_string(),
-        )),
+        Ba2Codec::Lz4Block => {
+            decode_lz4_block(file, offset, u64::from(packed), unpacked, skip, take, out)
+        }
     }
 }
 
@@ -1379,10 +1380,224 @@ fn stream_ba2_chunk(
                 ZlibDecoder::new((&mut *file).take(u64::from(chunk.packed)));
             decode_stream(&mut reader, unpacked, skip, take, out)
         }
-        Ba2Codec::Lz4Block => Err(Error::Unsupported(
-            "BA2 v3 LZ4 block compression".to_string(),
-        )),
+        Ba2Codec::Lz4Block => decode_lz4_block(
+            file,
+            chunk.offset,
+            u64::from(chunk.packed),
+            unpacked,
+            skip,
+            take,
+            out,
+        ),
     }
+}
+
+const LZ4_WINDOW: usize = 64 * 1024;
+const LZ4_WINDOW_MASK: usize = LZ4_WINDOW - 1;
+
+/// Streams the uncompressed bytes of a raw LZ4 block (the BA2 v3 method 3 payload).
+///
+/// The block has no frame header, size prefix or checksum: its end is implied by the packed
+/// length. Decoding keeps only a 64 KiB ring of recent output for back-references, so arbitrarily
+/// large members and range reads do not need the whole block in memory. Declared output sizes are
+/// checked by the caller's [`decode_stream`] sink.
+struct Lz4BlockReader<R: Read> {
+    input: R,
+    state: Lz4State,
+    token_match: u8,
+    window: Vec<u8>,
+    window_pos: usize,
+    window_filled: usize,
+}
+
+#[derive(Clone, Copy)]
+enum Lz4State {
+    Token,
+    Literals(usize),
+    OffsetLow,
+    OffsetHigh(u8),
+    Match { offset: usize, left: usize },
+    Done,
+}
+
+impl<R: Read> Lz4BlockReader<R> {
+    fn new(input: R) -> Self {
+        Self {
+            input,
+            state: Lz4State::Token,
+            token_match: 0,
+            window: vec![0u8; LZ4_WINDOW],
+            window_pos: 0,
+            window_filled: 0,
+        }
+    }
+
+    fn read_byte(&mut self) -> io::Result<Option<u8>> {
+        let mut byte = [0u8; 1];
+        loop {
+            match self.input.read(&mut byte) {
+                Ok(0) => return Ok(None),
+                Ok(_) => return Ok(Some(byte[0])),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    fn read_length(&mut self, base: usize) -> io::Result<usize> {
+        let mut length = base;
+        loop {
+            let Some(byte) = self.read_byte()? else {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "lz4: a block ends inside a length extension",
+                ));
+            };
+            length = length.checked_add(usize::from(byte)).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "lz4: a length overflows")
+            })?;
+            if byte != 255 {
+                return Ok(length);
+            }
+        }
+    }
+
+    fn push_window(&mut self, byte: u8) {
+        self.window[self.window_pos] = byte;
+        self.window_pos = (self.window_pos + 1) & LZ4_WINDOW_MASK;
+        if self.window_filled < LZ4_WINDOW {
+            self.window_filled += 1;
+        }
+    }
+}
+
+impl<R: Read> Read for Lz4BlockReader<R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        let mut written = 0usize;
+        loop {
+            if written == out.len() {
+                return Ok(written);
+            }
+            match self.state {
+                Lz4State::Done => return Ok(written),
+                Lz4State::Token => match self.read_byte()? {
+                    Some(token) => {
+                        let mut literals = usize::from(token >> 4);
+                        if literals == 15 {
+                            literals = self.read_length(15)?;
+                        }
+                        self.token_match = token & 0x0F;
+                        self.state = if literals == 0 {
+                            Lz4State::OffsetLow
+                        } else {
+                            Lz4State::Literals(literals)
+                        };
+                    }
+                    None => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "lz4: a block ends with a match instead of final literals",
+                        ))
+                    }
+                },
+                Lz4State::Literals(left) => {
+                    let want = left.min(out.len() - written);
+                    let slice = &mut out[written..written + want];
+                    let read = loop {
+                        match self.input.read(slice) {
+                            Ok(0) => {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::UnexpectedEof,
+                                    "lz4: a block ends inside its literals",
+                                ))
+                            }
+                            Ok(read) => break read,
+                            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                            Err(error) => return Err(error),
+                        }
+                    };
+                    for &byte in &slice[..read] {
+                        self.push_window(byte);
+                    }
+                    written += read;
+                    let left = left - read;
+                    self.state = if left == 0 {
+                        Lz4State::OffsetLow
+                    } else {
+                        Lz4State::Literals(left)
+                    };
+                }
+                Lz4State::OffsetLow => match self.read_byte()? {
+                    Some(low) => self.state = Lz4State::OffsetHigh(low),
+                    None => self.state = Lz4State::Done,
+                },
+                Lz4State::OffsetHigh(low) => {
+                    let Some(high) = self.read_byte()? else {
+                        return Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "lz4: a block ends inside a match offset",
+                        ));
+                    };
+                    let offset = usize::from(u16::from_le_bytes([low, high]));
+                    if offset == 0 {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "lz4: a match offset is zero",
+                        ));
+                    }
+                    if offset > self.window_filled {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "lz4: a match offset points before the data",
+                        ));
+                    }
+                    let matched = if self.token_match == 15 {
+                        self.read_length(19)?
+                    } else {
+                        usize::from(self.token_match) + 4
+                    };
+                    self.state = Lz4State::Match {
+                        offset,
+                        left: matched,
+                    };
+                }
+                Lz4State::Match { offset, left } => {
+                    let want = left.min(out.len() - written);
+                    for _ in 0..want {
+                        let at = (self.window_pos + LZ4_WINDOW - offset) & LZ4_WINDOW_MASK;
+                        let byte = self.window[at];
+                        out[written] = byte;
+                        written += 1;
+                        self.push_window(byte);
+                    }
+                    let left = left - want;
+                    self.state = if left == 0 {
+                        Lz4State::Token
+                    } else {
+                        Lz4State::Match { offset, left }
+                    };
+                }
+            }
+        }
+    }
+}
+
+fn decode_lz4_block(
+    file: &mut File,
+    offset: u64,
+    packed: u64,
+    unpacked: u64,
+    skip: u64,
+    take: Option<u64>,
+    out: &mut dyn Write,
+) -> Result<()> {
+    file.seek(SeekFrom::Start(offset))?;
+    let limited = (&mut *file).take(packed);
+    let mut reader = Lz4BlockReader::new(limited);
+    decode_stream(&mut reader, unpacked, skip, take, out)
 }
 
 fn stream_dx10(

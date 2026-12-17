@@ -1,4 +1,4 @@
-//! Unity AssetBundle containers: `UnityFS` and the classic `UnityWeb`/`UnityRaw` bundles.
+//! Unity AssetBundle containers: `UnityFS`, legacy `UnityArchive`, and the classic `UnityWeb`/`UnityRaw` bundles.
 //!
 //! A `UnityFS` bundle is a small big-endian header, a blocks-info table and a run of storage blocks.
 //! The blocks-info table describes the storage blocks (their compressed and uncompressed sizes and
@@ -9,26 +9,31 @@
 //! a range of a node only needs the blocks it overlaps, and decompressed blocks are cached in a
 //! bounded LRU while they are reused.
 //!
+//! Legacy `UnityArchive` bundles use the same archive header and blocks-info layout. Early writers
+//! omitted the format-version word entirely; that versionless header is read as version 6, while a
+//! header carrying a version is parsed like `UnityFS`.
+//!
 //! Classic `UnityWeb` and `UnityRaw` bundles from before format version 6 use a different header
 //! (a hash and CRC, streaming levels, and a single combined block holding the directory followed by
 //! the file data). Version 6 of those signatures already uses the `UnityFS` layout with one extra
 //! byte before the optional alignment. `UnityWeb` compresses its block with LZMA behind a 13-byte
 //! properties-plus-size header; `UnityRaw` stores it as is.
 //!
-//! Unity China (`UnityCN`) protected `UnityFS` bundles are also read when the caller supplies the
-//! 16-byte key as `OpenOptions::password` (either 16 raw UTF-8 bytes or 32 hexadecimal digits).
+//! Unity China (`UnityCN`) protected bundles are also read when the caller supplies the 16-byte key
+//! as `OpenOptions::password` (either 16 raw UTF-8 bytes or 32 hexadecimal digits), including
+//! version-6 `UnityWeb`/`UnityRaw` bundles and bundles whose blocks-info sits at the end of the file.
 //! The key is validated and transformed with single-block AES-128-ECB encryption;
-//! the 70-byte key header sits immediately after the archive header fields, before any version-7
-//! alignment padding. Only storage blocks whose metadata flags carry `0x100` are obfuscated: the
-//! token, match-offset and length-extension bytes of their compressed LZ4 stream are transformed,
-//! while literal runs, the blocks-info table and the archive header remain plaintext. Encryption is
-//! recognized by the version-dependent archive flag (`0x200` on pre-2020.3.34/2021.3.2/2022.1.1
-//! builds, `0x1400` otherwise). A missing key reports [`Error::PasswordRequired`], a key that fails
-//! the header signature check reports [`Error::WrongPassword`], and a malformed key reports
-//! [`Error::Unsupported`]. Unknown flags, LZHAM compression, streamed storage blocks and bundle
-//! versions outside the known layouts are rejected with [`Error::Unsupported`] rather than guessed
-//! at. Standalone `.unitypackage` files are gzip-compressed TAR archives, which the existing
-//! gzip/TAR reader already handles.
+//! the 70-byte key header sits immediately after the archive header fields (and the version-6
+//! `UnityWeb`/`UnityRaw` extra byte), before any version-7 alignment padding. Only storage blocks
+//! whose metadata flags carry `0x100` are obfuscated: the token, match-offset and length-extension
+//! bytes of their compressed LZ4 stream are transformed, while literal runs, the blocks-info table
+//! and the archive header remain plaintext. Encryption is recognized by the version-dependent
+//! archive flag (`0x200` on pre-2020.3.34/2021.3.2/2022.1.1 builds, `0x1400` otherwise). A missing
+//! key reports [`Error::PasswordRequired`], a key that fails the header signature check reports
+//! [`Error::WrongPassword`], and a malformed key reports [`Error::Unsupported`]. Unknown flags,
+//! LZHAM compression, streamed storage blocks and bundle versions outside the known layouts are
+//! rejected with [`Error::Unsupported`] rather than guessed at. Standalone `.unitypackage` files are
+//! gzip-compressed TAR archives, which the existing gzip/TAR reader already handles.
 
 use std::collections::{HashSet, VecDeque};
 use std::fs::File;
@@ -45,6 +50,7 @@ use crate::format::Format;
 const UNITYFS: &[u8] = b"UnityFS\0";
 const UNITYWEB: &[u8] = b"UnityWeb\0";
 const UNITYRAW: &[u8] = b"UnityRaw\0";
+const UNITYARCHIVE: &[u8] = b"UnityArchive\0";
 
 const COMPRESSION_MASK: u32 = 0x3F;
 const BLOCKS_AND_DIRECTORY_INFO_COMBINED: u32 = 0x40;
@@ -76,7 +82,11 @@ const CACHE_MAX_BLOCKS: usize = 16;
 
 /// The format whose signature sits at the start of `head`, if any.
 pub fn signature(head: &[u8]) -> Option<Format> {
-    if head.starts_with(UNITYFS) || head.starts_with(UNITYWEB) || head.starts_with(UNITYRAW) {
+    if head.starts_with(UNITYFS)
+        || head.starts_with(UNITYWEB)
+        || head.starts_with(UNITYRAW)
+        || head.starts_with(UNITYARCHIVE)
+    {
         Some(Format::UnityBundle)
     } else {
         None
@@ -334,9 +344,7 @@ fn parse(file: &mut File, length: u64, password: Option<&str>) -> Result<Parsed>
 
     let signature = source.cstr(32)?;
     if signature == "UnityArchive" {
-        return Err(Error::Unsupported(
-            "UnityArchive bundles are not supported".to_string(),
-        ));
+        return parse_unity_archive(&mut source, password);
     }
     if signature != "UnityFS" && signature != "UnityWeb" && signature != "UnityRaw" {
         return Err(damaged(
@@ -377,6 +385,31 @@ fn parse(file: &mut File, length: u64, password: Option<&str>) -> Result<Parsed>
         }
         _ => Err(damaged("the file does not start with a Unity bundle signature")),
     }
+}
+
+/// Parses a legacy `UnityArchive` bundle, whose body shares the `UnityFS` archive layout. A version
+/// word follows the signature in newer writers; older writers omitted it and start directly with
+/// the two version strings, which is read as an implicit version 6.
+fn parse_unity_archive(source: &mut Source, password: Option<&str>) -> Result<Parsed> {
+    let start = source.pos;
+    let first = source.u32()?;
+    if first <= 0xFFFF {
+        let unity_version = source.cstr(MAX_HEADER_STRING)?;
+        let unity_revision = source.cstr(MAX_HEADER_STRING)?;
+        return parse_fs(
+            source,
+            first,
+            &unity_version,
+            &unity_revision,
+            false,
+            password,
+        );
+    }
+
+    source.pos = start;
+    let unity_version = source.cstr(MAX_HEADER_STRING)?;
+    let unity_revision = source.cstr(MAX_HEADER_STRING)?;
+    parse_fs(source, 6, &unity_version, &unity_revision, false, password)
 }
 
 /// Parses the `UnityFS` layout, also used by version-6 `UnityWeb`/`UnityRaw` bundles.
@@ -434,18 +467,7 @@ fn parse_fs(
 
     let mut unity_cn_decryptor = None;
     if unity_cn {
-        if legacy_extra_byte {
-            return Err(Error::Unsupported(
-                "UnityCN-encrypted UnityWeb/UnityRaw bundles are not supported".to_string(),
-            ));
-        }
         let key = parse_unity_cn_key(password)?;
-        if flags & BLOCKS_INFO_AT_END != 0 {
-            return Err(Error::Unsupported(
-                "UnityCN-encrypted bundles with blocks-info at the end are not supported"
-                    .to_string(),
-            ));
-        }
         let header = read_unity_cn_header(source)?;
         unity_cn_decryptor = Some(UnityCnDecryptor::from_header(&header, &key)?);
     }

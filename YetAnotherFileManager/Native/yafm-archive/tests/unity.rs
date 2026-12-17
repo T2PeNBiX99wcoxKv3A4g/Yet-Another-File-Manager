@@ -126,13 +126,15 @@ fn align16(bytes: &mut Vec<u8>) {
     }
 }
 
-/// Builds a `UnityFS` bundle with the given header version, flags, storage blocks and nodes.
-fn build_fs(
-    version: u32,
+/// Builds a bundle with the given signature, optional header version, flags, storage blocks and nodes.
+fn build_bundle(
+    signature: &[u8],
+    version: Option<u32>,
     flags: u32,
     blocks: &[FsBlock],
     nodes: &[(&str, i64, i64, u32)],
 ) -> Vec<u8> {
+    let format_version = version.unwrap_or(6);
     let mut info = Vec::new();
     info.extend_from_slice(&[0u8; 16]);
     info.extend_from_slice(&(blocks.len() as i32).to_be_bytes());
@@ -141,7 +143,7 @@ fn build_fs(
         info.extend_from_slice(&block.uncompressed_size.to_be_bytes());
         info.extend_from_slice(&(block.compressed.len() as u32).to_be_bytes());
         info.extend_from_slice(&block.flags.to_be_bytes());
-        if version >= 9 {
+        if format_version >= 9 {
             info.extend_from_slice(&block_offset.to_be_bytes());
             block_offset += block.compressed.len() as u64;
         }
@@ -158,8 +160,10 @@ fn build_fs(
     let compressed_info = compress_unity(&info, info_compression);
 
     let mut out = Vec::new();
-    out.extend_from_slice(b"UnityFS\0");
-    out.extend_from_slice(&version.to_be_bytes());
+    out.extend_from_slice(signature);
+    if let Some(version) = version {
+        out.extend_from_slice(&version.to_be_bytes());
+    }
     out.extend_from_slice(b"2022.3.0f1\0");
     out.extend_from_slice(b"2022.3.0f1\0");
     let size_pos = out.len();
@@ -167,7 +171,7 @@ fn build_fs(
     out.extend_from_slice(&(compressed_info.len() as u32).to_be_bytes());
     out.extend_from_slice(&(info.len() as u32).to_be_bytes());
     out.extend_from_slice(&flags.to_be_bytes());
-    if version >= 7 {
+    if format_version >= 7 {
         align16(&mut out);
     }
 
@@ -192,6 +196,16 @@ fn build_fs(
     let total = out.len() as i64;
     out[size_pos..size_pos + 8].copy_from_slice(&total.to_be_bytes());
     out
+}
+
+/// Builds a `UnityFS` bundle with the given header version, flags, storage blocks and nodes.
+fn build_fs(
+    version: u32,
+    flags: u32,
+    blocks: &[FsBlock],
+    nodes: &[(&str, i64, i64, u32)],
+) -> Vec<u8> {
+    build_bundle(b"UnityFS\0", Some(version), flags, blocks, nodes)
 }
 
 /// A bare AES-128-ECB single-block encryption, matching UnityCN's key-vector transform.
@@ -328,10 +342,11 @@ fn unity_cn_encrypt_block(
     }
 }
 
-/// Builds a `UnityFS` bundle protected by the standard UnityCN 70-byte key header and per-block
-/// LZ4 token obfuscation. `old_flags` selects the legacy 0x200 flag vocabulary and layout.
+/// Builds a bundle protected by the standard UnityCN 70-byte key header and per-block LZ4 token
+/// obfuscation. `old_flags` selects the legacy 0x200 flag vocabulary and layout.
 #[allow(clippy::too_many_arguments)]
-fn build_fs_unity_cn(
+fn build_unity_cn_bundle(
+    signature: &[u8],
     version: u32,
     revision: &str,
     flags: u32,
@@ -391,7 +406,7 @@ fn build_fs_unity_cn(
     let signature_data = unity_cn_mask(&key, &signature_key, b"#$unity3dchina!@");
 
     let mut out = Vec::new();
-    out.extend_from_slice(b"UnityFS\0");
+    out.extend_from_slice(signature);
     out.extend_from_slice(&version.to_be_bytes());
     out.extend_from_slice(b"5.x.x\0");
     out.extend_from_slice(revision.as_bytes());
@@ -401,6 +416,9 @@ fn build_fs_unity_cn(
     out.extend_from_slice(&(compressed_info.len() as u32).to_be_bytes());
     out.extend_from_slice(&(info.len() as u32).to_be_bytes());
     out.extend_from_slice(&flags.to_be_bytes());
+    if signature != b"UnityFS\0" {
+        out.push(0);
+    }
     out.extend_from_slice(&0u32.to_be_bytes());
     out.extend_from_slice(&info_data);
     out.extend_from_slice(&info_key);
@@ -454,6 +472,18 @@ fn unity_cn_fixture(
     old_flags: bool,
     key: [u8; 16],
 ) -> Vec<u8> {
+    unity_cn_fixture_for(b"UnityFS\0", 7, flags, revision, old_flags, key)
+}
+
+/// Builds the multi-block UnityCN fixture with a chosen container signature and format version.
+fn unity_cn_fixture_for(
+    signature: &[u8],
+    version: u32,
+    flags: u32,
+    revision: &str,
+    old_flags: bool,
+    key: [u8; 16],
+) -> Vec<u8> {
     const INDEX: [u8; 16] = [3, 14, 0, 9, 7, 2, 15, 5, 11, 1, 13, 4, 8, 12, 6, 10];
     const SUBSTITUTE: [u8; 16] = [9, 3, 14, 7, 2, 11, 5, 0, 13, 6, 1, 15, 4, 10, 8, 12];
     let matched = b"hello world hello world!";
@@ -476,8 +506,9 @@ fn unity_cn_fixture(
         },
         block(plain_data, 2), // an unencrypted block in the same bundle
     ];
-    build_fs_unity_cn(
-        7,
+    build_unity_cn_bundle(
+        signature,
+        version,
         revision,
         flags,
         old_flags,
@@ -497,6 +528,26 @@ fn unity_cn_fixture(
         INDEX,
         SUBSTITUTE,
     )
+}
+
+fn assert_unity_cn_fixture(archive: &mut dyn Archive) {
+    assert_eq!(archive.format(), Format::UnityBundle);
+    assert_eq!(
+        names(archive),
+        ["matched.txt", "long.txt", "cross.bin", "plain.txt"]
+    );
+    let matched = entry(archive, "matched.txt");
+    assert_eq!(read_all(archive, matched), b"hello world hello world!");
+    let long = entry(archive, "long.txt");
+    assert_eq!(
+        read_all(archive, long),
+        b"abcdefghijklmnopqrstuvwxyz0123"
+    );
+    let cross = entry(archive, "cross.bin");
+    assert_eq!(read_all(archive, cross), b"rld!abcdef");
+    assert_eq!(read_range(archive, cross, 2, 6), b"d!abcd");
+    let plain = entry(archive, "plain.txt");
+    assert_eq!(read_all(archive, plain), b"plain");
 }
 
 /// Builds a classic pre-version-6 `UnityRaw` or `UnityWeb` bundle.
@@ -734,6 +785,104 @@ fn lzma_compressed_blocks_info_and_blocks_decompress() {
 }
 
 #[test]
+fn unity_archive_bundles_list_and_extract_nodes() {
+    let first = b"hello ";
+    let second = b"world!";
+    let third = b"last-part";
+    let blocks = vec![block(first, 0), block(second, 2), block(third, 1)];
+    let nodes = [
+        ("one.txt", 0i64, first.len() as i64, 4u32),
+        ("two.txt", first.len() as i64, second.len() as i64, 0),
+        ("span.bin", 3, (first.len() + second.len() + third.len() - 3) as i64, 0),
+    ];
+    let cases: [(Option<u32>, u32); 4] = [
+        (Some(6), 0x40),
+        (Some(7), 0x40 | 2),
+        (Some(7), 0x40 | 1 | 0x80),
+        (None, 0x40 | 3 | 0x80),
+    ];
+    for (index, (version, flags)) in cases.into_iter().enumerate() {
+        let bytes = build_bundle(b"UnityArchive\0", version, flags, &blocks, &nodes);
+        let (_dir, path) = write(&format!("archive-{index}.unity3d"), &bytes);
+        assert_eq!(detect(&path).expect("a format"), Format::UnityBundle);
+        let mut archive = open(&path, OpenOptions::default()).expect("a UnityArchive bundle");
+        assert_eq!(archive.format(), Format::UnityBundle);
+        assert_eq!(names(&*archive), ["one.txt", "two.txt", "span.bin"]);
+
+        let one = entry(&*archive, "one.txt");
+        assert_eq!(archive.entries()[one].size, 6);
+        assert_eq!(archive.entries()[one].attributes, 4);
+        assert_eq!(read_all(&mut *archive, one), b"hello ");
+        let two = entry(&*archive, "two.txt");
+        assert_eq!(read_all(&mut *archive, two), b"world!");
+        let span = entry(&*archive, "span.bin");
+        assert_eq!(read_all(&mut *archive, span), b"lo world!last-part");
+        assert_eq!(read_range(&mut *archive, span, 3, 7), b"world!l");
+    }
+}
+
+#[test]
+fn damaged_and_unsupported_unity_archive_bundles_are_rejected() {
+    let data = b"01234567";
+    let good = build_bundle(
+        b"UnityArchive\0",
+        Some(7),
+        0x40,
+        &[block(data, 0)],
+        &[("a.bin", 0, 8, 0)],
+    );
+    let (_dir, path) = write("short-archive.unity3d", &good[..10]);
+    assert!(matches!(
+        open(&path, OpenOptions::default()),
+        Err(Error::Damaged(_))
+    ));
+
+    let (_dir, path) = write("cut-archive.unity3d", &good[..good.len() - 3]);
+    assert!(matches!(
+        open(&path, OpenOptions::default()),
+        Err(Error::Damaged(_))
+    ));
+
+    let mut bad_version = good.clone();
+    bad_version[13..17].copy_from_slice(&5u32.to_be_bytes());
+    let (_dir, path) = write("v5-archive.unity3d", &bad_version);
+    assert!(matches!(
+        open(&path, OpenOptions::default()),
+        Err(Error::Unsupported(_))
+    ));
+
+    let bad_node = build_bundle(
+        b"UnityArchive\0",
+        Some(7),
+        0x40,
+        &[block(data, 0)],
+        &[("a.bin", 4, 8, 0)],
+    );
+    let (_dir, path) = write("node-archive.unity3d", &bad_node);
+    assert!(matches!(
+        open(&path, OpenOptions::default()),
+        Err(Error::Damaged(_))
+    ));
+
+    let lzham = build_bundle(
+        b"UnityArchive\0",
+        Some(7),
+        0x40,
+        &[FsBlock {
+            uncompressed_size: 8,
+            flags: 4,
+            compressed: data.to_vec(),
+        }],
+        &[("a.bin", 0, 8, 0)],
+    );
+    let (_dir, path) = write("lzham-archive.unity3d", &lzham);
+    assert!(matches!(
+        open(&path, OpenOptions::default()),
+        Err(Error::Unsupported(_))
+    ));
+}
+
+#[test]
 fn classic_unity_raw_and_unity_web_bundles_are_read() {
     let nodes: [(&str, &[u8]); 2] = [("first.txt", b"first"), ("dir\\second.bin", b"second body")];
     for (signature, name) in [("UnityRaw", "old.unity3d"), ("UnityWeb", "web.unity3d")] {
@@ -889,24 +1038,36 @@ fn unitycn_encrypted_bundle_decrypts_with_supplied_key() {
         for password in [raw_key.to_string(), hex.clone(), hex.to_uppercase()] {
             let mut archive =
                 open(&path, password_options(Some(&password))).expect("a decrypted bundle");
-            assert_eq!(archive.format(), Format::UnityBundle);
-            assert_eq!(
-                names(&*archive),
-                ["matched.txt", "long.txt", "cross.bin", "plain.txt"]
-            );
-            let matched = entry(&*archive, "matched.txt");
-            assert_eq!(read_all(&mut *archive, matched), b"hello world hello world!");
-            let long = entry(&*archive, "long.txt");
-            assert_eq!(
-                read_all(&mut *archive, long),
-                b"abcdefghijklmnopqrstuvwxyz0123"
-            );
-            let cross = entry(&*archive, "cross.bin");
-            assert_eq!(read_all(&mut *archive, cross), b"rld!abcdef");
-            assert_eq!(read_range(&mut *archive, cross, 2, 6), b"d!abcd");
-            let plain = entry(&*archive, "plain.txt");
-            assert_eq!(read_all(&mut *archive, plain), b"plain");
+            assert_unity_cn_fixture(&mut *archive);
         }
+    }
+}
+
+#[test]
+fn legacy_unitycn_variants_decrypt_with_supplied_key() {
+    let key = *b"yafm-unitycn-key";
+    let raw_key = std::str::from_utf8(&key).expect("an ASCII key");
+    let variants: [(&[u8], u32, u32, &str, bool); 3] = [
+        (b"UnityWeb\0", 6, 0x40 | 3 | 0x200, "2019.4.0f1", true),
+        (b"UnityRaw\0", 6, 0x40 | 3 | 0x200, "2019.4.0f1", true),
+        (
+            b"UnityFS\0",
+            7,
+            0x40 | 0x80 | 3 | 0x400,
+            "2022.3.0f1",
+            false,
+        ),
+    ];
+    for (index, (signature, version, flags, revision, old_flags)) in
+        variants.into_iter().enumerate()
+    {
+        let bytes =
+            unity_cn_fixture_for(signature, version, flags, revision, old_flags, key);
+        let (_dir, path) = write(&format!("unitycn-legacy-{index}.unity3d"), &bytes);
+        assert_eq!(detect(&path).expect("a format"), Format::UnityBundle);
+        let mut archive =
+            open(&path, password_options(Some(raw_key))).expect("a decrypted legacy bundle");
+        assert_unity_cn_fixture(&mut *archive);
     }
 }
 
@@ -964,19 +1125,6 @@ fn damaged_and_unsupported_unitycn_variants_are_reported() {
     assert!(matches!(
         open(&path, password_options(Some(raw_key))),
         Err(Error::Damaged(_))
-    ));
-
-    // The UnityCN layout does not support blocks-info placed at the end of the file.
-    let unsupported = build_fs(
-        7,
-        0x40 | 0x80 | 0x400,
-        &[block(b"01234567", 0)],
-        &[("a.bin", 0, 8, 0)],
-    );
-    let (_dir, path) = write("at-end-unitycn.unity3d", &unsupported);
-    assert!(matches!(
-        open(&path, password_options(Some(raw_key))),
-        Err(Error::Unsupported(_))
     ));
 
     // A 0x100 storage block flag is only accepted when the archive is UnityCN-encrypted.

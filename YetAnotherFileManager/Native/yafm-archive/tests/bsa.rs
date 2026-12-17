@@ -50,6 +50,89 @@ fn zlib(data: &[u8]) -> Vec<u8> {
     encoder.finish().expect("the fixture finishes")
 }
 
+fn push_lz4_length(out: &mut Vec<u8>, extra: usize) {
+    let mut left = extra;
+    while left >= 255 {
+        out.push(255);
+        left -= 255;
+    }
+    out.push(left as u8);
+}
+
+/// Emits one raw LZ4 sequence: literals, then an optional match (offset + length).
+fn emit_lz4_sequence(out: &mut Vec<u8>, literals: &[u8], offset: Option<u16>, matched: usize) {
+    let literal_nibble = literals.len().min(15) as u8;
+    let match_nibble = match offset {
+        Some(_) => (matched - 4).min(15) as u8,
+        None => 0,
+    };
+    out.push((literal_nibble << 4) | match_nibble);
+    if literals.len() >= 15 {
+        push_lz4_length(out, literals.len() - 15);
+    }
+    out.extend_from_slice(literals);
+    if let Some(offset) = offset {
+        out.extend_from_slice(&offset.to_le_bytes());
+        if matched >= 19 {
+            push_lz4_length(out, matched - 19);
+        }
+    }
+}
+
+/// A minimal raw LZ4 block encoder for the fixtures: greedy matches over the preceding 64 KiB,
+/// with the last five bytes left as literals like reference encoders.
+fn lz4_block(data: &[u8]) -> Vec<u8> {
+    if data.is_empty() {
+        return vec![0];
+    }
+    let literal_limit = data.len().saturating_sub(5);
+    let mut out = Vec::new();
+    let mut anchor = 0usize;
+    let mut pos = 0usize;
+    while pos + 4 <= literal_limit {
+        let mut best_len = 3usize;
+        let mut best_offset = 0u16;
+        for candidate in (pos.saturating_sub(65_535)..pos).rev() {
+            if data[candidate..candidate + 4] != data[pos..pos + 4] {
+                continue;
+            }
+            let mut len = 4;
+            while pos + len < literal_limit && data[candidate + len] == data[pos + len] {
+                len += 1;
+            }
+            if len > best_len {
+                best_len = len;
+                best_offset = (pos - candidate) as u16;
+                if pos + len >= literal_limit {
+                    break;
+                }
+            }
+        }
+        if best_len >= 4 {
+            emit_lz4_sequence(
+                &mut out,
+                &data[anchor..pos],
+                Some(best_offset),
+                best_len,
+            );
+            pos += best_len;
+            anchor = pos;
+        } else {
+            pos += 1;
+        }
+    }
+    emit_lz4_sequence(&mut out, &data[anchor..], None, 0);
+    out
+}
+
+fn fixture_compress(method: u32, data: &[u8]) -> Vec<u8> {
+    match method {
+        0 => zlib(data),
+        3 => lz4_block(data),
+        other => panic!("fixture does not support compression method {other}"),
+    }
+}
+
 fn xxh32(bytes: &[u8]) -> u32 {
     const PRIME1: u32 = 0x9E37_79B1;
     const PRIME2: u32 = 0x85EB_CA77;
@@ -229,8 +312,20 @@ struct Ba2GeneralEntry<'a> {
 }
 
 fn build_ba2_gnrl(version: u32, entries: &[Ba2GeneralEntry<'_>]) -> Vec<u8> {
-    assert!(matches!(version, 1 | 2));
-    let header_len = if version == 2 { 32 } else { 24 };
+    build_ba2_gnrl_codec(version, 0, entries)
+}
+
+fn build_ba2_gnrl_codec(
+    version: u32,
+    compression_method: u32,
+    entries: &[Ba2GeneralEntry<'_>],
+) -> Vec<u8> {
+    assert!(matches!(version, 1 | 2 | 3 | 7 | 8));
+    let header_len = match version {
+        2 => 32,
+        3 => 36,
+        _ => 24,
+    };
     let data_start = header_len + entries.len() * 36;
     let mut records = Vec::new();
     let mut data = Vec::new();
@@ -238,7 +333,7 @@ fn build_ba2_gnrl(version: u32, entries: &[Ba2GeneralEntry<'_>]) -> Vec<u8> {
 
     for (index, entry) in entries.iter().enumerate() {
         let packed = if entry.compressed {
-            zlib(entry.content)
+            fixture_compress(compression_method, entry.content)
         } else {
             Vec::new()
         };
@@ -288,7 +383,10 @@ fn build_ba2_gnrl(version: u32, entries: &[Ba2GeneralEntry<'_>]) -> Vec<u8> {
     put_u32(&mut out, entries.len() as u32);
     put_u64(&mut out, name_table_offset);
     if version == 2 {
-        put_u64(&mut out, 0);
+        put_u64(&mut out, 1);
+    } else if version == 3 {
+        put_u64(&mut out, 1);
+        put_u32(&mut out, compression_method);
     }
     out.extend_from_slice(&records);
     out.extend_from_slice(&data);
@@ -317,8 +415,12 @@ fn build_ba2_dx10(
     compression_method: u32,
     textures: &[DxTextureSpec],
 ) -> Vec<u8> {
-    assert!(matches!(version, 1 | 3));
-    let header_len = if version == 3 { 36 } else { 24 };
+    assert!(matches!(version, 1 | 2 | 3 | 7 | 8));
+    let header_len = match version {
+        2 => 32,
+        3 => 36,
+        _ => 24,
+    };
     let records_len: usize = textures
         .iter()
         .map(|texture| 24 + texture.chunks.len() * 24)
@@ -343,7 +445,7 @@ fn build_ba2_dx10(
 
         for chunk in &texture.chunks {
             let packed = if chunk.compressed {
-                zlib(&chunk.content)
+                fixture_compress(compression_method, &chunk.content)
             } else {
                 Vec::new()
             };
@@ -380,8 +482,10 @@ fn build_ba2_dx10(
     out.extend_from_slice(b"DX10");
     put_u32(&mut out, textures.len() as u32);
     put_u64(&mut out, name_table_offset);
-    if version == 3 {
-        put_u64(&mut out, 0);
+    if version == 2 {
+        put_u64(&mut out, 1);
+    } else if version == 3 {
+        put_u64(&mut out, 1);
         put_u32(&mut out, compression_method);
     }
     out.extend_from_slice(&records);
@@ -1065,23 +1169,300 @@ fn ba2_dx10_version_3_headers_and_compression_methods() {
     assert_eq!(le_u32(&extracted, 128), 71);
     assert_eq!(&extracted[148..], data.as_slice());
 
-    // Method 3 archives list their members but refuse LZ4-block extraction.
-    let mut lz4_archive = zlib_archive.clone();
-    patch_u32(&mut lz4_archive, 32, 3);
-    let path = write(&dir, "star.lz4.ba2", &lz4_archive);
+    // Unknown archive compression methods are rejected when opening.
+    for method in [1u32, 2, 99] {
+        let mut unknown_archive = zlib_archive.clone();
+        patch_u32(&mut unknown_archive, 32, method);
+        assert_unsupported(&unknown_archive, &format!("star.unknown-{method}.ba2"));
+    }
+}
+
+#[test]
+fn ba2_v3_gnrl_lz4_and_zlib_extract_with_ranges() {
+    // Repetitive content exercises LZ4 match copies (overlapping back-references and length
+    // extension chains), while the second member checks the stored-payload path.
+    let body = b"the quick brown fox jumps over the lazy dog ".repeat(24);
+    let run_body = vec![b'x'; 400];
+    let small = b"stored v3 general";
+    let dir = tempfile::tempdir().expect("a temporary folder");
+
+    for (method, expected_method) in [(0u32, Method::Deflate), (3u32, Method::Unknown(3))] {
+        let bytes = build_ba2_gnrl_codec(
+            3,
+            method,
+            &[
+                Ba2GeneralEntry {
+                    name: "meshes\\star.nif",
+                    content: &body,
+                    compressed: true,
+                },
+                Ba2GeneralEntry {
+                    name: "misc\\run.bin",
+                    content: &run_body,
+                    compressed: true,
+                },
+                Ba2GeneralEntry {
+                    name: "readme.txt",
+                    content: small,
+                    compressed: false,
+                },
+            ],
+        );
+        assert_eq!(
+            bsa::signature(Path::new("ignored"), &bytes),
+            Some(Format::Bsa)
+        );
+        let path = write(&dir, &format!("star-v3-{method}.ba2"), &bytes);
+        assert_eq!(detect(&path).expect("detected"), Format::Bsa);
+        let mut archive = open_archive(&path);
+        assert_eq!(
+            names(archive.as_ref()),
+            vec!["meshes/star.nif", "misc/run.bin", "readme.txt"]
+        );
+
+        let index = find(archive.as_ref(), "meshes/star.nif");
+        let entry = &archive.entries()[index];
+        let packed_len = fixture_compress(method, &body).len() as u64;
+        assert_eq!(entry.method, expected_method);
+        assert_eq!(entry.size, body.len() as u64);
+        assert_eq!(entry.compressed, packed_len);
+        assert_eq!(read_all(archive.as_mut(), index), body);
+        assert_eq!(
+            read_range(archive.as_mut(), index, 0, 13),
+            body[..13].to_vec()
+        );
+        assert_eq!(
+            read_range(archive.as_mut(), index, 111, 250),
+            body[111..361].to_vec()
+        );
+        assert_eq!(
+            read_range(archive.as_mut(), index, body.len() as u64 - 9, 100),
+            body[body.len() - 9..].to_vec()
+        );
+        assert_eq!(
+            read_range(archive.as_mut(), index, body.len() as u64, 10),
+            Vec::<u8>::new()
+        );
+
+        let run = find(archive.as_ref(), "misc/run.bin");
+        let run_entry = &archive.entries()[run];
+        assert_eq!(run_entry.method, expected_method);
+        assert_eq!(run_entry.size, run_body.len() as u64);
+        assert_eq!(run_entry.compressed, fixture_compress(method, &run_body).len() as u64);
+        assert_eq!(read_all(archive.as_mut(), run), run_body);
+        assert_eq!(
+            read_range(archive.as_mut(), run, 3, 200),
+            run_body[3..203].to_vec()
+        );
+
+        let stored = find(archive.as_ref(), "readme.txt");
+        assert_eq!(archive.entries()[stored].method, Method::Store);
+        assert_eq!(read_all(archive.as_mut(), stored), small);
+        assert_eq!(
+            read_range(archive.as_mut(), stored, 7, 4),
+            small[7..11].to_vec()
+        );
+    }
+}
+
+#[test]
+fn ba2_lz4_damaged_and_truncated_payloads_are_rejected() {
+    let body = b"ABCD".repeat(40);
+    let good = build_ba2_gnrl_codec(
+        3,
+        3,
+        &[Ba2GeneralEntry {
+            name: "meshes\\bad.nif",
+            content: &body,
+            compressed: true,
+        }],
+    );
+    let packed = lz4_block(&body);
+    let at = good
+        .windows(packed.len())
+        .position(|window| window == packed.as_slice())
+        .expect("the fixture contains its LZ4 block");
+    let dir = tempfile::tempdir().expect("a temporary folder");
+
+    // Declared output smaller than the block decodes to.
+    let mut too_small = good.clone();
+    patch_u32(&mut too_small, 36 + 28, body.len() as u32 - 1);
+    let path = write(&dir, "small.ba2", &too_small);
     let mut archive = open_archive(&path);
-    let index = 0;
-    assert_eq!(archive.entries()[index].method, Method::Unknown(3));
     let mut out = Vec::new();
-    match archive.extract(index, &mut out) {
-        Err(Error::Unsupported(_)) => {}
-        other => panic!("expected unsupported LZ4 extraction, got {other:?}"),
+    match archive.extract(0, &mut out) {
+        Err(Error::Damaged(_)) => {}
+        other => panic!("expected damaged LZ4 size, got {other:?}"),
     }
 
-    // An unknown archive compression method is rejected when opening.
-    let mut unknown_archive = zlib_archive;
-    patch_u32(&mut unknown_archive, 32, 99);
-    assert_unsupported(&unknown_archive, "star.unknown.ba2");
+    // Declared output larger than the block decodes to.
+    let mut too_large = good.clone();
+    patch_u32(&mut too_large, 36 + 28, body.len() as u32 + 1);
+    let path = write(&dir, "large.ba2", &too_large);
+    let mut archive = open_archive(&path);
+    let mut out = Vec::new();
+    match archive.extract(0, &mut out) {
+        Err(Error::Damaged(_)) => {}
+        other => panic!("expected damaged LZ4 size, got {other:?}"),
+    }
+
+    // Packed size cut to one byte: the token's literal run runs past the payload.
+    let mut short_block = good.clone();
+    patch_u32(&mut short_block, 36 + 24, 1);
+    let path = write(&dir, "short-block.ba2", &short_block);
+    let mut archive = open_archive(&path);
+    let mut out = Vec::new();
+    match archive.extract(0, &mut out) {
+        Err(Error::Damaged(_)) => {}
+        other => panic!("expected damaged truncated LZ4 block, got {other:?}"),
+    }
+
+    // A zero match offset is invalid.
+    assert_eq!(&packed[5..7], &[4, 0], "fixture match offset is four");
+    let mut zero_offset = good.clone();
+    zero_offset[at + 5..at + 7].copy_from_slice(&[0, 0]);
+    let path = write(&dir, "zero-offset.ba2", &zero_offset);
+    let mut archive = open_archive(&path);
+    let mut out = Vec::new();
+    match archive.extract(0, &mut out) {
+        Err(Error::Damaged(_)) => {}
+        other => panic!("expected damaged LZ4 offset, got {other:?}"),
+    }
+
+    // A DX10 LZ4 chunk whose packed size is truncated is rejected on extraction.
+    let dx10 = build_ba2_dx10(
+        3,
+        3,
+        &[DxTextureSpec {
+            name: "textures\\bad.dds",
+            height: 8,
+            width: 8,
+            mips: 1,
+            format: 71,
+            flags: 0x0800,
+            chunks: vec![DxChunkSpec {
+                mips: (0, 0),
+                content: body.clone(),
+                compressed: true,
+            }],
+        }],
+    );
+    let mut short_chunk = dx10;
+    patch_u32(&mut short_chunk, 36 + 24 + 8, 1);
+    let path = write(&dir, "short-chunk.dx10.ba2", &short_chunk);
+    let mut archive = open_archive(&path);
+    let mut out = Vec::new();
+    match archive.extract(0, &mut out) {
+        Err(Error::Damaged(_)) => {}
+        other => panic!("expected damaged DX10 LZ4 chunk, got {other:?}"),
+    }
+}
+
+#[test]
+fn ba2_v3_dx10_lz4_block_chunks_and_v2_dx10_are_supported() {
+    let mip0 = b"starfield texture chunk ".repeat(30);
+    let mip1 = b"second mip lz4 block ".repeat(8);
+    let stored = b"plain tail".to_vec();
+    let bytes = build_ba2_dx10(
+        3,
+        3,
+        &[
+            DxTextureSpec {
+                name: "textures\\star\\surface.dds",
+                height: 16,
+                width: 32,
+                mips: 3,
+                format: 77, // BC3_UNORM
+                flags: 0x0800,
+                chunks: vec![
+                    DxChunkSpec {
+                        mips: (0, 0),
+                        content: mip0.clone(),
+                        compressed: true,
+                    },
+                    DxChunkSpec {
+                        mips: (1, 1),
+                        content: mip1.clone(),
+                        compressed: true,
+                    },
+                    DxChunkSpec {
+                        mips: (2, 2),
+                        content: stored.clone(),
+                        compressed: false,
+                    },
+                ],
+            },
+        ],
+    );
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let path = write(&dir, "star-v3-lz4.dx10.ba2", &bytes);
+    let mut archive = open_archive(&path);
+    assert_eq!(names(archive.as_ref()), vec!["textures/star/surface.dds"]);
+    let index = 0;
+    let entry = &archive.entries()[index];
+    let mut expected = expected_dds_header(16, 32, 3, 77, false);
+    expected.extend_from_slice(&mip0);
+    expected.extend_from_slice(&mip1);
+    expected.extend_from_slice(&stored);
+    assert_eq!(entry.method, Method::Unknown(3));
+    assert_eq!(entry.size, expected.len() as u64);
+    let disk = lz4_block(&mip0).len() as u64
+        + lz4_block(&mip1).len() as u64
+        + stored.len() as u64;
+    assert_eq!(entry.compressed, disk);
+    assert_eq!(read_all(archive.as_mut(), index), expected);
+    assert_eq!(
+        read_range(archive.as_mut(), index, 0, 12),
+        expected[..12].to_vec()
+    );
+    assert_eq!(
+        read_range(archive.as_mut(), index, 140, 30),
+        expected[140..170].to_vec()
+    );
+    let second_chunk_at = 148 + mip0.len() as u64;
+    assert_eq!(
+        read_range(archive.as_mut(), index, second_chunk_at + 5, 64),
+        expected[second_chunk_at as usize + 5..second_chunk_at as usize + 69].to_vec()
+    );
+    assert_eq!(
+        read_range(archive.as_mut(), index, expected.len() as u64 - 4, 99),
+        expected[expected.len() - 4..].to_vec()
+    );
+
+    // A v2 DX10 archive shares the 32-byte Starfield header extension and uses zlib.
+    let v2_bytes = build_ba2_dx10(
+        2,
+        0,
+        &[DxTextureSpec {
+            name: "textures\\star\\v2.dds",
+            height: 8,
+            width: 8,
+            mips: 1,
+            format: 71,
+            flags: 0x0800,
+            chunks: vec![DxChunkSpec {
+                mips: (0, 0),
+                content: mip1.clone(),
+                compressed: true,
+            }],
+        }],
+    );
+    assert_eq!(
+        bsa::signature(Path::new("ignored"), &v2_bytes),
+        Some(Format::Bsa)
+    );
+    let path = write(&dir, "star-v2.zlib.dx10.ba2", &v2_bytes);
+    let mut archive = open_archive(&path);
+    assert_eq!(names(archive.as_ref()), vec!["textures/star/v2.dds"]);
+    let entry = &archive.entries()[0];
+    assert_eq!(entry.method, Method::Deflate);
+    let mut expected_v2 = expected_dds_header(8, 8, 1, 71, false);
+    expected_v2.extend_from_slice(&mip1);
+    assert_eq!(read_all(archive.as_mut(), 0), expected_v2);
+    assert_eq!(
+        read_range(archive.as_mut(), 0, 150, 33),
+        expected_v2[150..183].to_vec()
+    );
 }
 
 // ---------------------------------------------------------------- damaged and unsupported

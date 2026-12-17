@@ -1228,6 +1228,184 @@ fn decmpfs_zlib_resource(content: &[u8]) -> Vec<u8> {
     fork
 }
 
+fn lzvn_literal_stream(content: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    while at < content.len() {
+        let remaining = content.len() - at;
+        let take = remaining.min(271);
+        if take <= 15 {
+            out.push(0xE0 | take as u8);
+        } else {
+            out.push(0xE0);
+            out.push((take - 16) as u8);
+        }
+        out.extend_from_slice(&content[at..at + take]);
+        at += take;
+    }
+    out.extend_from_slice(&[0x06, 0, 0, 0, 0, 0, 0, 0]);
+    out
+}
+
+fn lzvn_match_stream() -> Vec<u8> {
+    // "abc" followed by a three-byte match at distance 3 and a six-byte repeat.
+    vec![
+        0xE3, b'a', b'b', b'c', 0x00, 0x03, 0xF6, 0x06, 0, 0, 0, 0, 0, 0, 0,
+    ]
+}
+
+fn absolute_resource(chunks: &[Vec<u8>]) -> Vec<u8> {
+    let table_len = 4 * (chunks.len() + 1);
+    let total: usize = table_len + chunks.iter().map(Vec::len).sum::<usize>();
+    let mut out = vec![0u8; total];
+    let mut offset = table_len;
+    for (index, chunk) in chunks.iter().enumerate() {
+        put_u32_le(&mut out, index * 4, offset as u32);
+        out[offset..offset + chunk.len()].copy_from_slice(chunk);
+        offset += chunk.len();
+    }
+    put_u32_le(&mut out, chunks.len() * 4, offset as u32);
+    out
+}
+
+fn lzfse_stream_uncompressed(content: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(12 + content.len());
+    out.extend_from_slice(b"bvx-");
+    out.extend_from_slice(&(content.len() as u32).to_le_bytes());
+    out.extend_from_slice(content);
+    out.extend_from_slice(b"bvx$");
+    out
+}
+
+fn lzfse_stream_with_lzvn(content: &[u8]) -> Vec<u8> {
+    let payload = lzvn_literal_stream(content);
+    let mut out = Vec::with_capacity(16 + payload.len());
+    out.extend_from_slice(b"bvxn");
+    out.extend_from_slice(&(content.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(&payload);
+    out.extend_from_slice(b"bvx$");
+    out
+}
+
+fn lzfse_freq_bits(value: u16) -> (u32, u32) {
+    match value {
+        0 => (0, 2),
+        1 => (2, 2),
+        2 => (1, 3),
+        3 => (5, 3),
+        4 => (3, 5),
+        5 => (11, 5),
+        6 => (19, 5),
+        7 => (27, 5),
+        8..=23 => (7 + ((u32::from(value) - 8) << 4), 8),
+        24..=1047 => (((u32::from(value) - 24) << 4) + 15, 14),
+        _ => panic!("frequency value {value} is outside the LZFSE code"),
+    }
+}
+
+fn lzfse_freq_bytes(
+    l_freq: &[u16; 20],
+    m_freq: &[u16; 20],
+    d_freq: &[u16; 64],
+    literal_freq: &[u16; 256],
+) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut accum = 0u32;
+    let mut nbits = 0u32;
+    for &value in l_freq
+        .iter()
+        .chain(m_freq.iter())
+        .chain(d_freq.iter())
+        .chain(literal_freq.iter())
+    {
+        let (bits, count) = lzfse_freq_bits(value);
+        accum |= bits << nbits;
+        nbits += count;
+        while nbits >= 8 {
+            bytes.push((accum & 0xFF) as u8);
+            accum >>= 8;
+            nbits -= 8;
+        }
+    }
+    if nbits > 0 {
+        bytes.push((accum & 0xFF) as u8);
+    }
+    bytes
+}
+
+/// A single FSE-coded LZFSE block producing eight `A` bytes: four literals and a four-byte match
+/// at distance two.
+fn lzfse_compressed_stream(v1: bool) -> Vec<u8> {
+    let mut l_freq = [0u16; 20];
+    l_freq[4] = 64;
+    let mut m_freq = [0u16; 20];
+    m_freq[4] = 64;
+    let mut d_freq = [0u16; 64];
+    d_freq[2] = 256;
+    let mut literal_freq = [0u16; 256];
+    literal_freq[b'A' as usize] = 1024;
+    let literal_payload = vec![0u8; 7];
+    let lmd_payload = vec![0u8; 7];
+    if v1 {
+        let mut header = vec![0u8; 772];
+        header[0..4].copy_from_slice(b"bvx1");
+        put_u32_le(&mut header, 4, 8);
+        put_u32_le(&mut header, 8, 14);
+        put_u32_le(&mut header, 12, 4);
+        put_u32_le(&mut header, 16, 1);
+        put_u32_le(&mut header, 20, 7);
+        put_u32_le(&mut header, 24, 7);
+        put_u32_le(&mut header, 28, 0);
+        for index in 0..4 {
+            put_u16_le(&mut header, 32 + index * 2, 0);
+        }
+        put_u32_le(&mut header, 40, 0);
+        for index in 0..20 {
+            put_u16_le(&mut header, 50 + index * 2, l_freq[index]);
+            put_u16_le(&mut header, 90 + index * 2, m_freq[index]);
+        }
+        for index in 0..64 {
+            put_u16_le(&mut header, 130 + index * 2, d_freq[index]);
+        }
+        for index in 0..256 {
+            put_u16_le(&mut header, 258 + index * 2, literal_freq[index]);
+        }
+        let mut out = header;
+        out.extend_from_slice(&literal_payload);
+        out.extend_from_slice(&lmd_payload);
+        out.extend_from_slice(b"bvx$");
+        out
+    } else {
+        let freq = lzfse_freq_bytes(&l_freq, &m_freq, &d_freq, &literal_freq);
+        let header_size = 32 + freq.len();
+        let mut v0 = 0u64;
+        v0 |= 4u64; // n_literals
+        v0 |= 7u64 << 20; // literal payload bytes
+        v0 |= 1u64 << 40; // n_matches
+        v0 |= 7u64 << 60; // literal_bits = 7 + 0
+        let mut v1v = 0u64;
+        v1v |= 7u64 << 40; // lmd payload bytes
+        v1v |= 7u64 << 60; // lmd_bits = 7 + 0
+        let v2 = header_size as u64;
+        let mut out = Vec::new();
+        out.extend_from_slice(b"bvx2");
+        out.extend_from_slice(&8u32.to_le_bytes());
+        out.extend_from_slice(&v0.to_le_bytes());
+        out.extend_from_slice(&v1v.to_le_bytes());
+        out.extend_from_slice(&v2.to_le_bytes());
+        out.extend_from_slice(&freq);
+        out.extend_from_slice(&literal_payload);
+        out.extend_from_slice(&lmd_payload);
+        out.extend_from_slice(b"bvx$");
+        out
+    }
+}
+
+fn put_u16_le(bytes: &mut [u8], at: usize, value: u16) {
+    bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
+}
+
 fn attr_inline_record(value: &[u8]) -> Vec<u8> {
     let mut data = vec![0u8; 16];
     put_u32(&mut data, 0, 0x10);
@@ -1318,6 +1496,9 @@ struct FeatureLayout {
     linked_data: ForkLayout,
     linked_rsrc: ForkLayout,
     xattr_data: ForkLayout,
+    lzvn_fork_rsrc: ForkLayout,
+    lzfse_fork_rsrc: ForkLayout,
+    raw_fork_rsrc: ForkLayout,
 }
 
 fn plus_feature_file_record(
@@ -1364,11 +1545,23 @@ struct FeatureFixture {
     linked_data: Vec<u8>,
     linked_resource: Vec<u8>,
     xattr_data: Vec<u8>,
+    lzvn_inline: Vec<u8>,
+    lzvn_raw: Vec<u8>,
+    lzvn_fork: Vec<u8>,
+    lzvn_fork_resource: Vec<u8>,
+    lzfse_v1: Vec<u8>,
+    lzfse_v2: Vec<u8>,
+    lzfse_raw: Vec<u8>,
+    lzfse_fork: Vec<u8>,
+    lzfse_fork_resource: Vec<u8>,
+    raw_inline: Vec<u8>,
+    raw_fork: Vec<u8>,
+    raw_fork_resource: Vec<u8>,
 }
 
 fn plus_features_image() -> FeatureFixture {
     let block_size = 512usize;
-    let total_blocks = 1024usize;
+    let total_blocks = 2048usize;
 
     let data_rsrc_data: Vec<u8> = (0..700).map(|at| ((at * 7 + 1) % 251) as u8).collect();
     let data_rsrc_resource: Vec<u8> = (0..850).map(|at| ((at * 13 + 5) % 251) as u8).collect();
@@ -1386,6 +1579,52 @@ fn plus_features_image() -> FeatureFixture {
     let linked_data: Vec<u8> = (0..600).map(|at| ((at * 17 + 7) % 251) as u8).collect();
     let linked_resource: Vec<u8> = (0..200).map(|at| ((at * 19 + 3) % 251) as u8).collect();
     let xattr_data = b"xattr data content".to_vec();
+    let lzvn_inline = b"abcabcabcabc".to_vec();
+    let lzvn_inline_payload = lzvn_match_stream();
+    let lzvn_raw = b"lzvn stored raw inline payload".to_vec();
+    let mut lzvn_raw_payload = vec![0x06];
+    lzvn_raw_payload.extend_from_slice(&lzvn_raw);
+    let lzvn_fork = lzvn_inline.clone();
+    let lzvn_fork_resource = absolute_resource(&[lzvn_inline_payload.clone()]);
+    let lzfse_v1 = vec![b'A'; 8];
+    let lzfse_v1_payload = lzfse_compressed_stream(true);
+    let lzfse_v2 = vec![b'A'; 8];
+    let lzfse_v2_payload = lzfse_compressed_stream(false);
+    let lzfse_raw = b"lzfse stored raw inline payload".to_vec();
+    let mut lzfse_raw_payload = vec![0xFF];
+    lzfse_raw_payload.extend_from_slice(&lzfse_raw);
+    let lzfse_fork: Vec<u8> = (0..70_000)
+        .map(|at| ((at * 23 + 11) % 251) as u8)
+        .collect();
+    let lzfse_fork_resource = absolute_resource(
+        &lzfse_fork
+            .chunks(65_536)
+            .enumerate()
+            .map(|(index, chunk)| {
+                if index == 0 {
+                    lzfse_stream_with_lzvn(chunk)
+                } else {
+                    lzfse_stream_uncompressed(chunk)
+                }
+            })
+            .collect::<Vec<_>>(),
+    );
+    let raw_inline = b"raw inline type9 payload".to_vec();
+    let mut raw_inline_payload = vec![0xCC];
+    raw_inline_payload.extend_from_slice(&raw_inline);
+    let raw_fork: Vec<u8> = (0..70_000)
+        .map(|at| ((at * 29 + 13) % 251) as u8)
+        .collect();
+    let raw_fork_resource = absolute_resource(
+        &raw_fork
+            .chunks(65_536)
+            .map(|chunk| {
+                let mut block = vec![0xCC];
+                block.extend_from_slice(chunk);
+                block
+            })
+            .collect::<Vec<_>>(),
+    );
 
     let build_records = |layout: &FeatureLayout| -> Vec<PlusRec> {
         vec![
@@ -1512,6 +1751,114 @@ fn plus_features_image() -> FeatureFixture {
                     &ForkLayout::default(),
                 ),
             },
+            PlusRec {
+                parent: 2,
+                name: "lzvn_inline.bin".to_string(),
+                data: plus_feature_file_record(
+                    40,
+                    0o100644,
+                    0x20,
+                    None,
+                    &ForkLayout::default(),
+                    &ForkLayout::default(),
+                ),
+            },
+            PlusRec {
+                parent: 2,
+                name: "lzvn_raw.bin".to_string(),
+                data: plus_feature_file_record(
+                    41,
+                    0o100644,
+                    0x20,
+                    None,
+                    &ForkLayout::default(),
+                    &ForkLayout::default(),
+                ),
+            },
+            PlusRec {
+                parent: 2,
+                name: "lzvn_fork.bin".to_string(),
+                data: plus_feature_file_record(
+                    42,
+                    0o100644,
+                    0x20,
+                    None,
+                    &ForkLayout::default(),
+                    &layout.lzvn_fork_rsrc,
+                ),
+            },
+            PlusRec {
+                parent: 2,
+                name: "lzfse_v1.bin".to_string(),
+                data: plus_feature_file_record(
+                    43,
+                    0o100644,
+                    0x20,
+                    None,
+                    &ForkLayout::default(),
+                    &ForkLayout::default(),
+                ),
+            },
+            PlusRec {
+                parent: 2,
+                name: "lzfse_v2.bin".to_string(),
+                data: plus_feature_file_record(
+                    44,
+                    0o100644,
+                    0x20,
+                    None,
+                    &ForkLayout::default(),
+                    &ForkLayout::default(),
+                ),
+            },
+            PlusRec {
+                parent: 2,
+                name: "lzfse_raw.bin".to_string(),
+                data: plus_feature_file_record(
+                    45,
+                    0o100644,
+                    0x20,
+                    None,
+                    &ForkLayout::default(),
+                    &ForkLayout::default(),
+                ),
+            },
+            PlusRec {
+                parent: 2,
+                name: "lzfse_fork.bin".to_string(),
+                data: plus_feature_file_record(
+                    46,
+                    0o100644,
+                    0x20,
+                    None,
+                    &ForkLayout::default(),
+                    &layout.lzfse_fork_rsrc,
+                ),
+            },
+            PlusRec {
+                parent: 2,
+                name: "raw_inline.bin".to_string(),
+                data: plus_feature_file_record(
+                    47,
+                    0o100644,
+                    0x20,
+                    None,
+                    &ForkLayout::default(),
+                    &ForkLayout::default(),
+                ),
+            },
+            PlusRec {
+                parent: 2,
+                name: "raw_fork.bin".to_string(),
+                data: plus_feature_file_record(
+                    48,
+                    0o100644,
+                    0x20,
+                    None,
+                    &ForkLayout::default(),
+                    &layout.raw_fork_rsrc,
+                ),
+            },
         ]
     };
 
@@ -1558,6 +1905,84 @@ fn plus_features_image() -> FeatureFixture {
             name: "user.test".to_string(),
             data: attr_inline_record(b"value-1"),
         },
+        PlusAttrRec {
+            file_id: 40,
+            start_block: 0,
+            name: "com.apple.decmpfs".to_string(),
+            data: attr_inline_record(&decmpfs_value(
+                7,
+                lzvn_inline.len() as u64,
+                &lzvn_inline_payload,
+            )),
+        },
+        PlusAttrRec {
+            file_id: 41,
+            start_block: 0,
+            name: "com.apple.decmpfs".to_string(),
+            data: attr_inline_record(&decmpfs_value(
+                7,
+                lzvn_raw.len() as u64,
+                &lzvn_raw_payload,
+            )),
+        },
+        PlusAttrRec {
+            file_id: 42,
+            start_block: 0,
+            name: "com.apple.decmpfs".to_string(),
+            data: attr_inline_record(&decmpfs_value(8, lzvn_fork.len() as u64, &[])),
+        },
+        PlusAttrRec {
+            file_id: 43,
+            start_block: 0,
+            name: "com.apple.decmpfs".to_string(),
+            data: attr_inline_record(&decmpfs_value(
+                11,
+                lzfse_v1.len() as u64,
+                &lzfse_v1_payload,
+            )),
+        },
+        PlusAttrRec {
+            file_id: 44,
+            start_block: 0,
+            name: "com.apple.decmpfs".to_string(),
+            data: attr_inline_record(&decmpfs_value(
+                11,
+                lzfse_v2.len() as u64,
+                &lzfse_v2_payload,
+            )),
+        },
+        PlusAttrRec {
+            file_id: 45,
+            start_block: 0,
+            name: "com.apple.decmpfs".to_string(),
+            data: attr_inline_record(&decmpfs_value(
+                11,
+                lzfse_raw.len() as u64,
+                &lzfse_raw_payload,
+            )),
+        },
+        PlusAttrRec {
+            file_id: 46,
+            start_block: 0,
+            name: "com.apple.decmpfs".to_string(),
+            data: attr_inline_record(&decmpfs_value(12, lzfse_fork.len() as u64, &[])),
+        },
+        PlusAttrRec {
+            file_id: 47,
+            start_block: 0,
+            name: "com.apple.decmpfs".to_string(),
+            data: attr_inline_record(&decmpfs_value(
+                9,
+                raw_inline.len() as u64,
+                &raw_inline_payload,
+            )),
+        },
+        PlusAttrRec {
+            file_id: 48,
+            start_block: 0,
+            name: "com.apple.decmpfs".to_string(),
+            data: attr_inline_record(&decmpfs_value(10, raw_fork.len() as u64, &[])),
+        },
     ];
     let attrs = plus_attr_btree(attr_records);
     let attr_blocks = (attrs.len() / block_size) as u32;
@@ -1573,7 +1998,9 @@ fn plus_features_image() -> FeatureFixture {
         linked_data: alloc_fork_layout(&mut cursor, &linked_data),
         linked_rsrc: alloc_fork_layout(&mut cursor, &linked_resource),
         xattr_data: alloc_fork_layout(&mut cursor, &xattr_data),
-        ..FeatureLayout::default()
+        lzvn_fork_rsrc: alloc_fork_layout(&mut cursor, &lzvn_fork_resource),
+        lzfse_fork_rsrc: alloc_fork_layout(&mut cursor, &lzfse_fork_resource),
+        raw_fork_rsrc: alloc_fork_layout(&mut cursor, &raw_fork_resource),
     };
     assert!(
         (cursor as usize) < total_blocks,
@@ -1637,6 +2064,9 @@ fn plus_features_image() -> FeatureFixture {
     write_fork(&mut image, &layout.linked_data, &linked_data);
     write_fork(&mut image, &layout.linked_rsrc, &linked_resource);
     write_fork(&mut image, &layout.xattr_data, &xattr_data);
+    write_fork(&mut image, &layout.lzvn_fork_rsrc, &lzvn_fork_resource);
+    write_fork(&mut image, &layout.lzfse_fork_rsrc, &lzfse_fork_resource);
+    write_fork(&mut image, &layout.raw_fork_rsrc, &raw_fork_resource);
 
     let inline_zlib_attr =
         decmpfs_value(3, inline_zlib.len() as u64, &inline_zlib_payload);
@@ -1654,6 +2084,18 @@ fn plus_features_image() -> FeatureFixture {
         linked_data,
         linked_resource,
         xattr_data,
+        lzvn_inline,
+        lzvn_raw,
+        lzvn_fork,
+        lzvn_fork_resource,
+        lzfse_v1,
+        lzfse_v2,
+        lzfse_raw,
+        lzfse_fork,
+        lzfse_fork_resource,
+        raw_inline,
+        raw_fork,
+        raw_fork_resource,
     }
 }
 
@@ -1679,10 +2121,31 @@ fn hfs_plus_exposes_forks_decmpfs_xattrs_and_hardlinks() {
             "inline_zlib.txt:xattr:com.apple.decmpfs".to_string(),
             "linked.bin".to_string(),
             "linked.bin:rsrc".to_string(),
+            "lzfse_fork.bin".to_string(),
+            "lzfse_fork.bin:rsrc".to_string(),
+            "lzfse_fork.bin:xattr:com.apple.decmpfs".to_string(),
+            "lzfse_raw.bin".to_string(),
+            "lzfse_raw.bin:xattr:com.apple.decmpfs".to_string(),
+            "lzfse_v1.bin".to_string(),
+            "lzfse_v1.bin:xattr:com.apple.decmpfs".to_string(),
+            "lzfse_v2.bin".to_string(),
+            "lzfse_v2.bin:xattr:com.apple.decmpfs".to_string(),
+            "lzvn_fork.bin".to_string(),
+            "lzvn_fork.bin:rsrc".to_string(),
+            "lzvn_fork.bin:xattr:com.apple.decmpfs".to_string(),
+            "lzvn_inline.bin".to_string(),
+            "lzvn_inline.bin:xattr:com.apple.decmpfs".to_string(),
+            "lzvn_raw.bin".to_string(),
+            "lzvn_raw.bin:xattr:com.apple.decmpfs".to_string(),
             "nested".to_string(),
             "nested:xattr:user.folder".to_string(),
             "nested/withrsrc.bin".to_string(),
             "nested/withrsrc.bin:rsrc".to_string(),
+            "raw_fork.bin".to_string(),
+            "raw_fork.bin:rsrc".to_string(),
+            "raw_fork.bin:xattr:com.apple.decmpfs".to_string(),
+            "raw_inline.bin".to_string(),
+            "raw_inline.bin:xattr:com.apple.decmpfs".to_string(),
             "unsupported.bin".to_string(),
             "unsupported.bin:xattr:com.apple.decmpfs".to_string(),
             "xattr.bin".to_string(),
@@ -1804,6 +2267,53 @@ fn hfs_plus_exposes_forks_decmpfs_xattrs_and_hardlinks() {
     let decmpfs_meta =
         read_named(archive.as_mut(), "inline_zlib.txt:xattr:com.apple.decmpfs");
     assert_eq!(&decmpfs_meta[..4], b"fpmc");
+
+    for (name, expected) in [
+        ("lzvn_inline.bin", &fixture.lzvn_inline),
+        ("lzvn_raw.bin", &fixture.lzvn_raw),
+        ("lzvn_fork.bin", &fixture.lzvn_fork),
+        ("lzfse_v1.bin", &fixture.lzfse_v1),
+        ("lzfse_v2.bin", &fixture.lzfse_v2),
+        ("lzfse_raw.bin", &fixture.lzfse_raw),
+        ("lzfse_fork.bin", &fixture.lzfse_fork),
+        ("raw_inline.bin", &fixture.raw_inline),
+        ("raw_fork.bin", &fixture.raw_fork),
+    ] {
+        let index = entry(archive.as_ref(), name);
+        assert_eq!(archive.entries()[index].size, expected.len() as u64);
+        assert_eq!(read_all(archive.as_mut(), index), *expected, "{name}");
+        if expected.len() > 12 {
+            assert_eq!(
+                read_range(archive.as_mut(), index, 5, 7),
+                expected[5..12],
+                "{name} range"
+            );
+        }
+    }
+    assert_eq!(
+        range_named(archive.as_mut(), "lzvn_inline.bin", 4, 5),
+        fixture.lzvn_inline[4..9]
+    );
+    assert_eq!(
+        range_named(archive.as_mut(), "lzfse_fork.bin", 65_530, 40),
+        fixture.lzfse_fork[65_530..65_570]
+    );
+    assert_eq!(
+        range_named(archive.as_mut(), "raw_fork.bin", 65_530, 40),
+        fixture.raw_fork[65_530..65_570]
+    );
+    assert_eq!(
+        read_named(archive.as_mut(), "lzvn_fork.bin:rsrc"),
+        fixture.lzvn_fork_resource
+    );
+    assert_eq!(
+        read_named(archive.as_mut(), "lzfse_fork.bin:rsrc"),
+        fixture.lzfse_fork_resource
+    );
+    assert_eq!(
+        read_named(archive.as_mut(), "raw_fork.bin:rsrc"),
+        fixture.raw_fork_resource
+    );
     drop(dir);
 }
 

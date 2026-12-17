@@ -16,6 +16,11 @@
 //! decoded chunk stream: a single-byte XOR over the whole index block (including the header),
 //! and a payload-only XOR (commonly `0xFF` or the MSB `0x80`) behind a flag whose method bits
 //! say raw or zlib.
+//!
+//! An XP3 archive can also be embedded after the header of an executable or wrapper file. When
+//! the signature is not at offset zero, the start of the archive is found by scanning a bounded
+//! prefix of the file; every pointer and segment offset in the archive is then relative to that
+//! archive base.
 
 use std::collections::HashSet;
 use std::fs::File;
@@ -35,6 +40,9 @@ const MAX_INDEX_SIZE: u64 = 256 << 20;
 const MAX_CHUNKS: usize = 1_000_000;
 const MAX_ENTRIES: usize = 1_000_000;
 const MAX_RANGE_CACHE_BYTES: u64 = 32 << 20;
+/// How far into a wrapper file an embedded XP3 signature is searched for.
+const MAX_EMBEDDED_SCAN: u64 = 64 << 20;
+const SCAN_BLOCK: usize = 1 << 20;
 
 /// The format this path and head name, if any.
 pub fn signature(_path: &Path, head: &[u8]) -> Option<Format> {
@@ -164,10 +172,7 @@ impl Archive for Xp3Archive {
             .any(|segment| !matches!(segment.method, SegmentMethod::Store))
         {
             if member.size > MAX_RANGE_CACHE_BYTES {
-                return Err(Error::Unsupported(format!(
-                    "a {}-byte compressed XP3 entry is too large to buffer for a range read",
-                    member.size
-                )));
+                return extract_range_streaming(&mut self.file, &member, offset, want, out);
             }
             if self
                 .cache
@@ -308,21 +313,228 @@ fn pump<R: Read>(
     Ok(())
 }
 
+/// Reads a range from a large compressed entry without buffering the whole decompressed member.
+///
+/// Each compressed segment that overlaps the range is decompressed from its own start while the
+/// bytes before the requested part are discarded, so memory stays bounded by the fixed buffers.
+fn extract_range_streaming(
+    file: &mut File,
+    member: &Member,
+    offset: u64,
+    want: u64,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let end = offset
+        .checked_add(want)
+        .ok_or_else(|| damaged("an XP3 range overflows"))?;
+    let mut logical = 0u64;
+    let mut buffer = vec![0u8; 64 * 1024];
+    for segment in &member.segments {
+        let segment_end = logical
+            .checked_add(segment.original)
+            .ok_or_else(|| damaged("XP3 segment sizes overflow"))?;
+        if segment_end > offset && logical < end {
+            let from = offset.max(logical) - logical;
+            let to = end.min(segment_end) - logical;
+            let take = to - from;
+            match segment.method {
+                SegmentMethod::Store => {
+                    let mut at = segment
+                        .offset
+                        .checked_add(from)
+                        .ok_or_else(|| damaged("an XP3 segment offset overflows"))?;
+                    let mut left = take;
+                    while left > 0 {
+                        let chunk = usize::try_from(left.min(buffer.len() as u64))
+                            .map_err(|_| damaged("an XP3 range is too large"))?;
+                        read_exact_at(file, at, &mut buffer[..chunk])?;
+                        out.write_all(&buffer[..chunk])?;
+                        at += chunk as u64;
+                        left -= chunk as u64;
+                    }
+                }
+                SegmentMethod::Zlib => {
+                    file.seek(SeekFrom::Start(segment.offset))?;
+                    let limited = (&mut *file).take(segment.stored);
+                    pump_range(
+                        ZlibDecoder::new(limited),
+                        from,
+                        take,
+                        segment.original,
+                        out,
+                        "a zlib-compressed XP3 segment",
+                    )?;
+                }
+                SegmentMethod::Bzip2 => {
+                    file.seek(SeekFrom::Start(segment.offset))?;
+                    let limited = (&mut *file).take(segment.stored);
+                    pump_range(
+                        BzDecoder::new(limited),
+                        from,
+                        take,
+                        segment.original,
+                        out,
+                        "a bzip2-compressed XP3 segment",
+                    )?;
+                }
+                SegmentMethod::Other(code) => {
+                    return Err(Error::Unsupported(format!(
+                        "XP3 segment compression method {code:#x} is not supported"
+                    )));
+                }
+            }
+        }
+        logical = segment_end;
+        if logical >= end {
+            break;
+        }
+    }
+    if logical < end {
+        return Err(damaged("an XP3 range runs past the segments of its entry"));
+    }
+    Ok(())
+}
+
+/// Streams one compressed segment, discarding `skip` bytes and writing the next `take` bytes.
+fn pump_range<R: Read>(
+    mut reader: R,
+    skip: u64,
+    take: u64,
+    expected: u64,
+    out: &mut dyn Write,
+    what: &str,
+) -> Result<()> {
+    let needed = skip
+        .checked_add(take)
+        .ok_or_else(|| damaged(format!("{what} range overflows")))?;
+    if needed > expected {
+        return Err(damaged(format!(
+            "{what} range lies past its declared {expected} bytes"
+        )));
+    }
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut skip_left = skip;
+    let mut take_left = take;
+    let mut total = 0u64;
+    while take_left > 0 {
+        let read = match reader.read(&mut buffer) {
+            Ok(0) => {
+                return Err(damaged(format!(
+                    "{what} ended before the requested range was reached"
+                )))
+            }
+            Ok(read) => read,
+            Err(error) => return Err(damaged(format!("{what} is damaged: {error}"))),
+        };
+        total = total
+            .checked_add(read as u64)
+            .ok_or_else(|| damaged(format!("{what} expands past its declared size")))?;
+        if total > expected {
+            return Err(damaged(format!(
+                "{what} expands past its declared {expected} bytes"
+            )));
+        }
+        let mut chunk = &buffer[..read];
+        if skip_left > 0 {
+            let dropped = skip_left.min(chunk.len() as u64) as usize;
+            skip_left -= dropped as u64;
+            chunk = &chunk[dropped..];
+        }
+        if take_left > 0 && !chunk.is_empty() {
+            let count = (chunk.len() as u64).min(take_left) as usize;
+            out.write_all(&chunk[..count])?;
+            take_left -= count as u64;
+        }
+    }
+    Ok(())
+}
+
 /// Parses the archive header and resolves the index, trying the plain and obfuscated layouts.
+///
+/// When the signature is not at offset zero, the file is scanned for the first valid embedded
+/// XP3 archive within a bounded prefix; archive-relative pointers are resolved against its base.
 fn parse_archive(file: &mut File, length: u64) -> Result<(Vec<Entry>, Vec<Member>)> {
     if length < HEADER_LEN {
         return Err(damaged("the file is too short to hold an XP3 header"));
     }
     let mut header = [0u8; HEADER_LEN as usize];
     read_exact_at(file, 0, &mut header)?;
-    if &header[..11] != MAGIC.as_slice() {
-        return Err(damaged("the file does not start with an XP3 signature"));
+    if &header[..11] == MAGIC.as_slice() {
+        return parse_archive_at(file, length, 0, &header);
     }
+
+    let max_start = length.saturating_sub(HEADER_LEN).min(MAX_EMBEDDED_SCAN);
+    let overlap = MAGIC.len() - 1;
+    let mut block = vec![0u8; SCAN_BLOCK + overlap];
+    let mut first_error = None;
+    let mut pos = 1u64;
+    while pos <= max_start {
+        let remaining = length.saturating_sub(pos);
+        let want = usize::try_from(remaining.min((SCAN_BLOCK + overlap) as u64))
+            .map_err(|_| damaged("the embedded XP3 scan window is too large"))?;
+        read_exact_at(file, pos, &mut block[..want])?;
+        let mut search = 0usize;
+        while search < SCAN_BLOCK && search + MAGIC.len() <= want {
+            let Some(found) = block[search..want]
+                .windows(MAGIC.len())
+                .position(|window| window == MAGIC.as_slice())
+            else {
+                break;
+            };
+            let in_block = search + found;
+            if in_block >= SCAN_BLOCK {
+                break;
+            }
+            let candidate = pos
+                .checked_add(in_block as u64)
+                .ok_or_else(|| damaged("an embedded XP3 offset overflows"))?;
+            if candidate > max_start {
+                break;
+            }
+            let mut embedded_header = [0u8; HEADER_LEN as usize];
+            read_exact_at(file, candidate, &mut embedded_header)?;
+            match parse_archive_at(file, length, candidate, &embedded_header) {
+                Ok(parsed) => return Ok(parsed),
+                Err(error) => {
+                    if matches!(error, Error::Unsupported(_)) {
+                        return Err(error);
+                    }
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                }
+            }
+            search = in_block + 1;
+            // The slice we read is still available after the candidate parse, but the file position
+            // moved; read_exact_at seeks on every call and reuses the block below.
+            read_exact_at(file, pos, &mut block[..want])?;
+        }
+        pos += SCAN_BLOCK as u64;
+    }
+
+    if let Some(error) = first_error {
+        return Err(error);
+    }
+    Err(damaged("the file does not start with an XP3 signature"))
+}
+
+fn parse_archive_at(
+    file: &mut File,
+    length: u64,
+    base: u64,
+    header: &[u8; HEADER_LEN as usize],
+) -> Result<(Vec<Entry>, Vec<Member>)> {
     let pointer = le_u64(&header[11..19]);
-    if pointer < HEADER_LEN || pointer >= length {
+    if pointer < HEADER_LEN {
         return Err(damaged("the XP3 index offset lies outside the file"));
     }
-    let index_offset = resolve_index_offset(file, length, pointer)?;
+    let pointer_abs = base
+        .checked_add(pointer)
+        .ok_or_else(|| damaged("the XP3 index offset overflows"))?;
+    if pointer_abs >= length {
+        return Err(damaged("the XP3 index offset lies outside the file"));
+    }
+    let index_offset = resolve_index_offset(file, length, base, pointer_abs)?;
 
     let available = usize::try_from((length - index_offset).min(17))
         .map_err(|_| damaged("the XP3 index header is too large"))?;
@@ -334,7 +546,7 @@ fn parse_archive(file: &mut File, length: u64) -> Result<(Vec<Entry>, Vec<Member
     let mut other_error = None;
     for attempt in build_attempts(raw_flag) {
         let result = decode_attempt(file, length, index_offset, &raw_header, attempt)
-            .and_then(|decoded| parse_index(&decoded, length));
+            .and_then(|decoded| parse_index(&decoded, length, base));
         match result {
             Ok(parsed) => return Ok(parsed),
             Err(error) => {
@@ -350,16 +562,19 @@ fn parse_archive(file: &mut File, length: u64) -> Result<(Vec<Entry>, Vec<Member
     if let Some(error) = direct_error {
         return Err(error);
     }
-    if raw_flag != 0 && raw_flag != 1 && (raw_flag & !0x07) == 0 {
-        return Err(Error::Unsupported(format!(
-            "XP3 index compression method {raw_flag} is not supported"
-        )));
+    if raw_flag != 0 && raw_flag != 1 && raw_flag != 0x80 && raw_flag != 0x81 {
+        let method = raw_flag & 0x07;
+        if raw_flag & !0x87 == 0 && method > 1 {
+            return Err(Error::Unsupported(format!(
+                "XP3 index compression method {method} is not supported"
+            )));
+        }
     }
     Err(other_error.unwrap_or_else(|| damaged("the XP3 index is damaged")))
 }
 
 /// Follows the version 2 `0x80` descriptor to the real index when present.
-fn resolve_index_offset(file: &mut File, length: u64, pointer: u64) -> Result<u64> {
+fn resolve_index_offset(file: &mut File, length: u64, base: u64, pointer: u64) -> Result<u64> {
     let Some(probe_end) = pointer.checked_add(17) else {
         return Ok(pointer);
     };
@@ -372,12 +587,20 @@ fn resolve_index_offset(file: &mut File, length: u64, pointer: u64) -> Result<u6
         return Ok(pointer);
     }
     let real = le_u64(&probe[9..17]);
-    if real < HEADER_LEN || real >= length {
+    if real < HEADER_LEN {
         return Err(damaged(
             "the XP3 version 2 index pointer lies outside the file",
         ));
     }
-    Ok(real)
+    let real_abs = base
+        .checked_add(real)
+        .ok_or_else(|| damaged("the XP3 version 2 index pointer overflows"))?;
+    if real_abs >= length {
+        return Err(damaged(
+            "the XP3 version 2 index pointer lies outside the file",
+        ));
+    }
+    Ok(real_abs)
 }
 
 #[derive(Clone, Copy)]
@@ -573,7 +796,7 @@ fn decode_zlib_exact(data: &[u8], expected: usize) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn parse_index(decoded: &[u8], length: u64) -> Result<(Vec<Entry>, Vec<Member>)> {
+fn parse_index(decoded: &[u8], length: u64, base: u64) -> Result<(Vec<Entry>, Vec<Member>)> {
     let mut entries = Vec::new();
     let mut members = Vec::new();
     let mut used = HashSet::new();
@@ -586,7 +809,7 @@ fn parse_index(decoded: &[u8], length: u64) -> Result<(Vec<Entry>, Vec<Member>)>
         }
         let (tag, body) = take_chunk(decoded, &mut pos, "index")?;
         if tag == b"File" {
-            parse_file(body, length, &mut entries, &mut members, &mut used)?;
+            parse_file(body, length, base, &mut entries, &mut members, &mut used)?;
         }
         // Alternate-name chunks (`eliF`, `hnfn`) and vendor roots are skipped after framing.
     }
@@ -628,6 +851,7 @@ struct InfoSection {
 fn parse_file(
     body: &[u8],
     length: u64,
+    base: u64,
     entries: &mut Vec<Entry>,
     members: &mut Vec<Member>,
     used: &mut HashSet<String>,
@@ -650,7 +874,7 @@ fn parse_file(
                 if segments.is_some() {
                     return Err(damaged("an XP3 File chunk has more than one segm section"));
                 }
-                segments = Some(parse_segments(section, length)?);
+                segments = Some(parse_segments(section, length, base)?);
             }
             b"adlr" => {
                 if section.len() != 4 {
@@ -752,7 +976,7 @@ fn parse_info(section: &[u8]) -> Result<InfoSection> {
     })
 }
 
-fn parse_segments(section: &[u8], length: u64) -> Result<Vec<Segment>> {
+fn parse_segments(section: &[u8], length: u64, base: u64) -> Result<Vec<Segment>> {
     if section.len() % 28 != 0 {
         return Err(damaged(
             "an XP3 segm section is not a whole number of segment records",
@@ -774,7 +998,10 @@ fn parse_segments(section: &[u8], length: u64) -> Result<Vec<Segment>> {
                 other => SegmentMethod::Other(other),
             }
         };
-        let end = offset
+        let absolute = base
+            .checked_add(offset)
+            .ok_or_else(|| damaged("an XP3 segment offset overflows"))?;
+        let end = absolute
             .checked_add(stored)
             .ok_or_else(|| damaged("an XP3 segment range overflows"))?;
         if end > length {
@@ -785,7 +1012,7 @@ fn parse_segments(section: &[u8], length: u64) -> Result<Vec<Segment>> {
         }
         segments.push(Segment {
             method,
-            offset,
+            offset: absolute,
             original,
             stored,
         });

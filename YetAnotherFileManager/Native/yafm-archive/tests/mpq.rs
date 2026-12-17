@@ -1,9 +1,11 @@
 //! Blizzard MPQ archives, built byte by byte here.
 //!
-//! The fixtures cover 32-byte and 44-byte headers, user data headers, encrypted hash/block tables,
-//! uncompressed and single-unit members, zlib/bzip2/stored/sparse sectors, `(listfile)` naming and
-//! fallback names, filename-keyed file encryption with `FIX_KEY`, range reads, unsupported
-//! compression masks, and damaged or truncated input. No external tools or game files are used.
+//! The fixtures cover 32-byte, 44-byte, 68-byte and 208-byte headers, user data headers,
+//! encrypted hash/block tables, uncompressed and single-unit members, zlib/bzip2/PKWARE
+//! implode/Huffman/LZMA/sparse compression chains, `(listfile)` naming, fallback names,
+//! filename-keyed file encryption with `FIX_KEY`, range reads, HET/BET tables, remaining
+//! unsupported compression masks, and damaged or truncated input. No external tools or game
+//! files are used.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -74,10 +76,7 @@ fn encrypt_block(data: &mut [u8], key: u32) {
         let plaintext = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         let encrypted = plaintext ^ key.wrapping_add(seed);
         chunk.copy_from_slice(&encrypted.to_le_bytes());
-        key = (!key)
-            .wrapping_shl(0x15)
-            .wrapping_add(0x1111_1111)
-            | (key >> 0x0B);
+        key = (!key).wrapping_shl(0x15).wrapping_add(0x1111_1111) | (key >> 0x0B);
         seed = plaintext
             .wrapping_add(seed)
             .wrapping_add(seed.wrapping_shl(5))
@@ -147,6 +146,8 @@ enum Content {
     Sectors(Vec<SectorSpec>),
     /// Single-unit compressed data with a leading compression mask byte.
     SingleCompressed { raw: Vec<u8>, file_size: u32 },
+    /// Single-unit `IMPLODE` data: a raw PKWARE stream with no leading mask byte.
+    SingleUnmasked { raw: Vec<u8>, file_size: u32 },
 }
 
 #[derive(Clone)]
@@ -241,6 +242,7 @@ fn plan_size(content: &Content) -> (u32, u64) {
             (file_size as u32, payload as u64)
         }
         Content::SingleCompressed { raw, file_size } => (*file_size, raw.len() as u64),
+        Content::SingleUnmasked { raw, file_size } => (*file_size, raw.len() as u64),
     }
 }
 
@@ -376,7 +378,7 @@ fn build_archive(files: &[FileSpec], options: ArchiveOptions) -> ArchiveImage {
                 }
                 payload
             }
-            Content::SingleCompressed { raw, .. } => {
+            Content::SingleCompressed { raw, .. } | Content::SingleUnmasked { raw, .. } => {
                 let mut raw = raw.clone();
                 if encrypted {
                     encrypt_block(&mut raw, key);
@@ -428,10 +430,7 @@ fn build_archive(files: &[FileSpec], options: ArchiveOptions) -> ArchiveImage {
             assert_ne!(slot, start, "the fixture hash table is full");
         }
     }
-    encrypt_block(
-        &mut hash_bytes,
-        test_hash_string(b"(hash table)", 0x300),
-    );
+    encrypt_block(&mut hash_bytes, test_hash_string(b"(hash table)", 0x300));
 
     let mut block_bytes = vec![0u8; plans.len() * 16];
     for (index, plan) in plans.iter().enumerate() {
@@ -440,10 +439,7 @@ fn build_archive(files: &[FileSpec], options: ArchiveOptions) -> ArchiveImage {
         put_u32(&mut block_bytes, index * 16 + 8, plan.file_size);
         put_u32(&mut block_bytes, index * 16 + 12, plan.flags);
     }
-    encrypt_block(
-        &mut block_bytes,
-        test_hash_string(b"(block table)", 0x300),
-    );
+    encrypt_block(&mut block_bytes, test_hash_string(b"(block table)", 0x300));
 
     let archive_size_usize = usize::try_from(archive_size).expect("fixture fits in memory");
     let mut archive = vec![0u8; archive_size_usize];
@@ -486,7 +482,10 @@ fn build_archive(files: &[FileSpec], options: ArchiveOptions) -> ArchiveImage {
     ArchiveImage {
         bytes,
         base,
-        block_offsets: rel_offsets.into_iter().map(|offset| base + offset).collect(),
+        block_offsets: rel_offsets
+            .into_iter()
+            .map(|offset| base + offset)
+            .collect(),
         hi_block_table_offset: hi_block_table_rel.map(|offset| base + offset),
     }
 }
@@ -606,10 +605,7 @@ fn v1_uncompressed_files_listfile_and_ranges() {
 
     let found = names(archive.as_ref());
     assert!(found.contains(&"readme.txt".to_string()), "{found:?}");
-    assert!(
-        found.contains(&"DIR/SUB/NOTE.TXT".to_string()),
-        "{found:?}"
-    );
+    assert!(found.contains(&"DIR/SUB/NOTE.TXT".to_string()), "{found:?}");
     assert!(found.contains(&"file_0002".to_string()), "{found:?}");
     assert!(found.contains(&"(listfile)".to_string()), "{found:?}");
     assert_eq!(found.len(), 4);
@@ -627,7 +623,10 @@ fn v1_uncompressed_files_listfile_and_ranges() {
     assert_eq!(entry.attributes, FLAG_EXISTS);
 
     let note_index = find(archive.as_ref(), "DIR/SUB/NOTE.TXT");
-    assert_eq!(archive.entries()[note_index].attributes, FLAG_EXISTS | FLAG_SINGLE_UNIT);
+    assert_eq!(
+        archive.entries()[note_index].attributes,
+        FLAG_EXISTS | FLAG_SINGLE_UNIT
+    );
     assert_eq!(read_all(archive.as_mut(), readme_index), readme);
     assert_eq!(read_all(archive.as_mut(), note_index), note);
 
@@ -706,11 +705,7 @@ fn user_data_v2_header_and_64_bit_hi_block_table() {
 
     // The 44-byte version 2 header is accepted, including a zero hi-block table.
     let content = b"version two data".to_vec();
-    let files = vec![raw_file(
-        "v2.txt",
-        FLAG_EXISTS | FLAG_SINGLE_UNIT,
-        &content,
-    )];
+    let files = vec![raw_file("v2.txt", FLAG_EXISTS | FLAG_SINGLE_UNIT, &content)];
     let v2 = build_archive(
         &files,
         ArchiveOptions {
@@ -954,12 +949,12 @@ fn compressed_listfile_and_unsupported_compression() {
     assert!(names(archive.as_ref()).contains(&"(listfile)".to_string()));
 
     for (mask, expected_text) in [
-        (0x12u8, "LZMA"),
-        (0x20, "sparse"),
-        (0x08, "PKWARE"),
-        (0x01, "Huffman"),
-        (0x40, "ADPCM"),
+        (0x40u8, "ADPCM"),
+        (0x80, "ADPCM"),
+        (0x41, "ADPCM"),
+        (0x81, "ADPCM"),
         (0x37, "compression mask"),
+        (0x04, "compression mask"),
     ] {
         let files = vec![sectors_file(
             "unsupported.bin",
@@ -975,7 +970,9 @@ fn compressed_listfile_and_unsupported_compression() {
         match archive.extract(0, &mut Vec::new()) {
             Err(Error::Unsupported(message)) => {
                 assert!(
-                    message.to_lowercase().contains(&expected_text.to_lowercase()),
+                    message
+                        .to_lowercase()
+                        .contains(&expected_text.to_lowercase()),
                     "mask {mask:02x}: {message}"
                 );
             }
@@ -983,7 +980,7 @@ fn compressed_listfile_and_unsupported_compression() {
         }
     }
 
-    // PKWARE implode flag on a compressed-sized sector is reported clearly as unsupported.
+    // A truncated/invalid PKWARE implode payload is damaged, not unsupported.
     let files = vec![sectors_file(
         "implode.bin",
         FLAG_EXISTS | FLAG_IMPLODE,
@@ -994,11 +991,7 @@ fn compressed_listfile_and_unsupported_compression() {
     )];
     let image = build_archive(&files, ArchiveOptions::default());
     let path = write(&dir, "implode.mpq", &image.bytes);
-    let mut archive = open_mpq(&path);
-    assert!(matches!(
-        archive.extract(0, &mut Vec::new()),
-        Err(Error::Unsupported(_))
-    ));
+    assert_extract_damaged(&path);
 }
 
 #[test]
@@ -1057,7 +1050,7 @@ fn damaged_truncated_and_corrupt_archives_are_rejected() {
     assert_damaged(&path);
 
     let mut unsupported_version = valid.bytes.clone();
-    put_u16(&mut unsupported_version, 12, 2);
+    put_u16(&mut unsupported_version, 12, 4);
     let path = write(&dir, "version.mpq", &unsupported_version);
     assert!(matches!(
         open(&path, OpenOptions::default()),
@@ -1087,7 +1080,10 @@ fn damaged_truncated_and_corrupt_archives_are_rejected() {
     let sector_files = vec![sectors_file(
         "sectors.bin",
         FLAG_EXISTS | FLAG_COMPRESS,
-        vec![stored_sector(&pattern(512, 1)), stored_sector(&pattern(512, 2))],
+        vec![
+            stored_sector(&pattern(512, 1)),
+            stored_sector(&pattern(512, 2)),
+        ],
     )];
     let sector_image = build_archive(&sector_files, ArchiveOptions::default());
     let block_at = sector_image.block_offsets[0] as usize;
@@ -1121,11 +1117,7 @@ fn damaged_truncated_and_corrupt_archives_are_rejected() {
 #[test]
 fn malformed_hash_entry_block_index_is_damaged() {
     let content = b"abc".to_vec();
-    let files = vec![raw_file(
-        "a.txt",
-        FLAG_EXISTS | FLAG_SINGLE_UNIT,
-        &content,
-    )];
+    let files = vec![raw_file("a.txt", FLAG_EXISTS | FLAG_SINGLE_UNIT, &content)];
     let image = build_archive(
         &files,
         ArchiveOptions {
@@ -1135,5 +1127,870 @@ fn malformed_hash_entry_block_index_is_damaged() {
     );
     let dir = tempfile::tempdir().expect("a temporary folder");
     let path = write(&dir, "bad-hash-block.mpq", &image.bytes);
+    assert_damaged(&path);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Helpers for the compression and modern-table fixtures
+// ---------------------------------------------------------------------------------------------
+
+fn decrypt_block(data: &mut [u8], key: u32) {
+    let mut seed = 0xEEEE_EEEEu32;
+    let mut key = key;
+    for chunk in data.chunks_exact_mut(4) {
+        seed = seed.wrapping_add(CRYPT_TABLE[0x400 + (key & 0xFF) as usize]);
+        let encrypted = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        let plaintext = encrypted ^ key.wrapping_add(seed);
+        chunk.copy_from_slice(&plaintext.to_le_bytes());
+        key = (!key).wrapping_shl(0x15).wrapping_add(0x1111_1111) | (key >> 0x0B);
+        seed = plaintext
+            .wrapping_add(seed)
+            .wrapping_add(seed.wrapping_shl(5))
+            .wrapping_add(3);
+    }
+}
+
+fn test_hash_string_jenkins(name: &[u8]) -> u64 {
+    let mut normalized = Vec::new();
+    for &byte in name.iter().take(0x108) {
+        if byte == 0 {
+            break;
+        }
+        normalized.push(match byte {
+            b'A'..=b'Z' => byte + 0x20,
+            b'/' => b'\\',
+            other => other,
+        });
+    }
+    let bytes = &normalized[..];
+    let mut a = 0xDEAD_BEEFu32
+        .wrapping_add(bytes.len() as u32)
+        .wrapping_add(2);
+    let mut b = a;
+    let mut c = a.wrapping_add(1);
+    let mut rest = bytes;
+    while rest.len() > 12 {
+        a = a.wrapping_add(u32::from_le_bytes(rest[0..4].try_into().unwrap()));
+        b = b.wrapping_add(u32::from_le_bytes(rest[4..8].try_into().unwrap()));
+        c = c.wrapping_add(u32::from_le_bytes(rest[8..12].try_into().unwrap()));
+        test_jenkins_mix(&mut a, &mut b, &mut c);
+        rest = &rest[12..];
+    }
+    if rest.is_empty() {
+        return (u64::from(b) << 32) | u64::from(c);
+    }
+    for (index, &byte) in rest.iter().enumerate() {
+        let value = u32::from(byte) << ((index % 4) * 8);
+        match index / 4 {
+            0 => a = a.wrapping_add(value),
+            1 => b = b.wrapping_add(value),
+            2 => c = c.wrapping_add(value),
+            _ => {}
+        }
+    }
+    test_jenkins_final(&mut a, &mut b, &mut c);
+    (u64::from(b) << 32) | u64::from(c)
+}
+
+fn test_jenkins_mix(a: &mut u32, b: &mut u32, c: &mut u32) {
+    *a = a.wrapping_sub(*c);
+    *a ^= c.rotate_left(4);
+    *c = c.wrapping_add(*b);
+    *b = b.wrapping_sub(*a);
+    *b ^= a.rotate_left(6);
+    *a = a.wrapping_add(*c);
+    *c = c.wrapping_sub(*b);
+    *c ^= b.rotate_left(8);
+    *b = b.wrapping_add(*a);
+    *a = a.wrapping_sub(*c);
+    *a ^= c.rotate_left(16);
+    *c = c.wrapping_add(*b);
+    *b = b.wrapping_sub(*a);
+    *b ^= a.rotate_left(19);
+    *a = a.wrapping_add(*c);
+    *c = c.wrapping_sub(*b);
+    *c ^= b.rotate_left(4);
+    *b = b.wrapping_add(*a);
+}
+
+fn test_jenkins_final(a: &mut u32, b: &mut u32, c: &mut u32) {
+    *c ^= *b;
+    *c = c.wrapping_sub(b.rotate_left(14));
+    *a ^= *c;
+    *a = a.wrapping_sub(c.rotate_left(11));
+    *b ^= *a;
+    *b = b.wrapping_sub(a.rotate_left(25));
+    *c ^= *b;
+    *c = c.wrapping_sub(b.rotate_left(16));
+    *a ^= *c;
+    *a = a.wrapping_sub(c.rotate_left(4));
+    *b ^= *a;
+    *b = b.wrapping_sub(a.rotate_left(14));
+    *c ^= *b;
+    *c = c.wrapping_sub(b.rotate_left(24));
+}
+
+struct TestBitWriter {
+    bytes: Vec<u8>,
+    buffer: u32,
+    count: u32,
+}
+
+impl TestBitWriter {
+    fn new() -> Self {
+        Self {
+            bytes: Vec::new(),
+            buffer: 0,
+            count: 0,
+        }
+    }
+
+    fn put(&mut self, value: u32, bits: u32) {
+        if bits == 0 {
+            return;
+        }
+        let mask = if bits >= 32 {
+            u32::MAX
+        } else {
+            (1u32 << bits) - 1
+        };
+        self.buffer |= (value & mask) << self.count;
+        self.count += bits;
+        while self.count >= 8 {
+            self.bytes.push((self.buffer & 0xFF) as u8);
+            self.buffer >>= 8;
+            self.count -= 8;
+        }
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        while self.count > 0 {
+            self.bytes.push((self.buffer & 0xFF) as u8);
+            self.buffer >>= 8;
+            self.count = self.count.saturating_sub(8);
+        }
+        self.bytes
+    }
+}
+
+fn pkware_repeat_stream(literal: u8, total_len: usize) -> Vec<u8> {
+    assert!((264..=517).contains(&total_len));
+    let extra = total_len - 1 - 264;
+    assert!(extra <= 253);
+    let mut writer = TestBitWriter::new();
+    writer.put(0, 1);
+    writer.put(u32::from(literal), 8);
+    writer.put(1, 1);
+    writer.put(0, 7);
+    writer.put(extra as u32, 8);
+    writer.put(3, 2);
+    writer.put(0, 4);
+    writer.put(1, 1);
+    writer.put(0, 7);
+    writer.put(0xFF, 8);
+    let mut out = vec![0u8, 4u8];
+    out.extend_from_slice(&writer.finish());
+    assert!(out.len() <= total_len);
+    out
+}
+
+fn sparse_encode(content: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&(content.len() as u32).to_be_bytes());
+    let mut index = 0usize;
+    while index < content.len() {
+        if content[index] == 0 {
+            let mut run = 1usize;
+            while index + run < content.len() && content[index + run] == 0 {
+                run += 1;
+            }
+            if run >= 3 {
+                let mut remaining = run;
+                while remaining > 130 {
+                    out.push(127);
+                    remaining -= 130;
+                    index += 130;
+                }
+                if remaining >= 3 {
+                    out.push((remaining - 3) as u8);
+                    index += remaining;
+                    continue;
+                }
+            }
+        }
+        let start = index;
+        while index < content.len() && index - start < 128 {
+            if content[index] == 0 {
+                let mut zeros = 1usize;
+                while index + zeros < content.len() && content[index + zeros] == 0 {
+                    zeros += 1;
+                }
+                if zeros >= 3 {
+                    break;
+                }
+            }
+            index += 1;
+        }
+        let count = index - start;
+        assert!(count > 0);
+        out.push(0x80 | ((count - 1) as u8));
+        out.extend_from_slice(&content[start..index]);
+    }
+    assert!(out.len() < content.len());
+    out
+}
+
+fn lzma_payload(content: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let level = 6u8;
+    let props = yafm_archive::codec::lzma::properties(level);
+    let options = lzma_rust2::LzmaOptions::with_preset(u32::from(level));
+    let mut compressed = Vec::new();
+    {
+        let mut writer = lzma_rust2::LzmaWriter::new_no_header(&mut compressed, &options, false)
+            .expect("lzma writer");
+        writer.write_all(content).expect("lzma input writes");
+        writer.finish().expect("lzma finishes");
+    }
+    let mut out = Vec::with_capacity(14 + compressed.len());
+    out.push(0);
+    out.extend_from_slice(&props);
+    out.extend_from_slice(&(content.len() as u64).to_le_bytes());
+    out.extend_from_slice(&compressed);
+    out
+}
+
+fn huffman_plain() -> Vec<u8> {
+    let mut out = Vec::new();
+    while out.len() < 128 {
+        out.extend_from_slice(b"Hello Huffman MPQ! ");
+    }
+    out.truncate(128);
+    out
+}
+
+const HUFFMAN_TEXT_COMPRESSED: [u8; 100] = [
+    0x02, 0x91, 0x25, 0x84, 0xdf, 0xc8, 0xc2, 0xd7, 0x8b, 0xbf, 0x5b, 0x52, 0xf2, 0x88, 0x63, 0x34,
+    0xb2, 0x84, 0xf0, 0x1b, 0x59, 0xf8, 0x7a, 0xf1, 0x77, 0x4b, 0x4a, 0x1e, 0x71, 0x8c, 0x46, 0x96,
+    0x10, 0x7e, 0x23, 0x0b, 0x5f, 0x2f, 0xfe, 0x6e, 0x49, 0xc9, 0x23, 0x8e, 0xd1, 0xc8, 0x12, 0xc2,
+    0x6f, 0x64, 0xe1, 0xeb, 0xc5, 0xdf, 0x2d, 0x29, 0x79, 0xc4, 0x31, 0x1a, 0x59, 0x42, 0xf8, 0x8d,
+    0x2c, 0x7c, 0xbd, 0xf8, 0xbb, 0x25, 0x25, 0x8f, 0x38, 0x46, 0x23, 0x4b, 0x08, 0xbf, 0x91, 0x85,
+    0xaf, 0x17, 0x7f, 0xb7, 0xa4, 0xe4, 0x11, 0xc7, 0x68, 0x64, 0x09, 0xe1, 0x37, 0xb2, 0xf0, 0xf5,
+    0xe2, 0xef, 0xb6, 0x5c,
+];
+
+fn sparse_plain() -> Vec<u8> {
+    let mut content = vec![0u8; 512];
+    content[0..5].copy_from_slice(b"HELLO");
+    content[300..305].copy_from_slice(b"WORLD");
+    content
+}
+
+fn write_bits_le(bytes: &mut [u8], bit_pos: u64, bit_len: u32, value: u64) {
+    for index in 0..bit_len {
+        if (value >> index) & 1 != 0 {
+            let at = bit_pos + u64::from(index);
+            bytes[(at / 8) as usize] |= 1 << (at % 8);
+        }
+    }
+}
+
+fn necessary_bit_count(value: u32) -> u32 {
+    let mut value = value;
+    let mut bits = 0;
+    while value > 0 {
+        value >>= 1;
+        bits += 1;
+    }
+    bits
+}
+
+const HET_SIGNATURE: u32 = 0x1A54_4548;
+const BET_SIGNATURE: u32 = 0x1A54_4542;
+const HET_TABLE_KEY: u32 = 0xC3AF_3770;
+const BET_TABLE_KEY: u32 = 0xEC83_B3A3;
+
+const HET_ALPHA: &[u8] = b"alpha content bytes";
+const HET_BETA: &[u8] = b"beta content bytes with more data";
+const HET_LISTFILE: &[u8] = b"alpha.txt\r\ndir\\beta.bin\r\n";
+
+fn build_het_body(entries: &[(&str, usize)]) -> Vec<u8> {
+    let entry_count = entries.len() as u32;
+    let total_count = 8u32;
+    let name_hash_bits = 64u32;
+    let index_size_total = necessary_bit_count(entry_count);
+    let index_table_size = ((u64::from(total_count) * u64::from(index_size_total) + 7) / 8) as u32;
+    let table_size = 32 + total_count + index_table_size;
+    let mut name_hashes = vec![0u8; total_count as usize];
+    let mut indexes = vec![0u8; index_table_size as usize];
+    for (name, file_index) in entries {
+        let hash = test_hash_string_jenkins(name.as_bytes()) | (1u64 << 63);
+        let name_hash1 = (hash >> 56) as u8;
+        let start = (hash % u64::from(total_count)) as usize;
+        let mut slot = start;
+        while name_hashes[slot] != 0 {
+            slot = (slot + 1) % total_count as usize;
+        }
+        name_hashes[slot] = name_hash1;
+        write_bits_le(
+            &mut indexes,
+            u64::from(slot as u32) * u64::from(index_size_total),
+            index_size_total,
+            *file_index as u64,
+        );
+    }
+    let mut body = Vec::with_capacity(table_size as usize);
+    for value in [
+        table_size,
+        entry_count,
+        total_count,
+        name_hash_bits,
+        index_size_total,
+        0,
+        index_size_total,
+        index_table_size,
+    ] {
+        body.extend_from_slice(&value.to_le_bytes());
+    }
+    body.extend_from_slice(&name_hashes);
+    body.extend_from_slice(&indexes);
+    assert_eq!(body.len(), table_size as usize);
+    body
+}
+
+fn build_bet_body(files: &[(&str, Vec<u8>)], offsets: &[u64]) -> Vec<u8> {
+    let entry_count = files.len() as u32;
+    let table_entry_size = 97u32;
+    let bit_index_file_pos = 0u32;
+    let bit_index_file_size = 32u32;
+    let bit_index_cmp_size = 64u32;
+    let bit_index_flag_index = 96u32;
+    let bit_index_unknown = 97u32;
+    let bit_count_file_pos = 32u32;
+    let bit_count_file_size = 32u32;
+    let bit_count_cmp_size = 32u32;
+    let bit_count_flag_index = 1u32;
+    let bit_total_name_hash2 = 56u32;
+    let bit_count_name_hash2 = 56u32;
+    let bit_count_unknown = 0u32;
+    let flag_count = 1u32;
+    let flags = [FLAG_EXISTS | FLAG_SINGLE_UNIT];
+    let file_bits_total = u64::from(table_entry_size) * u64::from(entry_count);
+    let file_table_bytes = ((file_bits_total + 7) / 8) as usize;
+    let name_hash_bytes =
+        ((u64::from(bit_total_name_hash2) * u64::from(entry_count) + 7) / 8) as usize;
+    let table_size = 76 + 4 + file_table_bytes + name_hash_bytes;
+    let mut body = Vec::with_capacity(table_size);
+    for value in [
+        table_size as u32,
+        entry_count,
+        0x10,
+        table_entry_size,
+        bit_index_file_pos,
+        bit_index_file_size,
+        bit_index_cmp_size,
+        bit_index_flag_index,
+        bit_index_unknown,
+        bit_count_file_pos,
+        bit_count_file_size,
+        bit_count_cmp_size,
+        bit_count_flag_index,
+        bit_count_unknown,
+        bit_total_name_hash2,
+        0,
+        bit_count_name_hash2,
+        name_hash_bytes as u32,
+        flag_count,
+    ] {
+        body.extend_from_slice(&value.to_le_bytes());
+    }
+    for flag in flags {
+        body.extend_from_slice(&flag.to_le_bytes());
+    }
+    let mut file_bits = vec![0u8; file_table_bytes];
+    for index in 0..entry_count as usize {
+        let base = index as u64 * u64::from(table_entry_size);
+        write_bits_le(&mut file_bits, base, 32, offsets[index]);
+        write_bits_le(&mut file_bits, base + 32, 32, files[index].1.len() as u64);
+        write_bits_le(&mut file_bits, base + 64, 32, files[index].1.len() as u64);
+        write_bits_le(&mut file_bits, base + 96, 1, 0);
+    }
+    body.extend_from_slice(&file_bits);
+    let mut name_bits = vec![0u8; name_hash_bytes];
+    for index in 0..entry_count as usize {
+        let hash = test_hash_string_jenkins(files[index].0.as_bytes()) & ((1u64 << 56) - 1);
+        write_bits_le(&mut name_bits, index as u64 * 56, 56, hash);
+    }
+    body.extend_from_slice(&name_bits);
+    assert_eq!(body.len(), table_size);
+    body
+}
+
+fn pack_ext_table(signature: u32, key: u32, body: &[u8], compress: bool) -> Vec<u8> {
+    let payload = if compress {
+        let compressed = zlib_compress(body);
+        assert!(compressed.len() < body.len());
+        let mut payload = vec![0x02];
+        payload.extend_from_slice(&compressed);
+        payload
+    } else {
+        body.to_vec()
+    };
+    let mut encrypted = payload;
+    encrypt_block(&mut encrypted, key);
+    let mut out = Vec::with_capacity(12 + encrypted.len());
+    out.extend_from_slice(&signature.to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    out.extend_from_slice(&encrypted);
+    out
+}
+
+struct V4Image {
+    bytes: Vec<u8>,
+    het_offset: usize,
+    bet_offset: usize,
+    het_body_len: usize,
+    bet_body_len: usize,
+}
+
+fn build_het_bet_archive(format_version: u16, compress_tables: bool) -> V4Image {
+    assert!(format_version == 2 || format_version == 3);
+    let header_len = if format_version == 2 {
+        68usize
+    } else {
+        208usize
+    };
+    let files: Vec<(&str, Vec<u8>)> = vec![
+        ("alpha.txt", HET_ALPHA.to_vec()),
+        ("dir/beta.bin", HET_BETA.to_vec()),
+        ("(listfile)", HET_LISTFILE.to_vec()),
+    ];
+    let mut offsets = vec![0u64; files.len()];
+    let mut cursor = header_len as u64;
+    for (index, (_, content)) in files.iter().enumerate() {
+        offsets[index] = cursor;
+        cursor += content.len() as u64;
+    }
+    let het_position = cursor;
+    let het_entries: Vec<(&str, usize)> = files
+        .iter()
+        .enumerate()
+        .map(|(index, (name, _))| (*name, index))
+        .collect();
+    let het_body = build_het_body(&het_entries);
+    let het_ext = pack_ext_table(HET_SIGNATURE, HET_TABLE_KEY, &het_body, compress_tables);
+    let het_body_len = het_body.len();
+    cursor += het_ext.len() as u64;
+    let bet_position = cursor;
+    let bet_body = build_bet_body(&files, &offsets);
+    let bet_ext = pack_ext_table(BET_SIGNATURE, BET_TABLE_KEY, &bet_body, compress_tables);
+    let bet_body_len = bet_body.len();
+    cursor += bet_ext.len() as u64;
+    let archive_size = cursor;
+
+    let mut archive = vec![0u8; archive_size as usize];
+    archive[0..4].copy_from_slice(b"MPQ\x1A");
+    put_u32(&mut archive, 4, header_len as u32);
+    put_u32(&mut archive, 8, archive_size as u32);
+    put_u16(&mut archive, 12, format_version);
+    put_u16(&mut archive, 14, 0);
+    put_u32(&mut archive, 16, 0);
+    put_u32(&mut archive, 20, 0);
+    put_u32(&mut archive, 24, 0);
+    put_u32(&mut archive, 28, 0);
+    put_u64(&mut archive, 32, 0);
+    put_u16(&mut archive, 40, 0);
+    put_u16(&mut archive, 42, 0);
+    put_u64(&mut archive, 44, archive_size);
+    put_u64(&mut archive, 52, bet_position);
+    put_u64(&mut archive, 60, het_position);
+    if format_version == 3 {
+        put_u64(&mut archive, 92, het_ext.len() as u64);
+        put_u64(&mut archive, 100, bet_ext.len() as u64);
+    }
+    for (index, (_, content)) in files.iter().enumerate() {
+        let at = offsets[index] as usize;
+        archive[at..at + content.len()].copy_from_slice(content);
+    }
+    let at = het_position as usize;
+    archive[at..at + het_ext.len()].copy_from_slice(&het_ext);
+    let at = bet_position as usize;
+    archive[at..at + bet_ext.len()].copy_from_slice(&bet_ext);
+    V4Image {
+        bytes: archive,
+        het_offset: het_position as usize,
+        bet_offset: bet_position as usize,
+        het_body_len,
+        bet_body_len,
+    }
+}
+
+#[test]
+fn pkware_huffman_lzma_sparse_filters_and_ranges() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let pkware_stream = pkware_repeat_stream(b'A', 512);
+    let mut pkware_sector = vec![0x08];
+    pkware_sector.extend_from_slice(&pkware_stream);
+    assert!(pkware_sector.len() < 512);
+
+    let huffman_plain = huffman_plain();
+    let mut huffman_sector = vec![0x01];
+    huffman_sector.extend_from_slice(&HUFFMAN_TEXT_COMPRESSED);
+    assert!(huffman_sector.len() < huffman_plain.len());
+
+    let mut lzma_plain = Vec::new();
+    while lzma_plain.len() < 512 {
+        lzma_plain.extend_from_slice(b"LZMA MPQ repeated block ");
+    }
+    lzma_plain.truncate(512);
+    let lzma = lzma_payload(&lzma_plain);
+    let mut lzma_sector = vec![0x12];
+    lzma_sector.extend_from_slice(&lzma);
+    assert!(lzma_sector.len() < lzma_plain.len());
+
+    let sparse_plain = sparse_plain();
+    let sparse = sparse_encode(&sparse_plain);
+    let mut sparse_sector = vec![0x20];
+    sparse_sector.extend_from_slice(&sparse);
+    assert!(sparse_sector.len() < sparse_plain.len());
+
+    let mut sparse_zlib_sector = vec![0x22];
+    sparse_zlib_sector.extend_from_slice(&zlib_compress(&sparse));
+    assert!(sparse_zlib_sector.len() < sparse_plain.len());
+    let mut sparse_bzip2_sector = vec![0x30];
+    sparse_bzip2_sector.extend_from_slice(&bzip2_compress(&sparse));
+    assert!(sparse_bzip2_sector.len() < sparse_plain.len());
+
+    let names = [
+        "pkware.dat",
+        "implode.dat",
+        "huffman.dat",
+        "lzma.dat",
+        "sparse.dat",
+        "sparse-zlib.dat",
+        "sparse-bzip2.dat",
+        "single-lzma.bin",
+        "single-pkware.bin",
+        "single-huffman.bin",
+        "single-sparse.bin",
+        "single-sparse-zlib.bin",
+        "single-implode.bin",
+    ];
+    let listfile = names.join("\r\n") + "\r\n";
+    let files = vec![
+        sectors_file(
+            "pkware.dat",
+            FLAG_EXISTS | FLAG_COMPRESS,
+            vec![SectorSpec {
+                logical_len: 512,
+                raw: pkware_sector,
+            }],
+        ),
+        sectors_file(
+            "implode.dat",
+            FLAG_EXISTS | FLAG_IMPLODE,
+            vec![SectorSpec {
+                logical_len: 512,
+                raw: pkware_stream.clone(),
+            }],
+        ),
+        sectors_file(
+            "huffman.dat",
+            FLAG_EXISTS | FLAG_COMPRESS,
+            vec![SectorSpec {
+                logical_len: huffman_plain.len(),
+                raw: huffman_sector,
+            }],
+        ),
+        sectors_file(
+            "lzma.dat",
+            FLAG_EXISTS | FLAG_COMPRESS,
+            vec![SectorSpec {
+                logical_len: 512,
+                raw: lzma_sector,
+            }],
+        ),
+        sectors_file(
+            "sparse.dat",
+            FLAG_EXISTS | FLAG_COMPRESS,
+            vec![SectorSpec {
+                logical_len: 512,
+                raw: sparse_sector,
+            }],
+        ),
+        sectors_file(
+            "sparse-zlib.dat",
+            FLAG_EXISTS | FLAG_COMPRESS,
+            vec![SectorSpec {
+                logical_len: 512,
+                raw: sparse_zlib_sector,
+            }],
+        ),
+        sectors_file(
+            "sparse-bzip2.dat",
+            FLAG_EXISTS | FLAG_COMPRESS,
+            vec![SectorSpec {
+                logical_len: 512,
+                raw: sparse_bzip2_sector,
+            }],
+        ),
+        single_compressed_file(
+            "single-lzma.bin",
+            FLAG_EXISTS | FLAG_SINGLE_UNIT | FLAG_COMPRESS,
+            0x12,
+            lzma,
+            lzma_plain.len(),
+        ),
+        single_compressed_file(
+            "single-pkware.bin",
+            FLAG_EXISTS | FLAG_SINGLE_UNIT | FLAG_COMPRESS,
+            0x08,
+            pkware_stream.clone(),
+            512,
+        ),
+        single_compressed_file(
+            "single-huffman.bin",
+            FLAG_EXISTS | FLAG_SINGLE_UNIT | FLAG_COMPRESS,
+            0x01,
+            HUFFMAN_TEXT_COMPRESSED.to_vec(),
+            huffman_plain.len(),
+        ),
+        single_compressed_file(
+            "single-sparse.bin",
+            FLAG_EXISTS | FLAG_SINGLE_UNIT | FLAG_COMPRESS,
+            0x20,
+            sparse.clone(),
+            512,
+        ),
+        single_compressed_file(
+            "single-sparse-zlib.bin",
+            FLAG_EXISTS | FLAG_SINGLE_UNIT | FLAG_COMPRESS,
+            0x22,
+            zlib_compress(&sparse),
+            512,
+        ),
+        FileSpec {
+            name: "single-implode.bin".to_string(),
+            flags: FLAG_EXISTS | FLAG_SINGLE_UNIT | FLAG_IMPLODE,
+            content: Content::SingleUnmasked {
+                raw: pkware_stream,
+                file_size: 512,
+            },
+        },
+    ];
+    let image = build_archive(
+        &files,
+        ArchiveOptions {
+            listfile: Some(listfile.into_bytes()),
+            ..ArchiveOptions::default()
+        },
+    );
+    let path = write(&dir, "new-filters.mpq", &image.bytes);
+    let mut archive = open_mpq(&path);
+
+    let expected_pkware = vec![b'A'; 512];
+    let expected_sparse = sparse_plain;
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("pkware.dat", expected_pkware.clone()),
+        ("implode.dat", expected_pkware.clone()),
+        ("huffman.dat", huffman_plain.clone()),
+        ("lzma.dat", lzma_plain.clone()),
+        ("sparse.dat", expected_sparse.clone()),
+        ("sparse-zlib.dat", expected_sparse.clone()),
+        ("sparse-bzip2.dat", expected_sparse.clone()),
+        ("single-lzma.bin", lzma_plain.clone()),
+        ("single-pkware.bin", expected_pkware),
+        ("single-huffman.bin", huffman_plain.clone()),
+        ("single-sparse.bin", expected_sparse.clone()),
+        ("single-sparse-zlib.bin", expected_sparse.clone()),
+        ("single-implode.bin", vec![b'A'; 512]),
+    ];
+    for (name, expected) in cases {
+        let index = find(archive.as_ref(), name);
+        assert_eq!(
+            read_all(archive.as_mut(), index),
+            expected,
+            "{name} extract"
+        );
+        let from = 77usize.min(expected.len() / 2);
+        let to = (from + 90).min(expected.len());
+        assert_eq!(
+            read_range(archive.as_mut(), index, from as u64, to - from),
+            expected[from..to].to_vec(),
+            "{name} range"
+        );
+    }
+}
+
+#[test]
+fn corrupt_new_compression_streams_are_rejected() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let lzma_cases = vec![
+        ("lzma-truncated", vec![0x00, 0x00, 0x00]),
+        ("lzma-filter", {
+            let mut payload = lzma_payload(&[b'x'; 100]);
+            payload[0] = 1;
+            payload
+        }),
+        ("lzma-size", {
+            let mut payload = lzma_payload(&[b'x'; 100]);
+            payload[6..14].copy_from_slice(&7u64.to_le_bytes());
+            payload
+        }),
+    ];
+    let mut cases: Vec<(String, u8, Vec<u8>)> = lzma_cases
+        .into_iter()
+        .map(|(name, payload)| (name.to_string(), 0x12u8, payload))
+        .collect();
+    cases.push(("huffman-short".to_string(), 0x01, vec![0x02]));
+    cases.push(("pkware-short".to_string(), 0x08, vec![0x00, 0x04, 0x00]));
+    cases.push(("sparse-size".to_string(), 0x20, {
+        let mut payload = 100u32.to_be_bytes().to_vec();
+        payload.extend_from_slice(&[0x80]);
+        payload
+    }));
+    cases.push(("sparse-truncated".to_string(), 0x20, {
+        let mut payload = 100u32.to_be_bytes().to_vec();
+        payload.push(0x85);
+        payload.extend_from_slice(&[0x41, 0x42]);
+        payload
+    }));
+    for (name, mask, payload) in cases {
+        let mut raw = vec![mask];
+        raw.extend_from_slice(&payload);
+        let files = vec![sectors_file(
+            "bad.bin",
+            FLAG_EXISTS | FLAG_COMPRESS,
+            vec![SectorSpec {
+                logical_len: 100,
+                raw,
+            }],
+        )];
+        let image = build_archive(&files, ArchiveOptions::default());
+        let path = write(&dir, &format!("{name}.mpq"), &image.bytes);
+        assert_extract_damaged(&path);
+    }
+
+    // A Huffman data type outside the documented table is clearly unsupported.
+    let files = vec![sectors_file(
+        "bad-huff-type.bin",
+        FLAG_EXISTS | FLAG_COMPRESS,
+        vec![SectorSpec {
+            logical_len: 100,
+            raw: vec![0x01, 0x0F, 0x00, 0x01, 0x02],
+        }],
+    )];
+    let image = build_archive(&files, ArchiveOptions::default());
+    let path = write(&dir, "bad-huff-type.mpq", &image.bytes);
+    let mut archive = open_mpq(&path);
+    assert!(matches!(
+        archive.extract(0, &mut Vec::new()),
+        Err(Error::Unsupported(_))
+    ));
+}
+
+#[test]
+fn het_bet_v3_v4_and_compressed_tables() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    assert_eq!(
+        test_hash_string_jenkins(b"(listfile)"),
+        0x3BC4_3BB0_B2F3_866A
+    );
+    assert_eq!(
+        test_hash_string_jenkins(b"HELLO.TXT"),
+        0x2B69_1352_5345_03AF
+    );
+
+    for (format_version, compress_tables, label) in [
+        (2u16, false, "v3"),
+        (3, false, "v4"),
+        (3, true, "v4-compressed"),
+    ] {
+        let image = build_het_bet_archive(format_version, compress_tables);
+        let path = write(&dir, &format!("hetbet-{label}.mpq"), &image.bytes);
+        assert_eq!(detect(&path).expect("detected"), Format::Mpq);
+        let mut archive = open_mpq(&path);
+        assert_eq!(
+            names(archive.as_ref()),
+            vec![
+                "alpha.txt".to_string(),
+                "dir/beta.bin".to_string(),
+                "(listfile)".to_string()
+            ]
+        );
+        let alpha = find(archive.as_ref(), "alpha.txt");
+        let beta = find(archive.as_ref(), "dir/beta.bin");
+        let listfile = find(archive.as_ref(), "(listfile)");
+        assert_eq!(read_all(archive.as_mut(), alpha), HET_ALPHA);
+        assert_eq!(read_all(archive.as_mut(), beta), HET_BETA);
+        assert_eq!(read_all(archive.as_mut(), listfile), HET_LISTFILE);
+        assert_eq!(
+            read_range(archive.as_mut(), alpha, 3, 8),
+            HET_ALPHA[3..11].to_vec()
+        );
+        assert_eq!(
+            read_range(archive.as_mut(), beta, 5, 17),
+            HET_BETA[5..22].to_vec()
+        );
+    }
+}
+
+#[test]
+fn damaged_het_bet_archives_are_rejected() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let good = build_het_bet_archive(3, false);
+
+    let path = write(&dir, "truncated-header.mpq", &good.bytes[..100]);
+    assert_damaged(&path);
+    let path = write(
+        &dir,
+        "truncated-tail.mpq",
+        &good.bytes[..good.bytes.len() - 1],
+    );
+    assert_damaged(&path);
+
+    let mut wrong_size = good.bytes.clone();
+    put_u32(&mut wrong_size, 4, 2088);
+    let path = write(&dir, "wrong-header-size.mpq", &wrong_size);
+    assert_damaged(&path);
+
+    let mut bad_version = good.bytes.clone();
+    put_u16(&mut bad_version, 12, 2);
+    let path = write(&dir, "wrong-version.mpq", &bad_version);
+    assert_damaged(&path);
+
+    let mut bad_het_signature = good.bytes.clone();
+    bad_het_signature[good.het_offset..good.het_offset + 4].copy_from_slice(b"BAD!");
+    let path = write(&dir, "bad-het-signature.mpq", &bad_het_signature);
+    assert_damaged(&path);
+
+    let mut bad_bet_signature = good.bytes.clone();
+    bad_bet_signature[good.bet_offset..good.bet_offset + 4].copy_from_slice(b"BAD!");
+    let path = write(&dir, "bad-bet-signature.mpq", &bad_bet_signature);
+    assert_damaged(&path);
+
+    let mut missing_bet = good.bytes.clone();
+    put_u64(&mut missing_bet, 52, 0);
+    put_u64(&mut missing_bet, 100, 0);
+    let path = write(&dir, "missing-bet.mpq", &missing_bet);
+    assert_damaged(&path);
+
+    let mut bad_het_body = good.bytes.clone();
+    let het_start = good.het_offset + 12;
+    let het_range = het_start..het_start + good.het_body_len;
+    decrypt_block(&mut bad_het_body[het_range.clone()], HET_TABLE_KEY);
+    put_u32(&mut bad_het_body, het_start + 8, 0);
+    encrypt_block(&mut bad_het_body[het_range], HET_TABLE_KEY);
+    let path = write(&dir, "bad-het-body.mpq", &bad_het_body);
+    assert_damaged(&path);
+
+    let mut bad_bet_body = good.bytes.clone();
+    let bet_start = good.bet_offset + 12;
+    let bet_range = bet_start..bet_start + good.bet_body_len;
+    decrypt_block(&mut bad_bet_body[bet_range.clone()], BET_TABLE_KEY);
+    put_u32(&mut bad_bet_body, bet_start, 123_456);
+    encrypt_block(&mut bad_bet_body[bet_range], BET_TABLE_KEY);
+    let path = write(&dir, "bad-bet-body.mpq", &bad_bet_body);
     assert_damaged(&path);
 }

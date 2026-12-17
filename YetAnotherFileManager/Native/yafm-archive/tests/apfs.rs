@@ -7,6 +7,7 @@
 use std::io::Write;
 use std::path::PathBuf;
 
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use yafm_archive::container::apfs;
 use yafm_archive::{detect, open, Archive, Error, Format, Method, OpenOptions};
@@ -315,6 +316,168 @@ fn xattr_embedded_value(data: &[u8]) -> Vec<u8> {
     value
 }
 
+fn xattr_stream_value(id: u64, size: u64) -> Vec<u8> {
+    let mut value = vec![0u8; 4 + 48];
+    put_u16(&mut value, 0, 0x0001);
+    put_u16(&mut value, 2, 48);
+    put_u64(&mut value, 4, id);
+    put_u64(&mut value, 12, size);
+    value
+}
+
+fn omap_value_flags(paddr: u64, flags: u32) -> Vec<u8> {
+    let mut value = vec![0u8; 16];
+    put_u32(&mut value, 0, flags);
+    put_u32(&mut value, 4, BLOCK_SIZE as u32);
+    put_u64(&mut value, 8, paddr);
+    value
+}
+
+fn decmpfs_value(compression_type: u32, size: u64, payload: &[u8]) -> Vec<u8> {
+    let mut value = Vec::with_capacity(16 + payload.len());
+    value.extend_from_slice(b"fpmc");
+    value.extend_from_slice(&compression_type.to_le_bytes());
+    value.extend_from_slice(&size.to_le_bytes());
+    value.extend_from_slice(payload);
+    value
+}
+
+fn zlib_compress(bytes: &[u8]) -> Vec<u8> {
+    let mut encoder =
+        flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(bytes).expect("zlib input");
+    encoder.finish().expect("zlib stream")
+}
+
+fn decmpfs_zlib_resource(content: &[u8]) -> Vec<u8> {
+    let chunks: Vec<Vec<u8>> = content.chunks(65_536).map(zlib_compress).collect();
+    let table_size = 4 + chunks.len() * 8;
+    let blocks_len: usize = chunks.iter().map(Vec::len).sum();
+    let data_size2 = table_size + blocks_len;
+    let data_size = 4 + data_size2;
+    let data_offset = 0x100usize;
+    let map_offset = data_offset + data_size;
+    let mut fork = vec![0u8; map_offset];
+    fork[0..4].copy_from_slice(&(data_offset as u32).to_be_bytes());
+    fork[4..8].copy_from_slice(&(map_offset as u32).to_be_bytes());
+    fork[8..12].copy_from_slice(&(data_size as u32).to_be_bytes());
+    fork[12..16].copy_from_slice(&0u32.to_be_bytes());
+    fork[data_offset..data_offset + 4].copy_from_slice(&(data_size2 as u32).to_be_bytes());
+    put_u32(&mut fork, data_offset + 4, chunks.len() as u32);
+    let mut cursor = table_size;
+    for (index, chunk) in chunks.iter().enumerate() {
+        let entry_at = data_offset + 8 + index * 8;
+        put_u32(&mut fork, entry_at, cursor as u32);
+        put_u32(&mut fork, entry_at + 4, chunk.len() as u32);
+        cursor += chunk.len();
+    }
+    let mut at = data_offset + 4 + table_size;
+    for chunk in &chunks {
+        fork[at..at + chunk.len()].copy_from_slice(chunk);
+        at += chunk.len();
+    }
+    assert_eq!(at, map_offset);
+    fork
+}
+
+fn absolute_resource(chunks: &[Vec<u8>]) -> Vec<u8> {
+    let table_len = 4 * (chunks.len() + 1);
+    let total: usize = table_len + chunks.iter().map(Vec::len).sum::<usize>();
+    let mut out = vec![0u8; total];
+    let mut offset = table_len;
+    for (index, chunk) in chunks.iter().enumerate() {
+        put_u32(&mut out, index * 4, offset as u32);
+        out[offset..offset + chunk.len()].copy_from_slice(chunk);
+        offset += chunk.len();
+    }
+    put_u32(&mut out, chunks.len() * 4, offset as u32);
+    out
+}
+
+fn lzvn_match_stream() -> Vec<u8> {
+    vec![
+        0xE3, b'a', b'b', b'c', 0x00, 0x03, 0xF6, 0x06, 0, 0, 0, 0, 0, 0, 0,
+    ]
+}
+
+fn lzfse_stream_uncompressed(content: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(12 + content.len());
+    out.extend_from_slice(b"bvx-");
+    out.extend_from_slice(&(content.len() as u32).to_le_bytes());
+    out.extend_from_slice(content);
+    out.extend_from_slice(b"bvx$");
+    out
+}
+
+fn lzfse_freq_bits(value: u16) -> (u32, u32) {
+    match value {
+        0 => (0, 2),
+        1 => (2, 2),
+        2 => (1, 3),
+        3 => (5, 3),
+        4 => (3, 5),
+        5 => (11, 5),
+        6 => (19, 5),
+        7 => (27, 5),
+        8..=23 => (7 + ((u32::from(value) - 8) << 4), 8),
+        24..=1047 => (((u32::from(value) - 24) << 4) + 15, 14),
+        _ => panic!("frequency value {value} is outside the LZFSE code"),
+    }
+}
+
+fn lzfse_compressed_stream_v2() -> Vec<u8> {
+    let mut l_freq = [0u16; 20];
+    l_freq[4] = 64;
+    let mut m_freq = [0u16; 20];
+    m_freq[4] = 64;
+    let mut d_freq = [0u16; 64];
+    d_freq[2] = 256;
+    let mut literal_freq = [0u16; 256];
+    literal_freq[b'A' as usize] = 1024;
+    let mut bytes = Vec::new();
+    let mut accum = 0u32;
+    let mut nbits = 0u32;
+    for &value in l_freq
+        .iter()
+        .chain(m_freq.iter())
+        .chain(d_freq.iter())
+        .chain(literal_freq.iter())
+    {
+        let (bits, count) = lzfse_freq_bits(value);
+        accum |= bits << nbits;
+        nbits += count;
+        while nbits >= 8 {
+            bytes.push((accum & 0xFF) as u8);
+            accum >>= 8;
+            nbits -= 8;
+        }
+    }
+    if nbits > 0 {
+        bytes.push((accum & 0xFF) as u8);
+    }
+    let header_size = 32 + bytes.len();
+    let mut v0 = 0u64;
+    v0 |= 4u64;
+    v0 |= 7u64 << 20;
+    v0 |= 1u64 << 40;
+    v0 |= 7u64 << 60;
+    let mut v1 = 0u64;
+    v1 |= 7u64 << 40;
+    v1 |= 7u64 << 60;
+    let v2 = header_size as u64;
+    let mut out = Vec::new();
+    out.extend_from_slice(b"bvx2");
+    out.extend_from_slice(&8u32.to_le_bytes());
+    out.extend_from_slice(&v0.to_le_bytes());
+    out.extend_from_slice(&v1.to_le_bytes());
+    out.extend_from_slice(&v2.to_le_bytes());
+    out.extend_from_slice(&bytes);
+    out.extend_from_slice(&[0u8; 7]);
+    out.extend_from_slice(&[0u8; 7]);
+    out.extend_from_slice(b"bvx$");
+    out
+}
+
 fn key_order(key: &[u8], hashed: bool) -> (u64, u8, Vec<u8>) {
     let header = u64::from_le_bytes(key[..8].try_into().unwrap());
     let id = header & 0x0FFF_FFFF_FFFF_FFFF;
@@ -484,6 +647,7 @@ struct BuildOptions {
     compressed: bool,
     bad_extent: bool,
     hashed: bool,
+    snapshots: bool,
 }
 
 fn build_image(options: BuildOptions) -> Vec<u8> {
@@ -514,7 +678,7 @@ fn build_image(options: BuildOptions) -> Vec<u8> {
         Some(omap_spec),
     );
 
-    blocks[4] = volume_superblock(
+    let mut volume_block = volume_superblock(
         4,
         VOLUME_XID,
         5,
@@ -523,13 +687,26 @@ fn build_image(options: BuildOptions) -> Vec<u8> {
         options.sealed,
         options.hashed,
     );
+    if options.snapshots {
+        put_u64(&mut volume_block, 152, 15);
+        put_u32(&mut volume_block, 124, 0x4000_0002);
+        seal(&mut volume_block);
+    }
+    blocks[4] = volume_block;
+    let mut volume_omap_entries = Vec::new();
+    if options.snapshots {
+        volume_omap_entries.push((omap_key(ROOT_TREE_OID, 10), omap_value(17)));
+    }
+    volume_omap_entries.push((omap_key(ROOT_TREE_OID, VOLUME_XID), omap_value(7)));
+    volume_omap_entries.push((omap_key(LEAF_A_OID, VOLUME_XID), omap_value(8)));
+    volume_omap_entries.push((omap_key(LEAF_B_OID, VOLUME_XID), omap_value(9)));
     let volume_omap_spec = TreeInfoSpec {
         node_size: BLOCK_SIZE as u32,
         key_size: 16,
         val_size: 16,
         longest_key: 16,
         longest_val: 16,
-        key_count: 3,
+        key_count: volume_omap_entries.len() as u64,
         node_count: 1,
     };
     blocks[5] = omap_object(5, VOLUME_XID, 6);
@@ -540,11 +717,7 @@ fn build_image(options: BuildOptions) -> Vec<u8> {
         0,
         16,
         16,
-        &[
-            (omap_key(ROOT_TREE_OID, VOLUME_XID), omap_value(7)),
-            (omap_key(LEAF_A_OID, VOLUME_XID), omap_value(8)),
-            (omap_key(LEAF_B_OID, VOLUME_XID), omap_value(9)),
-        ],
+        &volume_omap_entries,
         Some(volume_omap_spec),
     );
 
@@ -664,6 +837,108 @@ fn build_image(options: BuildOptions) -> Vec<u8> {
     blocks[12][..5].copy_from_slice(b"TAIL!");
     blocks[13] = pattern_sparse_first();
     blocks[14] = pattern_sparse_last();
+
+    if options.snapshots {
+        let snap_xid = 10u64;
+        let old_content = b"old snapshot data\n";
+        let mut snap_items: Vec<(Vec<u8>, Vec<u8>)> = vec![
+            (
+                inode_key(2),
+                inode_value(1, 2, 0o040755, 0, mtime, 0, false),
+            ),
+            (
+                inode_key(16),
+                inode_value(
+                    2,
+                    16,
+                    0o100644,
+                    old_content.len() as u64,
+                    mtime,
+                    0,
+                    true,
+                ),
+            ),
+            (
+                drec_key(2, "old.txt", hashed, 0x3000),
+                drec_value(16, false),
+            ),
+            (
+                extent_key(16, 0),
+                extent_value(BLOCK as u64, 18),
+            ),
+        ];
+        snap_items.sort_by(|a, b| key_order(&a.0, hashed).cmp(&key_order(&b.0, hashed)));
+        let max_key = snap_items
+            .iter()
+            .map(|(key, _)| key.len())
+            .max()
+            .unwrap_or(0) as u32;
+        let max_val = snap_items
+            .iter()
+            .map(|(_, val)| val.len())
+            .max()
+            .unwrap_or(0) as u32;
+        let snap_info = TreeInfoSpec {
+            node_size: BLOCK_SIZE as u32,
+            key_size: 0,
+            val_size: 0,
+            longest_key: max_key,
+            longest_val: max_val,
+            key_count: snap_items.len() as u64,
+            node_count: 1,
+        };
+        blocks[17] = var_node(
+            ROOT_TREE_OID,
+            snap_xid,
+            0x0003,
+            0,
+            &snap_items,
+            Some(snap_info),
+        );
+        blocks[18][..old_content.len()].copy_from_slice(old_content);
+
+        let mut frozen = volume_superblock_named(
+            16,
+            snap_xid,
+            0,
+            ROOT_TREE_OID,
+            false,
+            false,
+            hashed,
+            "TestVol",
+        );
+        put_u32(&mut frozen, 24, 0x4000_000D);
+        put_u64(&mut frozen, 152, 0);
+        seal(&mut frozen);
+        blocks[16] = frozen;
+
+        let snap_key = key_header(1, snap_xid);
+        let name = b"Snap One\0";
+        let mut snap_val = vec![0u8; 50 + name.len()];
+        put_u64(&mut snap_val, 8, 16);
+        put_u64(&mut snap_val, 16, mtime);
+        put_u64(&mut snap_val, 24, mtime);
+        put_u32(&mut snap_val, 44, 0);
+        put_u16(&mut snap_val, 48, name.len() as u16);
+        snap_val[50..].copy_from_slice(name);
+        let meta_info = TreeInfoSpec {
+            node_size: BLOCK_SIZE as u32,
+            key_size: 0,
+            val_size: 0,
+            longest_key: snap_key.len() as u32,
+            longest_val: snap_val.len() as u32,
+            key_count: 1,
+            node_count: 1,
+        };
+        blocks[15] = var_node(
+            15,
+            VOLUME_XID,
+            0x0003,
+            0,
+            &[(snap_key, snap_val)],
+            Some(meta_info),
+        );
+    }
     blocks.concat()
 }
 
@@ -1163,4 +1438,647 @@ fn read_all_result(archive: &mut dyn Archive, index: usize) -> Result<Vec<u8>, E
     let mut bytes = Vec::new();
     archive.extract(index, &mut bytes)?;
     Ok(bytes)
+}
+
+// ---------------------------------------------------------------- compressed files
+
+#[allow(clippy::too_many_arguments)]
+fn add_compressed_file(
+    items: &mut Vec<(Vec<u8>, Vec<u8>)>,
+    blocks: &mut Vec<Vec<u8>>,
+    cursor: &mut u64,
+    id: u64,
+    name: &str,
+    content: &[u8],
+    decmpfs_attr: &[u8],
+    resource: Option<&[u8]>,
+    stream_decmpfs: bool,
+    mtime: u64,
+) {
+    items.push((
+        inode_key(id),
+        inode_value(
+            2,
+            id,
+            0o100644,
+            content.len() as u64,
+            mtime,
+            0x20,
+            false,
+        ),
+    ));
+    items.push((drec_key(2, name, false, 0), drec_value(id, false)));
+    if stream_decmpfs {
+        let stream_id = id + 1000;
+        let paddr = *cursor;
+        *cursor += 1;
+        assert!(decmpfs_attr.len() <= BLOCK);
+        blocks[paddr as usize][..decmpfs_attr.len()].copy_from_slice(decmpfs_attr);
+        items.push((
+            xattr_key(id, "com.apple.decmpfs"),
+            xattr_stream_value(stream_id, decmpfs_attr.len() as u64),
+        ));
+        items.push((
+            extent_key(stream_id, 0),
+            extent_value(BLOCK as u64, paddr),
+        ));
+    } else {
+        items.push((
+            xattr_key(id, "com.apple.decmpfs"),
+            xattr_embedded_value(decmpfs_attr),
+        ));
+    }
+    if let Some(resource) = resource {
+        let stream_id = id + 2000;
+        let paddr = *cursor;
+        *cursor += 1;
+        assert!(resource.len() <= BLOCK);
+        blocks[paddr as usize][..resource.len()].copy_from_slice(resource);
+        items.push((
+            xattr_key(id, "com.apple.ResourceFork"),
+            xattr_stream_value(stream_id, resource.len() as u64),
+        ));
+        items.push((
+            extent_key(stream_id, 0),
+            extent_value(BLOCK as u64, paddr),
+        ));
+    }
+}
+
+fn build_compressed_image() -> Vec<u8> {
+    let mut blocks = vec![vec![0u8; BLOCK]; BLOCK_COUNT];
+    blocks[0] = nx_superblock(VOLUME_XID - 1, 2, false);
+    blocks[1] = nx_superblock(VOLUME_XID, 2, false);
+    let omap_spec = TreeInfoSpec {
+        node_size: BLOCK_SIZE as u32,
+        key_size: 16,
+        val_size: 16,
+        longest_key: 16,
+        longest_val: 16,
+        key_count: 1,
+        node_count: 1,
+    };
+    blocks[2] = omap_object(2, VOLUME_XID, 3);
+    blocks[3] = fixed_node(
+        3,
+        VOLUME_XID,
+        0x0007,
+        0,
+        16,
+        16,
+        &[(omap_key(FS_OID, VOLUME_XID), omap_value(4))],
+        Some(omap_spec),
+    );
+    blocks[4] = volume_superblock(
+        4,
+        VOLUME_XID,
+        5,
+        ROOT_TREE_OID,
+        false,
+        false,
+        false,
+    );
+    let volume_omap_spec = TreeInfoSpec {
+        node_size: BLOCK_SIZE as u32,
+        key_size: 16,
+        val_size: 16,
+        longest_key: 16,
+        longest_val: 16,
+        key_count: 3,
+        node_count: 1,
+    };
+    blocks[5] = omap_object(5, VOLUME_XID, 6);
+    blocks[6] = fixed_node(
+        6,
+        VOLUME_XID,
+        0x0007,
+        0,
+        16,
+        16,
+        &[
+            (omap_key(ROOT_TREE_OID, VOLUME_XID), omap_value(7)),
+            (omap_key(LEAF_A_OID, VOLUME_XID), omap_value(8)),
+            (omap_key(LEAF_B_OID, VOLUME_XID), omap_value(9)),
+        ],
+        Some(volume_omap_spec),
+    );
+
+    let mtime = 1_700_000_000_123_456_789u64;
+    let mut items: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    items.push((
+        inode_key(2),
+        inode_value(1, 2, 0o040755, 0, mtime, 0, false),
+    ));
+    let mut cursor = 10u64;
+
+    let raw1 = b"plain type1".to_vec();
+    add_compressed_file(
+        &mut items,
+        &mut blocks,
+        &mut cursor,
+        16,
+        "type1.bin",
+        &raw1,
+        &decmpfs_value(1, raw1.len() as u64, &raw1),
+        None,
+        false,
+        mtime,
+    );
+    let zlib_inline = b"zlib inline APFS payload".to_vec();
+    let zlib_inline_payload = zlib_compress(&zlib_inline);
+    add_compressed_file(
+        &mut items,
+        &mut blocks,
+        &mut cursor,
+        17,
+        "type3.bin",
+        &zlib_inline,
+        &decmpfs_value(3, zlib_inline.len() as u64, &zlib_inline_payload),
+        None,
+        false,
+        mtime,
+    );
+    let streamed = b"streamed decmpfs attribute payload".to_vec();
+    let streamed_payload = zlib_compress(&streamed);
+    add_compressed_file(
+        &mut items,
+        &mut blocks,
+        &mut cursor,
+        18,
+        "streamed.bin",
+        &streamed,
+        &decmpfs_value(3, streamed.len() as u64, &streamed_payload),
+        None,
+        true,
+        mtime,
+    );
+    let zlib_resource_content = b"zlib resource APFS payload".to_vec();
+    let zlib_resource = decmpfs_zlib_resource(&zlib_resource_content);
+    add_compressed_file(
+        &mut items,
+        &mut blocks,
+        &mut cursor,
+        19,
+        "type4.bin",
+        &zlib_resource_content,
+        &decmpfs_value(4, zlib_resource_content.len() as u64, &[]),
+        Some(&zlib_resource),
+        false,
+        mtime,
+    );
+    let lzvn_content = b"abcabcabcabc".to_vec();
+    add_compressed_file(
+        &mut items,
+        &mut blocks,
+        &mut cursor,
+        20,
+        "type7.bin",
+        &lzvn_content,
+        &decmpfs_value(7, lzvn_content.len() as u64, &lzvn_match_stream()),
+        None,
+        false,
+        mtime,
+    );
+    let lzvn_resource = absolute_resource(&[lzvn_match_stream()]);
+    add_compressed_file(
+        &mut items,
+        &mut blocks,
+        &mut cursor,
+        21,
+        "type8.bin",
+        &lzvn_content,
+        &decmpfs_value(8, lzvn_content.len() as u64, &[]),
+        Some(&lzvn_resource),
+        false,
+        mtime,
+    );
+    let raw_inline = b"raw inline type9 APFS".to_vec();
+    let mut raw_inline_payload = vec![0xCC];
+    raw_inline_payload.extend_from_slice(&raw_inline);
+    add_compressed_file(
+        &mut items,
+        &mut blocks,
+        &mut cursor,
+        22,
+        "type9.bin",
+        &raw_inline,
+        &decmpfs_value(9, raw_inline.len() as u64, &raw_inline_payload),
+        None,
+        false,
+        mtime,
+    );
+    let raw_resource_content = b"raw resource type10 APFS".to_vec();
+    let mut raw_resource_chunk = vec![0xCC];
+    raw_resource_chunk.extend_from_slice(&raw_resource_content);
+    let raw_resource = absolute_resource(&[raw_resource_chunk]);
+    add_compressed_file(
+        &mut items,
+        &mut blocks,
+        &mut cursor,
+        23,
+        "type10.bin",
+        &raw_resource_content,
+        &decmpfs_value(10, raw_resource_content.len() as u64, &[]),
+        Some(&raw_resource),
+        false,
+        mtime,
+    );
+    let lzfse_inline = vec![b'A'; 8];
+    add_compressed_file(
+        &mut items,
+        &mut blocks,
+        &mut cursor,
+        24,
+        "type11.bin",
+        &lzfse_inline,
+        &decmpfs_value(11, lzfse_inline.len() as u64, &lzfse_compressed_stream_v2()),
+        None,
+        false,
+        mtime,
+    );
+    let lzfse_resource_content = b"lzfse resource APFS payload".to_vec();
+    let lzfse_resource = absolute_resource(&[lzfse_stream_uncompressed(&lzfse_resource_content)]);
+    add_compressed_file(
+        &mut items,
+        &mut blocks,
+        &mut cursor,
+        25,
+        "type12.bin",
+        &lzfse_resource_content,
+        &decmpfs_value(12, lzfse_resource_content.len() as u64, &[]),
+        Some(&lzfse_resource),
+        false,
+        mtime,
+    );
+    let type13 = b"lzbitmap".to_vec();
+    add_compressed_file(
+        &mut items,
+        &mut blocks,
+        &mut cursor,
+        26,
+        "type13.bin",
+        &type13,
+        &decmpfs_value(13, type13.len() as u64, &[]),
+        None,
+        false,
+        mtime,
+    );
+    assert!(cursor < BLOCK_COUNT as u64);
+
+    items.sort_by(|a, b| key_order(&a.0, false).cmp(&key_order(&b.0, false)));
+    let split = items.len() / 2;
+    let (leaf_a_items, leaf_b_items) = items.split_at(split);
+    assert!(!leaf_a_items.is_empty() && !leaf_b_items.is_empty());
+    let leaf_a_key = leaf_a_items[0].0.clone();
+    let leaf_b_key = leaf_b_items[0].0.clone();
+    let max_key = items.iter().map(|(key, _)| key.len()).max().unwrap_or(0) as u32;
+    let max_val = items.iter().map(|(_, val)| val.len()).max().unwrap_or(0) as u32;
+    let total_entries = items.len() as u64;
+    let root_info = TreeInfoSpec {
+        node_size: BLOCK_SIZE as u32,
+        key_size: 0,
+        val_size: 0,
+        longest_key: max_key,
+        longest_val: max_val,
+        key_count: total_entries,
+        node_count: 3,
+    };
+    blocks[7] = var_node(
+        ROOT_TREE_OID,
+        VOLUME_XID,
+        0x0001,
+        1,
+        &[
+            (leaf_a_key, LEAF_A_OID.to_le_bytes().to_vec()),
+            (leaf_b_key, LEAF_B_OID.to_le_bytes().to_vec()),
+        ],
+        Some(root_info),
+    );
+    blocks[8] = var_node(
+        LEAF_A_OID,
+        VOLUME_XID,
+        0x0002,
+        0,
+        leaf_a_items,
+        None,
+    );
+    blocks[9] = var_node(
+        LEAF_B_OID,
+        VOLUME_XID,
+        0x0002,
+        0,
+        leaf_b_items,
+        None,
+    );
+    blocks.concat()
+}
+
+#[test]
+fn reads_apfs_compressed_files_and_ranges() {
+    let image = build_compressed_image();
+    let (_dir, path) = write("compressed-types.apfs", &image);
+    let mut archive = open(&path, OpenOptions::default()).expect("compressed APFS archive");
+    let expected: &[(&str, &[u8])] = &[
+        ("type1.bin", b"plain type1"),
+        ("type3.bin", b"zlib inline APFS payload"),
+        ("streamed.bin", b"streamed decmpfs attribute payload"),
+        ("type4.bin", b"zlib resource APFS payload"),
+        ("type7.bin", b"abcabcabcabc"),
+        ("type8.bin", b"abcabcabcabc"),
+        ("type9.bin", b"raw inline type9 APFS"),
+        ("type10.bin", b"raw resource type10 APFS"),
+        ("type11.bin", b"AAAAAAAA"),
+        ("type12.bin", b"lzfse resource APFS payload"),
+    ];
+    for &(name, content) in expected {
+        let index = find(archive.as_ref(), name);
+        assert_eq!(archive.entries()[index].size, content.len() as u64, "{name}");
+        assert_eq!(read_all(archive.as_mut(), index), content, "{name}");
+        if content.len() > 5 {
+            assert_eq!(
+                read_range(archive.as_mut(), index, 2, 4),
+                content[2..(2 + 4).min(content.len())],
+                "{name} range"
+            );
+        }
+    }
+    let unsupported = find(archive.as_ref(), "type13.bin");
+    match read_all_result(archive.as_mut(), unsupported) {
+        Err(Error::Unsupported(reason)) => {
+            assert!(reason.contains("compression type 13"), "{reason}")
+        }
+        other => panic!("expected type 13 to be unsupported, got {other:?}"),
+    }
+}
+
+// ---------------------------------------------------------------- snapshots
+
+#[test]
+fn reads_apfs_snapshot_roots_and_metadata() {
+    let image = build_image(BuildOptions {
+        snapshots: true,
+        ..BuildOptions::default()
+    });
+    let (_dir, path) = write("snapshots.apfs", &image);
+    let mut archive = open(&path, OpenOptions::default()).expect("snapshot APFS archive");
+    let names = names(archive.as_ref());
+    assert!(names.contains(&".apfs-snapshots".to_string()), "{names:?}");
+    assert!(names.contains(&".apfs-snapshots/Snap One".to_string()), "{names:?}");
+    assert!(
+        names.contains(&".apfs-snapshots/Snap One/old.txt".to_string()),
+        "{names:?}"
+    );
+    let snap_dir = find(archive.as_ref(), ".apfs-snapshots/Snap One");
+    assert!(archive.entries()[snap_dir].is_directory);
+    assert_eq!(
+        archive.entries()[snap_dir].modified,
+        Some(1_700_000_000_123)
+    );
+    let old = find(archive.as_ref(), ".apfs-snapshots/Snap One/old.txt");
+    assert_eq!(archive.entries()[old].size, 18);
+    assert_eq!(read_all(archive.as_mut(), old), b"old snapshot data\n");
+    assert_eq!(read_range(archive.as_mut(), old, 4, 8), b"snapshot");
+    let live = find(archive.as_ref(), "hello.txt");
+    assert_eq!(read_all(archive.as_mut(), live), b"Hello, APFS!\n");
+}
+
+// ---------------------------------------------------------------- sealed volumes
+
+fn headerless_node(
+    flags: u16,
+    level: u16,
+    entries: &[(Vec<u8>, Vec<u8>)],
+    info: Option<TreeInfoSpec>,
+) -> Vec<u8> {
+    let mut block = vec![0u8; BLOCK];
+    put_u16(&mut block, 32, flags);
+    put_u16(&mut block, 34, level);
+    put_u32(&mut block, 36, entries.len() as u32);
+    put_u16(&mut block, 40, 0);
+    put_u16(&mut block, 42, (entries.len() * 8) as u16);
+    let keys_start = 56 + entries.len() * 8;
+    let vals_start = if info.is_some() { BLOCK - 40 } else { BLOCK };
+    let mut key_at = keys_start;
+    let mut val_at = vals_start;
+    for (index, (key, val)) in entries.iter().enumerate() {
+        assert!(key_at + key.len() <= vals_start, "keys and values do not overlap");
+        assert!(val.len() <= val_at, "values fit the node");
+        let key_off = key_at - keys_start;
+        block[key_at..key_at + key.len()].copy_from_slice(key);
+        key_at += key.len();
+        val_at -= val.len();
+        block[val_at..val_at + val.len()].copy_from_slice(val);
+        let val_off = vals_start - val_at;
+        let table = 56 + index * 8;
+        put_u16(&mut block, table, key_off as u16);
+        put_u16(&mut block, table + 2, key.len() as u16);
+        put_u16(&mut block, table + 4, val_off as u16);
+        put_u16(&mut block, table + 6, val.len() as u16);
+    }
+    assert!(key_at <= val_at, "the node has room for its keys and values");
+    if let Some(info) = info {
+        write_tree_info(&mut block, info);
+        put_u32(&mut block, BLOCK - 40, 0x1C2);
+    }
+    block
+}
+
+fn build_sealed_image() -> Vec<u8> {
+    const INTEGRITY_OID: u64 = 300;
+    const SEALED_ROOT_PADDR: u64 = 7;
+    const SEALED_LEAF_PADDR: u64 = 8;
+    const FEXT_ROOT_PADDR: u64 = 9;
+    const DATA_PADDR: u64 = 10;
+    const INTEGRITY_PADDR: u64 = 11;
+    let mut blocks = vec![vec![0u8; BLOCK]; BLOCK_COUNT];
+    blocks[0] = nx_superblock(VOLUME_XID - 1, 2, false);
+    blocks[1] = nx_superblock(VOLUME_XID, 2, false);
+    let omap_spec = TreeInfoSpec {
+        node_size: BLOCK_SIZE as u32,
+        key_size: 16,
+        val_size: 16,
+        longest_key: 16,
+        longest_val: 16,
+        key_count: 1,
+        node_count: 1,
+    };
+    blocks[2] = omap_object(2, VOLUME_XID, 3);
+    blocks[3] = fixed_node(
+        3,
+        VOLUME_XID,
+        0x0007,
+        0,
+        16,
+        16,
+        &[(omap_key(FS_OID, VOLUME_XID), omap_value(4))],
+        Some(omap_spec),
+    );
+
+    let mut volume = volume_superblock_named(
+        4,
+        VOLUME_XID,
+        5,
+        ROOT_TREE_OID,
+        false,
+        true,
+        false,
+        "Sealed",
+    );
+    put_u64(&mut volume, 1024, INTEGRITY_OID);
+    put_u64(&mut volume, 1032, FEXT_ROOT_PADDR);
+    put_u32(&mut volume, 1040, 0x4000_0002);
+    seal(&mut volume);
+    blocks[4] = volume;
+
+    let volume_omap_spec = TreeInfoSpec {
+        node_size: BLOCK_SIZE as u32,
+        key_size: 16,
+        val_size: 16,
+        longest_key: 16,
+        longest_val: 16,
+        key_count: 3,
+        node_count: 1,
+    };
+    blocks[5] = omap_object(5, VOLUME_XID, 6);
+    blocks[6] = fixed_node(
+        6,
+        VOLUME_XID,
+        0x0007,
+        0,
+        16,
+        16,
+        &[
+            (
+                omap_key(ROOT_TREE_OID, VOLUME_XID),
+                omap_value_flags(SEALED_ROOT_PADDR, 0x0000_0008),
+            ),
+            (
+                omap_key(LEAF_A_OID, VOLUME_XID),
+                omap_value_flags(SEALED_LEAF_PADDR, 0x0000_0008),
+            ),
+            (
+                omap_key(INTEGRITY_OID, VOLUME_XID),
+                omap_value(INTEGRITY_PADDR),
+            ),
+        ],
+        Some(volume_omap_spec),
+    );
+
+    let hello = b"sealed content\n";
+    let mtime = 1_700_000_000_123_456_789u64;
+    let mut leaf_items: Vec<(Vec<u8>, Vec<u8>)> = vec![
+        (
+            inode_key(2),
+            inode_value(1, 2, 0o040755, 0, mtime, 0, false),
+        ),
+        (
+            inode_key(16),
+            inode_value(2, 16, 0o100644, hello.len() as u64, mtime, 0, true),
+        ),
+        (
+            drec_key(2, "hello.txt", false, 0),
+            drec_value(16, false),
+        ),
+    ];
+    leaf_items.sort_by(|a, b| key_order(&a.0, false).cmp(&key_order(&b.0, false)));
+    let max_key = leaf_items
+        .iter()
+        .map(|(key, _)| key.len())
+        .max()
+        .unwrap_or(0) as u32;
+    let max_val = leaf_items
+        .iter()
+        .map(|(_, val)| val.len())
+        .max()
+        .unwrap_or(0) as u32;
+    blocks[SEALED_LEAF_PADDR as usize] = headerless_node(
+        0x0002 | 0x0008 | 0x0010,
+        0,
+        &leaf_items,
+        None,
+    );
+    let leaf_hash = Sha256::digest(&blocks[SEALED_LEAF_PADDR as usize]).to_vec();
+    let mut index_value = (LEAF_A_OID - ROOT_TREE_OID).to_le_bytes().to_vec();
+    index_value.extend_from_slice(&leaf_hash);
+    let root_info = TreeInfoSpec {
+        node_size: BLOCK_SIZE as u32,
+        key_size: 0,
+        val_size: 0,
+        longest_key: max_key,
+        longest_val: max_val,
+        key_count: leaf_items.len() as u64,
+        node_count: 2,
+    };
+    blocks[SEALED_ROOT_PADDR as usize] = headerless_node(
+        0x0001 | 0x0008 | 0x0010,
+        1,
+        &[(inode_key(2), index_value)],
+        Some(root_info),
+    );
+    let root_hash = Sha256::digest(&blocks[SEALED_ROOT_PADDR as usize]).to_vec();
+
+    let mut fext_key = vec![0u8; 16];
+    put_u64(&mut fext_key, 0, 16);
+    put_u64(&mut fext_key, 8, 0);
+    let mut fext_val = vec![0u8; 16];
+    put_u64(&mut fext_val, 0, BLOCK as u64);
+    put_u64(&mut fext_val, 8, DATA_PADDR);
+    let fext_spec = TreeInfoSpec {
+        node_size: BLOCK_SIZE as u32,
+        key_size: 16,
+        val_size: 16,
+        longest_key: 16,
+        longest_val: 16,
+        key_count: 1,
+        node_count: 1,
+    };
+    blocks[FEXT_ROOT_PADDR as usize] = fixed_node(
+        FEXT_ROOT_PADDR,
+        VOLUME_XID,
+        0x0007,
+        0,
+        16,
+        16,
+        &[(fext_key, fext_val)],
+        Some(fext_spec),
+    );
+    blocks[DATA_PADDR as usize][..hello.len()].copy_from_slice(hello);
+
+    let mut integrity = vec![0u8; BLOCK];
+    object_header(
+        &mut integrity,
+        INTEGRITY_OID,
+        VOLUME_XID,
+        0x0000_001E,
+        0,
+    );
+    put_u32(&mut integrity, 32, 2);
+    put_u32(&mut integrity, 36, 0);
+    put_u32(&mut integrity, 40, 1);
+    put_u32(&mut integrity, 44, 128);
+    integrity[128..160].copy_from_slice(&root_hash);
+    seal(&mut integrity);
+    blocks[INTEGRITY_PADDR as usize] = integrity;
+    blocks.concat()
+}
+
+#[test]
+fn reads_sealed_apfs_volume_with_hashed_tree_and_fext() {
+    let image = build_sealed_image();
+    let (_dir, path) = write("sealed-real.apfs", &image);
+    let mut archive = open(&path, OpenOptions::default()).expect("sealed APFS archive");
+    assert_eq!(names(archive.as_ref()), vec!["hello.txt".to_string()]);
+    let hello = find(archive.as_ref(), "hello.txt");
+    assert_eq!(archive.entries()[hello].size, 15);
+    assert_eq!(read_all(archive.as_mut(), hello), b"sealed content\n");
+    assert_eq!(read_range(archive.as_mut(), hello, 7, 7), b"content");
+
+    let mut tampered = image.clone();
+    tampered[8 * BLOCK + 2048] ^= 0xFF;
+    let (_dir, path) = write("sealed-tampered.apfs", &tampered);
+    match open(&path, OpenOptions::default()) {
+        Err(Error::Damaged(_)) => {}
+        Err(other) => panic!("expected a damaged error, got {other:?}"),
+        Ok(_) => panic!("expected a tampered sealed tree to be rejected"),
+    }
 }

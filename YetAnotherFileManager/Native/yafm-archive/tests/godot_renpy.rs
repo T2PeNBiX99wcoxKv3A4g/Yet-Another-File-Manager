@@ -280,17 +280,22 @@ fn godot_rejects_damaged_truncated_and_unsupported_packs() {
     huge_size[size_at..size_at + 8].copy_from_slice(&u64::MAX.to_le_bytes());
     assert_godot_damaged("size.pck", &huge_size);
 
-    // Encrypted directory flag.
+    // Encrypted directory flag without a key asks for the key.
     let mut encrypted_dir = v2.clone();
     encrypted_dir[20..24].copy_from_slice(&1u32.to_le_bytes());
-    assert_godot_unsupported("encdir.pck", &encrypted_dir);
+    let (_dir, path) = write("encdir.pck", &encrypted_dir);
+    match open(&path, OpenOptions::default()) {
+        Err(Error::PasswordRequired) => {}
+        Ok(_) => panic!("encdir.pck should ask for its key"),
+        Err(other) => panic!("encdir.pck: expected PasswordRequired, got {other}"),
+    }
 
     // Unknown pack flags.
     let mut unknown_flags = v2.clone();
     unknown_flags[20..24].copy_from_slice(&0x80u32.to_le_bytes());
     assert_godot_unsupported("flags.pck", &unknown_flags);
 
-    // Encrypted member is listed but its bytes are refused.
+    // Encrypted member is listed and asks for its key when extracted without one.
     let encrypted_entry = godot_v2(
         &[V2Entry {
             path: "secret.bin",
@@ -303,12 +308,12 @@ fn godot_rejects_damaged_truncated_and_unsupported_packs() {
     let mut archive = open(&path, OpenOptions::default()).expect("directory still parses");
     assert!(archive.entries()[0].encrypted);
     match archive.extract(0, &mut Vec::new()) {
-        Err(Error::Unsupported(_)) => {}
-        other => panic!("expected Unsupported, got {other:?}"),
+        Err(Error::PasswordRequired) => {}
+        other => panic!("expected PasswordRequired, got {other:?}"),
     }
     match archive.extract_range(0, 0, 1, &mut Vec::new()) {
-        Err(Error::Unsupported(_)) => {}
-        other => panic!("expected Unsupported, got {other:?}"),
+        Err(Error::PasswordRequired) => {}
+        other => panic!("expected PasswordRequired, got {other:?}"),
     }
 
     // Unknown member flags are refused while opening.

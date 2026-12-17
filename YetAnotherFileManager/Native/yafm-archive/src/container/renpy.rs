@@ -1,11 +1,17 @@
 //! Ren'Py RPA archives.
 //!
-//! Supported header variants are `RPA-2.0` (offset only), `RPA-3.0` (offset and XOR key),
-//! `RPA-3.2` (offset and one or more subkeys, with an extra header field before them), and
-//! `RPA-4.0` (the 3.0 layout under another marker). The header points at a zlib stream at the end
-//! of the archive; decompressing it yields a Python pickle dictionary mapping member paths to lists
+//! Supported header variants are `RPA-2.0` (offset only), `RPA-3.0`/`RPA-3.1` (offset and XOR
+//! key), `RPA-3.2` (offset and one or more subkeys, with an extra header field before them),
+//! `RPA-4.0` (the 3.0 layout under another marker), and `ALT-1.0` (the swapped key/offset header
+//! from an early Ren'Py alternative). The header points at a zlib stream at the end of the
+//! archive; decompressing it yields a Python pickle dictionary mapping member paths to lists
 //! of `(offset, length)` or `(offset, length, prefix)` tuples. For versions with a key, offsets and
 //! lengths in the index are XORed with that key (all listed subkeys XORed together).
+//!
+//! Legacy `RPA-1.0` archives have no header: the index lives in a `.rpi` file as a direct zlib
+//! stream containing the same pickled dictionary, and the member bytes live in the sibling `.rpa`
+//! file with offsets relative to that data file's start. Opening the `.rpi` exposes the archive
+//! backed by its companion `.rpa`.
 //!
 //! Pickles are decoded in-process by a restricted parser that only builds primitive values
 //! (dictionaries, lists, tuples, integers, strings and bytes). The single global it accepts is
@@ -18,7 +24,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use flate2::read::ZlibDecoder;
 
@@ -40,13 +46,18 @@ const CHUNK: usize = 64 * 1024;
 struct Header {
     offset: u64,
     key: Option<u64>,
+    alternate_key: Option<u64>,
 }
 
 /// The format this path and head name, if any.
 ///
 /// Detection requires a complete, parseable header line with the hexadecimal offset and key
-/// fields intact, so ordinary text that merely starts with `RPA-3.0 ` is not claimed.
-pub fn signature(_path: &Path, head: &[u8]) -> Option<Format> {
+/// fields intact, so ordinary text that merely starts with `RPA-3.0 ` is not claimed. A legacy
+/// `RPA-1.0` index is named by its `.rpi` extension and its leading zlib stream.
+pub fn signature(path: &Path, head: &[u8]) -> Option<Format> {
+    if is_rpi_path(path) && looks_like_zlib(head) {
+        return Some(Format::RenpyRpa);
+    }
     let line = header_line(head)?;
     parse_header_line(line).ok().map(|_| Format::RenpyRpa)
 }
@@ -58,6 +69,12 @@ pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {
     let mut head = vec![0u8; MAX_HEADER_LINE];
     let got = file.read(&mut head)?;
     head.truncate(got);
+
+    let textual_header = head.starts_with(b"RPA-") || head.starts_with(b"ALT-");
+    if !textual_header && (is_rpi_path(path) || looks_like_zlib(&head)) {
+        return open_rpa1(path, &mut file, file_len);
+    }
+
     let Some(newline) = head.iter().position(|byte| *byte == b'\n') else {
         return Err(Error::Damaged(
             "the Ren'Py RPA header line is truncated".to_string(),
@@ -86,13 +103,107 @@ pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {
     )?;
     let index = decompress_index(&compressed)?;
     let root = parse_pickle(&index)?;
-    let (entries, members) = build_entries(root, header, file_len)?;
+    let (entries, members) = match build_entries(
+        root.clone(),
+        Header {
+            offset: header.offset,
+            key: header.key,
+            alternate_key: None,
+        },
+        file_len,
+    ) {
+        Ok(parsed) => parsed,
+        Err(primary_error) => {
+            let Some(alternate) = header.alternate_key else {
+                return Err(primary_error);
+            };
+            match build_entries(
+                root,
+                Header {
+                    offset: header.offset,
+                    key: Some(alternate),
+                    alternate_key: None,
+                },
+                file_len,
+            ) {
+                Ok(parsed) => parsed,
+                Err(_) => return Err(primary_error),
+            }
+        }
+    };
 
     Ok(Box::new(RenpyArchive {
         file,
         entries,
         members,
     }))
+}
+
+fn open_rpa1(path: &Path, file: &mut File, file_len: u64) -> Result<Box<dyn Archive>> {
+    if file_len > MAX_COMPRESSED_INDEX {
+        return Err(Error::Damaged(
+            "the Ren'Py RPA-1.0 index is too large".to_string(),
+        ));
+    }
+    let compressed_len = usize::try_from(file_len)
+        .map_err(|_| Error::Damaged("the Ren'Py RPA-1.0 index is too large".to_string()))?;
+    let mut compressed = vec![0u8; compressed_len];
+    file.seek(SeekFrom::Start(0))?;
+    read_exact_damaged(file, &mut compressed, "the Ren'Py RPA-1.0 index is truncated")?;
+    let index = decompress_index(&compressed)?;
+    let root = parse_pickle(&index)?;
+
+    let data_file = open_rpa1_data(path)?;
+    let data_len = data_file.metadata()?.len();
+    let header = Header {
+        offset: 0,
+        key: None,
+        alternate_key: None,
+    };
+    let (entries, members) = build_entries(root, header, data_len)?;
+    Ok(Box::new(RenpyArchive {
+        file: data_file,
+        entries,
+        members,
+    }))
+}
+
+fn open_rpa1_data(path: &Path) -> Result<File> {
+    let mut candidates: Vec<PathBuf> = vec![path.with_extension("rpa")];
+    let upper = path.with_extension("RPA");
+    if upper != candidates[0] {
+        candidates.push(upper);
+    }
+    let mut missing = candidates
+        .first()
+        .cloned()
+        .unwrap_or_else(|| path.to_path_buf());
+    for candidate in candidates {
+        match File::open(&candidate) {
+            Ok(file) => return Ok(file),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => missing = candidate,
+            Err(error) => return Err(Error::Io(error)),
+        }
+    }
+    Err(damaged(format!(
+        "the Ren'Py RPA-1.0 data file {} is missing",
+        missing.display()
+    )))
+}
+
+fn is_rpi_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("rpi"))
+}
+
+fn looks_like_zlib(head: &[u8]) -> bool {
+    if head.len() < 2 {
+        return false;
+    }
+    let cmf = head[0];
+    let flg = head[1];
+    (cmf & 0x0f) == 8 && (cmf >> 4) <= 7 && (u16::from(cmf) << 8 | u16::from(flg)) % 31 == 0
 }
 
 fn header_line(head: &[u8]) -> Option<&[u8]> {
@@ -119,28 +230,46 @@ fn parse_header_line(line: &[u8]) -> Result<Header> {
             }
             let offset = parse_hex_u64(tokens[1])
                 .ok_or_else(|| damaged("the RPA-2.0 index offset is not valid hex"))?;
-            return Ok(Header { offset, key: None });
+            return Ok(Header {
+                offset,
+                key: None,
+                alternate_key: None,
+            });
         }
-        b"RPA-3.0" => 2usize,
+        b"ALT-1.0" => {
+            if tokens.len() < 3 {
+                return Err(damaged("the ALT-1.0 header is missing its fields"));
+            }
+            let raw_key = parse_hex_u64(tokens[1])
+                .ok_or_else(|| damaged("the ALT-1.0 key is not valid hex"))?;
+            let offset = parse_hex_u64(tokens[2])
+                .ok_or_else(|| damaged("the ALT-1.0 index offset is not valid hex"))?;
+            return Ok(Header {
+                offset,
+                key: Some(raw_key ^ 0xDABE_8DF0),
+                alternate_key: None,
+            });
+        }
         b"RPA-3.2" => {
             if tokens.len() < 3 {
                 return Err(damaged("the RPA-3.2 header is missing its key"));
             }
             let offset = parse_hex_u64(tokens[1])
                 .ok_or_else(|| damaged("the RPA-3.2 index offset is not valid hex"))?;
-            let key_tokens = if tokens.len() >= 4 {
-                &tokens[3..]
+            let (key_tokens, alternate) = if tokens.len() >= 4 {
+                (&tokens[3..], parse_hex_u64(tokens[2]))
             } else {
-                &tokens[2..]
+                (&tokens[2..], None)
             };
             let key = xor_hex_tokens(key_tokens)
                 .ok_or_else(|| damaged("the RPA-3.2 key is not valid hex"))?;
             return Ok(Header {
                 offset,
                 key: Some(key),
+                alternate_key: alternate,
             });
         }
-        b"RPA-4.0" => 2usize,
+        b"RPA-3.0" | b"RPA-3.1" | b"RPA-4.0" => 2usize,
         other if other.starts_with(b"RPA-") => {
             return Err(Error::Unsupported(format!(
                 "Ren'Py RPA version {}",
@@ -162,6 +291,7 @@ fn parse_header_line(line: &[u8]) -> Result<Header> {
     Ok(Header {
         offset,
         key: Some(key),
+        alternate_key: None,
     })
 }
 
