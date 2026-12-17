@@ -26,7 +26,12 @@ import {showMessage} from "../api/dialogs";
 import {changeGitIndex, fetchGit, type GitOperation, pullGit, pushGit} from "../api/git";
 import {prettyShortcuts, type ShortcutMap} from "../shortcuts";
 import {CreateFileTypes} from "../create-types";
-import {baseName, isArchiveLocation, isArchivePath, normalizePath} from "../utils/format";
+import {
+    type ArchiveCapabilities,
+    archiveMenuState,
+    getArchiveCapabilities,
+} from "../api/files";
+import {baseName, normalizePath} from "../utils/format";
 import {copyText} from "../utils/clipboard";
 import {setLinkSource, useLinkSource} from "../ui/linkSource";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
@@ -97,6 +102,8 @@ interface FileMenuProps {
     menu: FileMenuState | null;
     /** The folder the menu belongs to; used by the background entries. */
     directory: string;
+    /** The archive capabilities of the folder being viewed, when it is inside an archive. */
+    archiveCapabilities?: ArchiveCapabilities | null;
     /** The single entry the menu points at, when it is not a multi-selection. */
     target?: FileMenuTarget | null;
     /** Every entry of the selection, so archives can be told from folders in a multi-selection. */
@@ -156,6 +163,7 @@ interface FileMenuProps {
 export function FileMenu({
                              menu,
                              directory,
+                             archiveCapabilities,
                              target,
                              targets,
                              shortcuts,
@@ -192,7 +200,7 @@ export function FileMenu({
                          }: FileMenuProps) {
     const t = useTranslation();
     const linkSource = useLinkSource();
-    const archiveView = isArchiveLocation(directory);
+    const archiveView = archiveCapabilities?.isArchive === true;
     // The settings page hides entries by id. The list comes from the settings the window already
     // holds, so a click there reaches the next menu without a reload.
     const hiddenContextEntries = new Set(
@@ -210,8 +218,10 @@ export function FileMenu({
         loading: boolean;
     }>({recommended: [], other: [], loading: false});
     const [caseState, setCaseState] = useState<boolean | null>(null);
+    const [selectionCapabilities, setSelectionCapabilities] = useState<Record<string, ArchiveCapabilities>>({});
     const shellRequest = useRef(0);
     const openWithRequest = useRef(0);
+    const selectionCapabilityRequest = useRef(0);
 
     const single = menu?.paths.length === 1;
     const shellPaths = menu?.background ? (directory ? [directory] : []) : menu?.paths ?? [];
@@ -219,6 +229,38 @@ export function FileMenu({
     const casePath = menu?.background
         ? directory || null
         : single && target?.isDirectory ? target.path : null;
+    const selectedTargets = menu && !menu.background
+        ? targets ?? (target ? [target] : menu.paths.map((path) => ({path, isDirectory: false})))
+        : [];
+    const capabilityKey = [...new Set(selectedTargets
+        .filter((entry) => !entry.isDirectory)
+        .map((entry) => entry.path))].join("\u0000");
+
+    // The backend decides what is an archive; the menu asks when it opens and updates when the
+    // answer lands instead of guessing from file name suffixes.
+    useEffect(() => {
+        const token = ++selectionCapabilityRequest.current;
+        setSelectionCapabilities({});
+
+        if (!menu || capabilityKey.length === 0)
+            return;
+
+        let alive = true;
+        void getArchiveCapabilities(capabilityKey.split("\u0000")).then(
+            (result) => {
+                if (alive && selectionCapabilityRequest.current === token)
+                    setSelectionCapabilities(result);
+            },
+            () => {
+                if (alive && selectionCapabilityRequest.current === token)
+                    setSelectionCapabilities({});
+            },
+        );
+
+        return () => {
+            alive = false;
+        };
+    }, [menu, capabilityKey]);
 
     useEffect(() => {
         if (!menu) {
@@ -311,12 +353,9 @@ export function FileMenu({
     const allFavorites = favoriteTargets.length > 0
         && favoriteTargets.every((path) => favoriteSet.has(normalizePath(path)));
 
-    // Extraction works on every archive in the selection, not only on a lone file.
-    const extractPaths = (menu.background
-            ? []
-            : targets ?? (target ? [target] : menu.paths.map((path) => ({path, isDirectory: false}))))
-        .filter((entry) => !entry.isDirectory && isArchivePath(entry.path))
-        .map((entry) => entry.path);
+    // Extraction works on every backend-confirmed archive in the selection.
+    const {writable, extractPaths, supportsInPlace} = archiveMenuState(
+        archiveCapabilities, selectedTargets, selectionCapabilities);
 
     const selectedArchiveName = () => {
         if (!target) return "Archive";
@@ -597,7 +636,7 @@ export function FileMenu({
     };
 
     if (menu.background) {
-        if (onCreateFolder) {
+        if (writable && onCreateFolder) {
             quick.push({
                 label: t("new_folder"), icon: <PlusIcon size={16}/>,
                 shortcut: prettyShortcuts(shortcuts.newFolder),
@@ -605,7 +644,7 @@ export function FileMenu({
             });
         }
 
-        if (onCreateFile || onCreateFolder) {
+        if (writable && (onCreateFile || onCreateFolder)) {
             const newItems: ContextMenuItem[] = [];
 
             if (onCreateFolder) {
@@ -737,7 +776,7 @@ export function FileMenu({
             });
         }
 
-        if (onPaste) {
+        if (writable && onPaste) {
             quick.push({
                 label: t("paste"), icon: <PasteIcon size={16}/>, disabled: !canPaste,
                 shortcut: prettyShortcuts(shortcuts.paste),
@@ -784,7 +823,7 @@ export function FileMenu({
                     onSelect: () => onOpen(target.path, true),
                 });
             }
-            if (onPaste) {
+            if (writable && onPaste) {
                 items.push({
                     id: "paste_into_folder",
                     label: t("paste_into_folder"), icon: <PasteIcon size={14}/>, disabled: !canPaste,
@@ -833,21 +872,21 @@ export function FileMenu({
                         label: t("extract_here"), icon: <ArchiveIcon size={14}/>,
                         onSelect: () => onExtractArchive(extractPaths, {base: "here"}),
                     },
-                    {
+                    ...(supportsInPlace ? [{
                         label: t("extract_here_and_free_the_archive_s_space"), icon: <ArchiveIcon size={14}/>,
                         onSelect: () => onExtractArchive(extractPaths,
                             {base: "here", deleteAfter: true, inPlace: true}),
-                    },
+                    }] : []),
                     {
                         label: t("extract_here_and_unpack_the_inner_archives"), icon: <ArchiveIcon size={14}/>,
                         onSelect: () => onExtractArchive(extractPaths, {base: "here", nested: true}),
                     },
-                    {
+                    ...(supportsInPlace ? [{
                         label: t("extract_here_free_the_space_and_unpack_the_inner_archives"),
                         icon: <ArchiveIcon size={14}/>,
                         onSelect: () => onExtractArchive(extractPaths,
                             {base: "here", deleteAfter: true, inPlace: true, nested: true}),
-                    },
+                    }] : []),
                     {
                         label: t("extract_to_a_folder_named_after_the_archive"), icon: <ArchiveIcon size={14}/>,
                         separatorBefore: true,
@@ -1103,26 +1142,26 @@ export function FileMenu({
             });
 
         if (onCopy) {
-            quick.push(
-                {
+            if (writable)
+                quick.push({
                     label: t("cut"), icon: <CutIcon size={16}/>, shortcut: prettyShortcuts(shortcuts.cut),
                     onSelect: () => onCopy(menu.paths, true),
-                },
-                {
-                    label: t("copy"), icon: <CopyIcon size={16}/>, shortcut: prettyShortcuts(shortcuts.copy),
-                    onSelect: () => onCopy(menu.paths, false),
-                },
-            );
+                });
+
+            quick.push({
+                label: t("copy"), icon: <CopyIcon size={16}/>, shortcut: prettyShortcuts(shortcuts.copy),
+                onSelect: () => onCopy(menu.paths, false),
+            });
         }
 
-        if (single && target && onRename) {
+        if (writable && single && target && onRename) {
             quick.push({
                 label: t("rename"), icon: <PencilIcon size={16}/>, shortcut: prettyShortcuts(shortcuts.rename),
                 onSelect: () => onRename(target.path),
             });
         }
 
-        if (onDelete) {
+        if (writable && onDelete) {
             quick.push({
                 label: t("delete"), icon: <TrashIcon size={16}/>, danger: true,
                 shortcut: prettyShortcuts(shortcuts.delete),

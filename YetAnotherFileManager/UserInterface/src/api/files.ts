@@ -6,6 +6,148 @@ import {decodeBlock} from "./data";
 import {dataBase} from "./icons";
 import {isArchiveLocation, normalizePath} from "../utils/format";
 
+/** What the host can do with an archive, as the archive engine reports it. */
+export interface ArchiveCapabilities {
+    isArchive: boolean;
+    format?: string | null;
+    writable: boolean;
+    supportsEncoding: boolean;
+    supportsExtraction: boolean;
+    supportsInPlace: boolean;
+}
+
+/** The capabilities the host answers for one requested path. */
+export interface ArchiveCapabilityEntry extends ArchiveCapabilities {
+    path: string;
+}
+
+/** The answer used when the host cannot decide: never an archive; no suffix guessing. */
+export const NoArchiveCapabilities: Readonly<ArchiveCapabilities> = {
+    isArchive: false,
+    format: null,
+    writable: false,
+    supportsEncoding: false,
+    supportsExtraction: false,
+    supportsInPlace: false,
+};
+
+function normalizeArchiveCapabilities(entry: Partial<ArchiveCapabilities> | null | undefined): ArchiveCapabilities {
+    return {
+        isArchive: entry?.isArchive === true,
+        format: typeof entry?.format === "string" ? entry.format : null,
+        writable: entry?.writable === true,
+        supportsEncoding: entry?.supportsEncoding === true,
+        supportsExtraction: entry?.supportsExtraction === true,
+        supportsInPlace: entry?.supportsInPlace === true,
+    };
+}
+
+/** What the archive toolbar may offer for the listing on screen. */
+export interface ArchiveToolbarState {
+    archived: boolean;
+    writable: boolean;
+    encrypted: boolean;
+    extractable: boolean;
+    encodable: boolean;
+    supportsInPlace: boolean;
+    actionsVisible: boolean;
+}
+
+/** Reads the archive toolbar gates from the backend capabilities on a listing. */
+export function archiveToolbarState(
+    listing: Pick<DirectoryListing, "archive" | "archiveEncrypted"> | null | undefined,
+): ArchiveToolbarState {
+    const archive = listing?.archive;
+    const archived = archive?.isArchive === true;
+    const extractable = archived && archive?.supportsExtraction === true;
+    const encodable = archived && archive?.supportsEncoding === true;
+    const encrypted = archived && listing?.archiveEncrypted === true;
+
+    return {
+        archived,
+        writable: archived && archive?.writable === true,
+        encrypted,
+        extractable,
+        encodable,
+        supportsInPlace: extractable && archive?.supportsInPlace === true,
+        actionsVisible: archived && archive?.supportsExtraction !== false,
+    };
+}
+
+/** What the host can do with the archives in this selection. */
+export async function getArchiveCapabilities(
+    paths: string[],
+): Promise<Record<string, ArchiveCapabilities>> {
+    const unique = [...new Set(paths.filter((path) => path.length > 0))];
+    const fallback = (): Record<string, ArchiveCapabilities> =>
+        Object.fromEntries(unique.map((path) => [path, {...NoArchiveCapabilities}]));
+
+    if (unique.length === 0) return {};
+    if (!Native.available) return fallback();
+
+    const requested = new Map(unique.map((path) => [normalizePath(path), path]));
+
+    try {
+        const data = await Native.request<{ entries?: Array<Partial<ArchiveCapabilityEntry> & { path?: unknown }> }>(
+            "fs.archive.capabilities", {paths: unique});
+        const result = fallback();
+
+        for (const entry of data.entries ?? []) {
+            if (typeof entry?.path !== "string" || entry.path.length === 0) continue;
+
+            const key = result[entry.path] !== undefined
+                ? entry.path
+                : requested.get(normalizePath(entry.path)) ?? entry.path;
+            result[key] = normalizeArchiveCapabilities(entry);
+        }
+
+        return result;
+    } catch {
+        return fallback();
+    }
+}
+
+/** The entry point for callers that hold a list of entries by path. */
+export function archiveCapabilityOf(
+    capabilities: Record<string, ArchiveCapabilities | undefined> | null | undefined,
+    path: string,
+): ArchiveCapabilities | undefined {
+    return capabilities?.[path];
+}
+
+export interface ArchiveMenuState {
+    /** The menu's folder is the inside of an archive. */
+    archiveView: boolean;
+    /** The menu may change entries: always outside an archive, only for writable archives inside one. */
+    writable: boolean;
+    /** Selected files the backend says are extractable archives. */
+    extractPaths: string[];
+    /** Every extractable selection supports the in-place free-space mode. */
+    supportsInPlace: boolean;
+}
+
+/** Derives the archive context-menu gates from the folder's capabilities and the queried selection. */
+export function archiveMenuState(
+    archiveCapabilities: ArchiveCapabilities | null | undefined,
+    targets: ReadonlyArray<{ path: string; isDirectory: boolean }>,
+    capabilities: Record<string, ArchiveCapabilities | undefined>,
+): ArchiveMenuState {
+    const archiveView = archiveCapabilities?.isArchive === true;
+    const extractPaths = targets
+        .filter((entry) => !entry.isDirectory
+            && archiveCapabilityOf(capabilities, entry.path)?.isArchive === true
+            && archiveCapabilityOf(capabilities, entry.path)?.supportsExtraction === true)
+        .map((entry) => entry.path);
+
+    return {
+        archiveView,
+        writable: !archiveView || archiveCapabilities?.writable === true,
+        extractPaths,
+        supportsInPlace: extractPaths.length > 0
+            && extractPaths.every((path) => archiveCapabilityOf(capabilities, path)?.supportsInPlace === true),
+    };
+}
+
 export interface FileEntry {
     name: string;
     fullPath: string;
@@ -148,6 +290,8 @@ export interface DirectoryMeta {
     folderSizes: Record<string, number>;
     /** True when this is a folder inside an archive that needs a password. */
     archiveEncrypted?: boolean | null;
+    /** The archive capabilities of this folder, or null/absent outside an archive. */
+    archive?: ArchiveCapabilities | null;
     /** Direct child folders that are git repository roots, by name. */
     repositories?: string[] | null;
     /** The repository around this folder; absent outside one and while git is unavailable. */

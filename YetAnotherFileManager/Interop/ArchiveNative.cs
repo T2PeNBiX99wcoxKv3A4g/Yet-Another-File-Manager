@@ -65,6 +65,7 @@ internal static unsafe class ArchiveNative
     private static readonly CloseDelegate CloseNative;
     private static readonly LastErrorDelegate LastErrorNative;
     private static readonly FreeStringDelegate FreeStringNative;
+    private static readonly CapabilitiesDelegate CapabilitiesNative;
 
     /// <summary>The engine reports on the thread that called it, so one extraction runs at a time.</summary>
     private static Action<long, long, string>? _report;
@@ -90,6 +91,7 @@ internal static unsafe class ArchiveNative
         CloseNative = RustNative.Resolve<CloseDelegate>(handle, "yafm_archive_close");
         LastErrorNative = RustNative.Resolve<LastErrorDelegate>(handle, "yafm_archive_last_error");
         FreeStringNative = RustNative.Resolve<FreeStringDelegate>(handle, "yafm_archive_free_string");
+        CapabilitiesNative = RustNative.Resolve<CapabilitiesDelegate>(handle, "yafm_archive_capabilities");
 
         Log.Information("The Rust archive engine is ready");
     }
@@ -111,6 +113,34 @@ internal static unsafe class ArchiveNative
         return handle != 0
             ? new(handle)
             : throw Fault(LastError(), OpenFallback);
+    }
+
+    /// <summary>
+    ///     Probes what the engine can do with the file at <paramref name="path" /> without opening or
+    ///     listing it, as the engine's JSON. A missing path or a directory answers a non-archive
+    ///     capability object instead of failing.
+    /// </summary>
+    public static string Capabilities(string path)
+    {
+        var pathBytes = Encoding.UTF8.GetBytes(path);
+        nint pointer;
+
+        fixed (byte* pathPointer = pathBytes)
+        {
+            pointer = CapabilitiesNative(pathPointer, (nuint)pathBytes.Length);
+        }
+
+        if (pointer == 0)
+            throw Fault(LastError(), OpenFallback);
+
+        try
+        {
+            return Marshal.PtrToStringUTF8(pointer) ?? "";
+        }
+        finally
+        {
+            FreeStringNative(pointer);
+        }
     }
 
     /// <summary>The open archive's index as the engine's JSON, which the caller parses.</summary>
@@ -509,6 +539,9 @@ internal static unsafe class ArchiveNative
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate void FreeStringDelegate(nint text);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate nint CapabilitiesDelegate(byte* path, nuint pathLength);
 }
 
 /// <summary>

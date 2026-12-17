@@ -193,7 +193,7 @@ interface FileListProps {
     gridFooter?: ReactNode;
     /** The gallery has no folder of its own, so a right click on blank space does nothing. */
     allowBackgroundMenu?: boolean;
-    /** The picker only chooses entries; no context menu and no drop operations. */
+    /** No edits or drops; a read-only archive still opens its context menu for Copy and Extract. */
     readOnly?: boolean;
     /** A picker's own way out: the menu's first entry chooses what it points at. */
     onSelectEntry?: (paths: string[]) => void;
@@ -1582,6 +1582,7 @@ export function FileList({
     }, [singleSelect]);
 
     const currentDirectory = listing?.path ?? "";
+    const archiveView = listing?.archive?.isArchive === true;
 
     /** Applies Explorer's plain, Ctrl and Shift selection rules to one click. */
     const selectRow = useCallback((event: ReactMouseEvent, path: string) => {
@@ -1790,7 +1791,7 @@ export function FileList({
         event.preventDefault();
         event.stopPropagation();
 
-        if (readOnly)
+        if (readOnly && !archiveView)
             return;
 
         // A folder being deleted has nothing to offer, not even the background menu.
@@ -1815,7 +1816,7 @@ export function FileList({
 
         setMenu({x: event.clientX, y: event.clientY, paths, background: !path});
         void hasClipboardFiles().then(setCanPaste, () => setCanPaste(false));
-    }, [allowBackgroundMenu, busyPaths, currentDirectory]);
+    }, [allowBackgroundMenu, archiveView, busyPaths, currentDirectory, readOnly]);
 
     const refresh = useCallback(() => onRefresh?.(), [onRefresh]);
 
@@ -2199,7 +2200,7 @@ export function FileList({
                 });
             }
 
-            if (comboMatches(shortcuts, "cut", combo)) {
+            if (!readOnly && comboMatches(shortcuts, "cut", combo)) {
                 run(() => {
                     if (paths.length > 0) void copy(paths, true);
                 });
@@ -2542,6 +2543,7 @@ export function FileList({
                         <FileMenu
                             canPaste={canPaste}
                             directory={currentDirectory}
+                            archiveCapabilities={listing?.archive}
                             platform={platform}
                             allowCompression
                             menu={menu}
@@ -2858,6 +2860,7 @@ export function FileList({
                     <FileMenu
                         canPaste={canPaste}
                         directory={currentDirectory}
+                        archiveCapabilities={listing?.archive}
                         platform={platform}
                         allowCompression
                         menu={menu}

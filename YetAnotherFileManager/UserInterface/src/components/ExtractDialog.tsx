@@ -27,6 +27,8 @@ interface ExtractDialogProps {
     count: number;
     /** Whether the run was already asked to free the archive's space. */
     inPlace: boolean;
+    /** Whether every archive in the run can give its space up while extracting. */
+    inPlaceAvailable?: boolean;
     /** Whether the run was already asked to unpack the inner archives; the setting answers otherwise. */
     nested: boolean;
     onCancel: () => void;
@@ -43,6 +45,7 @@ export function ExtractDialog({
                                   destination: initialDestination,
                                   count,
                                   inPlace: initialInPlace,
+                                  inPlaceAvailable = true,
                                   nested: initialNested,
                                   onCancel,
                                   onExtract,
@@ -52,7 +55,7 @@ export function ExtractDialog({
     const [destination, setDestination] = useState(initialDestination);
     // Freeing the space is the delete with the drain: one checkbox, because a drain that kept the
     // archive would have freed nothing.
-    const [freeSpace, setFreeSpace] = useState(initialInPlace);
+    const [freeSpace, setFreeSpace] = useState(inPlaceAvailable && initialInPlace);
     const [unpackInner, setUnpackInner] = useState(initialNested);
 
     // The destination has the focus, selected whole, so the dialog opens ready to be typed over.
@@ -68,7 +71,12 @@ export function ExtractDialog({
         if (chosen.length === 0)
             return;
 
-        onExtract({destination: chosen, deleteAfter: freeSpace, inPlace: freeSpace, nested: unpackInner});
+        onExtract({
+            destination: chosen,
+            deleteAfter: inPlaceAvailable && freeSpace,
+            inPlace: inPlaceAvailable && freeSpace,
+            nested: unpackInner,
+        });
     };
 
     return createPortal(
@@ -107,19 +115,21 @@ export function ExtractDialog({
                     </DestinationRow>
                 </Row>
 
-                <Choice>
-                    <input
-                        checked={freeSpace}
-                        onChange={(event) => setFreeSpace(event.target.checked)}
-                        type="checkbox"
-                    />
-                    <ChoiceText>
-                        <span>{t("free_the_archive_s_space_while_extracting")}</span>
-                        <Note>
-                            {t("the_archive_is_removed_and_only_zip_and_plain_tar_on_the_same_drive_can_give_its_space_up_while_extracting_anything_else_is_extracted_and_then_deleted")}
-                        </Note>
-                    </ChoiceText>
-                </Choice>
+                {inPlaceAvailable && (
+                    <Choice>
+                        <input
+                            checked={freeSpace}
+                            onChange={(event) => setFreeSpace(event.target.checked)}
+                            type="checkbox"
+                        />
+                        <ChoiceText>
+                            <span>{t("free_the_archive_s_space_while_extracting")}</span>
+                            <Note>
+                                {t("the_archive_is_removed_and_only_zip_and_plain_tar_on_the_same_drive_can_give_its_space_up_while_extracting_anything_else_is_extracted_and_then_deleted")}
+                            </Note>
+                        </ChoiceText>
+                    </Choice>
+                )}
                 <Choice>
                     <input
                         checked={unpackInner}

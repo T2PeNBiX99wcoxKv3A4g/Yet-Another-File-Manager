@@ -409,6 +409,7 @@ const archiveExtensions = [
     ".vpk", ".pak", ".unity3d", ".assetbundle", ".unitybundle", ".unitypackage",
     ".utoc", ".rpf", ".bsa", ".ba2", ".mpq", ".pck", ".rpa", ".asar",
     ".rgssad", ".rgss2a", ".rgss3a", ".xp3", ".lz4",
+    ".macho", ".ucas", ".win",
     ".001",
 ];
 

@@ -337,6 +337,51 @@ pub unsafe extern "C" fn yafm_archive_free_string(text: *mut c_char) {
     }
 }
 
+/// Probes what the engine can do with the file at `path`, without opening or listing it. Returns a
+/// JSON object `{isArchive,format,writable,supportsEncoding,supportsExtraction,supportsInPlace}`,
+/// or null on failure; release the string with [`yafm_archive_free_string`]. A missing path or a
+/// directory answers an object with `isArchive: false`.
+#[no_mangle]
+pub unsafe extern "C" fn yafm_archive_capabilities(path: *const u8, path_len: usize) -> *mut c_char {
+    caught(std::ptr::null_mut(), || string(capabilities_json(path, path_len)))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Capabilities
+// ---------------------------------------------------------------------------------------------
+
+/// One file's archive capabilities as the window reads them. The key names are the contract.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CapabilitiesJson {
+    is_archive: bool,
+    format: String,
+    writable: bool,
+    supports_encoding: bool,
+    supports_extraction: bool,
+    supports_in_place: bool,
+}
+
+impl From<yafm_archive::format::Capabilities> for CapabilitiesJson {
+    fn from(capabilities: yafm_archive::format::Capabilities) -> Self {
+        Self {
+            is_archive: capabilities.is_archive,
+            format: capabilities.format,
+            writable: capabilities.writable,
+            supports_encoding: capabilities.supports_encoding,
+            supports_extraction: capabilities.supports_extraction,
+            supports_in_place: capabilities.supports_in_place,
+        }
+    }
+}
+
+unsafe fn capabilities_json(path: *const u8, path_len: usize) -> Result<String> {
+    let path = text(path, path_len)?;
+    let capabilities = yafm_archive::format::capabilities(Path::new(path));
+    serde_json::to_string(&CapabilitiesJson::from(capabilities))
+        .map_err(|error| Error::Other(error.to_string()))
+}
+
 // ---------------------------------------------------------------------------------------------
 // Opening
 // ---------------------------------------------------------------------------------------------
@@ -1397,6 +1442,43 @@ mod tests {
         );
 
         unsafe { yafm_archive_close(reader) };
+
+        fs::remove_dir_all(&folder).ok();
+    }
+
+    #[test]
+    fn the_abi_probes_capabilities_without_opening_the_archive() {
+        let folder = scratch("capabilities");
+        let path = folder.join("sample.zip");
+        fs::write(&path, b"PK\x03\x04").expect("the fixture");
+        let path_text = path.to_string_lossy().into_owned();
+
+        let pointer = unsafe { yafm_archive_capabilities(path_text.as_ptr(), path_text.len()) };
+        assert!(!pointer.is_null(), "the probe failed: {}", last_error());
+
+        let json = unsafe { CStr::from_ptr(pointer) }.to_string_lossy().into_owned();
+        unsafe { yafm_archive_free_string(pointer) };
+
+        let value: Value = serde_json::from_str(&json).expect("the capabilities are JSON");
+        assert_eq!(true, value["isArchive"].as_bool().unwrap());
+        assert_eq!("zip", value["format"].as_str().unwrap());
+        assert_eq!(true, value["writable"].as_bool().unwrap());
+        assert_eq!(true, value["supportsEncoding"].as_bool().unwrap());
+        assert_eq!(true, value["supportsExtraction"].as_bool().unwrap());
+        assert_eq!(true, value["supportsInPlace"].as_bool().unwrap());
+
+        // A missing path is a truthful non-archive, not a failure.
+        let missing = folder.join("missing.zip");
+        let missing_text = missing.to_string_lossy().into_owned();
+        let pointer = unsafe { yafm_archive_capabilities(missing_text.as_ptr(), missing_text.len()) };
+        assert!(!pointer.is_null(), "the probe failed: {}", last_error());
+
+        let json = unsafe { CStr::from_ptr(pointer) }.to_string_lossy().into_owned();
+        unsafe { yafm_archive_free_string(pointer) };
+
+        let value: Value = serde_json::from_str(&json).expect("the capabilities are JSON");
+        assert_eq!(false, value["isArchive"].as_bool().unwrap());
+        assert_eq!("unknown", value["format"].as_str().unwrap());
 
         fs::remove_dir_all(&folder).ok();
     }

@@ -840,6 +840,14 @@ internal partial class FileSystemService : INativeMessageHandler
                 return context.Reply("fs.archive.force.result",
                     new OkPayload(Archives.Force(context.Payload<PathPayload>()?.Path)));
 
+            case "fs.archive.capabilities":
+            {
+                var paths = context.Payload<ArchiveCapabilitiesRequest>()?.Paths ?? [];
+                var capabilities = await Task.Run(() => Archives.Capabilities(paths));
+                return context.Reply("fs.archive.capabilities.result",
+                    new ArchiveCapabilitiesPayload(capabilities));
+            }
+
             case "fs.archive.extractEntry":
             {                var request = context.Payload<ArchivePathRequest>();
                 try
@@ -982,7 +990,7 @@ internal partial class FileSystemService : INativeMessageHandler
                 if (request is null)
                     return context.Reply("fs.operation.transfer.conflicts.result", new TransferConflictsPayload([]));
 
-                var paths = await MapWorkspacePathsAsync(request.Paths);
+                var paths = await MapTransferSourcesAsync(request.Paths, request.Target);
                 var target = await MapWorkspacePathAsync(request.Target, true);
                 var move = request.Move && CanMoveOut(request.Paths, request.Target);
 
@@ -998,7 +1006,7 @@ internal partial class FileSystemService : INativeMessageHandler
                     return context.Reply("fs.operation.transfer.result",
                         new TransferResultPayload(false, Localization.Get("nothing_to_transfer"), []));
 
-                var paths = await MapWorkspacePathsAsync(request.Paths);
+                var paths = await MapTransferSourcesAsync(request.Paths, request.Target);
                 var target = await MapWorkspacePathAsync(request.Target, true);
                 var move = request.Move && CanMoveOut(request.Paths, request.Target);
 
@@ -1939,7 +1947,8 @@ internal partial class FileSystemService : INativeMessageHandler
             payload.FolderSizes,
             payload.ArchiveEncrypted,
             repositories,
-            await git));
+            await git,
+            payload.Archive));
     }
 
     /// <summary>

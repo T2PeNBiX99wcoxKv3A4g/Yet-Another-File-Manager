@@ -76,6 +76,7 @@ pub enum Format {
     Vpk,
     UnityBundle,
     UnrealPak,
+    GameMaker,
     IoStore,
     Rpf,
     Bsa,
@@ -158,6 +159,131 @@ impl Format {
             ".001" => Format::Split,
             _ => return None,
         })
+    }
+
+    /// The stable lower-case identifier the UI and the C ABI use for this format.
+    pub fn id(&self) -> &'static str {
+        match self {
+            Format::Zip => "zip",
+            Format::SevenZip => "7z",
+            Format::Rar => "rar",
+            Format::Tar => "tar",
+            Format::Gzip => "gzip",
+            Format::Bzip2 => "bzip2",
+            Format::Xz => "xz",
+            Format::Lzma => "lzma",
+            Format::Zstd => "zstd",
+            Format::Compress => "compress",
+            Format::Lzh => "lzh",
+            Format::Cab => "cab",
+            Format::Iso => "iso",
+            Format::Cpio => "cpio",
+            Format::Ar => "ar",
+            Format::Rpm => "rpm",
+            Format::Deb => "deb",
+            Format::Xar => "xar",
+            Format::Wim => "wim",
+            Format::Cramfs => "cramfs",
+            Format::Squashfs => "squashfs",
+            Format::Nsis => "nsis",
+            Format::Chm => "chm",
+            Format::Arj => "arj",
+            Format::Ace => "ace",
+            Format::Dmg => "dmg",
+            Format::Vhd => "vhd",
+            Format::Vhdx => "vhdx",
+            Format::Vmdk => "vmdk",
+            Format::Qcow2 => "qcow2",
+            Format::Vdi => "vdi",
+            Format::Fat => "fat",
+            Format::Ext => "ext",
+            Format::Gpt => "gpt",
+            Format::Mbr => "mbr",
+            Format::Apm => "apm",
+            Format::Udf => "udf",
+            Format::Hfs => "hfs",
+            Format::Ntfs => "ntfs",
+            Format::Apfs => "apfs",
+            Format::Compound => "compound",
+            Format::Elf => "elf",
+            Format::Pe => "pe",
+            Format::Coff => "coff",
+            Format::Te => "te",
+            Format::MachO => "macho",
+            Format::Mub => "mub",
+            Format::UefiFirmware => "uefi-firmware",
+            Format::UefiCapsule => "uefi-capsule",
+            Format::Swf => "swf",
+            Format::Ppmd => "ppmd",
+            Format::Sparse => "sparse",
+            Format::Flv => "flv",
+            Format::IHex => "ihex",
+            Format::Base64 => "base64",
+            Format::Hxs => "hxs",
+            Format::MsLz => "mslz",
+            Format::Lp => "lp",
+            Format::RockstarImg => "rockstar-img",
+            Format::Vpk => "vpk",
+            Format::UnityBundle => "unity-bundle",
+            Format::UnrealPak => "unreal-pak",
+            Format::GameMaker => "gamemaker",
+            Format::IoStore => "iostore",
+            Format::Rpf => "rpf",
+            Format::Bsa => "bsa",
+            Format::Mpq => "mpq",
+            Format::GodotPck => "godot-pck",
+            Format::RenpyRpa => "renpy-rpa",
+            Format::Asar => "asar",
+            Format::Rgss => "rgss",
+            Format::Xp3 => "xp3",
+            Format::Lz4 => "lz4",
+            Format::Split => "split",
+            Format::Unknown(_) => "unknown",
+        }
+    }
+
+    /// Whether `container::open` has a reader that can actually open this format. Formats that are
+    /// only recognised by their signature (HXS/LIT, ACE) and the virtual split marker are not.
+    pub fn readable(&self) -> bool {
+        !matches!(self, Format::Ace | Format::Hxs | Format::Split | Format::Unknown(_))
+    }
+
+    /// Whether `container::open` passes `OpenOptions::codepage` down to member-name decoding in a
+    /// way that can change the names the reader reports. Modern formats whose names are UTF-16,
+    /// UTF-8 or otherwise self-describing ignore the option; legacy byte-name formats honour it.
+    ///
+    /// Verified against the `codepage` use of every container reader:
+    /// * Zip: legacy names without the UTF-8 flag (or Unicode path extra field).
+    /// * Arj, Cab, Cpio, Cramfs, Ext, Fat, Hfs (HFS classic raw names), Iso (primary descriptor
+    ///   names; Joliet is UCS-2), Lzh, Nsis, Ppmd (name through Cpio), Rpf (legacy RPF2/3 names),
+    ///   RockstarImg, Rgss (non-UTF-8 fallback), Squashfs, Udf (non-UCS-2 names), Deb and Rpm
+    ///   (embedded tar/cpio payload names).
+    /// * Not Rar: the UnRAR library decodes names itself and `rar.rs` never reads
+    ///   `OpenOptions::codepage`. Not 7z/Tar/stream compressors (names are UTF-16 or raw UTF-8 and
+    ///   `tar.rs` ignores the options), nor the password-only modern containers.
+    pub fn supports_encoding(&self) -> bool {
+        matches!(
+            self,
+            Format::Zip
+                | Format::Deb
+                | Format::Rpm
+                | Format::Arj
+                | Format::Cab
+                | Format::Cpio
+                | Format::Cramfs
+                | Format::Ext
+                | Format::Fat
+                | Format::Hfs
+                | Format::Iso
+                | Format::Lzh
+                | Format::Nsis
+                | Format::Ppmd
+                | Format::Rpf
+                | Format::RockstarImg
+                | Format::Rgss
+                | Format::Squashfs
+                | Format::Udf
+        )
     }
 
     /// The extension a newly written archive of this format gets.
@@ -344,6 +470,7 @@ fn signature(path: &Path, head: &[u8]) -> Option<Format> {
         crate::container::lp::signature(head),
         crate::container::vpk::signature(head),
         crate::container::unity::signature(head),
+        crate::container::gamemaker::signature(head),
     ]
     .into_iter()
     .flatten()
@@ -398,4 +525,200 @@ fn signature(path: &Path, head: &[u8]) -> Option<Format> {
     }
 
     crate::container::partition::signature(head)
+}
+
+/// What the window needs to know about a file's archive capabilities. Every field is resolved from
+/// the engine's own signature probe and the readers that are actually wired into `container::open`;
+/// extension alone never turns a file into an archive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Capabilities {
+    pub is_archive: bool,
+    pub format: String,
+    pub writable: bool,
+    pub supports_encoding: bool,
+    pub supports_extraction: bool,
+    pub supports_in_place: bool,
+}
+
+impl Capabilities {
+    /// The answer for a missing path, a directory, an unknown file or a detected-only format.
+    pub fn none() -> Self {
+        Self {
+            is_archive: false,
+            format: "unknown".to_string(),
+            writable: false,
+            supports_encoding: false,
+            supports_extraction: false,
+            supports_in_place: false,
+        }
+    }
+}
+
+/// Probes one file path without opening or listing the container. Anything that is not a readable
+/// archive format the engine supports answers `Capabilities::none()`.
+pub fn capabilities(path: &Path) -> Capabilities {
+    if !path.metadata().is_ok_and(|metadata| metadata.is_file()) {
+        return Capabilities::none();
+    }
+
+    let mut detected = match detect(path) {
+        Ok(format) => format,
+        Err(_) => return Capabilities::none(),
+    };
+
+    // A `.001` part whose first bytes do not hold the signature yet (a short TAR header split
+    // before byte 257, or a split image descriptor) is still one archive: probe the joined head.
+    if detected == Format::Split {
+        let head = split_head(path);
+        detected = match signature(path, &head) {
+            Some(format) => format,
+            None => return Capabilities::none(),
+        };
+    }
+
+    if !detected.readable() {
+        return Capabilities::none();
+    }
+
+    // A later volume of a multi-volume RAR is refused by the reader itself (`rar.rs`).
+    if detected == Format::Rar && is_later_rar_volume(path) {
+        return Capabilities::none();
+    }
+
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| extension.to_ascii_lowercase());
+    let zip_extension = extension.as_deref() == Some("zip");
+    let tar_extension = extension.as_deref() == Some("tar");
+    let split = is_split_set(path);
+
+    // `Archives.ApplyChanges` rebuilds a staged workspace with the managed ZIP writer and accepts
+    // only a real `.zip` path; a `.zipx`, `.jar`, forced rename or split set is not editable there.
+    let writable = detected == Format::Zip && zip_extension && !split;
+
+    // The engine drains ZIP and plain TAR, but the app's `InPlaceExtract.Drains` only offers that
+    // for `.zip`/`.tar` files and refuses every numbered or spanned set.
+    let supports_in_place = !split
+        && ((detected == Format::Zip && zip_extension)
+            || (detected == Format::Tar && tar_extension));
+
+    Capabilities {
+        is_archive: true,
+        format: detected.id().to_string(),
+        writable,
+        supports_encoding: detected.supports_encoding(),
+        supports_extraction: true,
+        supports_in_place,
+    }
+}
+
+/// The numeric suffix of a `name.NNN` split part, when the last component is exactly three digits.
+fn numbered_part(path: &Path) -> Option<u32> {
+    let name = path.file_name()?.to_str()?;
+    let (_, suffix) = name.rsplit_once('.')?;
+    if suffix.len() == 3 && suffix.bytes().all(|byte| byte.is_ascii_digit()) {
+        suffix.parse().ok()
+    } else {
+        None
+    }
+}
+
+/// Whether the path is one part of a split or spanned set, including the final `.zip` of a
+/// WinZip `.z01`/`.z02`/`name.zip` set and every `.NNN` numbered part.
+fn is_split_set(path: &Path) -> bool {
+    if numbered_part(path).is_some() {
+        return true;
+    }
+
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    let Some((_, extension)) = lower.rsplit_once('.') else {
+        return false;
+    };
+
+    if extension.len() == 3
+        && extension.starts_with('z')
+        && extension[1..].bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return true;
+    }
+
+    if extension == "zip" {
+        let original_stem = &name[..name.len() - 4];
+        let directory = path.parent().unwrap_or_else(|| Path::new(""));
+        return directory.join(format!("{original_stem}.z01")).is_file()
+            || directory.join(format!("{original_stem}.Z01")).is_file();
+    }
+
+    false
+}
+
+/// Reads the first bytes of a `.001` set as if its parts were joined, bounded by the normal
+/// signature window so the probe stays a header read.
+fn split_head(path: &Path) -> Vec<u8> {
+    let mut head = Vec::with_capacity(HEAD);
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return head;
+    };
+
+    if !name.to_ascii_lowercase().ends_with(".001") {
+        return head;
+    }
+
+    let stem = &name[..name.len() - 4];
+    let directory = path.parent().unwrap_or_else(|| Path::new(""));
+
+    for number in 1..=999u32 {
+        if head.len() >= HEAD {
+            break;
+        }
+
+        let Ok(mut part) = File::open(directory.join(format!("{stem}.{number:03}"))) else {
+            break;
+        };
+
+        let remaining = (HEAD - head.len()) as u64;
+        if (&mut part).take(remaining).read_to_end(&mut head).is_err() {
+            break;
+        }
+    }
+
+    head
+}
+
+/// Mirrors `rar.rs`'s refusal of later `name.partN.rar`, `name.NNN.rar` and `name.rNN` volumes.
+fn is_later_rar_volume(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+
+    if let Some(stem) = lower.strip_suffix(".rar") {
+        if let Some((_, number)) = stem.rsplit_once(".part") {
+            let numeric = !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit());
+            if numeric && number.trim_start_matches('0') != "1" {
+                return true;
+            }
+        }
+
+        if let Some((_, number)) = stem.rsplit_once('.') {
+            let numeric = number.len() == 3 && number.bytes().all(|byte| byte.is_ascii_digit());
+            if numeric && number.parse::<u32>().is_ok_and(|number| number > 1) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    let Some((_, extension)) = lower.rsplit_once('.') else {
+        return false;
+    };
+
+    extension.len() == 3
+        && extension.starts_with('r')
+        && extension[1..].bytes().all(|byte| byte.is_ascii_digit())
 }

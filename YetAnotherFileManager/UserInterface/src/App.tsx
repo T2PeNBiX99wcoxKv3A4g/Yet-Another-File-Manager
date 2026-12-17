@@ -13,6 +13,7 @@ import {
 } from "react";
 import styled, {css} from "styled-components";
 import {
+    archiveToolbarState,
     defaultViewSettings,
     type DirectoryListing,
     type DirectoryView,
@@ -21,6 +22,7 @@ import {
     extractArchive,
     forceArchive,
     extractArchiveEntry,
+    getArchiveCapabilities,
     type FileEntry,
     forgetListing,
     listDirectory,
@@ -161,7 +163,6 @@ import {
     formatBytes,
     isArchiveLocation,
     isArchivePath,
-    isZipArchiveLocation,
     parentLocation,
     rememberArchive,
     normalizePath,
@@ -327,6 +328,7 @@ interface ExtractDialogState {
     deleteAfter: boolean;
     inPlace: boolean;
     nested: boolean;
+    supportsInPlace: boolean;
 }
 
 /**
@@ -4377,9 +4379,9 @@ export default function App() {
     const filePane = (tab: Tab, primary: boolean) => {
         // Each pane keeps its own mode, sizes and sort; columns stay window-wide.
         const tabView = resolveView(tab, viewDefaults);
-        const location = tab.listing?.path ?? tab.history[tab.index] ?? "";
-        const archive = isArchiveLocation(location);
-        const archiveWritable = archive && isZipArchiveLocation(location);
+        const archiveCapabilities = tab.listing?.archive ?? null;
+        const archive = archiveCapabilities?.isArchive === true;
+        const archiveWritable = archive && archiveCapabilities?.writable === true;
 
         return (
             <FileList
@@ -4512,9 +4514,15 @@ export default function App() {
     );
 
     /** Archive-only actions, shown after a separator at the right edge of the toolbar. */
-    const archived = kind === "files" && isArchiveLocation(activeFolder);
-    const archiveWritable = archived && isZipArchiveLocation(activeFolder);
-    const archiveEncrypted = archived && active.listing?.archiveEncrypted === true;
+    const archiveState = archiveToolbarState(kind === "files" ? active.listing : null);
+    const secondaryArchiveState = secondary ? archiveToolbarState(secondary.listing) : archiveToolbarState(null);
+    const archived = archiveState.archived;
+    const archiveWritable = archiveState.writable;
+    const archiveEncrypted = archiveState.encrypted;
+    const archiveActionsVisible = archiveState.actionsVisible;
+    const archiveExtractable = archiveState.extractable;
+    const archiveEncodable = archiveState.encodable;
+    const archiveSupportsInPlace = archiveState.supportsInPlace;
 
     /**
      * Extracts one archive into a target folder; answers the error text when it failed, plus the
@@ -4637,14 +4645,17 @@ export default function App() {
             const first = archives[0] ? await extractionTarget(archives[0], "here") : null;
             if (!first) return;
 
+            const capabilities = await getArchiveCapabilities(archives);
+            const supportsInPlace = archives.every((archive) => capabilities[archive]?.supportsInPlace === true);
             // One dialog for the whole selection: its destination is every archive's destination.
             setExtractDialog({
                 paths,
                 destination: first,
                 count: archives.length,
-                deleteAfter: run.deleteAfter,
-                inPlace: run.inPlace,
+                deleteAfter: run.deleteAfter && supportsInPlace,
+                inPlace: run.inPlace && supportsInPlace,
                 nested: run.nested ?? settings?.extractNestedArchives ?? false,
+                supportsInPlace,
             });
             return;
         }
@@ -4693,22 +4704,24 @@ export default function App() {
 
     /** The toolbar's extract entries for the archive the active tab shows. */
     const extractActiveArchive = async (options: ArchiveExtractOptions) => {
-        if (!archived) return;
+        if (!archiveExtractable) return;
         await extractArchiveTo(activeFolder, options);
     };
 
     /** The toolbar's plain click keeps letting the user choose where the archive goes. */
     const chooseExtractFolder = async () => {
-        if (!archived) return;
+        if (!archiveExtractable) return;
         await extractArchiveTo(activeFolder, {base: "choose"});
     };
 
     const changeArchiveEncoding = (value: string) => {
+        if (!archived || !archiveEncodable) return;
+
         const codePage = Number(value);
         setArchiveEncoding(codePage);
         archiveEncodingRef.current = codePage;
 
-        if (archived) void load(active.id, activeFolder, true);
+        void load(active.id, activeFolder, true);
     };
 
     /**
@@ -4828,7 +4841,7 @@ export default function App() {
             {/* A page that has actions of its own (gallery, recycle bin) mounts them here. */}
             <span ref={setPageActions} style={{display: "contents"}}/>
 
-            {archived && (
+            {archived && archiveActionsVisible && (
                 <ArchiveActions>
                     <ToolbarSeparator/>
                     {archiveEncrypted && (
@@ -4837,24 +4850,28 @@ export default function App() {
                             {t("encrypted")}
                         </ArchiveEncrypted>
                     )}
-                    <IconButton
-                        onClick={() => void chooseExtractFolder()}
-                        onContextMenu={(event) => {
-                            event.preventDefault();
-                            setExtractMenu({x: event.clientX, y: event.clientY});
-                        }}
-                        title={t("extract_archive")}
-                        type="button"
-                    >
-                        <ArchiveIcon/>
-                    </IconButton>
-                    <SelectMenu
-                        icon={<GlobeIcon size={15}/>}
-                        onChange={changeArchiveEncoding}
-                        options={ArchiveEncodings.map((option) => ({...option, label: t(option.label)}))}
-                        tooltip={`${t("archive_encoding")}: ${t(ArchiveEncodings.find((option) => option.value === String(archiveEncoding))?.label ?? "auto")}`}
-                        value={String(archiveEncoding)}
-                    />
+                    {archiveExtractable && (
+                        <IconButton
+                            onClick={() => void chooseExtractFolder()}
+                            onContextMenu={(event) => {
+                                event.preventDefault();
+                                setExtractMenu({x: event.clientX, y: event.clientY});
+                            }}
+                            title={t("extract_archive")}
+                            type="button"
+                        >
+                            <ArchiveIcon/>
+                        </IconButton>
+                    )}
+                    {archiveEncodable && (
+                        <SelectMenu
+                            icon={<GlobeIcon size={15}/>}
+                            onChange={changeArchiveEncoding}
+                            options={ArchiveEncodings.map((option) => ({...option, label: t(option.label)}))}
+                            tooltip={`${t("archive_encoding")}: ${t(ArchiveEncodings.find((option) => option.value === String(archiveEncoding))?.label ?? "auto")}`}
+                            value={String(archiveEncoding)}
+                        />
+                    )}
                 </ArchiveActions>
             )}
         </Toolbar>
@@ -4993,7 +5010,7 @@ export default function App() {
                             kind: tabKind,
                             path: partner ? `${folder}  |  ${partnerFolder}` : folder,
                             place: tabKind === "files" ? quickPlace(quickAccess, folder) : undefined,
-                            archive: tabKind === "files" && isArchiveLocation(folder),
+                            archive: tabKind === "files" && tab.listing?.archive?.isArchive === true,
                             split: Boolean(partner),
                             pinned: tab.pinned,
                             groupId: tab.group,
@@ -5251,17 +5268,19 @@ export default function App() {
                                                         : void load(secondary.id, path)}
                                                     path={secondaryFolder}
                                                 />
-                                                <IconButton
-                                                    onClick={(event) => openCreateMenu(
-                                                        event,
-                                                        secondaryFolder,
-                                                        () => void load(secondary.id, secondaryFolder, true),
-                                                    )}
-                                                    title={t("new_folder_or_file")}
-                                                    type="button"
-                                                >
-                                                    <PlusIcon/>
-                                                </IconButton>
+                                                {(!secondaryArchiveState.archived || secondaryArchiveState.writable) && (
+                                                    <IconButton
+                                                        onClick={(event) => openCreateMenu(
+                                                            event,
+                                                            secondaryFolder,
+                                                            () => void load(secondary.id, secondaryFolder, true),
+                                                        )}
+                                                        title={t("new_folder_or_file")}
+                                                        type="button"
+                                                    >
+                                                        <PlusIcon/>
+                                                    </IconButton>
+                                                )}
                                                 <IconButton
                                                     data-shortcut={prettyShortcuts(shortcuts.find)}
                                                     onClick={openFind}
@@ -5464,6 +5483,7 @@ export default function App() {
                     <FileMenu
                         allowCompression
                         directory={parentLocation(pathMenu.path) ?? pathMenu.path}
+                        archiveCapabilities={active.listing?.archive}
                         menu={{x: pathMenu.x, y: pathMenu.y, paths: [pathMenu.path]}}
                         onAddToTray={(paths) => void addTrayPaths(paths)}
                         onAddFavorite={(paths) => void addFavoritePaths(paths)}
@@ -5591,20 +5611,20 @@ export default function App() {
                                 label: t("extract_here"),
                                 onSelect: () => void extractActiveArchive({base: "here"}),
                             },
-                            {
+                            ...(archiveSupportsInPlace ? [{
                                 label: t("extract_here_and_free_the_archive_s_space"),
                                 onSelect: () => void extractActiveArchive(
                                     {base: "here", deleteAfter: true, inPlace: true}),
-                            },
+                            }] : []),
                             {
                                 label: t("extract_here_and_unpack_the_inner_archives"),
                                 onSelect: () => void extractActiveArchive({base: "here", nested: true}),
                             },
-                            {
+                            ...(archiveSupportsInPlace ? [{
                                 label: t("extract_here_free_the_space_and_unpack_the_inner_archives"),
                                 onSelect: () => void extractActiveArchive(
                                     {base: "here", deleteAfter: true, inPlace: true, nested: true}),
-                            },
+                            }] : []),
                             {
                                 label: t("extract_to_a_folder_named_after_the_archive"),
                                 separatorBefore: true,
@@ -5644,6 +5664,7 @@ export default function App() {
                         count={extractDialog.count}
                         destination={extractDialog.destination}
                         inPlace={extractDialog.inPlace || extractDialog.deleteAfter}
+                        inPlaceAvailable={extractDialog.supportsInPlace}
                         nested={extractDialog.nested}
                         onCancel={() => setExtractDialog(null)}
                         onExtract={(choices) => {

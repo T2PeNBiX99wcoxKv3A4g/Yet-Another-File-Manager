@@ -1,4 +1,6 @@
+using System.Text.Json.Serialization;
 using YetAnotherFileManager.Models;
+using YetAnotherFileManager.Services;
 
 namespace YetAnotherFileManager.Messaging;
 
@@ -58,7 +60,10 @@ internal sealed record FsListMetaPayload(
     // arrive with the read that scan asks for.
     List<string>? Repositories = null,
     // The repository this folder is in and the status of its direct children, when there is one.
-    GitListingPayload? Git = null);
+    GitListingPayload? Git = null,
+    // What the engine can do with the archive this folder is inside; always null for a normal folder.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    ArchiveCapabilities? Archive = null);
 
 /// <summary>
 ///     Body for the git part of a listing: the repository the folder belongs to, its branch and the
@@ -140,7 +145,10 @@ internal sealed record FsListPayload(
     List<string> AllTags,
     Dictionary<string, long> Counts,
     // Set only for a folder inside an archive that needs a password.
-    bool? ArchiveEncrypted = null);
+    bool? ArchiveEncrypted = null,
+    // What the engine can do with the archive this folder is inside; always null for a normal folder.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    ArchiveCapabilities? Archive = null);
 
 /// <summary>Payload for <c>fs.view.set</c>: how one directory is shown.</summary>
 internal sealed record ViewRequest(string Directory, DirectoryView View);
@@ -508,6 +516,11 @@ internal sealed record ArchiveExtractPayload(bool Ok, string? Error = null,
 /// <summary>Payload for opening one file or applying edits to an archive.</summary>
 internal sealed record ArchivePathRequest(string Path, int? CodePage = null, string? Password = null);
 
+[JsonSerializable(typeof(ArchiveCapabilities))]
+[JsonSerializable(typeof(ArchiveCapabilitiesRequest))]
+[JsonSerializable(typeof(ArchiveCapabilitiesPayload))]
+internal sealed partial class AppJsonContext : JsonSerializerContext;
+
 /// <summary>Result of rebuilding a staged archive.</summary>
 internal sealed record ArchiveApplyPayload(bool Ok, bool Changed, string? Error = null);
 
@@ -528,6 +541,22 @@ internal sealed record ShareResultPayload(bool Ok, string? Error);
 
 /// <summary>Physical path of a temporary archive entry, or why it could not be extracted.</summary>
 internal sealed record ArchiveOpenPayload(string? Path, string? Error = null);
+
+/// <summary>Request for <c>fs.archive.capabilities</c>: the selected files to probe.</summary>
+internal sealed record ArchiveCapabilitiesRequest(IReadOnlyList<string> Paths);
+
+/// <summary>One input path and what the archive engine can do with it.</summary>
+internal sealed record ArchiveCapabilityEntry(
+    string Path,
+    bool IsArchive,
+    string Format,
+    bool Writable,
+    bool SupportsEncoding,
+    bool SupportsExtraction,
+    bool SupportsInPlace);
+
+/// <summary>Body for <c>fs.archive.capabilities</c>, in the order the paths were sent.</summary>
+internal sealed record ArchiveCapabilitiesPayload(IReadOnlyList<ArchiveCapabilityEntry> Entries);
 
 /// <summary>Selected paths and output options for <c>fs.operation.compress</c>.</summary>
 internal sealed record CompressRequest(

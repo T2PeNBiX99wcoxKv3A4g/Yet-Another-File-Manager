@@ -1,0 +1,198 @@
+//! Capability probing: header-only answers for supported, unsupported and split archives.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use tempfile::TempDir;
+use yafm_archive::format::{capabilities, Format};
+
+fn file(root: &TempDir, name: &str, bytes: &[u8]) -> PathBuf {
+    let path = root.path().join(name);
+    fs::write(&path, bytes).expect("a fixture file");
+    path
+}
+
+fn zip_magic() -> &'static [u8] {
+    b"PK\x03\x04"
+}
+
+#[test]
+fn a_zip_is_readable_writable_and_drainable() {
+    let root = TempDir::new().expect("a scratch folder");
+    let path = file(&root, "sample.zip", zip_magic());
+    let answer = capabilities(&path);
+
+    assert!(answer.is_archive);
+    assert_eq!("zip", answer.format);
+    assert!(answer.writable);
+    assert!(answer.supports_encoding);
+    assert!(answer.supports_extraction);
+    assert!(answer.supports_in_place);
+    assert!(Format::Zip.readable());
+    assert!(Format::Zip.supports_encoding());
+    assert_eq!("rockstar-img", Format::RockstarImg.id());
+    assert_eq!("unreal-pak", Format::UnrealPak.id());
+    assert_eq!("gamemaker", Format::GameMaker.id());
+}
+
+#[test]
+fn non_zip_extensions_are_not_claimed_as_editable() {
+    let root = TempDir::new().expect("a scratch folder");
+
+    let jar = file(&root, "library.jar", zip_magic());
+    let answer = capabilities(&jar);
+    assert!(answer.is_archive);
+    assert_eq!("zip", answer.format);
+    assert!(!answer.writable);
+    assert!(!answer.supports_in_place);
+    assert!(answer.supports_encoding);
+
+    let zipx = file(&root, "legacy.zipx", zip_magic());
+    let answer = capabilities(&zipx);
+    assert!(answer.is_archive);
+    assert!(!answer.writable);
+    assert!(!answer.supports_in_place);
+}
+
+#[test]
+fn modern_formats_are_readable_but_not_encoding_aware_or_drainable() {
+    let root = TempDir::new().expect("a scratch folder");
+
+    let seven = file(&root, "bundle.7z", b"7z\xBC\xAF\x27\x1C");
+    let answer = capabilities(&seven);
+    assert!(answer.is_archive);
+    assert_eq!("7z", answer.format);
+    assert!(!answer.writable);
+    assert!(!answer.supports_encoding);
+    assert!(answer.supports_extraction);
+    assert!(!answer.supports_in_place);
+
+    let rar = file(&root, "legacy.rar", b"Rar!\x1A\x07\x00");
+    let answer = capabilities(&rar);
+    assert!(answer.is_archive);
+    assert_eq!("rar", answer.format);
+    assert!(!answer.writable);
+    // The RAR reader leaves name decoding to UnRAR and never reads OpenOptions::codepage.
+    assert!(!answer.supports_encoding);
+    assert!(answer.supports_extraction);
+    assert!(!answer.supports_in_place);
+
+    let later = file(&root, "legacy.part2.rar", b"Rar!\x1A\x07\x00");
+    assert!(!capabilities(&later).is_archive);
+
+    let old_later = file(&root, "legacy.r00", b"Rar!\x1A\x07\x00");
+    assert!(!capabilities(&old_later).is_archive);
+}
+
+#[test]
+fn unknown_files_directories_and_detected_only_formats_are_not_archives() {
+    let root = TempDir::new().expect("a scratch folder");
+
+    let png = file(&root, "picture.png", b"\x89PNG\r\n\x1A\n");
+    let answer = capabilities(&png);
+    assert!(!answer.is_archive);
+    assert_eq!("unknown", answer.format);
+    assert!(!answer.writable);
+    assert!(!answer.supports_encoding);
+    assert!(!answer.supports_extraction);
+    assert!(!answer.supports_in_place);
+
+    assert!(!capabilities(root.path()).is_archive);
+    assert!(!capabilities(&root.path().join("missing.zip")).is_archive);
+
+    // ITOLITLS version 1, 0x28-byte primary header: detected as HXS but the reader refuses it.
+    let mut hxs = b"ITOLITLS".to_vec();
+    hxs.extend_from_slice(&1u32.to_le_bytes());
+    hxs.extend_from_slice(&0x28u32.to_le_bytes());
+    let hxs = file(&root, "help.hxs", &hxs);
+    assert!(!capabilities(&hxs).is_archive);
+}
+
+#[test]
+fn tar_and_compressed_tar_differ_only_in_place() {
+    let root = TempDir::new().expect("a scratch folder");
+
+    let mut tar = vec![0u8; 512];
+    tar[257..262].copy_from_slice(b"ustar");
+    let path = file(&root, "sample.tar", &tar);
+    let answer = capabilities(&path);
+    assert!(answer.is_archive);
+    assert_eq!("tar", answer.format);
+    assert!(!answer.writable);
+    assert!(!answer.supports_encoding);
+    assert!(answer.supports_extraction);
+    assert!(answer.supports_in_place);
+
+    let gzip = file(&root, "sample.tar.gz", &[0x1F, 0x8B]);
+    let answer = capabilities(&gzip);
+    assert!(answer.is_archive);
+    assert_eq!("gzip", answer.format);
+    assert!(!answer.writable);
+    assert!(answer.supports_extraction);
+    assert!(!answer.supports_in_place);
+}
+
+#[test]
+fn a_read_only_image_and_a_legacy_byte_name_image_are_detected() {
+    let root = TempDir::new().expect("a scratch folder");
+
+    let mut iso = vec![0u8; 0x8008];
+    iso[0x8001..0x8006].copy_from_slice(b"CD001");
+    let path = file(&root, "disc.iso", &iso);
+    let answer = capabilities(&path);
+    assert!(answer.is_archive);
+    assert_eq!("iso", answer.format);
+    assert!(!answer.writable);
+    assert!(answer.supports_encoding);
+    assert!(answer.supports_extraction);
+    assert!(!answer.supports_in_place);
+}
+
+#[test]
+fn a_short_first_part_of_a_tar_set_is_still_recognised_but_never_drained() {
+    let root = TempDir::new().expect("a scratch folder");
+
+    let mut tar = vec![0u8; 512];
+    tar[257..262].copy_from_slice(b"ustar");
+    let first = file(&root, "set.tar.001", &tar[..100]);
+    file(&root, "set.tar.002", &tar[100..]);
+
+    let answer = capabilities(&first);
+    assert!(answer.is_archive);
+    assert_eq!("tar", answer.format);
+    assert!(!answer.writable);
+    assert!(answer.supports_extraction);
+    assert!(!answer.supports_in_place);
+}
+
+#[test]
+fn split_sets_are_archives_but_read_only_and_never_drained() {
+    let root = TempDir::new().expect("a scratch folder");
+
+    let first = file(&root, "parts.zip.001", zip_magic());
+    file(&root, "parts.zip.002", b"rest");
+    let answer = capabilities(&first);
+    assert!(answer.is_archive);
+    assert_eq!("zip", answer.format);
+    assert!(!answer.writable);
+    assert!(!answer.supports_in_place);
+
+    let unknown_part = file(&root, "parts.zip.003", b"more");
+    assert!(!capabilities(&unknown_part).is_archive);
+
+    // WinZip's `volume.z01` + `volume.zip` set: the `.zip` is the entry point, but not editable.
+    file(&root, "volume.z01", zip_magic());
+    let last = file(&root, "volume.zip", b"rest");
+    let answer = capabilities(&last);
+    assert!(answer.is_archive);
+    assert_eq!("zip", answer.format);
+    assert!(!answer.writable);
+    assert!(!answer.supports_in_place);
+
+    // The `.z01` part carries the ZIP signature too, so it is detectable, but it is still a part.
+    let first_part = root.path().join("volume.z01");
+    let answer = capabilities(Path::new(&first_part));
+    assert!(answer.is_archive);
+    assert!(!answer.writable);
+    assert!(!answer.supports_in_place);
+}

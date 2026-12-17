@@ -71,6 +71,46 @@ internal static class Archives
         IsForced(path) || ExtensionLookup.Contains(Path.GetExtension(path.AsSpan()));
 
     /// <summary>
+    ///     Probes the actual archive capabilities of <paramref name="path" /> through the Rust engine.
+    ///     The signature decides the format, not the extension, so a forced or renamed archive still
+    ///     answers truthfully while a missing path, a directory or an unsupported file is not one.
+    /// </summary>
+    public static ArchiveCapabilities Describe(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return ArchiveCapabilities.None;
+
+        string full;
+        try
+        {
+            full = Path.GetFullPath(Environment.ExpandEnvironmentVariables(path));
+            if (Directory.Exists(full) || !File.Exists(full))
+                return ArchiveCapabilities.None;
+        }
+        catch
+        {
+            return ArchiveCapabilities.None;
+        }
+
+        return Try.Run(() => ArchiveEngine.Capabilities(full)).GetOrElse(_ => ArchiveCapabilities.None);
+    }
+
+    /// <summary>Answers one capability entry per input path, in the order the paths were given.</summary>
+    public static List<ArchiveCapabilityEntry> Capabilities(IReadOnlyList<string> paths)
+    {
+        var entries = new List<ArchiveCapabilityEntry>(paths.Count);
+
+        foreach (var path in paths)
+        {
+            var capabilities = Describe(path);
+            entries.Add(new(path ?? "", capabilities.IsArchive, capabilities.Format, capabilities.Writable,
+                capabilities.SupportsEncoding, capabilities.SupportsExtraction, capabilities.SupportsInPlace));
+        }
+
+        return entries;
+    }
+
+    /// <summary>
     ///     Legacy code pages tried when the archive does not say how its names are encoded. The order
     ///     matters: a tie keeps the earlier page, and the first page whose names read as clean text of
     ///     one script ends the search. The pages most archives use come first; CP866, the Russian DOS
@@ -398,7 +438,7 @@ internal static class Archives
         var listing = resolved.Listing ?? ArchiveEngine.List(resolved.ArchivePath, password,
             EngineCodePage(resolved.ArchivePath, resolved.CodePage, password));
 
-        return EngineList(archivePath, inner, resolved.Inner, listing);
+        return EngineList(archivePath, inner, resolved.Inner, listing, Describe(resolved.ArchivePath));
     }
 
     /// <summary>
@@ -407,7 +447,8 @@ internal static class Archives
     /// </summary>
     private static void EnsureReadable(string archivePath)
     {
-        if (!ArchiveEngine.IsSupported(archivePath) && !IsForced(archivePath))
+        if (!ArchiveEngine.IsSupported(archivePath) && !IsForced(archivePath)
+            && !ArchiveEngine.Capabilities(archivePath).IsArchive)
             throw new NotSupportedException(
                 $"{Localization.Get("that_archive_format_is_not_supported")}\n{Path.GetFileName(archivePath)}");
     }
@@ -420,7 +461,7 @@ internal static class Archives
     ///     never renamed, so every row has a unique path for selection, sorting and extraction.
     /// </summary>
     private static FsListPayload EngineList(string archivePath, string inner, string physicalInner,
-        ArchiveListing listing)
+        ArchiveListing listing, ArchiveCapabilities capabilities)
     {
         var prefix = physicalInner.Trim(Path.DirectorySeparatorChar).Replace('\\', '/');
         var children = Children(listing.Entries, prefix);
@@ -446,7 +487,7 @@ internal static class Archives
                 ? Path.GetDirectoryName(archivePath)
                 : VirtualPath(archivePath, parentInner, ""),
             entries, new(), null, new(),
-            new(), [], new(), listing.Encrypted);
+            new(), [], new(), listing.Encrypted, capabilities);
     }
 
     /// <summary>
@@ -856,7 +897,7 @@ internal static class Archives
                 ? Path.GetDirectoryName(archivePath)
                 : VirtualPath(archivePath, parentInner, ""),
             entries, new(), null, new(),
-            new(), [], new(), IsEncrypted(archivePath));
+            new(), [], new(), IsEncrypted(archivePath), Describe(archivePath));
         return true;
     }
 

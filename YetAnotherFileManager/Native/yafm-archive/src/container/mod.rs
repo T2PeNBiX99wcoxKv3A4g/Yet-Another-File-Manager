@@ -19,6 +19,7 @@ pub mod executable;
 pub mod ext;
 pub mod fat;
 pub mod flv;
+pub mod gamemaker;
 pub mod godot;
 pub mod hfs;
 pub mod hxs;
@@ -237,6 +238,7 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
         Format::Vpk => vpk::open(path, options),
         Format::UnityBundle => unity::open(path, options),
         Format::UnrealPak => unreal_pak::open(path, options),
+        Format::GameMaker => gamemaker::open(path, options),
         Format::IoStore => iostore::open(path, options),
         Format::Rpf => rpf::open(path, options),
         Format::Bsa => bsa::open(path, options),

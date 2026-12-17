@@ -24,6 +24,23 @@ internal sealed record ArchiveEntry(
 /// <summary>An archive's index in the order the container holds it, and whether a member is protected.</summary>
 internal sealed record ArchiveListing(IReadOnlyList<ArchiveEntry> Entries, bool Encrypted);
 
+/// <summary>
+///     What the Rust engine can do with one file, resolved from the file's signature and the
+///     readers actually wired into the engine rather than from its extension.
+/// </summary>
+/// <param name="Format">Lower-case engine format id such as <c>zip</c>, <c>7z</c> or <c>rockstar-img</c>.</param>
+internal sealed record ArchiveCapabilities(
+    bool IsArchive,
+    string Format,
+    bool Writable,
+    bool SupportsEncoding,
+    bool SupportsExtraction,
+    bool SupportsInPlace)
+{
+    /// <summary>What a missing, directory or unsupported path answers.</summary>
+    public static ArchiveCapabilities None { get; } = new(false, "unknown", false, false, false, false);
+}
+
 /// <summary>How far one member has been written: its bytes done out of its total.</summary>
 internal readonly record struct ArchiveProgress(long Done, long Total, string Name);
 
@@ -113,6 +130,24 @@ internal static class ArchiveEngine
         return extension.Equals(".001", StringComparison.OrdinalIgnoreCase)
             ? File.Exists(path)
             : Extensions.Contains(extension);
+    }
+
+    /// <summary>
+    ///     Probes the file's archive capabilities with a header read, without opening or listing the
+    ///     container. A missing, directory or unknown path answers <see cref="ArchiveCapabilities.None" />.
+    /// </summary>
+    public static ArchiveCapabilities Capabilities(string path)
+    {
+        using var document = JsonDocument.Parse(ArchiveNative.Capabilities(path));
+        var root = document.RootElement;
+
+        return new(
+            Flag(root, "isArchive"),
+            Text(root, "format") ?? "unknown",
+            Flag(root, "writable"),
+            Flag(root, "supportsEncoding"),
+            Flag(root, "supportsExtraction"),
+            Flag(root, "supportsInPlace"));
     }
 
     /// <summary>The archive's index, in the order the container holds it.</summary>
