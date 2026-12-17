@@ -74,6 +74,30 @@
             <Component Id="ShellMenuHelper" Directory="INSTALLFOLDER" Guid="*">
                 <File Id="YafmShellMenuExe" Source="$(var.SourceDir)\yafm-shellmenu.exe" KeyPath="yes" />
             </Component>
+            <!-- The FFmpeg runtime DLLs copied beside the executable by the FFmpeg.LGPL package.
+                 yafm_native.dll imports them and Windows resolves them from the executable's
+                 folder, so each one is its own component and stays installed with the app. -->
+            <Component Id="FfmpegAvcodec" Directory="INSTALLFOLDER" Guid="*">
+                <File Id="FfmpegAvcodecDll" Source="$(var.SourceDir)\avcodec-63.dll" KeyPath="yes" />
+            </Component>
+            <Component Id="FfmpegAvdevice" Directory="INSTALLFOLDER" Guid="*">
+                <File Id="FfmpegAvdeviceDll" Source="$(var.SourceDir)\avdevice-63.dll" KeyPath="yes" />
+            </Component>
+            <Component Id="FfmpegAvfilter" Directory="INSTALLFOLDER" Guid="*">
+                <File Id="FfmpegAvfilterDll" Source="$(var.SourceDir)\avfilter-12.dll" KeyPath="yes" />
+            </Component>
+            <Component Id="FfmpegAvformat" Directory="INSTALLFOLDER" Guid="*">
+                <File Id="FfmpegAvformatDll" Source="$(var.SourceDir)\avformat-63.dll" KeyPath="yes" />
+            </Component>
+            <Component Id="FfmpegAvutil" Directory="INSTALLFOLDER" Guid="*">
+                <File Id="FfmpegAvutilDll" Source="$(var.SourceDir)\avutil-61.dll" KeyPath="yes" />
+            </Component>
+            <Component Id="FfmpegSwresample" Directory="INSTALLFOLDER" Guid="*">
+                <File Id="FfmpegSwresampleDll" Source="$(var.SourceDir)\swresample-7.dll" KeyPath="yes" />
+            </Component>
+            <Component Id="FfmpegSwscale" Directory="INSTALLFOLDER" Guid="*">
+                <File Id="FfmpegSwscaleDll" Source="$(var.SourceDir)\swscale-10.dll" KeyPath="yes" />
+            </Component>
         </ComponentGroup>
     </Fragment>
 </Wix>

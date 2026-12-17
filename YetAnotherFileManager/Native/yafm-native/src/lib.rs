@@ -5,7 +5,9 @@
 //! the module and the buffers it hands out are released with [`yafm_free`]. Whole archives are the
 //! one job that has a set of entry points of its own: `archive_ffi` opens, lists, extracts and
 //! creates them on top of the `yafm-archive` engine. Picture thumbnails are decoded and encoded as
-//! WebP by the `yafm-media` engine through the single `yafm_thumbnail` export.
+//! WebP by the `yafm-media` engine through the single `yafm_thumbnail` export. Video probing,
+//! PNG frame thumbnails and progressive WebM streaming live in the `yafm-video` engine behind the
+//! `yafm_video_*` exports in `src/video.rs`.
 
 mod archive;
 mod archive_ffi;
@@ -13,6 +15,7 @@ mod gallery;
 mod seven;
 mod thumb;
 mod tree;
+mod video;
 
 /// Splits the `\0` separated paths a caller passes as one UTF-16 string.
 pub(crate) fn split_paths(joined: &str) -> Vec<&str> {

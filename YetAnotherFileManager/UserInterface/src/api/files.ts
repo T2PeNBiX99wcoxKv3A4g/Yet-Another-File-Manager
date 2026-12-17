@@ -312,7 +312,7 @@ export interface DirectoryMeta {
 /** How many entries one page of a listing carries. */
 export const PageSize = 400;
 
-/** The loopback WebSocket base of the native video player, or null when it cannot be started. */
+/** The loopback HTTP base of the native video transcode stream, or null when it cannot be started. */
 export async function liveVideoBase(): Promise<string | null> {
     try {
         const base = await dataBase();
@@ -328,6 +328,41 @@ export async function liveVideoBase(): Promise<string | null> {
     } catch {
         return null;
     }
+}
+
+/** What the loopback media server reports about one video file before streaming it. */
+export interface VideoInfo {
+    durationMs: number;
+    width: number;
+    height: number;
+    hasVideo: boolean;
+    hasAudio: boolean;
+    videoCodec: string | null;
+    audioCodec: string | null;
+}
+
+function mediaBase(base: string): string {
+    return base.replace(/\/+$/, "");
+}
+
+/** Reads the probe info of one video; null when the server cannot answer. */
+export async function fetchVideoInfo(base: string, path: string): Promise<VideoInfo | null> {
+    try {
+        const response = await fetch(
+            `${mediaBase(base)}/info?path=${encodeURIComponent(path)}`,
+            {cache: "no-store"});
+        return response.ok ? await response.json() as VideoInfo : null;
+    } catch {
+        return null;
+    }
+}
+
+/** Builds the WebM transcode stream URL starting at startMs, scaled to fit width x height. */
+export function videoStreamUrl(base: string, path: string, startMs = 0, width = 960, height = 540): string {
+    const start = Number.isFinite(startMs) ? Math.max(0, Math.round(startMs)) : 0;
+    const w = Number.isFinite(width) ? Math.max(1, Math.round(width)) : 960;
+    const h = Number.isFinite(height) ? Math.max(1, Math.round(height)) : 540;
+    return `${mediaBase(base)}/video?path=${encodeURIComponent(path)}&start=${start}&w=${w}&h=${h}`;
 }
 
 /** What Windows answered when a volume label was written. */

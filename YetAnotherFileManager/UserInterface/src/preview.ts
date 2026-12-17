@@ -27,6 +27,7 @@ const KindExtensions: Record<PreviewKind, Set<string>> = {
     video: new Set([
         ".mp4", ".m4v", ".mov", ".wmv", ".avi", ".mkv", ".webm", ".mpg", ".mpeg",
         ".3gp", ".3g2", ".ts", ".m2ts", ".mts", ".flv", ".ogv", ".asf", ".vob", ".rm", ".rmvb",
+        ".f4v", ".mxf", ".nut", ".dv", ".m1v", ".m2v", ".mpv", ".divx", ".xvid",
     ]),
     document: new Set([
         ".pdf", ".xps", ".oxps", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",

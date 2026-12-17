@@ -39,6 +39,8 @@ zip = { version = "9", default-features = false, features = [
 yafm-archive = { path = "../yafm-archive" }
 # The image engine: every picture format behind one C ABI, encoded as static or animated WebP.
 yafm-media = { path = "../yafm-media" }
+# The video engine: FFmpeg-backed probing, PNG thumbnails and progressive WebM (VP8 + Opus).
+yafm-video = { path = "../yafm-video" }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101", features = [

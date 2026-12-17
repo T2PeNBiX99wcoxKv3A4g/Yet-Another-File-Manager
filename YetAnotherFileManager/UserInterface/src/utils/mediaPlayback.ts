@@ -54,73 +54,14 @@ export function videoToggleAction(
     return mediaToggleAction(ended, paused, currentTime, duration);
 }
 
-export type NativeMediaPacket =
-    | {
-        kind: "frame";
-        epoch: number;
-        ptsMs: number;
-        width: number;
-        height: number;
-        offset: number;
-        byteLength: number;
-    }
-    | {
-        kind: "audio";
-        epoch: number;
-        ptsMs: number;
-        byteLength: number;
-        offset: number;
-    };
-
-/** Header layout: kind (1), epoch (8), ptsMs (8), then frame size or PCM byte count. */
-export const NativeFrameHeaderBytes = 25;
-export const NativeAudioHeaderBytes = 21;
-
-/** Parses one binary frame/audio packet from the native media WebSocket. */
-export function parseNativeMediaPacket(buffer: ArrayBuffer): NativeMediaPacket | null {
-    if (buffer.byteLength < 3)
-        return null;
-
-    const view = new DataView(buffer);
-    const kind = view.getUint8(0);
-
-    if (kind === 1) {
-        if (buffer.byteLength < NativeFrameHeaderBytes)
-            return null;
-
-        const width = view.getInt32(17, true);
-        const height = view.getInt32(21, true);
-        const byteLength = width * height * 4;
-        if (width <= 0 || height <= 0 || buffer.byteLength < NativeFrameHeaderBytes + byteLength)
-            return null;
-
-        return {
-            kind: "frame",
-            epoch: Number(view.getBigInt64(1, true)),
-            ptsMs: Number(view.getBigInt64(9, true)),
-            width,
-            height,
-            offset: NativeFrameHeaderBytes,
-            byteLength
-        };
-    }
-
-    if (kind === 2) {
-        if (buffer.byteLength < NativeAudioHeaderBytes)
-            return null;
-
-        const byteLength = view.getInt32(17, true);
-        if (byteLength <= 0 || buffer.byteLength < NativeAudioHeaderBytes + byteLength)
-            return null;
-
-        return {
-            kind: "audio",
-            epoch: Number(view.getBigInt64(1, true)),
-            ptsMs: Number(view.getBigInt64(9, true)),
-            byteLength,
-            offset: NativeAudioHeaderBytes
-        };
-    }
-
-    return null;
+/**
+ * Clamps a transcode stream start in milliseconds: never negative, and a known duration keeps the
+ * start just before the end so a seek near the end still yields frames.
+ */
+export function clampStreamStartMs(startMs: number, durationMs: number): number {
+    const start = Number.isFinite(startMs) ? Math.max(0, Math.round(startMs)) : 0;
+    const total = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0;
+    if (total > 0 && start >= total)
+        return Math.max(0, Math.round(total) - 100);
+    return start;
 }

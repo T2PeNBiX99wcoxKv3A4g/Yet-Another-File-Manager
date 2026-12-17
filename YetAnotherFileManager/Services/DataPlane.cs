@@ -13,7 +13,8 @@ namespace YetAnotherFileManager.Services;
 /// <summary>
 ///     The data the page asks for over <c>yafm://app/data/…</c>: folder pages, the gallery, the
 ///     history and recycle lists, thumbnails, PDF pages and media. Each route answers with the bytes
-///     it was asked for, so there is no second server, port or socket between the page and the host.
+///     it was asked for, so the page reads most content without a second server or port; the native
+///     video stream is the exception and runs on its own tokenized loopback server.
 /// </summary>
 internal static class DataPlane
 {
@@ -270,7 +271,7 @@ internal static class DataPlane
         return Block(block, etag is null ? null : $"ETag: {etag}");
     }
 
-    /// <summary>A backend image thumbnail as WebP or a shell video frame as PNG; cached by its ETag.</summary>
+    /// <summary>A backend image thumbnail as WebP or a video frame as PNG; cached by its ETag.</summary>
     private static async Task<PhotinoResourceResponse> ThumbnailAsync(QueryValues query)
     {
         var path = query["path"];
@@ -297,14 +298,9 @@ internal static class DataPlane
             : Bytes(bytes, "image/png", TimeSpan.FromDays(1));
     }
 
-    /// <summary>The loopback WebSocket base of the native video server, started on first use.</summary>
+    /// <summary>The loopback HTTP base of the native video server, started on first use.</summary>
     private static async Task<PhotinoResourceResponse> LiveAsync()
     {
-        // The fallback decoder uses Windows Media Foundation; elsewhere the page keeps its
-        // browser-native player and the native route is simply unavailable.
-        if (!OperatingSystem.IsWindows())
-            return AppSchemeHandler.Error(501, "Not Supported");
-
         var url = await LiveMediaServer.EnsureStartedAsync();
         return AppSchemeHandler.Text($"{{\"url\":\"{url}\"}}", "application/json; charset=utf-8");
     }

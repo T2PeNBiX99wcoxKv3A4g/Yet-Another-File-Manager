@@ -1,76 +1,42 @@
-using System.Buffers;
-using System.Buffers.Binary;
 using System.Globalization;
 using System.Net;
-using System.Net.WebSockets;
 using System.Security.Cryptography;
-using System.Runtime.Versioning;
-using System.Text;
-using System.Text.Json;
-using System.Threading.Channels;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Serilog;
+using YetAnotherFileManager.Interop;
 
 namespace YetAnotherFileManager.Services;
 
 /// <summary>
-///     A loopback-only WebSocket server that streams decoded frames and PCM audio from
-///     <see cref="NativeVideoSession" /> to the page's own player. It binds 127.0.0.1 on a random
-///     port, is started lazily on the first <c>data/live</c> request, and only answers requests that
-///     carry the per-run token in the path.
+///     A loopback-only HTTP server that exposes the native video decoder to the page: a probe
+///     endpoint returning the clip's metadata as JSON and a streaming endpoint returning WebM
+///     bytes. It binds 127.0.0.1 on a random port, is started lazily on the first
+///     <c>data/live</c> request, and only answers requests carrying the per-run token in the path.
 /// </summary>
-[SupportedOSPlatform("windows")]
 internal static class LiveMediaServer
 {
     private const int MaxSessions = 2;
+    private const int ChunkBytes = 64 * 1024;
+    private const int DefaultWidth = 960;
+    private const int DefaultHeight = 540;
 
     private static readonly SemaphoreSlim StartGate = new(1, 1);
     private static WebApplication? _app;
     private static string? _baseUrl;
     private static string? _token;
     private static int _sessions;
-    private static readonly Lock SessionGate = new();
-    private static readonly HashSet<NativeVideoSession> ActiveSessions = [];
-
-    /// <summary>Stops every active decoder while the window is in the background.</summary>
-    private static void PauseSessions()
-    {
-        List<NativeVideoSession> sessions;
-
-        lock (SessionGate)
-            sessions = [.. ActiveSessions];
-
-        foreach (var session in sessions)
-            session.Pause();
-    }
-
-    private static void RegisterSession(NativeVideoSession session)
-    {
-        lock (SessionGate)
-        {
-            ActiveSessions.Add(session);
-
-            if (!AppActivity.Instance.IsActive)
-                session.Pause();
-        }
-    }
-
-    private static void UnregisterSession(NativeVideoSession session)
-    {
-        lock (SessionGate)
-            ActiveSessions.Remove(session);
-    }
 
     /// <summary>Whether the loopback server has been started.</summary>
     public static bool Running => _app is not null;
 
-    /// <summary>The <c>ws://127.0.0.1:port/token</c> base; starts the server the first time it is asked for.</summary>
+    /// <summary>The <c>http://127.0.0.1:port/token</c> base; starts the server the first time it is asked for.</summary>
     public static async Task<string> EnsureStartedAsync()
     {
         var url = Volatile.Read(ref _baseUrl);
@@ -112,7 +78,6 @@ internal static class LiveMediaServer
         });
 
         var app = builder.Build();
-        app.UseWebSockets();
         app.Run(HandleAsync);
 
         try
@@ -141,12 +106,7 @@ internal static class LiveMediaServer
 
         _token = token;
         _app = app;
-        Volatile.Write(ref _baseUrl, $"ws://127.0.0.1:{port}/{token}");
-        AppActivity.Instance.Changed += active =>
-        {
-            if (!active)
-                PauseSessions();
-        };
+        Volatile.Write(ref _baseUrl, $"http://127.0.0.1:{port}/{token}");
         Log.Information("Live video server listening on loopback port {Port}", port);
     }
 
@@ -157,46 +117,22 @@ internal static class LiveMediaServer
             var token = Volatile.Read(ref _token);
             var path = context.Request.Path.Value ?? "";
 
-            if (token is null || !path.Equals($"/{token}/video", StringComparison.Ordinal))
+            if (token is null || !HttpMethods.IsGet(context.Request.Method))
             {
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
                 return;
             }
 
-            if (!OperatingSystem.IsWindows() || !context.WebSockets.IsWebSocketRequest)
-            {
+            if (path.Equals($"/{token}/info", StringComparison.Ordinal))
+                await HandleInfoAsync(context).ConfigureAwait(false);
+            else if (path.Equals($"/{token}/video", StringComparison.Ordinal))
+                await HandleVideoAsync(context).ConfigureAwait(false);
+            else
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
-                return;
-            }
-
-            var filePath = context.Request.Query["path"].ToString();
-            if (filePath.Length == 0 || !File.Exists(filePath))
-            {
-                context.Response.StatusCode = StatusCodes.Status404NotFound;
-                return;
-            }
-
-            if (Interlocked.Increment(ref _sessions) > MaxSessions)
-            {
-                Interlocked.Decrement(ref _sessions);
-                context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
-                return;
-            }
-
-            try
-            {
-                var width = int.TryParse(context.Request.Query["width"], NumberStyles.Integer,
-                    CultureInfo.InvariantCulture, out var parsedWidth) ? Math.Clamp(parsedWidth, 64, 640) : 640;
-                var height = int.TryParse(context.Request.Query["height"], NumberStyles.Integer,
-                    CultureInfo.InvariantCulture, out var parsedHeight) ? Math.Clamp(parsedHeight, 48, 640) : 360;
-
-                using var socket = await context.WebSockets.AcceptWebSocketAsync();
-                await RunSessionAsync(socket, filePath, width, height, context.RequestAborted);
-            }
-            finally
-            {
-                Interlocked.Decrement(ref _sessions);
-            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed the connection or the app cancelled the stream.
         }
         catch (Exception ex)
         {
@@ -206,246 +142,143 @@ internal static class LiveMediaServer
         }
     }
 
-    private static async Task RunSessionAsync(WebSocket socket, string path, int width, int height,
-        CancellationToken token)
+    private static async Task HandleInfoAsync(HttpContext context)
     {
-        // The decoder delivers frames and audio from its own thread; a single ordered queue drained
-        // by one writer task keeps every packet in order without blocking that decoder on the
-        // socket's send. The writer owns a rented buffer until it has sent it.
-        var queue = Channel.CreateUnbounded<Outgoing>(new UnboundedChannelOptions
+        var filePath = context.Request.Query["path"].ToString();
+        if (filePath.Length == 0)
         {
-            SingleReader = true,
-            AllowSynchronousContinuations = false
-        });
+            await WriteErrorAsync(context, StatusCodes.Status400BadRequest, "A path is required.")
+                .ConfigureAwait(false);
+            return;
+        }
 
-        using var sendStop = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var writer = DrainAsync(socket, queue.Reader, sendStop.Token);
-        NativeVideoSession? session = null;
+        if (!File.Exists(filePath))
+        {
+            await WriteErrorAsync(context, StatusCodes.Status404NotFound, "The file was not found.")
+                .ConfigureAwait(false);
+            return;
+        }
 
-        var buffer = new byte[4096];
-        using var incoming = new MemoryStream();
+        var probe = await Task.Run(() => RustNative.VideoProbe(filePath)).ConfigureAwait(false);
+        if (probe is null)
+        {
+            await WriteErrorAsync(context, StatusCodes.Status415UnsupportedMediaType,
+                "The video could not be probed.").ConfigureAwait(false);
+            return;
+        }
+
+        NoStore(context);
+        context.Response.ContentType = "application/json; charset=utf-8";
+        await context.Response.WriteAsync(probe, context.RequestAborted).ConfigureAwait(false);
+    }
+
+    private static async Task HandleVideoAsync(HttpContext context)
+    {
+        var query = context.Request.Query;
+        var filePath = query["path"].ToString();
+        if (filePath.Length == 0)
+        {
+            await WriteErrorAsync(context, StatusCodes.Status400BadRequest, "A path is required.")
+                .ConfigureAwait(false);
+            return;
+        }
+
+        if (!File.Exists(filePath))
+        {
+            await WriteErrorAsync(context, StatusCodes.Status404NotFound, "The file was not found.")
+                .ConfigureAwait(false);
+            return;
+        }
+
+        var startMs = ulong.TryParse(query["start"], NumberStyles.Integer, CultureInfo.InvariantCulture,
+            out var parsedStart) ? parsedStart : 0;
+        var width = int.TryParse(query["w"], NumberStyles.Integer, CultureInfo.InvariantCulture,
+            out var parsedWidth) ? Math.Clamp(parsedWidth, 64, 1920) : DefaultWidth;
+        var height = int.TryParse(query["h"], NumberStyles.Integer, CultureInfo.InvariantCulture,
+            out var parsedHeight) ? Math.Clamp(parsedHeight, 48, 1080) : DefaultHeight;
+
+        if (Interlocked.Increment(ref _sessions) > MaxSessions)
+        {
+            Interlocked.Decrement(ref _sessions);
+            await WriteErrorAsync(context, StatusCodes.Status429TooManyRequests,
+                "Too many video streams are open.").ConfigureAwait(false);
+            return;
+        }
 
         try
         {
-            session = new NativeVideoSession(path, width, height,
-                (duration, frameWidth, frameHeight, hasAudio) => SendText(queue.Writer,
-                    string.Create(CultureInfo.InvariantCulture,
-                        $"{{\"type\":\"ready\",\"duration\":{duration:0.###},\"width\":{frameWidth},\"height\":{frameHeight},\"hasAudio\":{(hasAudio ? "true" : "false")}}}")),
-                (epoch, ptsMs, rgba, frameWidth, frameHeight) =>
-                    SendFrame(queue.Writer, epoch, ptsMs, rgba, frameWidth, frameHeight),
-                (epoch, ptsMs, pcm) => SendAudio(queue.Writer, epoch, ptsMs, pcm),
-                epoch => SendText(queue.Writer,
-                    string.Create(CultureInfo.InvariantCulture,
-                        $"{{\"type\":\"end\",\"epoch\":{epoch}}}")),
-                message => SendText(queue.Writer,
-                    "{\"type\":\"error\",\"message\":\"" + JsonEncodedText.Encode(message).ToString() + "\"}"));
+            var (handle, error) = await Task.Run(() =>
+                RustNative.VideoStreamOpen(filePath, startMs, width, height)).ConfigureAwait(false);
 
-            RegisterSession(session);
-
-            while (socket.State == WebSocketState.Open)
+            if (handle == IntPtr.Zero)
             {
-                var result = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), token);
-                if (result.MessageType == WebSocketMessageType.Close)
-                    break;
-
-                incoming.Write(buffer, 0, result.Count);
-                if (!result.EndOfMessage)
-                    continue;
-
-                var text = Encoding.UTF8.GetString(incoming.GetBuffer(), 0, (int)incoming.Length);
-                incoming.SetLength(0);
-
-                if (result.MessageType != WebSocketMessageType.Text)
-                    continue;
-
-                if (!HandleCommand(session!, text))
-                    break;
+                await WriteErrorAsync(context, StatusCodes.Status415UnsupportedMediaType,
+                    error ?? "The video stream could not be opened.").ConfigureAwait(false);
+                return;
             }
-        }
-        catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or JsonException)
-        {
-            // The page closed the socket or the connection dropped; the decoder is stopped below.
-        }
-        catch (Exception ex)
-        {
-            Log.Debug(ex, "Live video session ended with an error");
-        }
-        finally
-        {
-            if (session is not null)
-            {
-                UnregisterSession(session);
-                session.Dispose();
-            }
-
-            // Let the writer send what the decoder already handed over, in order, before closing.
-            queue.Writer.TryComplete();
 
             try
             {
-                await writer.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
-            }
-            catch
-            {
-                // A stalled peer: cancel the pending send so the writer can finish and release buffers.
-                sendStop.Cancel();
+                NoStore(context);
+                context.Response.ContentType = "video/webm";
+                context.Response.Headers.AcceptRanges = "none";
+                context.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
 
-                try
+                // The callback may fire while the decoder is blocked or before the stream task
+                // starts; cancel is safe to repeat and wakes a blocked read. Disposing the
+                // registration before the finally closes the handle keeps the callback from racing
+                // the free.
+                using var abort = context.RequestAborted.Register(() => RustNative.VideoStreamCancel(handle));
+
+                await Task.Run(async () =>
                 {
-                    await writer;
-                }
-                catch
-                {
-                    // The writer only ends on cancellation here; the socket is closed below.
-                }
-            }
+                    var buffer = new byte[ChunkBytes];
 
-            try
-            {
-                if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
-                    await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "", CancellationToken.None);
-            }
-            catch
-            {
-                // The peer may already be gone.
-            }
-        }
-    }
+                    while (true)
+                    {
+                        var read = RustNative.VideoStreamRead(handle, buffer);
+                        if (read == 0)
+                            break;
 
-    private readonly record struct Outgoing(byte[] Buffer, int Length, WebSocketMessageType Type, bool Pooled);
+                        if (read < 0)
+                        {
+                            if (!context.RequestAborted.IsCancellationRequested)
+                                Log.Debug("Native video stream stopped with {Status}", read);
+                            break;
+                        }
 
-    /// <summary>One writer sends every packet in the order it was queued.</summary>
-    private static async Task DrainAsync(WebSocket socket, ChannelReader<Outgoing> reader, CancellationToken token)
-    {
-        await foreach (var message in reader.ReadAllAsync())
-        {
-            try
-            {
-                await socket.SendAsync(new ArraySegment<byte>(message.Buffer, 0, message.Length), message.Type,
-                    true, token);
-            }
-            catch
-            {
-                // A closed socket is noticed by the receive loop, which disposes the decoder.
+                        await context.Response.Body.WriteAsync(buffer.AsMemory(0, read), context.RequestAborted)
+                            .ConfigureAwait(false);
+                        await context.Response.Body.FlushAsync(context.RequestAborted).ConfigureAwait(false);
+                    }
+                }).ConfigureAwait(false);
             }
             finally
             {
-                if (message.Pooled)
-                    ArrayPool<byte>.Shared.Return(message.Buffer);
+                RustNative.VideoStreamClose(handle);
             }
         }
-    }
-
-    /// <summary>Applies one command from the page; false means the session should end.</summary>
-    private static bool HandleCommand(NativeVideoSession session, string text)
-    {
-        using var document = JsonDocument.Parse(text);
-        var root = document.RootElement;
-        if (root.ValueKind != JsonValueKind.Object)
-            return true;
-
-        if (!root.TryGetProperty("type", out var typeElement) || typeElement.ValueKind != JsonValueKind.String)
-            return true;
-
-        switch (typeElement.GetString())
+        finally
         {
-            case "play":
-                session.Play();
-                return true;
-            case "pause":
-                session.Pause();
-                return true;
-            case "seek":
-                if (root.TryGetProperty("t", out var tElement) &&
-                    tElement.ValueKind == JsonValueKind.Number &&
-                    tElement.TryGetDouble(out var seconds))
-                {
-                    var epoch = root.TryGetProperty("epoch", out var epochElement) &&
-                                epochElement.ValueKind == JsonValueKind.Number &&
-                                epochElement.TryGetInt64(out var parsedEpoch)
-                        ? parsedEpoch
-                        : 0;
-                    session.Seek(seconds, epoch);
-                }
-
-                return true;
-            case "close":
-                return false;
-            default:
-                return true;
+            Interlocked.Decrement(ref _sessions);
         }
     }
 
-    private static void SendText(ChannelWriter<Outgoing> output, string text)
+    /// <summary>Marks every response no-store and readable by the app's own scheme origin.</summary>
+    private static void NoStore(HttpContext context)
     {
-        var bytes = Encoding.UTF8.GetBytes(text);
-        output.TryWrite(new Outgoing(bytes, bytes.Length, WebSocketMessageType.Text, false));
+        context.Response.Headers.CacheControl = "no-store";
+        context.Response.Headers.AccessControlAllowOrigin = "*";
     }
 
-    internal const int FrameHeaderBytes = 25;
-    internal const int AudioHeaderBytes = 21;
-
-    /// <summary>Writes kind=1, epoch, pts, width and height into a frame packet header.</summary>
-    internal static void WriteFrameHeader(Span<byte> packet, long epoch, long ptsMs, int width, int height)
+    private static async Task WriteErrorAsync(HttpContext context, int status, string message)
     {
-        packet[0] = 1;
-        BinaryPrimitives.WriteInt64LittleEndian(packet[1..], epoch);
-        BinaryPrimitives.WriteInt64LittleEndian(packet[9..], ptsMs);
-        BinaryPrimitives.WriteInt32LittleEndian(packet[17..], width);
-        BinaryPrimitives.WriteInt32LittleEndian(packet[21..], height);
-    }
+        if (context.Response.HasStarted)
+            return;
 
-    /// <summary>Writes kind=2, epoch, pts and PCM byte count into an audio packet header.</summary>
-    internal static void WriteAudioHeader(Span<byte> packet, long epoch, long ptsMs, int length)
-    {
-        packet[0] = 2;
-        BinaryPrimitives.WriteInt64LittleEndian(packet[1..], epoch);
-        BinaryPrimitives.WriteInt64LittleEndian(packet[9..], ptsMs);
-        BinaryPrimitives.WriteInt32LittleEndian(packet[17..], length);
-    }
-
-    private static void SendFrame(ChannelWriter<Outgoing> output, long epoch, long ptsMs, byte[] rgba,
-        int width, int height)
-    {
-        var length = FrameHeaderBytes + rgba.Length;
-        var packet = ArrayPool<byte>.Shared.Rent(length);
-
-        try
-        {
-            WriteFrameHeader(packet, epoch, ptsMs, width, height);
-            Buffer.BlockCopy(rgba, 0, packet, FrameHeaderBytes, rgba.Length);
-
-            if (output.TryWrite(new Outgoing(packet, length, WebSocketMessageType.Binary, true)))
-                return;
-        }
-        catch
-        {
-            // A callback must never unwind into the decoder thread.
-        }
-
-        // The queue is closed or could not take the packet, so the rented buffer goes back now.
-        ArrayPool<byte>.Shared.Return(packet);
-    }
-
-    private static void SendAudio(ChannelWriter<Outgoing> output, long epoch, long ptsMs, byte[] pcm)
-    {
-        var length = AudioHeaderBytes + pcm.Length;
-        var packet = ArrayPool<byte>.Shared.Rent(length);
-
-        try
-        {
-            WriteAudioHeader(packet, epoch, ptsMs, pcm.Length);
-            Buffer.BlockCopy(pcm, 0, packet, AudioHeaderBytes, pcm.Length);
-
-            if (output.TryWrite(new Outgoing(packet, length, WebSocketMessageType.Binary, true)))
-                return;
-        }
-        catch
-        {
-            // See SendFrame.
-        }
-
-        ArrayPool<byte>.Shared.Return(packet);
+        context.Response.StatusCode = status;
+        context.Response.ContentType = "text/plain; charset=utf-8";
+        NoStore(context);
+        await context.Response.WriteAsync(message, context.RequestAborted).ConfigureAwait(false);
     }
 }
-

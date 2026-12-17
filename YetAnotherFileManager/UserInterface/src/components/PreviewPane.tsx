@@ -45,7 +45,7 @@ interface PreviewPaneProps {
     onWidthCommit?: (width: number) => void;
     /** Open or closed; the width animates instead of the pane disappearing. */
     open?: boolean;
-    /** The host platform; the native fallback player decodes through Windows Media Foundation. */
+    /** The host platform; the native fallback player streams a transcode from the host's FFmpeg backend. */
     platform?: string;
     /** Play audio in video previews; off keeps previews muted until the user uses the volume control. */
     videoAudio: boolean;
@@ -57,7 +57,11 @@ interface PreviewPaneProps {
     emptyNote?: string;
 }
 
-const VideoExtensions = new Set(["mp4", "webm", "mkv", "mov", "m4v", "avi", "wmv", "ogv"]);
+const VideoExtensions = new Set([
+    "mp4", "webm", "mkv", "mov", "m4v", "avi", "wmv", "ogv",
+    "mpg", "mpeg", "3gp", "3g2", "ts", "m2ts", "mts", "flv", "asf", "vob",
+    "rm", "rmvb", "f4v", "mxf", "nut", "dv", "m1v", "m2v", "mpv", "divx", "xvid",
+]);
 const AudioExtensions = new Set(["mp3", "m4a", "wav", "flac", "ogg", "oga", "aac"]);
 /**
  * The pictures the details pane knows about. Every format is decoded by the backend into a WebP
@@ -90,9 +94,9 @@ export function PreviewPane({
     const audioAutoplay = settings?.previewAudioAutoplay ?? false;
     const [nativeMedia, setNativeMedia] = useState<string | null>(null);
     const [videoFailed, setVideoFailed] = useState(false);
-    // The fallback decodes through Media Foundation, so only Windows can play what the browser
-    // cannot. Elsewhere a failed video stays a poster instead of opening a player that cannot work.
-    const nativeVideo = platform === "windows";
+    // The fallback streams a transcode from the host's FFmpeg backend, which runs on Windows and
+    // Linux. An unknown platform a failed video stays a poster instead of opening a dead player.
+    const nativeVideo = platform === "windows" || platform === "linux";
     const [playing, setPlaying] = useState(false);
     const [videoHover, setVideoHover] = useState(false);
     const [duration, setDuration] = useState(0);

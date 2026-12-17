@@ -45,7 +45,7 @@ Priority: optional
 Architecture: amd64
 Maintainer: yukiyosanako <yukiyosanako@users.noreply.github.com>
 Installed-Size: $(du -sk "$stage" | cut -f1)
-Depends: libgtk-3-0 | libgtk-3-0t64, libwebkit2gtk-4.1-0, libnotify4, libicu72 | libicu74 | libicu76, libssl3 | libssl3t64, zlib1g, libkrb5-3, fontconfig, libfreetype6
+Depends: libgtk-3-0 | libgtk-3-0t64, libwebkit2gtk-4.1-0, libnotify4, libicu72 | libicu74 | libicu76, libssl3 | libssl3t64, zlib1g, libkrb5-3, fontconfig, libfreetype6, libavformat61 | libavformat62 | libavformat63 | ffmpeg, libavcodec61 | libavcodec62 | libavcodec63 | ffmpeg, libswscale8 | libswscale9 | libswscale10 | ffmpeg, libswresample5 | libswresample6 | libswresample7 | ffmpeg
 Recommends: wl-clipboard, xclip
 Homepage: https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager
 Description: Tabbed file manager with previews, a gallery and a recycle bin

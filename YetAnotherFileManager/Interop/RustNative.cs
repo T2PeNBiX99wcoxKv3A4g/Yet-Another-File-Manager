@@ -37,6 +37,20 @@ internal static unsafe class RustNative
     private static readonly MeasureDelegate MeasureNative;
     private static readonly DeleteDelegate DeleteNative;
     private static readonly ThumbnailDelegate ThumbnailNative;
+    // The video exports are resolved on first use so unrelated native features keep working with
+    // a library built before they were added, and a missing export still throws when called.
+    private static readonly Lazy<VideoProbeDelegate> VideoProbeNative =
+        new(() => Resolve<VideoProbeDelegate>(Library, "yafm_video_probe"));
+    private static readonly Lazy<VideoThumbnailDelegate> VideoThumbnailNative =
+        new(() => Resolve<VideoThumbnailDelegate>(Library, "yafm_video_thumbnail"));
+    private static readonly Lazy<VideoStreamOpenDelegate> VideoStreamOpenNative =
+        new(() => Resolve<VideoStreamOpenDelegate>(Library, "yafm_video_stream_open"));
+    private static readonly Lazy<VideoStreamReadDelegate> VideoStreamReadNative =
+        new(() => Resolve<VideoStreamReadDelegate>(Library, "yafm_video_stream_read"));
+    private static readonly Lazy<VideoStreamCancelDelegate> VideoStreamCancelNative =
+        new(() => Resolve<VideoStreamCancelDelegate>(Library, "yafm_video_stream_cancel"));
+    private static readonly Lazy<VideoStreamCloseDelegate> VideoStreamCloseNative =
+        new(() => Resolve<VideoStreamCloseDelegate>(Library, "yafm_video_stream_close"));
 
     /// <summary>
     ///     The loaded helper. One load serves every entry point, so a second interop class asks for
@@ -150,6 +164,164 @@ internal static unsafe class RustNative
         finally
         {
             FreeBufferNative(result, length);
+        }
+    }
+
+    /// <summary>
+    ///     A PNG thumbnail of a video, drawn by the native decoder, or null when the file cannot
+    ///     be decoded.
+    /// </summary>
+    public static byte[]? VideoThumbnail(string path, int size)
+    {
+        byte* result = null;
+        nuint length = 0;
+
+        fixed (char* pointer = path)
+        {
+            var status = VideoThumbnailNative.Value((ushort*)pointer, (nuint)path.Length, (uint)size, out result,
+                out length);
+
+            if (status != 0 || result is null || length == 0)
+            {
+                if (result is not null)
+                    FreeBufferNative(result, length);
+
+                return null;
+            }
+        }
+
+        try
+        {
+            return new ReadOnlySpan<byte>(result, (int)length).ToArray();
+        }
+        finally
+        {
+            FreeBufferNative(result, length);
+        }
+    }
+
+    /// <summary>
+    ///     The video's metadata as UTF-8 JSON (<c>durationMs</c>, <c>width</c>, <c>height</c>,
+    ///     <c>hasVideo</c>, <c>hasAudio</c>, <c>videoCodec</c>, <c>audioCodec</c>), or null when
+    ///     the native decoder cannot probe it.
+    /// </summary>
+    public static string? VideoProbe(string path)
+    {
+        byte* result = null;
+        nuint length = 0;
+
+        fixed (char* pointer = path)
+        {
+            var status = VideoProbeNative.Value((ushort*)pointer, (nuint)path.Length, out result, out length);
+
+            if (status != 0 || result is null || length == 0)
+            {
+                if (result is not null)
+                    FreeBufferNative(result, length);
+
+                return null;
+            }
+        }
+
+        try
+        {
+            return Encoding.UTF8.GetString(new ReadOnlySpan<byte>(result, (int)length));
+        }
+        finally
+        {
+            FreeBufferNative(result, length);
+        }
+    }
+
+    /// <summary>
+    ///     Opens a native WebM video stream from <paramref name="startMs" /> scaled inside the given
+    ///     bounds. The handle is non-zero on success; otherwise the error carries the decoder's
+    ///     message.
+    /// </summary>
+    public static (IntPtr Handle, string? Error) VideoStreamOpen(string path, ulong startMs, int maxWidth,
+        int maxHeight)
+    {
+        byte* error = null;
+        nuint errorLength = 0;
+        IntPtr handle = IntPtr.Zero;
+
+        fixed (char* pointer = path)
+        {
+            var status = VideoStreamOpenNative.Value((ushort*)pointer, (nuint)path.Length, startMs,
+                (uint)Math.Max(0, maxWidth), (uint)Math.Max(0, maxHeight), &handle, &error, &errorLength);
+            var message = TakeError(ref error, ref errorLength);
+
+            if (status == 0 && handle != IntPtr.Zero)
+                return (handle, null);
+
+            if (handle != IntPtr.Zero)
+            {
+                VideoStreamCloseNative.Value(handle);
+                handle = IntPtr.Zero;
+            }
+
+            return (IntPtr.Zero, message ?? $"The native video stream failed with {status}.");
+        }
+    }
+
+    /// <summary>
+    ///     Reads the next chunk of a native video stream into <paramref name="buffer" />. Returns the
+    ///     number of bytes read: 0 at the end of the stream, or a negative error code. Blocks until
+    ///     data is ready, the stream ends, or <see cref="VideoStreamCancel" /> is called.
+    /// </summary>
+    public static int VideoStreamRead(IntPtr handle, byte[] buffer)
+    {
+        if (handle == IntPtr.Zero || buffer.Length == 0)
+            return 0;
+
+        nuint read = 0;
+
+        fixed (byte* pointer = buffer)
+        {
+            var status = VideoStreamReadNative.Value(handle, pointer, (nuint)buffer.Length, &read);
+
+            return status switch
+            {
+                < 0 => status,
+                0 => 0,
+                1 => read > (nuint)buffer.Length ? buffer.Length : (int)read,
+                _ => -1
+            };
+        }
+    }
+
+    /// <summary>Cancels a blocked <see cref="VideoStreamRead" />; safe to call from any thread.</summary>
+    public static void VideoStreamCancel(IntPtr handle)
+    {
+        if (handle != IntPtr.Zero)
+            VideoStreamCancelNative.Value(handle);
+    }
+
+    /// <summary>Releases a native video stream handle. Call once, after reading has stopped.</summary>
+    public static void VideoStreamClose(IntPtr handle)
+    {
+        if (handle != IntPtr.Zero)
+            VideoStreamCloseNative.Value(handle);
+    }
+
+    /// <summary>Takes ownership of a native UTF-8 error buffer and frees it.</summary>
+    private static string? TakeError(ref byte* pointer, ref nuint length)
+    {
+        if (pointer is null)
+            return null;
+
+        var data = pointer;
+        var size = length;
+        pointer = null;
+        length = 0;
+
+        try
+        {
+            return size == 0 ? null : Encoding.UTF8.GetString(new ReadOnlySpan<byte>(data, (int)size));
+        }
+        finally
+        {
+            FreeBufferNative(data, size);
         }
     }
 
@@ -433,4 +605,26 @@ internal static unsafe class RustNative
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int ThumbnailDelegate(ushort* path, nuint pathLength, uint size, out byte* result,
         out nuint length);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int VideoProbeDelegate(ushort* path, nuint pathLength, out byte* result,
+        out nuint length);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int VideoThumbnailDelegate(ushort* path, nuint pathLength, uint size, out byte* result,
+        out nuint length);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int VideoStreamOpenDelegate(ushort* path, nuint pathLength, ulong startMs,
+        uint maxWidth, uint maxHeight, IntPtr* handle, byte** error, nuint* errorLength);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int VideoStreamReadDelegate(IntPtr handle, byte* buffer, nuint bufferLength,
+        nuint* read);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void VideoStreamCancelDelegate(IntPtr handle);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void VideoStreamCloseDelegate(IntPtr handle);
 }

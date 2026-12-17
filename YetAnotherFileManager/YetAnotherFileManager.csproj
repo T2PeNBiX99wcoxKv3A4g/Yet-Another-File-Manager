@@ -81,6 +81,9 @@
         <PackageReference Include="Serilog.Sinks.File" Version="8.*" />
         <!-- Enumerates the installed font families for the settings page (Windows only). -->
         <PackageReference Include="System.Drawing.Common" Version="11.*" />
+        <!-- The LGPL FFmpeg build the native video engine links against; its targets copy the runtime
+             DLLs beside the app, and the path property feeds FFMPEG_DIR to the Rust build. -->
+        <PackageReference Include="FFmpeg.LGPL" Version="20261217.1.0" GeneratePathProperty="true" />
     </ItemGroup>
 
     <ItemGroup>
@@ -151,6 +154,18 @@
         <None Include="..\installer\windows\yafm.cmd" Link="yafm.cmd" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     </ItemGroup>
 
+    <!-- FFmpeg.LGPL places its DLLs under runtimes/win-x64/native, which a framework-dependent build
+         leaves in a runtimes subfolder. The Rust helper is extracted to its own folder and loaded by
+         path, so Windows resolves its imports from the executable's folder: copy the DLLs beside the
+         app for both build and publish outputs (the MSI installs them there). -->
+    <ItemGroup Condition="'$(PkgFFmpeg_LGPL)' != '' and $([MSBuild]::IsOSPlatform('Windows'))">
+        <None Include="$(PkgFFmpeg_LGPL)\build\native\bin\*.dll" Link="%(Filename)%(Extension)">
+            <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+            <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+            <Visible>false</Visible>
+        </None>
+    </ItemGroup>
+
     <!-- Rust handles bulk filesystem work: the gallery scan, ZIP creation, measuring and deleting
          trees. The library is required, so the build stops when cargo is missing or the crate does
          not compile, and the library is embedded in the assembly. -->
@@ -171,9 +186,15 @@
     </PropertyGroup>
 
     <!-- A machine without a linker cannot run cargo; scripts/build-native.ps1 builds the DLL with the
-         MSVC and SDK it finds, and SkipNativeBuild then keeps this target out of the way. -->
+         MSVC and SDK it finds, and SkipNativeBuild then keeps this target out of the way. On Windows
+         yafm-video binds against the headers and import libraries of the FFmpeg.LGPL package; Linux
+         discovers the system FFmpeg development libraries through pkg-config. -->
     <Target Name="BuildRustNative" BeforeTargets="PrepareResources" Condition="Exists('$(RustManifest)') and '$(SkipNativeBuild)' != 'true'">
-        <Exec Command="&quot;$(CargoCommand)&quot; build --release --manifest-path &quot;$(RustManifest)&quot;" />
+        <Exec Command="&quot;$(CargoCommand)&quot; build --release --manifest-path &quot;$(RustManifest)&quot;"
+              Condition="$([MSBuild]::IsOSPlatform('Windows'))"
+              EnvironmentVariables="FFMPEG_DIR=$(PkgFFmpeg_LGPL)\build\native" />
+        <Exec Command="&quot;$(CargoCommand)&quot; build --release --manifest-path &quot;$(RustManifest)&quot;"
+              Condition="!$([MSBuild]::IsOSPlatform('Windows'))" />
     </Target>
 
     <!-- Cargo produces the library for this host; the embedded resource is added before the
@@ -195,6 +216,15 @@
 
     <Target Name="CopyRustShellMenuOnPublish" AfterTargets="Publish" Condition="'$(OS)' == 'Windows_NT' and Exists('$(RustReleaseDir)/yafm-shellmenu.exe')">
         <Copy SourceFiles="$(RustReleaseDir)/yafm-shellmenu.exe" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+    </Target>
+
+    <!-- Single-file publish folds NuGet native assets into the executable; the FFmpeg DLLs must stay
+         loose beside it so the Rust helper finds them and the MSI can install them. -->
+    <Target Name="CopyFfmpegOnPublish" AfterTargets="Publish" Condition="'$(OS)' == 'Windows_NT' and '$(PkgFFmpeg_LGPL)' != ''">
+        <ItemGroup>
+            <FfmpegRuntimeDll Include="$(PkgFFmpeg_LGPL)\build\native\bin\*.dll" />
+        </ItemGroup>
+        <Copy SourceFiles="@(FfmpegRuntimeDll)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
     </Target>
 
 </Project>

@@ -48,8 +48,10 @@ A desktop file manager with tabs, archives, tags and a gallery in one window.
 - **A picker for scripts** — `yafm --pick-folder` or `--pick-file` instead of a shell dialog.
 - **Image previews** — all image thumbnails and previews are decoded by the Rust `yafm-media`
   backend and served as static or animated WebP, including SVG/SVGZ, AVIF/HEIC and animated
-  GIF/APNG/WebP. No system image decoder is used; video and audio still play through the native
-  WebView (`<video>`/`<audio>`, with a Windows Media Foundation fallback).
+  GIF/APNG/WebP. No system image decoder is used. Video frames and formats the web view cannot
+  play are handled by the Rust `yafm-video` FFmpeg backend (`libavformat`, `libavcodec`,
+  `libswscale`, `libswresample`, with hardware decoding where available), which transcodes them to
+  WebM streamed over loopback HTTP to a real `<video>` element. Audio plays directly in the web view.
 - **Fast** — a small index per folder (or one central database), lazy shell icons, and a Rust helper
   for the bulk work.
 
@@ -61,11 +63,12 @@ A desktop file manager with tabs, archives, tags and a gallery in one window.
   interface. It is presentation only and exchanges JSON messages with the C# side.
 - **Photino.NET** — the desktop shell. The web view comes from the system: WebView2 on Windows,
   WebKitGTK on Linux.
-- **Rust** (`Native/yafm-native` and `Native/yafm-media`) — `yafm-native` covers the gallery scan,
-  archives (ZIP/7z creation and the archive ABI), and measuring or deleting a tree; `yafm-media`
-  owns all image decoding and encodes thumbnails as static or animated WebP. Both are part of the
-  build: cargo compiles them, the build fails without them, and the app does not start without the
-  library.
+- **Rust** (`Native/yafm-native`, `Native/yafm-media` and `Native/yafm-video`) — `yafm-native`
+  covers the gallery scan, archives (ZIP/7z creation and the archive ABI), and measuring or
+  deleting a tree; `yafm-media` owns all image decoding and encodes thumbnails as static or
+  animated WebP; `yafm-video` probes videos, draws poster frames and streams WebM transcodes.
+  All are part of the build: cargo compiles them, the build fails without them, and the app does
+  not start without the library.
 
 ## Install
 
@@ -125,10 +128,14 @@ The dev server forwards `/data` to the data server a Debug build starts on port 
 its data share one origin. Set `YAFM_DEV_PORT` for both the dev server and the app when that port is
 already taken; the app stops with a message naming the port otherwise.
 
-A Release build starts no local server: the interface, the page's calls and its data are answered by
-the app itself over its own `yafm://` scheme, and there is no port or socket to find.
+A Release build starts no local server for the interface: the interface, the page's calls and its
+data are answered by the app itself over its own `yafm://` scheme. A loopback HTTP port opens only
+when the FFmpeg video fallback streams a transcode.
 
-Cargo is required; the build stops without it. The website and its documentation live in `Site`:
+Cargo is required; the build stops without it. On Windows FFmpeg headers, import libraries and
+runtime DLLs come from the `FFmpeg.LGPL` NuGet package; Linux builds need the FFmpeg development
+libraries discoverable through pkg-config and `libclang` for bindgen. The website and its
+documentation live in `Site`:
 
 ```bash
 cd Site

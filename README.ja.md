@@ -48,8 +48,10 @@
 - **スクリプト用のピッカー** — シェルのダイアログの代わりに `yafm --pick-folder` / `--pick-file`。
 - **画像プレビュー** — すべての画像サムネイルとプレビューは Rust の `yafm-media` バックエンドが
   デコードし、静止またはアニメーションの WebP として返します（SVG/SVGZ、AVIF/HEIC、アニメーション
-  GIF/APNG/WebP を含む）。OS の画像デコーダーは使いません。動画と音声は従来どおりネイティブ Web
-  ビューで再生します（`<video>`/`<audio>`、Windows では Media Foundation のフォールバックあり）。
+  GIF/APNG/WebP を含む）。OS の画像デコーダーは使いません。動画フレームと Web ビューが再生できない
+  形式は Rust の FFmpeg バックエンド `yafm-video`（`libavformat`、`libavcodec`、`libswscale`、
+  `libswresample` と利用可能なハードウェアデコード）が処理し、ループバック HTTP で WebM に
+  トランスコードして実際の `<video>` 要素で再生します。音声は Web ビューで直接再生します。
 - **速さ** — フォルダーごとの小さなインデックス（または中央データベース）、遅延読み込みのアイコン、
   まとまった処理を受け持つ Rust ヘルパー。
 
@@ -60,10 +62,11 @@
   C# 側と JSON メッセージでやり取りします。
 - **Photino.NET** — デスクトップシェル。Web ビューは OS のものを使います（Windows は WebView2、
   Linux は WebKitGTK）。
-- **Rust**（`Native/yafm-native` と `Native/yafm-media`） — `yafm-native` がギャラリーの走査、
-  アーカイブ（ZIP/7z の作成とアーカイブ ABI）、ツリーの計測と削除を担当し、`yafm-media` がすべての
-  画像デコードとサムネイルの静止・アニメーション WebP エンコードを担当します。どちらもビルドの一部で、
-  cargo がないとビルドが止まり、ライブラリがないとアプリは起動しません。
+- **Rust**（`Native/yafm-native`、`Native/yafm-media`、`Native/yafm-video`） — `yafm-native` が
+  ギャラリーの走査、アーカイブ（ZIP/7z の作成とアーカイブ ABI）、ツリーの計測と削除を担当し、
+  `yafm-media` がすべての画像デコードとサムネイルの静止・アニメーション WebP エンコードを担当し、
+  `yafm-video` が動画の調査、ポスター画像の生成、WebM ストリームのトランスコードを担当します。
+  どれもビルドの一部で、cargo がないとビルドが止まり、ライブラリがないとアプリは起動しません。
 
 ## インストール
 
@@ -124,10 +127,13 @@ npm run dev       # Debug ビルドはこちらに接続: http://127.0.0.1:3100
 データは同じ origin になります。3101 が埋まっている場合は、開発サーバーとアプリの両方に同じ
 `YAFM_DEV_PORT` を設定してください。設定しない場合、アプリはポート名を添えて停止します。
 
-Release ビルドはローカルサーバーを起動しません。画面、ページの呼び出し、データはアプリ自身が
-`yafm://` スキームで直接返すため、探すべきポートも socket もありません。
+Release ビルドはインターフェース用のローカルサーバーを起動しません。画面、ページの呼び出し、
+データはアプリ自身が `yafm://` スキームで直接返します。ループバック HTTP ポートは、FFmpeg の
+動画フォールバックがトランスコードを配信するときだけ開きます。
 
-cargo は必須で、ないとビルドが止まります。ウェブサイトとドキュメントは `Site` にあります。
+cargo は必須で、ないとビルドが止まります。Windows では FFmpeg のヘッダー、インポート
+ライブラリ、実行時 DLL を `FFmpeg.LGPL` NuGet パッケージから取得し、Linux ビルドでは pkg-config が
+見つけられる FFmpeg 開発ライブラリと bindgen 用の `libclang` が必要です。ウェブサイトとドキュメントは `Site` にあります。
 
 ```bash
 cd Site

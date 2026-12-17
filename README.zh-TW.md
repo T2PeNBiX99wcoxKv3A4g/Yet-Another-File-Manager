@@ -46,8 +46,10 @@
 - **搜尋** — 區分大小寫、正規表示式，輸入時把其餘項目變淡或隱藏。
 - **給指令碼用的選擇器** — 用 `yafm --pick-folder` / `--pick-file` 取代系統對話框。
 - **圖片預覽** — 所有圖片縮圖與預覽都由 Rust `yafm-media` 後端解碼，並以靜態或動態 WebP 提供，
-  包括 SVG/SVGZ、AVIF/HEIC 與動態 GIF/APNG/WebP。不使用系統圖片解碼器；影片與音訊仍由原生
-  Web 檢視播放（`<video>`/`<audio>`，Windows 有 Media Foundation 後備）。
+  包括 SVG/SVGZ、AVIF/HEIC 與動態 GIF/APNG/WebP。不使用系統圖片解碼器。影片畫面與 Web 檢視無法
+  播放的格式則由 Rust 的 FFmpeg 後端 `yafm-video`（`libavformat`、`libavcodec`、`libswscale`、
+  `libswresample`，可用時啟用硬體解碼）處理，轉碼為 WebM 後透過本機回環 HTTP 串流交給真正的
+  `<video>` 元素播放。音訊直接在 Web 檢視播放。
 - **速度** — 每個資料夾的小型索引（或一個中央資料庫）、延遲載入的圖示，以及處理批次工作的 Rust
   輔助程式。
 
@@ -57,9 +59,10 @@
 - **React 19 + TypeScript**（ **Vite**、 **styled-components**） — 介面。只負責顯示，透過 JSON 訊息與
   C# 端溝通。
 - **Photino.NET** — 桌面外殼。Web 檢視來自系統：Windows 用 WebView2，Linux 用 WebKitGTK。
-- **Rust**（`Native/yafm-native` 與 `Native/yafm-media`） — `yafm-native` 負責相簿掃描、壓縮檔
-  （建立 ZIP/7z 與壓縮檔 ABI）、量測與刪除目錄樹；`yafm-media` 負責所有圖片解碼，並將縮圖編碼為
-  靜態或動態 WebP。兩者都是建置的一部分：沒有 cargo 建置會停止，缺少函式庫應用程式無法啟動。
+- **Rust**（`Native/yafm-native`、`Native/yafm-media` 與 `Native/yafm-video`） — `yafm-native`
+  負責相簿掃描、壓縮檔（建立 ZIP/7z 與壓縮檔 ABI）、量測與刪除目錄樹；`yafm-media` 負責所有
+  圖片解碼，並將縮圖編碼為靜態或動態 WebP；`yafm-video` 負責探測影片、繪製封面畫格並串流輸出
+  轉碼後的 WebM。三者都是建置的一部分：沒有 cargo 建置會停止，缺少函式庫應用程式無法啟動。
 
 ## 安裝
 
@@ -117,10 +120,12 @@ npm run dev       # Debug 建置連接這裡: http://127.0.0.1:3100
 開發伺服器會把 `/data` 轉給 Debug 建置開在 3101 的資料伺服器，頁面與資料因此是同一個 origin。
 3101 被占用時，開發伺服器與程式都設同一個 `YAFM_DEV_PORT` 即可；否則程式會帶著埠號停下。
 
-Release 建置不會啟動本機伺服器：介面、頁面的呼叫與資料都由程式自己透過 `yafm://` scheme
-直接回應，沒有連接埠或 socket 需要尋找。
+Release 建置不會為介面啟動本機伺服器：介面、頁面的呼叫與資料都由程式自己透過 `yafm://` scheme
+直接回應。只有 FFmpeg 影片後備串流輸出轉碼時才會開啟本機回環 HTTP 連接埠。
 
-cargo 是必要的，缺少時建置會停止。網站與文件在 `Site`：
+cargo 是必要的，缺少時建置會停止。Windows 上 FFmpeg 的標頭、匯入函式庫與執行階段 DLL 來自
+`FFmpeg.LGPL` NuGet 套件；Linux 建置需要 pkg-config 能找到的 FFmpeg 開發函式庫，以及供 bindgen
+使用的 `libclang`。網站與文件在 `Site`：
 
 ```bash
 cd Site

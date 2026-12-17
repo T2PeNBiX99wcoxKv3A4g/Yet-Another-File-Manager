@@ -32,6 +32,56 @@ if (-not (Test-Path $native)) {
     throw "The native project is missing: $native"
 }
 
+# ---- FFmpeg -----------------------------------------------------------------------------------
+# yafm-video binds against FFmpeg's C API. On Windows the headers and import libraries come from
+# the FFmpeg.LGPL NuGet package the project references; locate it in the NuGet cache when
+# FFMPEG_DIR is not already set.
+if (-not $env:FFMPEG_DIR) {
+    $project = Join-Path $root 'YetAnotherFileManager/YetAnotherFileManager.csproj'
+    $match = Select-String -Path $project -Pattern 'Include="FFmpeg\.LGPL"\s+Version="([^"]+)"' | Select-Object -First 1
+    $version = if ($match) { $match.Matches[0].Groups[1].Value } else { $null }
+    $roots = @()
+    if ($env:NUGET_PACKAGES) { $roots += $env:NUGET_PACKAGES }
+    if (Get-Command dotnet -ErrorAction SilentlyContinue) {
+        $line = (& dotnet nuget locals global-packages --list 2>$null | Select-Object -First 1)
+        if ($line -match 'global-packages:\s*(.+)$') { $roots += $Matches[1].Trim() }
+    }
+    if ($env:USERPROFILE) { $roots += (Join-Path $env:USERPROFILE '.nuget/packages') }
+
+    $candidates = @()
+    foreach ($cache in $roots) {
+        if ($version) {
+            $candidates += Join-Path $cache "ffmpeg.lgpl/$version/build/native"
+        } else {
+            $candidates += Get-ChildItem (Join-Path $cache 'ffmpeg.lgpl') -Directory -ErrorAction SilentlyContinue |
+                ForEach-Object { Join-Path $_.FullName 'build/native' }
+        }
+    }
+    $found = $candidates |
+        Where-Object { $_ -and (Test-Path (Join-Path $_ 'include/libavformat/avformat.h')) } |
+        Select-Object -First 1
+    if (-not $found) {
+        throw 'FFMPEG_DIR is not set and the FFmpeg.LGPL NuGet package was not found. Run "dotnet restore YetAnotherFileManager/YetAnotherFileManager.csproj" first or set FFMPEG_DIR to its build/native folder.'
+    }
+    $env:FFMPEG_DIR = (Resolve-Path $found).Path
+}
+Write-Host "FFmpeg $env:FFMPEG_DIR"
+
+# ffmpeg-sys-next generates its bindings with libclang; use one already next to clang or on PATH.
+if (-not $env:LIBCLANG_PATH) {
+    $clang = Get-Command clang -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($clang) {
+        $clangDir = Split-Path $clang.Source -Parent
+        if (Test-Path (Join-Path $clangDir 'libclang.dll')) { $env:LIBCLANG_PATH = $clangDir }
+    }
+    if (-not $env:LIBCLANG_PATH) {
+        $fromPath = $env:PATH -split ';' |
+            Where-Object { $_ -and (Test-Path (Join-Path $_ 'libclang.dll')) } |
+            Select-Object -First 1
+        if ($fromPath) { $env:LIBCLANG_PATH = $fromPath }
+    }
+}
+
 # ---- MSVC -------------------------------------------------------------------------------------
 
 $roots = @()

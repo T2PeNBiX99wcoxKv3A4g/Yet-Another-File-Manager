@@ -53,6 +53,18 @@ updates:
       prefix: "chore"
       include: "scope"
 
+  # The Rust video engine — YetAnotherFileManager/Native/yafm-video/Cargo.toml
+  - package-ecosystem: cargo
+    directory: /YetAnotherFileManager/Native/yafm-video
+    schedule:
+      interval: daily
+    groups:
+      cargo-video:
+        patterns: ["*"]
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+
   # The React interface — YetAnotherFileManager/UserInterface/package.json
   # No lockfile is committed on purpose, so this only covers direct dependencies.
   - package-ecosystem: npm

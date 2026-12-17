@@ -57,6 +57,7 @@ depend = zlib
 depend = krb5
 depend = fontconfig
 depend = freetype2
+depend = ffmpeg
 optdepend = wl-clipboard: file clipboard on Wayland
 optdepend = xclip: file clipboard on X11
 EOF

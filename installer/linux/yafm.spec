@@ -24,6 +24,9 @@ Requires:       zlib
 Requires:       krb5-libs
 Requires:       fontconfig
 Requires:       freetype
+# FFmpeg runtime libraries used by the video engine: RPM Fusion's ffmpeg-libs or Fedora's split
+# ffmpeg-free library packages.
+Requires:       (ffmpeg-libs or (libavformat-free and libavcodec-free and libswscale-free and libswresample-free))
 # The file clipboard uses whichever of these the session provides.
 Recommends:     wl-clipboard
 Recommends:     xclip

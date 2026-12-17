@@ -10,6 +10,7 @@ public class ThumbnailContentTypeTests
     [InlineData("clip.MKV")]
     [InlineData(@"C:\archive.zip\videos\movie.webm")]
     [InlineData("/tmp/show.mov")]
+    [InlineData("trailer.f4v")]
     public void VideoPathsUsePng(string path)
     {
         Assert.True(Thumbnails.IsVideo(path));
@@ -49,8 +50,18 @@ public class ThumbnailContentTypeTests
     [InlineData(".vob")]
     [InlineData(".rm")]
     [InlineData(".rmvb")]
-    public void EveryFrontendVideoExtensionIsRecognized(string extension)
+    [InlineData(".f4v")]
+    [InlineData(".mxf")]
+    [InlineData(".nut")]
+    [InlineData(".dv")]
+    [InlineData(".m1v")]
+    [InlineData(".m2v")]
+    [InlineData(".mpv")]
+    [InlineData(".divx")]
+    [InlineData(".xvid")]
+    public void EveryVideoExtensionIsRecognized(string extension)
     {
         Assert.True(Thumbnails.IsVideo("video" + extension));
+        Assert.True(Thumbnails.IsVideo("video" + extension.ToUpperInvariant()));
     }
 }
