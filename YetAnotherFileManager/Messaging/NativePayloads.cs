@@ -387,6 +387,15 @@ internal sealed record PathsPayload(List<string> Paths);
 /// <summary>One running program that holds one of the paths a delete was asked to remove.</summary>
 internal sealed record RunningProgram(string Name, int Id, string Path);
 
+/// <summary>Payload for <c>fs.inuse</c>: the visible paths whose occupancy should be checked.</summary>
+internal sealed record InUseRequest(List<string> Paths);
+
+/// <summary>One path another program holds open, with the programs holding it.</summary>
+internal sealed record InUseEntry(string Path, bool Directory, List<RunningProgram> Processes);
+
+/// <summary>Body for <c>fs.inuse</c>: only paths with at least one holding program.</summary>
+internal sealed record InUsePayload(List<InUseEntry> Entries);
+
 /// <summary>One path the extra properties dialog shows.</summary>
 internal sealed record PathPropertiesInfo(
     string Path,

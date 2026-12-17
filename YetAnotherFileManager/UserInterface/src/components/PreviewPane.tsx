@@ -5,6 +5,7 @@ import {useArchiveEntryPath, useIcon, useMediaUrl, usePdfPreview, useThumbnail} 
 import {latestSettings, subscribeSettings} from "../api/settings";
 import {readStoredNumber, writeStoredNumber} from "../storage";
 import {isArchiveLocation} from "../utils/format";
+import {previewKindOf} from "../preview";
 import {paneSurface} from "../ui/panel";
 import {Range, rangeFill} from "../ui/inputs";
 import {useVideoPreviewVolume} from "../ui/previewVolume";
@@ -20,6 +21,7 @@ import {
 } from "../ui/mediaControls";
 import {AudioPlayer} from "./AudioPlayer";
 import {NativeVideoStage} from "./NativeVideoStage";
+import {ModelViewer} from "./ModelViewer";
 import {FileIcon, FolderIcon, PlayIcon} from "./Icons";
 import {BuiltinIcon, iconForName} from "../icons/fileTypes";
 import {Timestamp} from "./Timestamp";
@@ -134,21 +136,23 @@ export function PreviewPane({
     const video = !!info && !info.isDirectory && VideoExtensions.has(extension);
     const audio = !!info && !info.isDirectory && AudioExtensions.has(extension);
     const image = !!info && !info.isDirectory && ImageExtensions.has(extension);
+    const model = !!info && !info.isDirectory && previewKindOf(info.name) === "model";
     const pdf = !!info && !info.isDirectory && extension === "pdf";
     // Plain text is decided by content, so an extensionless file or an unknown suffix still gets
-    // a preview; media and PDFs keep their own preview first.
-    const text = !!info && !info.isDirectory && !video && !audio && !image && !pdf;
+    // a preview; media, models and PDFs keep their own preview first.
+    const text = !!info && !info.isDirectory && !video && !audio && !image && !model && !pdf;
     const shownText = textPreview?.path === previewPath ? textPreview.preview : null;
     const hasText = shownText?.text != null;
 
     const poster = useThumbnail(video ? previewPath : null, 512, info?.modified ?? 0);
     // The pane is wide enough to want the largest thumbnail the backend holds, not the tile size.
     const imagePreview = useThumbnail(image ? previewPath : null, 1024, info?.modified ?? 0);
+    const modelPoster = useThumbnail(model ? previewPath : null, 1024, info?.modified ?? 0);
     const media = useMediaUrl(video || audio ? previewPath : null, info?.modified ?? 0, extension);
     const pdfPreview = usePdfPreview(pdf ? previewPath : null, info?.modified ?? 0);
     // Use the same large/jumbo request the grid uses for its tiles, and scale it like gridIconSize:
     // the preview box is resizable, so the icon follows its height up to the grid's 160px cap.
-    const icon = useIcon(!video && !audio && !image && !pdf && !hasText ? previewPath : null,
+    const icon = useIcon(!video && !audio && !image && !model && !pdf && !hasText ? previewPath : null,
         info?.isDirectory ?? false, true);
     const iconSize = Math.max(40, Math.min(mediaHeight - 56, 160));
     const {volume, changeVolume: changeVideoVolume, toggleMute: toggleVideoAudio} =
@@ -504,7 +508,18 @@ export function PreviewPane({
                             ? media
                                 ? <AudioPlayer autoplay={audioAutoplay} src={media}/>
                                 : <FileIcon size={64}/>
-                            : image && imagePreview
+                            : model
+                                ? previewPath
+                                    ? (
+                                        <ModelViewer
+                                            key={previewPath}
+                                            path={previewPath}
+                                            poster={modelPoster}
+                                            version={info.modified}
+                                        />
+                                    )
+                                    : <BuiltinIcon name={iconForName(info.name)} size={iconSize}/>
+                                : image && imagePreview
                                 ? (
                                     <PictureStage>
                                         <img

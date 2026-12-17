@@ -11,6 +11,7 @@ import {
     FolderIcon,
     FontIcon,
     ImageIcon,
+    ModelIcon,
     PdfIcon,
     PresentationIcon,
     SpreadsheetIcon,
@@ -26,6 +27,7 @@ export const builtinIcons = [
     "text",
     "code",
     "image",
+    "model",
     "video",
     "audio",
     "archive",
@@ -51,6 +53,7 @@ const components: Record<BuiltinIconName, ComponentType<IconProps>> = {
     text: TextIcon,
     code: CodeIcon,
     image: ImageIcon,
+    model: ModelIcon,
     video: VideoIcon,
     audio: AudioIcon,
     archive: ArchiveIcon,
@@ -67,6 +70,10 @@ const components: Record<BuiltinIconName, ComponentType<IconProps>> = {
 /** Extension to icon. Anything not listed falls back to the plain file icon. */
 export const defaultExtensionIcons: Record<string, BuiltinIconName> = {
     ".png": "image", ".jpg": "image", ".jpeg": "image", ".gif": "image", ".webp": "image",
+    ".stl": "model", ".obj": "model", ".ply": "model", ".gltf": "model", ".glb": "model",
+    ".3mf": "model", ".fbx": "model", ".dae": "model", ".3ds": "model", ".off": "model",
+    ".amf": "model", ".vrm": "model", ".usdz": "model",
+
     ".bmp": "image", ".svg": "image", ".ico": "image", ".avif": "image", ".tif": "image", ".tiff": "image",
 
     ".mp4": "video", ".mkv": "video", ".avi": "video", ".mov": "video", ".webm": "video", ".wmv": "video",

@@ -521,6 +521,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "method": true;
         "minimize": true;
         "minutes": true;
+        "models": true;
         "modified": true;
         "monospace": true;
         "more_actions": true;

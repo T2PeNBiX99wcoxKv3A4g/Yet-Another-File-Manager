@@ -1078,6 +1078,10 @@ internal partial class FileSystemService : INativeMessageHandler
             case "fs.busy":
                 return context.Reply("fs.busy.result", new BusyPathsPayload(BusyPaths.Snapshot()));
 
+            case "fs.inuse":
+                return context.Reply("fs.inuse.result",
+                    await FileUsageService.CheckAsync(context.Payload<InUseRequest>()?.Paths ?? []));
+
             case "app.background.tasks":
             {
                 var walk = FolderMeasureService.Instance.Snapshot();

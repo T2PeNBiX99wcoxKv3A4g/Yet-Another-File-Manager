@@ -37,8 +37,13 @@ internal static unsafe class RustNative
     private static readonly MeasureDelegate MeasureNative;
     private static readonly DeleteDelegate DeleteNative;
     private static readonly ThumbnailDelegate ThumbnailNative;
-    // The video exports are resolved on first use so unrelated native features keep working with
-    // a library built before they were added, and a missing export still throws when called.
+    // The video and model exports are resolved on first use so unrelated native features keep
+    // working with a library built before they were added, and a missing export still throws when
+    // called.
+    private static readonly Lazy<ModelProbeDelegate> ModelProbeNative =
+        new(() => Resolve<ModelProbeDelegate>(Library, "yafm_model_probe"));
+    private static readonly Lazy<ModelThumbnailDelegate> ModelThumbnailNative =
+        new(() => Resolve<ModelThumbnailDelegate>(Library, "yafm_model_thumbnail"));
     private static readonly Lazy<VideoProbeDelegate> VideoProbeNative =
         new(() => Resolve<VideoProbeDelegate>(Library, "yafm_video_probe"));
     private static readonly Lazy<VideoThumbnailDelegate> VideoThumbnailNative =
@@ -193,6 +198,72 @@ internal static unsafe class RustNative
         try
         {
             return new ReadOnlySpan<byte>(result, (int)length).ToArray();
+        }
+        finally
+        {
+            FreeBufferNative(result, length);
+        }
+    }
+
+    /// <summary>
+    ///     A PNG thumbnail of a 3D model, drawn by the native model engine, or null when the file
+    ///     cannot be read or previewed.
+    /// </summary>
+    public static byte[]? ModelThumbnail(string path, int size)
+    {
+        byte* result = null;
+        nuint length = 0;
+
+        fixed (char* pointer = path)
+        {
+            var status = ModelThumbnailNative.Value((ushort*)pointer, (nuint)path.Length, (uint)size, out result,
+                out length);
+
+            if (status != 0 || result is null || length == 0)
+            {
+                if (result is not null)
+                    FreeBufferNative(result, length);
+
+                return null;
+            }
+        }
+
+        try
+        {
+            return new ReadOnlySpan<byte>(result, (int)length).ToArray();
+        }
+        finally
+        {
+            FreeBufferNative(result, length);
+        }
+    }
+
+    /// <summary>
+    ///     The model's metadata as UTF-8 JSON (<c>format</c>, <c>meshes</c>, <c>vertices</c>,
+    ///     <c>triangles</c>, <c>materials</c>, <c>animations</c>, <c>width</c>, <c>height</c>,
+    ///     <c>depth</c>), or null when the native model engine cannot probe it.
+    /// </summary>
+    public static string? ModelProbe(string path)
+    {
+        byte* result = null;
+        nuint length = 0;
+
+        fixed (char* pointer = path)
+        {
+            var status = ModelProbeNative.Value((ushort*)pointer, (nuint)path.Length, out result, out length);
+
+            if (status != 0 || result is null || length == 0)
+            {
+                if (result is not null)
+                    FreeBufferNative(result, length);
+
+                return null;
+            }
+        }
+
+        try
+        {
+            return Encoding.UTF8.GetString(new ReadOnlySpan<byte>(result, (int)length));
         }
         finally
         {
@@ -604,6 +675,14 @@ internal static unsafe class RustNative
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int ThumbnailDelegate(ushort* path, nuint pathLength, uint size, out byte* result,
+        out nuint length);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int ModelProbeDelegate(ushort* path, nuint pathLength, out byte* result,
+        out nuint length);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int ModelThumbnailDelegate(ushort* path, nuint pathLength, uint size, out byte* result,
         out nuint length);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]

@@ -1,1 +1,0 @@
-import{ln as e,un as t}from"./panel-C2XFgkgh.js";import{t as n}from"./atoms-bhPFQihN.js";var r=t();function i(){let t=e();return(0,r.jsx)(n,{title:t(`always_applies_to_every_folder`),children:t(`global`)})}export{i as t};

@@ -1,20 +1,23 @@
 using System.Formats.Cbor;
 using System.Globalization;
+using System.Security;
 using System.Security.Cryptography;
 using System.Text;
 using Photino.NET;
 using PhotinoNetUtils.Hosting;
 using PhotinoNetUtils.Hosting.Listing;
 using Serilog;
+using YetAnotherFileManager.Interop;
 using YetAnotherFileManager.Messaging;
 
 namespace YetAnotherFileManager.Services;
 
 /// <summary>
 ///     The data the page asks for over <c>yafm://app/data/…</c>: folder pages, the gallery, the
-///     history and recycle lists, thumbnails, PDF pages and media. Each route answers with the bytes
-///     it was asked for, so the page reads most content without a second server or port; the native
-///     video stream is the exception and runs on its own tokenized loopback server.
+///     history and recycle lists, thumbnails, PDF pages, media and 3D models with their metadata.
+///     Each route answers with the bytes it was asked for, so the page reads most content without a
+///     second server or port; the native video stream is the exception and runs on its own
+///     tokenized loopback server.
 /// </summary>
 internal static class DataPlane
 {
@@ -49,6 +52,8 @@ internal static class DataPlane
                 "thumb" => await ThumbnailAsync(values),
                 "pdf" => await PdfAsync(values),
                 "media" => await MediaAsync(values, request),
+                "model" => await ModelAsync(values, request),
+                "modelinfo" => await ModelInfoAsync(values),
                 "live" => await LiveAsync(),
                 _ => AppSchemeHandler.Error(404, "Not Found")
             };
@@ -313,14 +318,87 @@ internal static class DataPlane
         if (path.Length == 0 || !File.Exists(path))
             return AppSchemeHandler.Error(404, "Not Found");
 
-        var type = MediaType(path, query["ext"]);
-        var length = new FileInfo(path).Length;
-        // Each slice is requested again by the player, so caching a partial answer under the URL
-        // without a range key lets the web view hand the first slice to a later seek and stall
-        // playback part way through the file.
-        var headers = $"Content-Type: {type}\r\nCache-Control: no-store\r\nAccept-Ranges: bytes";
+        return await FileRangeAsync(path, MediaType(path, query["ext"]), request["Range"]);
+    }
 
-        if (RangeOf(request["Range"], length) is not { } range)
+    /// <summary>
+    ///     A model file or a sidecar resource beside it, answered in byte ranges so loaders can read
+    ///     large GLB/GLTF files and the textures and buffers they reference.
+    /// </summary>
+    private static async Task<PhotinoResourceResponse> ModelAsync(QueryValues query, QueryValues request)
+    {
+        var modelPath = query["path"];
+        if (modelPath.Length == 0)
+            return AppSchemeHandler.Error(400, "Bad Request");
+
+        var resource = query["resource"];
+        string target;
+
+        if (resource.Length == 0)
+        {
+            target = modelPath;
+        }
+        else
+        {
+            if (Path.IsPathRooted(resource))
+                return AppSchemeHandler.Error(400, "Bad Request");
+
+            try
+            {
+                var directory = Path.GetDirectoryName(Path.GetFullPath(modelPath));
+                if (string.IsNullOrEmpty(directory))
+                    return AppSchemeHandler.Error(400, "Bad Request");
+
+                target = Path.GetFullPath(Path.Combine(directory, resource));
+                var relative = Path.GetRelativePath(directory, target);
+
+                if (relative == ".." ||
+                    relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) ||
+                    Path.IsPathRooted(relative))
+                    return AppSchemeHandler.Error(400, "Bad Request");
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException
+                                           or IOException or SecurityException)
+            {
+                return AppSchemeHandler.Error(400, "Bad Request");
+            }
+        }
+
+        if (!File.Exists(target))
+            return AppSchemeHandler.Error(404, "Not Found");
+
+        return await FileRangeAsync(target, ModelType(target), request["Range"], allowOrigin: true);
+    }
+
+    /// <summary>A model's metadata as UTF-8 JSON, probed by the native model engine.</summary>
+    private static async Task<PhotinoResourceResponse> ModelInfoAsync(QueryValues query)
+    {
+        var path = query["path"];
+        if (path.Length == 0)
+            return AppSchemeHandler.Error(400, "Bad Request");
+
+        if (!File.Exists(path))
+            return AppSchemeHandler.Error(404, "Not Found");
+
+        var probe = await Task.Run(() => RustNative.ModelProbe(path));
+        return probe is null
+            ? AppSchemeHandler.Error(415, "Unsupported Media Type")
+            : AppSchemeHandler.Text(probe, "application/json; charset=utf-8");
+    }
+
+    /// <summary>
+    ///     A file answered whole or in byte ranges. Each slice is requested again by the player, so
+    ///     caching a partial answer under the URL without a range key would let the web view hand
+    ///     the first slice to a later seek and stall playback part way through the file.
+    /// </summary>
+    private static async Task<PhotinoResourceResponse> FileRangeAsync(string path, string type, string rangeHeader,
+        bool allowOrigin = false)
+    {
+        var length = new FileInfo(path).Length;
+        var headers = $"Content-Type: {type}\r\nCache-Control: no-store\r\nAccept-Ranges: bytes" +
+                      (allowOrigin ? "\r\nAccess-Control-Allow-Origin: *" : "");
+
+        if (RangeOf(rangeHeader, length) is not { } range)
             return new PhotinoResourceResponse
             {
                 Headers = $"{headers}\r\nContent-Length: {length}",
@@ -466,6 +544,16 @@ internal static class DataPlane
 
         return TypeOf(ext) ?? "application/octet-stream";
     }
+
+    /// <summary>The media type of a model or its sidecar resources: meshes, glTF buffers and textures.</summary>
+    private static string ModelType(string path) => Path.GetExtension(path).ToLowerInvariant() switch
+    {
+        ".glb" => "model/gltf-binary",
+        ".gltf" => "model/gltf+json",
+        ".obj" or ".mtl" => "text/plain",
+        ".stl" => "model/stl",
+        _ => TypeOf(Path.GetExtension(path)) ?? "application/octet-stream"
+    };
 
     private static string? TypeOf(string extension) => extension.ToLowerInvariant() switch
     {

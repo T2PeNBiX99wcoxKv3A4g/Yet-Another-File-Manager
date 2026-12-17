@@ -52,6 +52,18 @@ A desktop file manager with tabs, archives, tags and a gallery in one window.
   play are handled by the Rust `yafm-video` FFmpeg backend (`libavformat`, `libavcodec`,
   `libswscale`, `libswresample`, with hardware decoding where available), which transcodes them to
   WebM streamed over loopback HTTP to a real `<video>` element. Audio plays directly in the web view.
+- **Model previews** — 3D models get Rust `yafm-model` PNG thumbnails in the list, grid and preview
+  strip (STL, OBJ+MTL, PLY, glTF/GLB/VRM, 3MF, OFF, FBX, DAE, 3DS and AMF), while the details pane
+  opens an interactive Three.js viewer with drag rotation, wheel/pinch zoom and double-click reset;
+  when WebGL or a loader is unavailable it falls back to the static thumbnail. Materials are shown
+  with their base colours (image textures and animation playback are not rendered yet).
+- **In-use badges** — files, DLLs/.so libraries and folders held open by another program get a badge
+  naming that program, next to the cut and busy marks, with PIDs and executable paths in the
+  tooltip. Windows combines a delete-access lock probe with batched Restart Manager lookups; Linux
+  scans `/proc` once per visible batch for file descriptors, mapped files, working directories and
+  locks. Folders report running images and up to the first 32 immediate child locks so a huge tree
+  is never walked just to draw a badge. Only paths near the viewport are checked, batched and
+  cached briefly.
 - **Fast** — a small index per folder (or one central database), lazy shell icons, and a Rust helper
   for the bulk work.
 
@@ -63,10 +75,11 @@ A desktop file manager with tabs, archives, tags and a gallery in one window.
   interface. It is presentation only and exchanges JSON messages with the C# side.
 - **Photino.NET** — the desktop shell. The web view comes from the system: WebView2 on Windows,
   WebKitGTK on Linux.
-- **Rust** (`Native/yafm-native`, `Native/yafm-media` and `Native/yafm-video`) — `yafm-native`
-  covers the gallery scan, archives (ZIP/7z creation and the archive ABI), and measuring or
-  deleting a tree; `yafm-media` owns all image decoding and encodes thumbnails as static or
-  animated WebP; `yafm-video` probes videos, draws poster frames and streams WebM transcodes.
+- **Rust** (`Native/yafm-native`, `Native/yafm-media`, `Native/yafm-video` and `Native/yafm-model`) —
+  `yafm-native` covers the gallery scan, archives (ZIP/7z creation and the archive ABI), and
+  measuring or deleting a tree; `yafm-media` owns all image decoding and encodes thumbnails as
+  static or animated WebP; `yafm-video` probes videos, draws poster frames and streams WebM
+  transcodes; `yafm-model` parses 3D models, probes their geometry and renders PNG thumbnails.
   All are part of the build: cargo compiles them, the build fails without them, and the app does
   not start without the library.
 

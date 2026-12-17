@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+  <asset><contributor><authoring_tool>YAFM fixture</authoring_tool></contributor></asset>
+  <library_effects>
+    <effect id="Orange-effect">
+      <profile_COMMON>
+        <technique sid="common">
+          <lambert>
+            <diffuse><color>0.92 0.45 0.10 1.0</color></diffuse>
+          </lambert>
+        </technique>
+      </profile_COMMON>
+    </effect>
+  </library_effects>
+  <library_materials>
+    <material id="OrangeMat" name="Orange"><instance_effect url="#Orange-effect"/></material>
+  </library_materials>
+  <library_geometries>
+    <geometry id="PyramidMesh" name="Pyramid">
+      <mesh>
+        <source id="Pyramid-positions">
+          <float_array id="Pyramid-positions-array" count="15">-1 -1 -1 1 -1 -1 1 -1 1 -1 -1 1 0 1 0</float_array>
+          <technique_common><accessor source="#Pyramid-positions-array" count="5" stride="3"><param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/></accessor></technique_common>
+        </source>
+        <source id="Pyramid-normals">
+          <float_array id="Pyramid-normals-array" count="15">-0.57735 -0.57735 -0.57735 0.57735 -0.57735 -0.57735 0.57735 -0.57735 0.57735 -0.57735 -0.57735 0.57735 0 1 0</float_array>
+          <technique_common><accessor source="#Pyramid-normals-array" count="5" stride="3"><param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/></accessor></technique_common>
+        </source>
+        <vertices id="Pyramid-vertices"><input semantic="POSITION" source="#Pyramid-positions"/></vertices>
+        <triangles material="OrangeMat" count="4">
+          <input semantic="VERTEX" source="#Pyramid-vertices" offset="0"/>
+          <input semantic="NORMAL" source="#Pyramid-normals" offset="1"/>
+          <p>0 0 1 1 4 4 1 1 2 2 4 4 2 2 3 3 4 4 3 3 0 0 4 4</p>
+        </triangles>
+        <polylist material="OrangeMat" count="1">
+          <input semantic="VERTEX" source="#Pyramid-vertices" offset="0"/>
+          <input semantic="NORMAL" source="#Pyramid-normals" offset="1"/>
+          <vcount>4</vcount>
+          <p>0 0 1 1 2 2 3 3</p>
+        </polylist>
+      </mesh>
+    </geometry>
+  </library_geometries>
+  <library_visual_scenes>
+    <visual_scene id="Scene" name="Scene">
+      <node id="PyramidNode" name="PyramidNode" type="NODE">
+        <translate>0 0.1 0</translate>
+        <rotate>0 1 0 25</rotate>
+        <instance_geometry url="#PyramidMesh">
+          <bind_material><technique_common>
+            <instance_material symbol="OrangeMat" target="#OrangeMat"/>
+          </technique_common></bind_material>
+        </instance_geometry>
+      </node>
+    </visual_scene>
+  </library_visual_scenes>
+  <scene><instance_visual_scene url="#Scene"/></scene>
+</COLLADA>

@@ -2246,6 +2246,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "yafm-model"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "png",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "zip",
+]
+
+[[package]]
 name = "yafm-native"
 version = "0.1.0"
 dependencies = [
@@ -2264,6 +2276,7 @@ dependencies = [
  "winresource",
  "yafm-archive",
  "yafm-media",
+ "yafm-model",
  "yafm-video",
  "zip",
 ]

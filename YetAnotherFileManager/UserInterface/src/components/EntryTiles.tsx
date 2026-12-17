@@ -1,7 +1,10 @@
 import styled from "styled-components";
-import {sectionLabel} from "../ui/atoms";
+import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
+import {inUseSummary, useInUse} from "../api/inUse";
+import {Pill, sectionLabel} from "../ui/atoms";
 import {StripMotionDuration, StripMotionEasing} from "../ui/imageStrip";
 import {paneSurface} from "../ui/panel";
+import {LockIcon} from "./Icons";
 
 /**
  * The tile pieces the folder list and the recycle bin share: the grid of square tiles, the sections
@@ -282,6 +285,43 @@ export const TileMeta = styled.span`
     font-size: 9px;
     color: var(--text-muted);
 `;
+
+/**
+ * The badge telling which program holds an entry open. It is informational: unlike the busy or
+ * cut marks, it never dims or locks the row, because opening a file that another program has open
+ * is normal. Long process names are cut with an ellipsis so a narrow row or tile keeps its layout;
+ * the whole list, with PIDs and executable paths, stays in the tooltip.
+ */
+const InUsePill = styled(Pill)`
+    flex-shrink: 1;
+    min-width: 0;
+    max-width: 100%;
+`;
+
+const InUseName = styled.span`
+    max-width: 128px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+`;
+
+/** Lists the program holding a path open, once its row or tile is near the viewport. */
+export function InUseBadge({path, enabled = true}: { path: string; enabled?: boolean }) {
+    const t = useTranslation();
+    const processes = useInUse(path, enabled);
+
+    if (!processes || processes.length === 0) return null;
+
+    const summary = inUseSummary(processes, (id) => t("process_id_n", {id}));
+
+    return (
+        <InUsePill aria-label={summary.title} gap={4} title={summary.title} tone="amber">
+            <LockIcon size={9}/>
+            <InUseName>{summary.label}</InUseName>
+        </InUsePill>
+    );
+}
 
 /** The icon inside a grid tile follows the tile height, the same in the grid and the strip. */
 export function gridIconSize(gridSize: number): number {

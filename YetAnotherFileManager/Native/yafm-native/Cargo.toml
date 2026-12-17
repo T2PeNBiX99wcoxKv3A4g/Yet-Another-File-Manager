@@ -41,6 +41,8 @@ yafm-archive = { path = "../yafm-archive" }
 yafm-media = { path = "../yafm-media" }
 # The video engine: FFmpeg-backed probing, PNG thumbnails and progressive WebM (VP8 + Opus).
 yafm-video = { path = "../yafm-video" }
+# The model engine: 3D model probing, JSON metadata and CPU-rendered PNG thumbnails.
+yafm-model = { path = "../yafm-model" }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101", features = [

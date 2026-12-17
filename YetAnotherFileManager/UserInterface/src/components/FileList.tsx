@@ -56,6 +56,7 @@ import {
     GridRule,
     GridSection,
     GridSelectAll,
+    InUseBadge,
     SelectAll,
     SelectionBox,
     Splitter,
@@ -3387,30 +3388,29 @@ const GridTile = memo(function GridTile({
     const [visible, setVisible] = useState(false);
 
     // The observer stays live in both directions: a tile scrolled out of the strip releases its
-    // thumbnail request instead of holding the decoder behind the tiles now in view.
+    // thumbnail request instead of holding the decoder behind the tiles now in view. The near
+    // margin is watched for every tile, not just previewable ones, so the in-use badge only asks
+    // about tiles around the viewport instead of every tile the grid window mounted.
     useEffect(() => {
-        if (!observed) {
-            setNear(false);
-            setVisible(false);
-            return;
-        }
-
         const node = tileRef.current;
         if (!node) return;
 
         if (!("IntersectionObserver" in window)) {
             setNear(true);
-            setVisible(true);
+            setVisible(observed);
             return;
         }
 
         // Pictures are preloaded a screen ahead; a bigger margin asked for hundreds that were
         // already gone on a fast scroll.
         const stopNear = watchVisible(node, setNear, "300px");
-        const stopVisible = watchVisible(node, setVisible, "0px");
+        const stopVisible = observed ? watchVisible(node, setVisible, "0px") : null;
+
+        if (!observed) setVisible(false);
+
         return () => {
             stopNear();
-            stopVisible();
+            stopVisible?.();
         };
     }, [observed]);
 
@@ -3547,6 +3547,7 @@ const GridTile = memo(function GridTile({
                         {busyLabel(t, busy)}
                     </Pill>
                 )}
+                <InUseBadge enabled={near} path={path}/>
                 {row.cut && (
                     <CutBadge tone="accent" title={t("this_item_is_cut_and_will_move_when_something_is_pasted")}>
                         <CutIcon size={9}/>
@@ -3780,6 +3781,27 @@ const ListRow = memo(function ListRow({
     const t = useTranslation();
     const quick = useQuickAccess();
     const path = row.entry.fullPath;
+    const rowRef = useRef<HTMLDivElement | null>(null);
+    const [near, setNear] = useState(false);
+
+    // Only rows around the viewport ask the host about processes; the virtual window also mounts
+    // a margin of rows beyond them, and those keep their badge hidden until they scroll close.
+    useEffect(() => {
+        const node = rowRef.current;
+        if (!node) return;
+
+        if (!("IntersectionObserver" in window)) {
+            setNear(true);
+            return;
+        }
+
+        return watchVisible(node, setNear, "300px");
+    }, []);
+
+    const attachRow = useCallback((node: HTMLDivElement | null) => {
+        rowRef.current = node;
+        if (current && innerRef) innerRef.current = node;
+    }, [current, innerRef]);
 
     return (
         <Row
@@ -3800,7 +3822,7 @@ const ListRow = memo(function ListRow({
                 if (!openOnSingleClick && !busy)
                     onOpen(row.entry, event);
             }}
-            ref={current ? innerRef : undefined}
+            ref={attachRow}
             style={{gridTemplateColumns: template}}
             data-directory={row.entry.isDirectory ? "true" : undefined}
             data-path={path}
@@ -3850,6 +3872,7 @@ const ListRow = memo(function ListRow({
                         {busyLabel(t, busy)}
                     </Pill>
                 )}
+                <InUseBadge enabled={near} path={path}/>
                 {row.git && (
                     <GitStatusMark
                         code={row.git}

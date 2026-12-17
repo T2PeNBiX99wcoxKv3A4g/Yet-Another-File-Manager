@@ -1,0 +1,20 @@
+[package]
+name = "yafm-model"
+version = "0.1.0"
+edition = "2021"
+description = "The 3D model parsing, probing and CPU-rendered PNG thumbnail engine behind Yet Another File Manager."
+license = "MIT"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# PNG thumbnails.
+png = "0.18"
+# Opening 3MF packages and decompressing arrays inside binary FBX files.
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+flate2 = "1"
+# XML-based model formats: 3MF, COLLADA and AMF.
+roxmltree = "0.21"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

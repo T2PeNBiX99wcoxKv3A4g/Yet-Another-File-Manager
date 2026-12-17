@@ -18,6 +18,20 @@ public class ThumbnailContentTypeTests
     }
 
     [Theory]
+    [InlineData("robot.stl")]
+    [InlineData("MODEL.GLB")]
+    [InlineData(@"C:\archive.zip\models\scene.obj")]
+    [InlineData("/tmp/part.ply")]
+    [InlineData("house.gltf")]
+    [InlineData("figure.fbx")]
+    public void ModelPathsUsePng(string path)
+    {
+        Assert.True(Thumbnails.IsModel(path));
+        Assert.False(Thumbnails.IsVideo(path));
+        Assert.Equal("image/png", Thumbnails.ContentTypeOf(path));
+    }
+
+    [Theory]
     [InlineData("photo.png")]
     [InlineData("canvas.psd")]
     [InlineData("song.mp3")]
@@ -26,6 +40,7 @@ public class ThumbnailContentTypeTests
     public void NonVideoPathsUseWebp(string path)
     {
         Assert.False(Thumbnails.IsVideo(path));
+        Assert.False(Thumbnails.IsModel(path));
         Assert.Equal("image/webp", Thumbnails.ContentTypeOf(path));
     }
 
@@ -63,5 +78,26 @@ public class ThumbnailContentTypeTests
     {
         Assert.True(Thumbnails.IsVideo("video" + extension));
         Assert.True(Thumbnails.IsVideo("video" + extension.ToUpperInvariant()));
+    }
+
+    [Theory]
+    [InlineData(".stl")]
+    [InlineData(".obj")]
+    [InlineData(".ply")]
+    [InlineData(".gltf")]
+    [InlineData(".glb")]
+    [InlineData(".3mf")]
+    [InlineData(".fbx")]
+    [InlineData(".dae")]
+    [InlineData(".3ds")]
+    [InlineData(".off")]
+    [InlineData(".amf")]
+    [InlineData(".vrm")]
+    [InlineData(".usdz")]
+    public void EveryModelExtensionIsRecognized(string extension)
+    {
+        Assert.True(Thumbnails.IsModel("model" + extension));
+        Assert.True(Thumbnails.IsModel("model" + extension.ToUpperInvariant()));
+        Assert.Equal("image/png", Thumbnails.ContentTypeOf("model" + extension));
     }
 }

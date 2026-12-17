@@ -50,6 +50,15 @@
   播放的格式則由 Rust 的 FFmpeg 後端 `yafm-video`（`libavformat`、`libavcodec`、`libswscale`、
   `libswresample`，可用時啟用硬體解碼）處理，轉碼為 WebM 後透過本機回環 HTTP 串流交給真正的
   `<video>` 元素播放。音訊直接在 Web 檢視播放。
+- **模型預覽** — 3D 模型的縮圖由 Rust `yafm-model` 後端渲染為 PNG，在清單、格狀與預覽欄顯示
+  （STL、OBJ+MTL、PLY、glTF/GLB/VRM、3MF、OFF、FBX、DAE、3DS、AMF）；詳細面板使用 Three.js
+  互動檢視器，支援拖曳旋轉、滾輪／雙指縮放與雙擊重設，WebGL 或 loader 無法使用時退回靜態縮圖。
+  目前只顯示材質基礎色，不渲染圖片貼圖或播放動畫。
+- **佔用徽章** — 被其他程式開啟的檔案、DLL/.so 與資料夾會在剪下、處理中徽章旁顯示正在使用的
+  程式名稱，tooltip 列出 PID 與執行檔路徑。Windows 使用刪除權限鎖探測＋批次 Restart Manager
+  查詢；Linux 每次只為可見批次掃描一次 `/proc` 的檔案描述符、映射檔案、工作目錄與鎖。資料夾只檢查
+  執行中的程式映像與最多 32 個直接子項目的鎖定，不遞迴整棵樹。只檢查視窗附近的項目，並批次合併
+  與短暫快取。
 - **速度** — 每個資料夾的小型索引（或一個中央資料庫）、延遲載入的圖示，以及處理批次工作的 Rust
   輔助程式。
 
@@ -59,10 +68,11 @@
 - **React 19 + TypeScript**（ **Vite**、 **styled-components**） — 介面。只負責顯示，透過 JSON 訊息與
   C# 端溝通。
 - **Photino.NET** — 桌面外殼。Web 檢視來自系統：Windows 用 WebView2，Linux 用 WebKitGTK。
-- **Rust**（`Native/yafm-native`、`Native/yafm-media` 與 `Native/yafm-video`） — `yafm-native`
-  負責相簿掃描、壓縮檔（建立 ZIP/7z 與壓縮檔 ABI）、量測與刪除目錄樹；`yafm-media` 負責所有
-  圖片解碼，並將縮圖編碼為靜態或動態 WebP；`yafm-video` 負責探測影片、繪製封面畫格並串流輸出
-  轉碼後的 WebM。三者都是建置的一部分：沒有 cargo 建置會停止，缺少函式庫應用程式無法啟動。
+- **Rust**（`Native/yafm-native`、`Native/yafm-media`、`Native/yafm-video` 與 `Native/yafm-model`） —
+  `yafm-native` 負責相簿掃描、壓縮檔（建立 ZIP/7z 與壓縮檔 ABI）、量測與刪除目錄樹；`yafm-media`
+  負責所有圖片解碼，並將縮圖編碼為靜態或動態 WebP；`yafm-video` 負責探測影片、繪製封面畫格並
+  串流輸出轉碼後的 WebM；`yafm-model` 負責解析 3D 模型、探測幾何資訊並渲染 PNG 縮圖。四者都是
+  建置的一部分：沒有 cargo 建置會停止，缺少函式庫應用程式無法啟動。
 
 ## 安裝
 

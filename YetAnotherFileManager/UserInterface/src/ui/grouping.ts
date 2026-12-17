@@ -28,10 +28,10 @@ export const PreviewKindRules: GroupRule[] = PreviewKindLabels.map(({kind, label
     match: (subject) => !subject.isDirectory && previewKindOf(subject.name) === kind,
 }));
 
-/** Folders first, then pictures and videos, then everything else. */
+/** Folders first, then pictures, videos and models, then everything else. */
 export const GridRules: GroupRule[] = [
     {id: "folders", label: "folders", match: (subject) => subject.isDirectory},
-    ...PreviewKindRules.filter((rule) => rule.id === "image" || rule.id === "video"),
+    ...PreviewKindRules.filter((rule) => rule.id === "image" || rule.id === "video" || rule.id === "model"),
     {id: "files", label: "other_files", match: () => true},
 ];
 

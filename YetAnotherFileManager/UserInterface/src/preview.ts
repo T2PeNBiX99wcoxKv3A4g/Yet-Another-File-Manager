@@ -1,12 +1,13 @@
 import {extensionOf} from "./utils/format";
 
 /** The kinds a previewable file can belong to; the grid groups its tiles by these. */
-export type PreviewKind = "image" | "video" | "document" | "audio" | "design";
+export type PreviewKind = "image" | "video" | "model" | "document" | "audio" | "design";
 
 /** The groups the interface draws, in the order it draws them. */
 export const PreviewKindLabels: { kind: PreviewKind; label: string }[] = [
     {kind: "image", label: "images"},
     {kind: "video", label: "videos"},
+    {kind: "model", label: "models"},
     {kind: "document", label: "documents"},
     {kind: "audio", label: "audio"},
     {kind: "design", label: "design_files"},
@@ -28,6 +29,10 @@ const KindExtensions: Record<PreviewKind, Set<string>> = {
         ".mp4", ".m4v", ".mov", ".wmv", ".avi", ".mkv", ".webm", ".mpg", ".mpeg",
         ".3gp", ".3g2", ".ts", ".m2ts", ".mts", ".flv", ".ogv", ".asf", ".vob", ".rm", ".rmvb",
         ".f4v", ".mxf", ".nut", ".dv", ".m1v", ".m2v", ".mpv", ".divx", ".xvid",
+    ]),
+    model: new Set([
+        ".stl", ".obj", ".ply", ".gltf", ".glb", ".3mf", ".fbx", ".dae", ".3ds",
+        ".off", ".amf", ".vrm", ".usdz",
     ]),
     document: new Set([
         ".pdf", ".xps", ".oxps", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",

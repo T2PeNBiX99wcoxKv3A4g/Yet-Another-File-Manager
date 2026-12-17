@@ -8,9 +8,9 @@ namespace YetAnotherFileManager.Services;
 
 /// <summary>
 ///     The pictures the window shows without a shell: images decoded by the Rust backend into WebP,
-///     video frames drawn by the native video decoder as PNG, and the first PDF page. The data
-///     plane answers them as bytes, so the web view caches them instead of receiving base64 strings
-///     through the native message bridge.
+///     video frames and 3D model previews drawn by the native decoders as PNG, and the first PDF
+///     page. The data plane answers them as bytes, so the web view caches them instead of receiving
+///     base64 strings through the native message bridge.
 /// </summary>
 internal static class Thumbnails
 {
@@ -51,7 +51,7 @@ internal static class Thumbnails
         public LinkedListNode<Waiter>? Node;
     }
 
-    /// <summary>The thumbnail for a path (WebP for images, PNG for video frames), or null when none exists.</summary>
+    /// <summary>The thumbnail for a path (WebP for images, PNG for video frames and model previews), or null when none exists.</summary>
     public static Task<byte[]?> GetAsync(string path, int size, string version,
         CancellationToken cancellationToken)
     {
@@ -102,11 +102,17 @@ internal static class Thumbnails
             if (!File.Exists(source))
                 return null;
 
-            // Images and video frames are both decoded by the native backend; video produces PNG,
-            // images produce WebP.
-            var bytes = await Task.Run(() => IsVideo(source)
-                ? RustNative.VideoThumbnail(source, size)
-                : RustNative.Thumbnail(source, size));
+            // Images, video frames and 3D models are all decoded by the native backend; video and
+            // models produce PNG, images produce WebP.
+            var bytes = await Task.Run(() =>
+            {
+                if (IsVideo(source))
+                    return RustNative.VideoThumbnail(source, size);
+
+                return IsModel(source)
+                    ? RustNative.ModelThumbnail(source, size)
+                    : RustNative.Thumbnail(source, size);
+            });
 
             if (bytes is not null)
                 Remember(key, bytes);
@@ -127,11 +133,21 @@ internal static class Thumbnails
         ".f4v", ".mxf", ".nut", ".dv", ".m1v", ".m2v", ".mpv", ".divx", ".xvid"
     };
 
+    /// <summary>The formats the interface shows as a 3D model; the native model engine draws their previews.</summary>
+    private static readonly HashSet<string> ModelExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".stl", ".obj", ".ply", ".gltf", ".glb", ".3mf", ".fbx", ".dae", ".3ds", ".off", ".amf", ".vrm",
+        ".usdz"
+    };
+
     /// <summary>Whether a path names a video the grid and preview show a poster for.</summary>
     internal static bool IsVideo(string path) => VideoExtensions.Contains(Path.GetExtension(path));
 
+    /// <summary>Whether a path names a 3D model the grid and preview show a rendered preview for.</summary>
+    internal static bool IsModel(string path) => ModelExtensions.Contains(Path.GetExtension(path));
+
     /// <summary>The media type of the bytes <see cref="GetAsync" /> returns for a path.</summary>
-    internal static string ContentTypeOf(string path) => IsVideo(path) ? "image/png" : "image/webp";
+    internal static string ContentTypeOf(string path) => IsVideo(path) || IsModel(path) ? "image/png" : "image/webp";
 
     /// <summary>
     ///     Takes a decode slot, or queues for one. The newest request belongs to a row that just

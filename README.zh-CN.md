@@ -50,6 +50,15 @@
   无法播放的格式由 Rust 的 FFmpeg 后端 `yafm-video`（`libavformat`、`libavcodec`、`libswscale`、
   `libswresample`，可用时启用硬件解码）处理，转码为 WebM 后通过本机回环 HTTP 流交给真正的
   `<video>` 元素播放。音频直接在 Web 视图中播放。
+- **模型预览** — 3D 模型的缩略图由 Rust `yafm-model` 后端渲染为 PNG，在列表、网格和预览栏显示
+  （STL、OBJ+MTL、PLY、glTF/GLB/VRM、3MF、OFF、FBX、DAE、3DS、AMF）；详细信息面板使用 Three.js
+  交互查看器，支持拖动旋转、滚轮／双指缩放和双击重置，WebGL 或加载器不可用时退回静态缩略图。
+  目前只显示材质基础色，不渲染图片贴图或播放动画。
+- **占用徽章** — 被其他程序打开的文件、DLL/.so 和文件夹会在剪切、处理中徽章旁显示正在使用的
+  程序名称，tooltip 列出 PID 与可执行文件路径。Windows 使用删除权限锁探测＋批量 Restart Manager
+  查询；Linux 每次只为可见批次扫描一次 `/proc` 的文件描述符、映射文件、工作目录和锁。文件夹只检查
+  运行中的程序映像和最多 32 个直接子项目的锁定，不遍历整个目录树。只检查视口附近的路径，并进行
+  批量合并和短暂缓存。
 - **速度** — 每个文件夹的小型索引（或一个中央数据库）、延迟加载的图标，以及处理批量工作的 Rust 辅助程序。
 
 ## 用了什么
@@ -58,10 +67,11 @@
 - **React 19 + TypeScript**（ **Vite**、 **styled-components**） — 界面。只负责显示，通过 JSON 消息与
   C# 端通信。
 - **Photino.NET** — 桌面外壳。Web 视图来自系统：Windows 用 WebView2，Linux 用 WebKitGTK。
-- **Rust**（`Native/yafm-native`、`Native/yafm-media` 和 `Native/yafm-video`） — `yafm-native`
-  负责图库扫描、压缩包（创建 ZIP/7z 与压缩包 ABI）、测量和删除目录树；`yafm-media` 负责所有
-  图片解码，并将缩略图编码为静态或动态 WebP；`yafm-video` 负责探测视频、绘制封面帧并流式输出
-  转码后的 WebM。它们都是构建的一部分：没有 cargo 构建会停止，缺少库应用无法启动。
+- **Rust**（`Native/yafm-native`、`Native/yafm-media`、`Native/yafm-video` 和 `Native/yafm-model`） —
+  `yafm-native` 负责图库扫描、压缩包（创建 ZIP/7z 与压缩包 ABI）、测量和删除目录树；`yafm-media`
+  负责所有图片解码，并将缩略图编码为静态或动态 WebP；`yafm-video` 负责探测视频、绘制封面帧并流式
+  输出转码后的 WebM；`yafm-model` 负责解析 3D 模型、探测几何信息并渲染 PNG 缩略图。它们都是
+  构建的一部分：没有 cargo 构建会停止，缺少库应用无法启动。
 
 ## 安装
 
