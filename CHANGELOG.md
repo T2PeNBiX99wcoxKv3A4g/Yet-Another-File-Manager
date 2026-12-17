@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.90.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.90.0..v0.90.1) - 2026-12-17
+
+### 🐛 Bug Fixes
+
+- *(ci)* Install Linux FFmpeg development packages before publish - ([44e7b4a](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/44e7b4a5bb158d73eb531043f451f942f2929de8))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([27f2698](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/27f26988efe23a5e6cd8e603aa68f625f5afe255))
+
+
 ## [0.90.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.89.0..v0.90.0) - 2026-12-17
 
 ### ⛰️  Features
