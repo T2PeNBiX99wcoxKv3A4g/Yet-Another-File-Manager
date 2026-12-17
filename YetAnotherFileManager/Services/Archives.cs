@@ -154,7 +154,8 @@ internal static class Archives
         {
             // The engine's index already says whether a member is protected, so a lock costs one
             // index read instead of a decompression attempt.
-            return ArchiveEngine.IsSupported(archivePath) && ArchiveEngine.List(archivePath).Encrypted;
+            return (ArchiveEngine.IsSupported(archivePath) || IsForced(archivePath))
+                   && ArchiveEngine.List(archivePath).Encrypted;
         }
         catch (ArchiveEngineException fault)
         {
@@ -345,7 +346,7 @@ internal static class Archives
     /// </summary>
     private static void EnsureReadable(string archivePath)
     {
-        if (!ArchiveEngine.IsSupported(archivePath))
+        if (!ArchiveEngine.IsSupported(archivePath) && !IsForced(archivePath))
             throw new NotSupportedException(
                 $"{Localization.Get("that_archive_format_is_not_supported")}\n{Path.GetFileName(archivePath)}");
     }

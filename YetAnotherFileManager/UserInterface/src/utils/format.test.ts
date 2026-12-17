@@ -18,6 +18,16 @@ describe("archive paths", () => {
         "N:\\archive.ext4",
         "N:\\archive.gpt",
         "N:\\archive.img",
+        "N:\\archive.hfs",
+        "N:\\archive.ntfs",
+        "N:\\archive.apfs",
+        "N:\\archive.swf",
+        "N:\\archive.simg",
+        "N:\\archive.vpk",
+        "N:\\archive.pak",
+        "N:\\archive.unity3d",
+        "N:\\archive.unitypackage",
+        "N:\\archive.hex",
     ])("recognizes %s as an archive", (path) => {
         expect(isArchivePath(path)).toBe(true);
         expect(isArchiveLocation(path)).toBe(true);

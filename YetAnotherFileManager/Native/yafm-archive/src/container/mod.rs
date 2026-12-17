@@ -4,25 +4,44 @@
 //! are the only thing the window talks to. That is what makes "one backend" possible: a ZIP and a 7z
 //! differ in their files here, not in the caller.
 
+pub mod apfs;
 pub mod ar;
 pub mod arj;
 pub mod cab;
 pub mod chm;
+pub mod compound;
 pub mod cpio;
 pub mod cramfs;
 pub mod disk;
+pub mod executable;
 pub mod ext;
 pub mod fat;
+pub mod flv;
+pub mod hfs;
+pub mod hxs;
 pub mod inplace;
 pub mod iso;
+pub mod lp;
 pub mod lzh;
+pub mod macho;
+pub mod mslz;
 pub mod nsis;
+pub mod ntfs;
 pub mod partition;
+pub mod ppmd;
 pub mod rar;
+pub mod rockstar_img;
 pub mod sevenz;
+pub mod sparse;
 pub mod squashfs;
+pub mod swf;
 pub mod tar;
+pub mod text;
 pub mod udf;
+pub mod uefi;
+pub mod unity;
+pub mod unreal_pak;
+pub mod vpk;
 pub mod wim;
 pub mod xar;
 pub mod zip;
@@ -190,6 +209,25 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
         Format::Fat => fat::open(path, options),
         Format::Ext => ext::open(path, options),
         Format::Gpt | Format::Mbr | Format::Apm => partition::open(path, options),
+        Format::Hfs => hfs::open(path, options),
+        Format::Ntfs => ntfs::open(path, options),
+        Format::Apfs => apfs::open(path, options),
+        Format::Compound => compound::open(path, options),
+        Format::Elf | Format::Pe | Format::Coff | Format::Te => executable::open(path, options),
+        Format::MachO | Format::Mub => macho::open(path, options),
+        Format::UefiFirmware | Format::UefiCapsule => uefi::open(path, options),
+        Format::Swf => swf::open(path, options),
+        Format::Ppmd => ppmd::open(path, options),
+        Format::Sparse => sparse::open(path, options),
+        Format::Flv => flv::open(path, options),
+        Format::IHex | Format::Base64 => text::open(path, options),
+        Format::Hxs => hxs::open(path, options),
+        Format::MsLz => mslz::open(path, options),
+        Format::Lp => lp::open(path, options),
+        Format::RockstarImg => rockstar_img::open(path, options),
+        Format::Vpk => vpk::open(path, options),
+        Format::UnityBundle => unity::open(path, options),
+        Format::UnrealPak => unreal_pak::open(path, options),
         other => Err(Error::Unsupported(format!("{other:?}"))),
     }
 }

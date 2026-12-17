@@ -51,6 +51,31 @@ pub enum Format {
     Mbr,
     Apm,
     Udf,
+    Hfs,
+    Ntfs,
+    Apfs,
+    Compound,
+    Elf,
+    Pe,
+    Coff,
+    Te,
+    MachO,
+    Mub,
+    UefiFirmware,
+    UefiCapsule,
+    Swf,
+    Ppmd,
+    Sparse,
+    Flv,
+    IHex,
+    Base64,
+    Hxs,
+    MsLz,
+    Lp,
+    RockstarImg,
+    Vpk,
+    UnityBundle,
+    UnrealPak,
     Split,
     Unknown(String),
 }
@@ -96,6 +121,20 @@ impl Format {
             ".mbr" => Format::Mbr,
             ".apm" => Format::Apm,
             ".udf" => Format::Udf,
+            ".hfs" | ".hfsx" => Format::Hfs,
+            ".ntfs" => Format::Ntfs,
+            ".apfs" => Format::Apfs,
+            ".swf" => Format::Swf,
+            ".pmd" | ".ppmd" => Format::Ppmd,
+            ".simg" => Format::Sparse,
+            ".flv" => Format::Flv,
+            ".hex" | ".ihex" => Format::IHex,
+            ".hxs" => Format::Hxs,
+            ".vpk" => Format::Vpk,
+            ".mub" => Format::Mub,
+            ".macho" => Format::MachO,
+            ".unity3d" | ".assetbundle" | ".unitybundle" => Format::UnityBundle,
+            ".pak" => Format::UnrealPak,
             ".001" => Format::Split,
             _ => return None,
         })
@@ -127,7 +166,7 @@ pub fn detect(path: &Path) -> Result<Format> {
     let mut head = Vec::with_capacity(HEAD);
     (&mut file).take(HEAD as u64).read_to_end(&mut head)?;
 
-    if let Some(format) = signature(&head) {
+    if let Some(format) = signature(path, &head) {
         return Ok(format);
     }
 
@@ -162,7 +201,7 @@ pub fn detect(path: &Path) -> Result<Format> {
 }
 
 /// The format whose magic bytes the head of a file starts with, if any.
-fn signature(head: &[u8]) -> Option<Format> {
+fn signature(path: &Path, head: &[u8]) -> Option<Format> {
     let at = |offset: usize, bytes: &[u8]| head.len() >= offset + bytes.len() && &head[offset..offset + bytes.len()] == bytes;
 
     if head.starts_with(b"PK\x03\x04")
@@ -264,6 +303,38 @@ fn signature(head: &[u8]) -> Option<Format> {
         return Some(Format::Ext);
     }
 
+    for found in [
+        crate::container::hfs::signature(head),
+        crate::container::ntfs::signature(head),
+        crate::container::apfs::signature(head),
+        crate::container::compound::signature(head),
+        crate::container::executable::signature(head),
+        crate::container::macho::signature(head),
+        crate::container::uefi::signature(head),
+        crate::container::swf::signature(head),
+        crate::container::ppmd::signature(head),
+        crate::container::sparse::signature(head),
+        crate::container::flv::signature(head),
+        crate::container::hxs::signature(head),
+        crate::container::mslz::signature(head),
+        crate::container::lp::signature(head),
+        crate::container::vpk::signature(head),
+        crate::container::unity::signature(head),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        return Some(found);
+    }
+
+    if let Some(found) = crate::container::rockstar_img::signature(path, head) {
+        return Some(found);
+    }
+
+    if let Some(found) = crate::container::unreal_pak::signature(path, head) {
+        return Some(found);
+    }
+
     if at(0x40, b"<<< Oracle VM VirtualBox Disk Image >>>") {
         return Some(Format::Vdi);
     }
@@ -283,6 +354,12 @@ fn signature(head: &[u8]) -> Option<Format> {
     // LHA has no fixed magic: the method name sits at offset 2, as in `-lh5-`.
     if head.len() > 7 && &head[2..3] == b"-" && &head[6..7] == b"-" && head[3..6].starts_with(b"lh") {
         return Some(Format::Lzh);
+    }
+
+    // Text formats are checked last, after every binary signature, so short ASCII magic such as
+    // `VER2` or `UnityFS` is never mistaken for Base64.
+    if let Some(found) = crate::container::text::signature(head) {
+        return Some(found);
     }
 
     crate::container::partition::signature(head)

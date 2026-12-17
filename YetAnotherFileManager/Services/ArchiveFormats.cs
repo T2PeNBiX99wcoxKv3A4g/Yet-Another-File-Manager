@@ -16,6 +16,9 @@ internal static class ArchiveFormats
         ".udf", ".dmg", ".vhd", ".vhdx", ".vmdk", ".xar", ".z", ".lzma", ".lzma86", ".cpio",
         ".cramfs", ".rpm", ".deb", ".ar", ".nsis", ".squashfs", ".qcow2", ".vdi",
         ".fat", ".ext", ".ext2", ".ext3", ".ext4", ".gpt", ".mbr", ".apm", ".img",
+        ".hfs", ".hfsx", ".ntfs", ".apfs",
+        ".swf", ".pmd", ".ppmd", ".simg", ".ihex", ".hex", ".b64", ".lpimg", ".mslz", ".mub",
+        ".vpk", ".pak", ".unity3d", ".assetbundle", ".unitybundle", ".unitypackage",
         ".001"
     ];
 

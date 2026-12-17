@@ -366,6 +366,18 @@ public sealed class ArchiveEngineTests : IDisposable
     }
 
     [Fact]
+    public void A_file_forced_open_as_an_archive_does_not_need_a_listed_extension()
+    {
+        var renamed = Path.Combine(_root, "renamed.data");
+        File.Copy(_archive, renamed);
+
+        Assert.False(Archives.IsArchive(renamed));
+        Assert.True(Archives.Force(renamed));
+        Assert.True(Archives.IsArchive(renamed));
+        Assert.Contains(Archives.List(renamed, "").Entries, entry => entry.Name == "readme.txt");
+    }
+
+    [Fact]
     public void The_engine_reads_a_seven_zip_it_wrote()
     {
         var archive = Path.Combine(_root, "bundle.7z");
