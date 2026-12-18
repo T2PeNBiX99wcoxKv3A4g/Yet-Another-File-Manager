@@ -181,12 +181,11 @@ internal partial class FileSystemService : INativeMessageHandler
                 return context.Reply("fs.frequent.result",
                     new FsFrequentPayload(await HistoryService.Instance.FrequentAsync()));
 
-            case "fs.frequent.record":
-                await HistoryService.Instance.RecordFrequentAsync(context.Payload<PathPayload>()?.Path ?? "");
-                await HistoryService.Instance.RecordVisitAsync(context.Payload<PathPayload>()?.Path ?? "");
-                // The history page follows this ping instead of polling its database.
+            case "fs.history.record":
+                await HistoryService.Instance.RecordDirectoryVisitAsync(context.Payload<PathPayload>()?.Path ?? "");
+                // The history page and the overview lists follow this ping instead of polling.
                 WindowManager.Instance.Notify("history.changed", new OkPayload());
-                return context.Reply("fs.frequent.record.result", new OkPayload());
+                return context.Reply("fs.history.record.result", new OkPayload());
 
             case "fs.visits":
                 return context.Reply("fs.visits.result",
@@ -1707,11 +1706,15 @@ internal partial class FileSystemService : INativeMessageHandler
         if (string.IsNullOrWhiteSpace(path))
             return false;
 
+        var original = path;
         path = await ResolveArchiveEntryAsync(path);
 
         if (!File.Exists(path)) return false;
 
-        await HistoryService.Instance.RecordRecentAsync(path, false);
+        // Record the file the user opened, not the temporary copy extracted from an archive. A
+        // virtual archive path is not a real file and is skipped by the history store.
+        await HistoryService.Instance.RecordRecentAsync(original, false);
+        WindowManager.Instance.Notify("history.changed", new OkPayload());
 
         return await Task.Run(() => Try.Run(() =>
             {
@@ -2000,12 +2003,6 @@ internal partial class FileSystemService : INativeMessageHandler
         var git = GitStatus.Instance.ListingAsync(path, GitGrace);
 
         var payload = await listing;
-
-        // Looking around is a visit; reading the same folder again because something changed in it is
-        // not, or a folder that something keeps writing into would rewrite the recent list four times
-        // a second.
-        if (request?.Refresh != true && Directory.Exists(payload.Path))
-            _ = HistoryService.Instance.RecordRecentAsync(payload.Path);
 
         // Looking at the parent of a repository is the usual way to find it, so the children are
         // probed for markers — but behind this reply. Probing up to 512 children and reading a status

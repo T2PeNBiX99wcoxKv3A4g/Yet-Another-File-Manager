@@ -1457,6 +1457,16 @@ export default function App() {
     }, []);
 
     /**
+     * Records one real folder navigation. A refresh of the folder already on screen is not a new
+     * visit, and the host announces the change so the recent and frequent panels follow it.
+     */
+    const rememberVisit = useCallback((folder: string) => {
+        if (!folder || isShareLocation(folder)) return;
+
+        void recordVisit(folder).catch(() => undefined);
+    }, []);
+
+    /**
      * Paints the listing saved the last time the folder was opened, so the window never waits on the
      * disk to show something. The live listing takes over right after.
      */
@@ -1556,6 +1566,8 @@ export default function App() {
             // The share still holds what the tab already shows.
             if (listing.unchanged) {
                 patch(id, () => ({loading: false}));
+                if (!keepFresh)
+                    rememberVisit(listing.path);
                 return;
             }
 
@@ -1583,8 +1595,8 @@ export default function App() {
             }));
 
             // A refresh shows the same folder again; only a real navigation counts as a visit.
-            if (!keepFresh && !isShareLocation(listing.path))
-                void recordVisit(listing.path).then(() => setHistoryVersion((version) => version + 1));
+            if (!keepFresh)
+                rememberVisit(listing.path);
         } catch (cause) {
             if (!current()) return;
 
@@ -1636,7 +1648,7 @@ export default function App() {
                 index: tab.index,
             }));
         }
-    }, [beginLoad, patch, reportFocus, resetFind, showCached, withMeasurements]);
+    }, [beginLoad, patch, rememberVisit, reportFocus, resetFind, showCached, withMeasurements]);
 
     /**
      * The same read, kept per tab. A change that arrives while a folder is still being read has to
@@ -1944,6 +1956,9 @@ export default function App() {
                     archivePasswordFor(target), id, false, trace);
             if (!current()) return;
 
+            // Walking Back/Forward is a real visit just like opening the folder from a list.
+            rememberVisit(listing.path);
+
             if (listing.unchanged) {
                 patch(id, () => ({loading: false}));
                 return;
@@ -2003,7 +2018,7 @@ export default function App() {
                 index,
             }));
         }
-    }, [beginLoad, patch, reportFocus, resetFind, showCached, withMeasurements]);
+    }, [beginLoad, patch, rememberVisit, reportFocus, resetFind, showCached, withMeasurements]);
 
     const openFiles = useCallback((path?: string, activate = true, inheritGroup = true) => {
         const {tabs: current, activeId: currentActive} = stateRef.current;
@@ -2403,7 +2418,7 @@ export default function App() {
             void load(tab.id, folder, true);
             // A restored group opens these places for the user, so the history keeps them too.
             if (!viewKind(folder))
-                void recordVisit(folder).then(() => setHistoryVersion((version) => version + 1));
+                rememberVisit(folder);
         }
     };
 
@@ -3653,6 +3668,13 @@ export default function App() {
     const reloadRecent = useCallback(() => {
         void listRecent().then(setRecent, () => setRecent([]));
     }, []);
+
+    // The host announces every recorded history change, so recent/frequent stay in step whether
+    // the change came from navigation, an opened file or another surface.
+    useEffect(() => onPing("history.changed", () => {
+        reloadRecent();
+        setHistoryVersion((version) => version + 1);
+    }), [reloadRecent]);
 
     const reloadDrives = useCallback(() => {
         void listDrives().then(setDrives, () => setDrives([]));

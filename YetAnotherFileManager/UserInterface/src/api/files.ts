@@ -1102,7 +1102,7 @@ export async function listGallery(offset = 0, count = 150, refresh = false): Pro
     return await Native.request<GalleryPage>("fs.gallery", {offset, count, refresh});
 }
 
-/** The folders opened most recently, newest first. */
+/** The folders opened most recently, newest first; opened files follow when there is room. */
 export async function listRecent(): Promise<RecentEntry[]> {
     if (!Native.available) return [];
 
@@ -1110,7 +1110,7 @@ export async function listRecent(): Promise<RecentEntry[]> {
     return data.entries;
 }
 
-/** The folders opened most often, most-used first. */
+/** The folders opened most often, ranked by frequency decayed since the last visit. */
 export async function listFrequent(): Promise<FrequentEntry[]> {
     if (!Native.available) return [];
 
@@ -1118,11 +1118,11 @@ export async function listFrequent(): Promise<FrequentEntry[]> {
     return data.entries;
 }
 
-/** Counts one navigation to a folder for the Frequent panel. */
+/** Records one real folder navigation in recent, frequent and visit history. */
 export async function recordVisit(path: string): Promise<void> {
     if (!Native.available) return;
 
-    await Native.request("fs.frequent.record", {path});
+    await Native.request("fs.history.record", {path});
 }
 
 /** Forgets the recent list. */
