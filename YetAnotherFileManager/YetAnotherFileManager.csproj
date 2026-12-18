@@ -86,7 +86,7 @@
              the system FFmpeg libraries. NuGet's own runtime and build assets are excluded because
              the package ships the whole FFmpeg set, including avdevice/avfilter the engine never
              imports. Only the DLLs beside the app are deployed. -->
-        <PackageReference Include="FFmpeg.LGPL" Version="20261217.1.0" GeneratePathProperty="true"
+        <PackageReference Include="FFmpeg.LGPL" Version="20261218.1.0" GeneratePathProperty="true"
                           ExcludeAssets="runtime;native;build" />
     </ItemGroup>
 
@@ -137,12 +137,12 @@
         <!-- This fork's managed packages: they carry the fixes this app needs, and the nuget.org
              package of the same name is a different build. Pinned: the app ships what it was built and
              tested against. -->
-        <PackageReference Include="Photino.NET.Rs" Version="4.4.12" />
+        <PackageReference Include="Photino.NET.Rs" Version="4.4.13" />
         <!-- A dependency is only a minimum version, so the native runtime is named here too and kept at
              the build the managed package was released with. -->
-        <PackageReference Include="Photino.Native.Rs" Version="0.6.1" />
+        <PackageReference Include="Photino.Native.Rs" Version="0.6.2" />
         <!-- The 4.4.8 packages carry native 0.5.6, which restores the window icon. -->
-        <PackageReference Include="Photino.NET.Utils" Version="0.55.3" GeneratePathProperty="true" />
+        <PackageReference Include="Photino.NET.Utils" Version="0.55.4" GeneratePathProperty="true" />
     </ItemGroup>
 
     <ItemGroup>

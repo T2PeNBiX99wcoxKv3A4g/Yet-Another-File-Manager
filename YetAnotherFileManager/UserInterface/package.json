@@ -13,7 +13,7 @@
     "upgrade": "node -e \"require('fs').rmSync('package-lock.json',{force:true})\" && npx npm-check-updates -u"
   },
   "dependencies": {
-    "@t2penbix99wcoxkv3a4g/photino-net-utils": "^0.55.3",
+    "@t2penbix99wcoxkv3a4g/photino-net-utils": "^0.55.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "styled-components": "^6.7.0",
@@ -28,8 +28,8 @@
     "@types/react-dom": "^19.3.0",
     "@types/three": "^0.187.0",
     "@vitejs/plugin-react": "^6.3.1",
-    "sass": "^1.109.0",
-    "typescript": "^7.0.2",
+    "sass": "^2.1.0",
+    "typescript": "^7.1.2",
     "vite": "^8.4.4",
     "vite-plugin-svgr": "^5.2.0",
     "vitest": "^5.1.2"
