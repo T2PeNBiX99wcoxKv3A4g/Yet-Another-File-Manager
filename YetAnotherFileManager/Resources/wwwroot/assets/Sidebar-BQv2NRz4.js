@@ -478,8 +478,8 @@ import{Ct as e,D as t,Dt as n,Et as r,F as i,G as a,H as o,J as s,K as c,Lt as l
         display: none;
     }
 
-    &:hover span,
-    &:focus-within span {
+    &:hover ${()=>$},
+    &:focus-within ${()=>$} {
         opacity: 1;
     }
 `,Fn=v.div`

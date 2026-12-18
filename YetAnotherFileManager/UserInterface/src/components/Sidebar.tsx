@@ -743,8 +743,8 @@ const Aside = styled.aside`
         display: none;
     }
 
-    &:hover span,
-    &:focus-within span {
+    &:hover ${() => Label},
+    &:focus-within ${() => Label} {
         opacity: 1;
     }
 `;
