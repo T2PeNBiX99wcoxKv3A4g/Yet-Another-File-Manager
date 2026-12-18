@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.92.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.92.0..v0.92.1) - 2026-12-18
+
+### 🐛 Bug Fixes
+
+- *(windows)* Version slim FFmpeg DLLs for MSI upgrades - ([25afff3](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/25afff327f67b7e82e243649b6ea176dd7ac98f1))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([28549df](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/28549df9084f01bab5ee71fa9b739b24094e9863))
+
+
 ## [0.92.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.91.0..v0.92.0) - 2026-12-18
 
 ### ⛰️  Features
