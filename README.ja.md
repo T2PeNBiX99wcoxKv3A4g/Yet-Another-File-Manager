@@ -149,9 +149,11 @@ Release ビルドはインターフェース用のローカルサーバーを起
 データはアプリ自身が `yafm://` スキームで直接返します。ループバック HTTP ポートは、FFmpeg の
 動画フォールバックがトランスコードを配信するときだけ開きます。
 
-cargo は必須で、ないとビルドが止まります。Windows では FFmpeg のヘッダー、インポート
-ライブラリ、実行時 DLL を `FFmpeg.LGPL` NuGet パッケージから取得し、Linux ビルドでは pkg-config が
-見つけられる FFmpeg 開発ライブラリと bindgen 用の `libclang` が必要です。ウェブサイトとドキュメントは `Site` にあります。
+cargo は必須で、ないとビルドが止まります。Windows では FFmpeg のヘッダーとインポート
+ライブラリを `FFmpeg.LGPL` NuGet パッケージから取得し、スリムな LGPL 実行時 DLL は
+`YetAnotherFileManager/Native/ffmpeg/win-x64` にコミットしており `scripts/ffmpeg-slim/build.sh`
+で再ビルドできます。Linux ビルドでは pkg-config が見つけられる FFmpeg 開発ライブラリと bindgen 用の
+`libclang` が必要です。ウェブサイトとドキュメントは `Site` にあります。
 
 ```bash
 cd Site

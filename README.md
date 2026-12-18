@@ -151,10 +151,11 @@ A Release build starts no local server for the interface: the interface, the pag
 data are answered by the app itself over its own `yafm://` scheme. A loopback HTTP port opens only
 when the FFmpeg video fallback streams a transcode.
 
-Cargo is required; the build stops without it. On Windows FFmpeg headers, import libraries and
-runtime DLLs come from the `FFmpeg.LGPL` NuGet package; Linux builds need the FFmpeg development
-libraries discoverable through pkg-config and `libclang` for bindgen. The website and its
-documentation live in `Site`:
+Cargo is required; the build stops without it. On Windows the FFmpeg headers and import libraries
+come from the `FFmpeg.LGPL` NuGet package, while the slim LGPL runtime DLLs are committed under
+`YetAnotherFileManager/Native/ffmpeg/win-x64` and rebuilt with `scripts/ffmpeg-slim/build.sh`; Linux
+builds need the FFmpeg development libraries discoverable through pkg-config and `libclang` for
+bindgen. The website and its documentation live in `Site`:
 
 ```bash
 cd Site

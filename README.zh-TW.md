@@ -136,9 +136,10 @@ npm run dev       # Debug 建置連接這裡: http://127.0.0.1:3100
 Release 建置不會為介面啟動本機伺服器：介面、頁面的呼叫與資料都由程式自己透過 `yafm://` scheme
 直接回應。只有 FFmpeg 影片後備串流輸出轉碼時才會開啟本機回環 HTTP 連接埠。
 
-cargo 是必要的，缺少時建置會停止。Windows 上 FFmpeg 的標頭、匯入函式庫與執行階段 DLL 來自
-`FFmpeg.LGPL` NuGet 套件；Linux 建置需要 pkg-config 能找到的 FFmpeg 開發函式庫，以及供 bindgen
-使用的 `libclang`。網站與文件在 `Site`：
+cargo 是必要的，缺少時建置會停止。Windows 上 FFmpeg 的標頭與匯入函式庫來自 `FFmpeg.LGPL`
+NuGet 套件，精簡 LGPL 執行階段 DLL 則提交在 `YetAnotherFileManager/Native/ffmpeg/win-x64`，
+可用 `scripts/ffmpeg-slim/build.sh` 重建；Linux 建置需要 pkg-config 能找到的 FFmpeg 開發函式庫，
+以及供 bindgen 使用的 `libclang`。網站與文件在 `Site`：
 
 ```bash
 cd Site

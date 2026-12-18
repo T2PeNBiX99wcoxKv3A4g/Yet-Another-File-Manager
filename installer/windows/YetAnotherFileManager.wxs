@@ -74,9 +74,10 @@
             <Component Id="ShellMenuHelper" Directory="INSTALLFOLDER" Guid="*">
                 <File Id="YafmShellMenuExe" Source="$(var.SourceDir)\yafm-shellmenu.exe" KeyPath="yes" />
             </Component>
-            <!-- The FFmpeg runtime DLLs copied beside the executable by the FFmpeg.LGPL package.
-                 yafm_native.dll imports them and Windows resolves them from the executable's
-                 folder, so each one is its own component and stays installed with the app. -->
+            <!-- The slim FFmpeg runtime DLLs committed under Native\ffmpeg\win-x64 and copied beside
+                 the executable at publish. yafm_native.dll imports them and Windows resolves them
+                 from the application's folder, so each one is its own component and stays
+                 installed with the app. -->
             <Component Id="FfmpegAvcodec" Directory="INSTALLFOLDER" Guid="*">
                 <File Id="FfmpegAvcodecDll" Source="$(var.SourceDir)\avcodec-63.dll" KeyPath="yes" />
             </Component>

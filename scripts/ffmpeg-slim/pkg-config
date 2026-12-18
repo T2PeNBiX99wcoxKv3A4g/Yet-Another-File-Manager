@@ -1,0 +1,81 @@
+#!/bin/sh
+# Minimal pkg-config replacement for FFmpeg's configure when only the static libvpx and libopus
+# builds are present. FFMPEG_SLIM_PREFIX is the Windows-style install prefix (for example G:/repo/.temp/ffmpeg-slim/prefix).
+PREFIX="${FFMPEG_SLIM_PREFIX:?FFMPEG_SLIM_PREFIX is not set}"
+mode=""
+variable=""
+pkg=""
+for arg in "$@"; do
+    case "$arg" in
+        --version)
+            echo "1.8.0"
+            exit 0
+            ;;
+        --modversion)
+            mode="modversion"
+            ;;
+        --exists|--print-errors|--cflags|--cflags-only-I|--libs)
+            [ "$arg" = "--exists" ] && mode="exists"
+            [ "$arg" = "--cflags" ] && mode="cflags"
+            [ "$arg" = "--cflags-only-I" ] && mode="cflags-only-I"
+            [ "$arg" = "--libs" ] && mode="libs"
+            ;;
+        --variable=*)
+            variable="${arg#--variable=}"
+            mode="variable"
+            ;;
+        -*)
+            ;;
+        *)
+            if [ -z "$pkg" ]; then
+                pkg="$arg"
+            fi
+            ;;
+    esac
+done
+set -- $pkg
+name="$1"
+case "$name" in
+    vpx)
+        libs="-L$PREFIX/lib -lvpx -lm -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic"
+        cflags="-I$PREFIX/include"
+        includedir="$PREFIX/include"
+        version="1.15.2"
+        ;;
+    opus)
+        libs="-L$PREFIX/lib -lopus -lm"
+        cflags="-I$PREFIX/include/opus"
+        includedir="$PREFIX/include/opus"
+        version="1.5.2"
+        ;;
+    *)
+        if [ "$mode" = "exists" ]; then
+            echo "Package $name was not found in the pkg-config search path." >&2
+        fi
+        exit 1
+        ;;
+esac
+case "$mode" in
+    exists)
+        exit 0
+        ;;
+    cflags|cflags-only-I)
+        echo "$cflags"
+        ;;
+    libs)
+        echo "$libs"
+        ;;
+    modversion)
+        echo "$version"
+        ;;
+    variable)
+        case "$variable" in
+            includedir) echo "$includedir" ;;
+            libdir) echo "$PREFIX/lib" ;;
+            *) echo "$PREFIX" ;;
+        esac
+        ;;
+    *)
+        exit 1
+        ;;
+esac

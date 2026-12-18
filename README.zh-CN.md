@@ -135,9 +135,10 @@ npm run dev       # Debug 构建连接这里: http://127.0.0.1:3100
 Release 构建不会为界面启动本地服务器：界面、页面的调用与数据都由程序自己通过 `yafm://` scheme
 直接响应。只有 FFmpeg 视频后备流式输出转码时才会打开本机回环 HTTP 端口。
 
-cargo 是必需的，缺少时构建会停止。Windows 上 FFmpeg 的头文件、导入库和运行时 DLL 来自
-`FFmpeg.LGPL` NuGet 包；Linux 构建需要 pkg-config 能找到的 FFmpeg 开发库，以及供 bindgen 使用的
-`libclang`。网站与文档在 `Site`：
+cargo 是必需的，缺少时构建会停止。Windows 上 FFmpeg 的头文件和导入库来自 `FFmpeg.LGPL`
+NuGet 包，精简的 LGPL 运行时 DLL 提交在 `YetAnotherFileManager/Native/ffmpeg/win-x64`，可用
+`scripts/ffmpeg-slim/build.sh` 重新构建；Linux 构建需要 pkg-config 能找到的 FFmpeg 开发库，以及
+供 bindgen 使用的 `libclang`。网站与文档在 `Site`：
 
 ```bash
 cd Site

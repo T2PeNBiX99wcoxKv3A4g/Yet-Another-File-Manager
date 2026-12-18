@@ -81,11 +81,11 @@
         <PackageReference Include="Serilog.Sinks.File" Version="8.*" />
         <!-- Enumerates the installed font families for the settings page (Windows only). -->
         <PackageReference Include="System.Drawing.Common" Version="11.*" />
-        <!-- The LGPL FFmpeg build the native video engine links against. Its path feeds FFMPEG_DIR
-             to the Rust build and its runtime DLLs are packed beside the app for Windows; Linux uses
-             the system FFmpeg libraries. NuGet's own runtime and build assets are excluded because
-             the package ships the whole FFmpeg set, including avdevice/avfilter the engine never
-             imports. Only the DLLs beside the app are deployed. -->
+        <!-- Headers and import libraries for the native video engine. Its path feeds FFMPEG_DIR to
+             the Rust build; Linux uses the system FFmpeg libraries instead. NuGet's runtime and build
+             assets are excluded because the package ships the whole FFmpeg set, including avdevice
+             and avfilter the engine never imports. The slim runtime DLLs packed beside the app for
+             Windows live in Native\ffmpeg\win-x64. -->
         <PackageReference Include="FFmpeg.LGPL" Version="20261218.1.0" GeneratePathProperty="true"
                           ExcludeAssets="runtime;native;build" />
     </ItemGroup>
@@ -158,13 +158,12 @@
         <None Include="..\installer\windows\yafm.cmd" Link="yafm.cmd" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     </ItemGroup>
 
-    <!-- Copy only the FFmpeg runtime the Rust helper imports beside the executable. The shared
+    <!-- Copy only the slim FFmpeg runtime the Rust helper imports beside the executable. The shared
          libraries are loaded from the app folder (yafm_native.dll is extracted to its own data
-         folder), so their own DLL imports resolve from where the executable sits. avdevice and
-         avfilter are left out of both the single file and the loose runtime payload. -->
-    <ItemGroup Condition="'$(PkgFFmpeg_LGPL)' != '' and $([MSBuild]::IsOSPlatform('Windows'))">
-        <None Include="$(PkgFFmpeg_LGPL)\build\native\bin\*.dll"
-              Exclude="$(PkgFFmpeg_LGPL)\build\native\bin\avdevice-*.dll;$(PkgFFmpeg_LGPL)\build\native\bin\avfilter-*.dll"
+         folder), so their own DLL imports resolve from where the executable sits. They are built
+         from the same FFmpeg revision as the NuGet headers by scripts/ffmpeg-slim/build.sh. -->
+    <ItemGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">
+        <None Include="Native\ffmpeg\win-x64\*.dll"
               Link="%(Filename)%(Extension)">
             <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
             <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
@@ -224,13 +223,11 @@
         <Copy SourceFiles="$(RustReleaseDir)/yafm-shellmenu.exe" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
     </Target>
 
-    <!-- Single-file publish folds NuGet native assets into the executable; only the five FFmpeg
-         DLLs the Rust helper imports are kept loose beside it so Windows can load them and the
-         MSI can install them. -->
-    <Target Name="CopyFfmpegOnPublish" AfterTargets="Publish" Condition="'$(OS)' == 'Windows_NT' and '$(PkgFFmpeg_LGPL)' != ''">
+    <!-- Single-file publish leaves the loose slim FFmpeg DLLs beside the executable so Windows can
+         load them for the Rust helper and the MSI can install them. -->
+    <Target Name="CopyFfmpegOnPublish" AfterTargets="Publish" Condition="'$(OS)' == 'Windows_NT'">
         <ItemGroup>
-            <FfmpegRuntimeDll Include="$(PkgFFmpeg_LGPL)\build\native\bin\*.dll"
-                              Exclude="$(PkgFFmpeg_LGPL)\build\native\bin\avdevice-*.dll;$(PkgFFmpeg_LGPL)\build\native\bin\avfilter-*.dll" />
+            <FfmpegRuntimeDll Include="Native\ffmpeg\win-x64\*.dll" />
         </ItemGroup>
         <Copy SourceFiles="@(FfmpegRuntimeDll)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
     </Target>
