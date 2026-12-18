@@ -27,6 +27,12 @@ static libwinpthread is linked into the DLLs that need it).
   `webm` muxer.
 - **Hardware decode**: D3D11VA hwaccels for H.264, HEVC, VP9, AV1, MPEG-2, VC-1 and WMV3 with
   software fallback.
+- **DLL version resources**: the build uses FFmpeg's own Windows resource scripts with file-version
+  revision 1 (`windows/*.rc`), because the full `FFmpeg.LGPL` DLLs are revision 0. Windows
+  Installer compares file versions while planning a major upgrade before removing the old product;
+  an unversioned or equal-version DLL would be skipped and then deleted with the old product. The
+  revision bump makes upgrades replace the DLLs correctly while keeping their FFmpeg metadata.
+
 - **Excluded**: avfilter, avdevice, encoders other than the two above, GPL/nonfree codecs and
   network protocols.
 

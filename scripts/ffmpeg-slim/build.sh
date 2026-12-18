@@ -132,6 +132,16 @@ echo "=== opus $opus_dir"
 
 echo "=== FFmpeg $ffmpeg_commit"
 ffmpeg_path="$work/src/$ffmpeg_dir"
+# FFmpeg's Windows resource files carry the DLL VERSIONINFO used by Windows Installer to decide
+# whether an upgrade must replace an existing file. Revision 1 marks these slim builds as newer
+# than the full-build DLLs (revision 0) so major upgrades replace those files instead of skipping
+# them and leaving the old product's removal to delete them.
+res_dir="$script_dir/windows"
+cp "$res_dir/avcodecres.rc" "$ffmpeg_path/libavcodec/avcodecres.rc"
+cp "$res_dir/avformatres.rc" "$ffmpeg_path/libavformat/avformatres.rc"
+cp "$res_dir/avutilres.rc" "$ffmpeg_path/libavutil/avutilres.rc"
+cp "$res_dir/swscaleres.rc" "$ffmpeg_path/libswscale/swscaleres.rc"
+cp "$res_dir/swresampleres.rc" "$ffmpeg_path/libswresample/swresampleres.rc"
 decoders=(
     h264 hevc vp8 vp9 av1
     mpeg1video mpeg2video mpegvideo mpeg4
@@ -187,7 +197,8 @@ args=(
     --disable-everything
     --enable-shared --disable-static
     --disable-programs --disable-doc --disable-debug
-    --enable-small
+    # --enable-small disables windres, which would drop the DLL VERSIONINFO and break MSI upgrades.
+    --optflags=-Os
     --disable-avdevice --disable-avfilter
     --disable-autodetect --disable-network
     --disable-iconv --disable-zlib --disable-bzlib --disable-lzma
