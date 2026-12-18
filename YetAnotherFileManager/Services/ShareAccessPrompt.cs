@@ -81,6 +81,9 @@ internal partial class ShareAccessPrompt
             // (F5, Ctrl+R, F12). A debug build keeps both.
             .SetDevToolsEnabled(Constants.IsDebugMode)
             .SetBrowserAcceleratorKeysEnabled(Constants.IsDebugMode)
+            // The prompt is not a document: it stays at 100% and Ctrl + wheel never zooms it.
+            .SetZoom(100)
+            .SetZoomEnabled(false)
             .SetLogVerbosity(0)
             .Center()
             .RegisterWindowClosingHandler((_, _) =>

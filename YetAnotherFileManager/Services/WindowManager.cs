@@ -737,6 +737,9 @@ internal partial class WindowManager
             // (F5, Ctrl+R, F12). A debug build keeps both.
             .SetDevToolsEnabled(Constants.IsDebugMode)
             .SetBrowserAcceleratorKeysEnabled(Constants.IsDebugMode)
+            // The interface is not a document: it stays at 100% and Ctrl + wheel never zooms it.
+            .SetZoom(100)
+            .SetZoomEnabled(false)
             .RegisterWebMessageReceivedHandler((sender, message) =>
                 _ = NativeBridge.HandleMessageAsync(sender as PhotinoWindow, message))
             // Everything the page asks for arrives through the app's own scheme.
@@ -1098,6 +1101,9 @@ internal partial class WindowManager
             .SetContextMenuEnabled(false)
             .SetDevToolsEnabled(Constants.IsDebugMode)
             .SetBrowserAcceleratorKeysEnabled(Constants.IsDebugMode)
+            // The interface is not a document: it stays at 100% and Ctrl + wheel never zooms it.
+            .SetZoom(100)
+            .SetZoomEnabled(false)
             .RegisterWebMessageReceivedHandler((sender, message) =>
                 _ = NativeBridge.HandleMessageAsync(sender as PhotinoWindow, message))
             .RegisterResourceHandler(AppScheme, (sender, requestId, method, url, headers, body) =>
