@@ -411,7 +411,7 @@ internal sealed record RunningProgram(string Name, int Id, string Path);
 /// <summary>Payload for <c>fs.inuse</c>: the visible paths whose occupancy should be checked.</summary>
 internal sealed record InUseRequest(List<string> Paths);
 
-/// <summary>One path another program holds open, with the programs holding it.</summary>
+/// <summary>One path a running program holds open, with the programs holding it, including this app.</summary>
 internal sealed record InUseEntry(string Path, bool Directory, List<RunningProgram> Processes);
 
 /// <summary>Body for <c>fs.inuse</c>: only paths with at least one holding program.</summary>

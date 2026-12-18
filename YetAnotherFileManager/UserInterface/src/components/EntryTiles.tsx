@@ -288,7 +288,7 @@ export const TileMeta = styled.span`
 
 /**
  * The badge telling which program holds an entry open. It is informational: unlike the busy or
- * cut marks, it never dims or locks the row, because opening a file that another program has open
+ * cut marks, it never dims or locks the row, because opening a file that a program has open
  * is normal. Long process names are cut with an ellipsis so a narrow row or tile keeps its layout;
  * the whole list, with PIDs and executable paths, stays in the tooltip.
  */

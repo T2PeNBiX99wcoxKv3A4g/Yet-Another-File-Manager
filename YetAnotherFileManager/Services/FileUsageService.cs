@@ -37,7 +37,11 @@ internal static unsafe partial class FileUsageService
     private const int ErrorFileNotFound = 2;
     private const int ErrorPathNotFound = 3;
 
-    /// <summary>Checks which of the given paths are held by another program.</summary>
+    /// <summary>
+    ///     Checks which of the given paths are held by a running program, including this process.
+    ///     The app's own executable, install folder and files it keeps open get the same badge as
+    ///     another program's.
+    /// </summary>
     public static Task<InUsePayload> CheckAsync(IReadOnlyList<string>? paths,
         CancellationToken cancellationToken = default)
     {
@@ -111,7 +115,6 @@ internal static unsafe partial class FileUsageService
         foreach (var target in targets)
         {
             var processes = target.Programs.Values
-                .Where(program => program.Id != Environment.ProcessId)
                 .OrderBy(program => program.Name, StringComparer.OrdinalIgnoreCase)
                 .ThenBy(program => program.Id)
                 .ToList();
@@ -236,7 +239,6 @@ internal static unsafe partial class FileUsageService
         var appNames = new Dictionary<int, string>();
         var holders = ResolveRestartManager(candidates, appNames, cancellationToken);
         var programCache = new Dictionary<int, RunningProgram>();
-        var self = Environment.ProcessId;
 
         RunningProgram Resolve(int id)
         {
@@ -268,11 +270,7 @@ internal static unsafe partial class FileUsageService
                 continue;
 
             foreach (var pid in pids)
-            {
-                if (pid == self)
-                    continue;
                 target.Programs[pid] = Resolve(pid);
-            }
         }
 
         foreach (var (child, parents) in childToParents)
@@ -282,8 +280,6 @@ internal static unsafe partial class FileUsageService
 
             foreach (var pid in pids)
             {
-                if (pid == self)
-                    continue;
                 var program = Resolve(pid);
                 foreach (var parent in parents)
                     parent.Programs[pid] = program;
@@ -291,11 +287,11 @@ internal static unsafe partial class FileUsageService
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        CheckRunningImages(targets, self);
+        CheckRunningImages(targets);
     }
 
     [SupportedOSPlatform("windows")]
-    private static void CheckRunningImages(List<Target> targets, int self)
+    private static void CheckRunningImages(List<Target> targets)
     {
         var needsImages = targets.Any(target => target.Directory || IsExeFile(target.Full));
         if (!needsImages)
@@ -303,9 +299,6 @@ internal static unsafe partial class FileUsageService
 
         foreach (var (program, image) in RunningImages())
         {
-            if (program.Id == self)
-                continue;
-
             foreach (var target in targets)
             {
                 if (target.Directory)
@@ -478,7 +471,6 @@ internal static unsafe partial class FileUsageService
     private static List<(RunningProgram Program, string Image)> RunningImages()
     {
         var images = new List<(RunningProgram, string)>();
-        var self = Environment.ProcessId;
 
         foreach (var process in Process.GetProcesses())
         {
@@ -497,7 +489,7 @@ internal static unsafe partial class FileUsageService
                 process.Dispose();
             }
 
-            if (id <= 0 || id == self || ProcessImagePath(id) is not { Length: > 0 } path)
+            if (id <= 0 || ProcessImagePath(id) is not { Length: > 0 } path)
                 continue;
 
             var longImage = LongPath(path);
@@ -647,7 +639,6 @@ internal static unsafe partial class FileUsageService
         var directories = new Dictionary<string, List<Target>>(StringComparer.Ordinal);
         var byInode = new Dictionary<(ulong Device, ulong Inode), List<Target>>();
         var programs = new Dictionary<int, RunningProgram>();
-        var self = Environment.ProcessId;
 
         foreach (var target in targets)
         {
@@ -729,7 +720,7 @@ internal static unsafe partial class FileUsageService
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (!int.TryParse(Path.GetFileName(procDir), out var pid) || pid <= 0 || pid == self)
+            if (!int.TryParse(Path.GetFileName(procDir), out var pid) || pid <= 0)
                 continue;
 
             var matched = new HashSet<Target>();
@@ -800,12 +791,12 @@ internal static unsafe partial class FileUsageService
                 target.Programs[pid] = program;
         }
 
-        AddLinuxLocks(byInode, programs, self, cancellationToken);
+        AddLinuxLocks(byInode, programs, cancellationToken);
     }
 
     [SupportedOSPlatform("linux")]
     private static void AddLinuxLocks(Dictionary<(ulong Device, ulong Inode), List<Target>> byInode,
-        Dictionary<int, RunningProgram> programs, int self, CancellationToken cancellationToken)
+        Dictionary<int, RunningProgram> programs, CancellationToken cancellationToken)
     {
         string[] lines;
 
@@ -822,7 +813,7 @@ internal static unsafe partial class FileUsageService
         {
             cancellationToken.ThrowIfCancellationRequested();
             var tokens = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-            if (tokens.Length < 6 || !int.TryParse(tokens[4], out var pid) || pid <= 0 || pid == self)
+            if (tokens.Length < 6 || !int.TryParse(tokens[4], out var pid) || pid <= 0)
                 continue;
 
             var location = tokens[5].Split(':');

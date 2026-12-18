@@ -7,8 +7,8 @@ using YetAnotherFileManager.Services;
 namespace YetAnotherFileManager.Tests;
 
 /// <summary>
-///     The backend behind <c>fs.inuse</c>. Positive cases hold files open in a child process, so the
-///     current process never counts as its own holder.
+///     The backend behind <c>fs.inuse</c>. Positive cases hold files open in a child process so the
+///     tests control when the lock appears and disappears; this process is reported too.
 /// </summary>
 public sealed class FileUsageTests : IDisposable
 {
@@ -47,7 +47,7 @@ public sealed class FileUsageTests : IDisposable
     }
 
     [Fact]
-    public async Task A_file_held_by_this_process_is_ignored()
+    public async Task A_file_held_by_this_process_is_reported_for_this_process()
     {
         var file = Path.Combine(_root, "self.txt");
         await File.WriteAllTextAsync(file, "x");
@@ -55,7 +55,34 @@ public sealed class FileUsageTests : IDisposable
 
         var payload = await FileUsageService.CheckAsync([file]);
 
-        Assert.Empty(payload.Entries);
+        var entry = Assert.Single(payload.Entries);
+        Assert.Equal(file, entry.Path);
+        Assert.False(entry.Directory);
+        var holder = Assert.Single(entry.Processes);
+        Assert.Equal(Environment.ProcessId, holder.Id);
+        Assert.NotEmpty(holder.Name);
+    }
+
+    [Fact]
+    public async Task The_running_executable_and_its_folder_are_reported_for_this_process()
+    {
+        var exe = Environment.ProcessPath;
+        if (string.IsNullOrEmpty(exe) || !File.Exists(exe))
+            return;
+
+        var folder = Path.GetDirectoryName(exe);
+        if (string.IsNullOrEmpty(folder))
+            return;
+
+        var payload = await FileUsageService.CheckAsync([exe, folder]);
+
+        var exeEntry = Assert.Single(payload.Entries, entry => entry.Path == exe);
+        Assert.False(exeEntry.Directory);
+        Assert.Contains(exeEntry.Processes, process => process.Id == Environment.ProcessId);
+
+        var folderEntry = Assert.Single(payload.Entries, entry => entry.Path == folder);
+        Assert.True(folderEntry.Directory);
+        Assert.Contains(folderEntry.Processes, process => process.Id == Environment.ProcessId);
     }
 
     [Fact]
