@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.91.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.90.3..v0.91.0) - 2026-12-18
+
+### ⛰️  Features
+
+- Fill overview and sidebar drive rows with usage - ([197c94b](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/197c94b4afb80a9a74e790eb750d856b0cc65719))
+
+### 🐛 Bug Fixes
+
+- Load and render models in a worker with progress - ([7965c92](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/7965c92426efb8282ea263948f2304a3ac2f1a6c))
+- Keep volume root shell icons out of folder cache - ([ffd42e1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/ffd42e1904a4d9a8447865622ed27a5ef4283775))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([41b9c66](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/41b9c663924b35b85cab587d2a2bf82f9ba15c30))
+
+
 ## [0.90.3](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.90.2..v0.90.3) - 2026-12-18
 
 ### 🐛 Bug Fixes
