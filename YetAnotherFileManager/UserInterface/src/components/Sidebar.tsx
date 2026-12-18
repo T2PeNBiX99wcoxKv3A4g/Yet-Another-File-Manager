@@ -22,7 +22,6 @@ import {PathIcon} from "./PathIcon";
 import {PlaceIcon} from "./PlaceIcon";
 import {quickPlace, useQuickAccess} from "../quick";
 import {driveName, formatBytes, normalizePath, plural, samePath, usageTone} from "../utils/format";
-import {UsageBar} from "../ui/atoms";
 import {wantsNewTab} from "../shortcuts";
 import {ContextMenu, type ContextMenuItem} from "./ContextMenu";
 import {locationMenuItems, viewMenuItems} from "./EntryMenu";
@@ -389,6 +388,8 @@ export function Sidebar({
 
                             {panel.kind === "drives" && drives.map((drive) => {
                                 const used = drive.totalSize > 0 ? 1 - drive.freeSpace / drive.totalSize : 0;
+                                const percent = Math.round(Math.min(Math.max(used, 0), 1) * 100);
+                                const tone = usageTone(used);
 
                                 return (
                                     <Item
@@ -403,12 +404,19 @@ export function Sidebar({
                                         title={drive.name}
                                         type="button"
                                     >
-                                        <DriveIcon/>
-                                        <Label>
-                                            {driveName(drive)}
-                                            <Hint>{formatBytes(drive.freeSpace)} free</Hint>
-                                            <DriveBar duration={130} ratio={used} tone={usageTone(used)}/>
-                                        </Label>
+                                        <DriveFillClip aria-hidden="true">
+                                            <DriveFill style={{width: `${percent}%`, background: tone}}/>
+                                        </DriveFillClip>
+                                        <DriveContent>
+                                            <DriveIcon/>
+                                            <DriveLabel>
+                                                <DriveHead>
+                                                    <DriveName>{driveName(drive)}</DriveName>
+                                                    <DrivePercent>{percent}%</DrivePercent>
+                                                </DriveHead>
+                                                <DriveHint>{formatBytes(drive.freeSpace)} free</DriveHint>
+                                            </DriveLabel>
+                                        </DriveContent>
                                     </Item>
                                 );
                             })}
@@ -731,8 +739,7 @@ const Aside = styled.aside`
         scrollbar-width: none;
     }
 
-    &:not(:hover):not(:focus-within) ${() => Hint},
-    &:not(:hover):not(:focus-within) ${() => DriveBar} {
+    &:not(:hover):not(:focus-within) ${() => Hint} {
         display: none;
     }
 
@@ -805,6 +812,7 @@ const Item = styled.button<{ $active: boolean }>`
     &::before {
         content: "";
         position: absolute;
+        z-index: 2;
         left: -1px;
         top: 50%;
         width: 2px;
@@ -875,7 +883,67 @@ const Hint = styled.span`
     color: var(--text-muted);
 `;
 
-/** The drive's usage bar sits under the free-space line, so it keeps a pixel of air above it. */
-const DriveBar = styled(UsageBar)`
-    margin-top: 1px;
+/** A drive's usage fills the sidebar item from the left, behind its content. */
+const DriveFillClip = styled.span`
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    overflow: hidden;
+    border-radius: inherit;
+    pointer-events: none;
+`;
+
+const DriveFill = styled.span`
+    display: block;
+    height: 100%;
+    opacity: 0.84;
+    transition: width 130ms ease, background 130ms ease;
+`;
+
+const DriveContent = styled.span`
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    min-width: 0;
+    color: var(--text-primary);
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+
+    svg {
+        color: inherit;
+        opacity: 0.9;
+    }
+`;
+
+const DriveLabel = styled(Label)`
+    flex: 1;
+`;
+
+const DriveHead = styled.span`
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+`;
+
+const DriveName = styled.span`
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+`;
+
+const DrivePercent = styled.span`
+    flex-shrink: 0;
+    margin-left: auto;
+    font-family: var(--font-mono);
+    font-size: 9px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+`;
+
+const DriveHint = styled(Hint)`
+    color: inherit;
+    opacity: 0.78;
 `;

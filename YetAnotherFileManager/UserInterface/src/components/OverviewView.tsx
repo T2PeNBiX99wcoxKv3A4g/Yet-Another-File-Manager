@@ -27,7 +27,7 @@ import {type AppSettings, configDefaults, getSettings, saveSettings} from "../ap
 import {onPing} from "../api/notifications";
 import {type PageFind, useTextSearch} from "../ui/textSearch";
 import {cardSurface, toolbarSurface} from "../ui/panel";
-import {MetaTag, Notice, UsageBar} from "../ui/atoms";
+import {MetaTag, Notice} from "../ui/atoms";
 import {requestFile, requestFolder} from "../folder-picker";
 import {useMediaUrl} from "../api/icons";
 import {type LocalizationKey, Native, type ResolvedTheme, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
@@ -1014,6 +1014,7 @@ const Card = styled.div<{ $plain: boolean; $selected?: boolean }>`
     display: flex;
     align-items: center;
     gap: 10px;
+    overflow: hidden;
     padding: 11px 13px;
     border: 1px solid ${({$selected}) => $selected ? "rgba(var(--accent-rgb), 0.55)" : "var(--border-color)"};
     border-radius: var(--radius-md);
@@ -1083,10 +1084,12 @@ const Rows = styled.div`
 
 /** A row of a folder panel grows with its icon, the way a folder's list does. */
 const Row = styled.button<{ $selected?: boolean; $height?: number }>`
+    position: relative;
     display: flex;
     align-items: center;
     gap: 10px;
     width: 100%;
+    overflow: hidden;
     min-height: ${({$height}) => $height ? `${$height}px` : "0"};
     padding: 7px 10px;
     border: 1px solid ${({$selected}) => $selected ? "rgba(var(--accent-rgb), 0.55)" : "transparent"};
@@ -1152,9 +1155,53 @@ const AddFolder = styled.button<{ $row?: boolean }>`
     }
 `;
 
-/** The drive's usage bar sits at the end of the row, so it keeps the width it is given. */
-const Bar = styled(UsageBar)`
+/** A drive's usage fills the row from the left, behind every part of its content. */
+const DriveFillClip = styled.span`
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    border-radius: inherit;
+    pointer-events: none;
+`;
+
+const DriveFill = styled.span`
+    display: block;
+    height: 100%;
+    opacity: 0.84;
+    transition: width 130ms ease, background 130ms ease;
+`;
+
+const DriveContent = styled.span`
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-width: 0;
+    color: var(--text-primary);
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+
+    svg {
+        color: inherit;
+        opacity: 0.9;
+    }
+`;
+
+/** The usage bar's old place at the end of the row now reads the percentage itself. */
+const DrivePercent = styled.span`
     flex-shrink: 0;
+    margin-left: auto;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+`;
+
+const DriveMeta = styled(Meta)`
+    color: inherit;
+    opacity: 0.8;
 `;
 
 /**
@@ -2269,6 +2316,13 @@ export function OverviewView({
 
         const items = drives.map((drive) => {
             const used = drive.totalSize > 0 ? 1 - drive.freeSpace / drive.totalSize : 0;
+            const percent = Math.round(Math.min(Math.max(used, 0), 1) * 100);
+            const tone = usageTone(used);
+            const fill = (
+                <DriveFillClip aria-hidden="true">
+                    <DriveFill style={{width: `${percent}%`, background: tone}}/>
+                </DriveFillClip>
+            );
             const editingName = driveRename?.drive.name === drive.name;
             const name = editingName ? (
                 <InlineEditor
@@ -2293,10 +2347,10 @@ export function OverviewView({
                     <PencilIcon size={11}/>
                 </RenameButton>
             );
-            const meta = <Meta>{t("free_free_of_total", {
+            const meta = <DriveMeta>{t("free_free_of_total", {
                 free: formatBytes(drive.freeSpace),
                 total: formatBytes(drive.totalSize)
-            })}</Meta>;
+            })}</DriveMeta>;
 
             return panel.view === "grid"
                 ? (
@@ -2313,15 +2367,19 @@ export function OverviewView({
                         onContextMenu={(event) => !editingName && openCardMenu(event, drive.name, true)}
                         title={drive.name}
                     >
-                        <Glyph><DriveIcon size={18}/></Glyph>
-                        <CardText>
-                            <strong>
-                                {name}
-                                {editingName && driveLetter(drive)}
-                                {rename}
-                            </strong>
-                            {meta}
-                        </CardText>
+                        {fill}
+                        <DriveContent>
+                            <Glyph><DriveIcon size={18}/></Glyph>
+                            <CardText>
+                                <strong>
+                                    {name}
+                                    {editingName && driveLetter(drive)}
+                                    {rename}
+                                </strong>
+                                {meta}
+                            </CardText>
+                            <DrivePercent>{percent}%</DrivePercent>
+                        </DriveContent>
                     </Card>
                 )
                 : (
@@ -2337,16 +2395,19 @@ export function OverviewView({
                         title={drive.name}
                         type={editingName ? undefined : "button"}
                     >
-                        <DriveIcon size={18}/>
-                        <RowText>
-                            <strong>
-                                {name}
-                                {editingName && driveLetter(drive)}
-                                {rename}
-                            </strong>
-                            {meta}
-                        </RowText>
-                        <Bar height={5} radius={3} ratio={used} tone={usageTone(used)} width="100px"/>
+                        {fill}
+                        <DriveContent>
+                            <DriveIcon size={18}/>
+                            <RowText>
+                                <strong>
+                                    {name}
+                                    {editingName && driveLetter(drive)}
+                                    {rename}
+                                </strong>
+                                {meta}
+                            </RowText>
+                            <DrivePercent>{percent}%</DrivePercent>
+                        </DriveContent>
                     </Row>
                 );
         });
