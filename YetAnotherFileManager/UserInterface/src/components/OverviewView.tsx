@@ -79,7 +79,7 @@ import {defaultShortcuts, wantsNewTab} from "../shortcuts";
 import {type ArchiveExtractOptions, FileMenu, type FileMenuTarget} from "./FileMenu";
 import {ContextMenu, type ContextMenuItem} from "./ContextMenu";
 import {canOpenCardMenu, locationMenuItems} from "./EntryMenu";
-import {baseName, driveLetter, driveName, formatBytes, isRemoteUrl, plural, samePath, usageTone} from "../utils/format";
+import {baseName, driveLetter, driveName, formatBytes, isRemoteUrl, plural, samePath, usageInk, usageTone} from "../utils/format";
 import {typeLabel} from "../utils/fileType";
 import {groupEntries, GridRules} from "../ui/grouping";
 import {Range, rangeFill} from "../ui/inputs";
@@ -1167,8 +1167,10 @@ const DriveFillClip = styled.span`
 const DriveFill = styled.span`
     display: block;
     height: 100%;
-    opacity: 0.84;
+    opacity: 0.3;
     transition: width 130ms ease, background 130ms ease;
+    -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 70%, transparent 100%);
+    mask-image: linear-gradient(90deg, #000 0%, #000 70%, transparent 100%);
 `;
 
 const DriveContent = styled.span`
@@ -1189,14 +1191,17 @@ const DriveContent = styled.span`
 `;
 
 /** The usage bar's old place at the end of the row now reads the percentage itself. */
-const DrivePercent = styled.span`
+const DrivePercent = styled.span<{ $ink: string }>`
     flex-shrink: 0;
     margin-left: auto;
+    color: ${({$ink}) => $ink};
     font-family: var(--font-mono);
     font-size: 10.5px;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
     text-align: right;
+    opacity: 0.85;
+    transition: color 130ms ease;
 `;
 
 const DriveMeta = styled(Meta)`
@@ -2378,7 +2383,7 @@ export function OverviewView({
                                 </strong>
                                 {meta}
                             </CardText>
-                            <DrivePercent>{percent}%</DrivePercent>
+                            <DrivePercent $ink={usageInk(used)}>{percent}%</DrivePercent>
                         </DriveContent>
                     </Card>
                 )
@@ -2406,7 +2411,7 @@ export function OverviewView({
                                 </strong>
                                 {meta}
                             </RowText>
-                            <DrivePercent>{percent}%</DrivePercent>
+                            <DrivePercent $ink={usageInk(used)}>{percent}%</DrivePercent>
                         </DriveContent>
                     </Row>
                 );

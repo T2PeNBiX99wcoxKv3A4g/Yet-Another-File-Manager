@@ -313,6 +313,17 @@ export function usageTone(used: number): string {
     return "var(--accent-gradient)";
 }
 
+/**
+ * The softer text colour for a usage figure: a filled drive changes its percentage ink with the
+ * same thresholds as its fill, while the ordinary case stays quiet enough to read over the bar.
+ */
+export function usageInk(used: number): string {
+    if (used >= 0.9) return "var(--danger)";
+    if (used >= 0.75) return "var(--warning)";
+
+    return "var(--text-secondary)";
+}
+
 /** Whether the path is an absolute POSIX path, where a backslash is a legal name character. */
 function isPosixPath(path: string): boolean {
     return path.startsWith("/") && !path.startsWith("//");

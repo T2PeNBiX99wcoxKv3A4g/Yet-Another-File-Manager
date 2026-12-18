@@ -21,7 +21,7 @@ import {ClockIcon, DriveIcon, GearIcon, ImageIcon, OverviewIcon, ServerIcon, Tra
 import {PathIcon} from "./PathIcon";
 import {PlaceIcon} from "./PlaceIcon";
 import {quickPlace, useQuickAccess} from "../quick";
-import {driveName, formatBytes, normalizePath, plural, samePath, usageTone} from "../utils/format";
+import {driveName, formatBytes, normalizePath, plural, samePath, usageInk, usageTone} from "../utils/format";
 import {wantsNewTab} from "../shortcuts";
 import {ContextMenu, type ContextMenuItem} from "./ContextMenu";
 import {locationMenuItems, viewMenuItems} from "./EntryMenu";
@@ -412,7 +412,7 @@ export function Sidebar({
                                             <DriveLabel>
                                                 <DriveHead>
                                                     <DriveName>{driveName(drive)}</DriveName>
-                                                    <DrivePercent>{percent}%</DrivePercent>
+                                                    <DrivePercent $ink={usageInk(used)}>{percent}%</DrivePercent>
                                                 </DriveHead>
                                                 <DriveHint>{formatBytes(drive.freeSpace)} free</DriveHint>
                                             </DriveLabel>
@@ -896,8 +896,10 @@ const DriveFillClip = styled.span`
 const DriveFill = styled.span`
     display: block;
     height: 100%;
-    opacity: 0.84;
+    opacity: 0.3;
     transition: width 130ms ease, background 130ms ease;
+    -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 70%, transparent 100%);
+    mask-image: linear-gradient(90deg, #000 0%, #000 70%, transparent 100%);
 `;
 
 const DriveContent = styled.span`
@@ -934,13 +936,16 @@ const DriveName = styled.span`
     white-space: nowrap;
 `;
 
-const DrivePercent = styled.span`
+const DrivePercent = styled.span<{ $ink: string }>`
     flex-shrink: 0;
     margin-left: auto;
+    color: ${({$ink}) => $ink};
     font-family: var(--font-mono);
     font-size: 9px;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
+    opacity: 0.85;
+    transition: color 130ms ease;
 `;
 
 const DriveHint = styled(Hint)`

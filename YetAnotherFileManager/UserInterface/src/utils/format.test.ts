@@ -15,6 +15,8 @@ import {
     pathSeparator,
     rememberArchive,
     samePath,
+    usageInk,
+    usageTone,
 } from "./format";
 
 describe("archive paths", () => {
@@ -227,5 +229,19 @@ describe("path helpers", () => {
         expect(isValidFileName("..", "linux")).toBe(false);
         expect(isValidFileName("report: final?.txt", "windows")).toBe(false);
         expect(isValidFileName("report final.txt", "windows")).toBe(true);
+    });
+});
+
+describe("usage colours", () => {
+    it("marks the fill at the warning and danger thresholds", () => {
+        expect(usageTone(0.2)).toBe("var(--accent-gradient)");
+        expect(usageTone(0.75)).toBe("#f59e0b");
+        expect(usageTone(0.9)).toBe("#ef4444");
+    });
+
+    it("keeps the percentage ink quiet until usage reaches a threshold", () => {
+        expect(usageInk(0.2)).toBe("var(--text-secondary)");
+        expect(usageInk(0.75)).toBe("var(--warning)");
+        expect(usageInk(0.9)).toBe("var(--danger)");
     });
 });
