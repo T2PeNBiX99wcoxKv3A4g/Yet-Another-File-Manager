@@ -1373,6 +1373,10 @@ internal partial class FileSystemService : INativeMessageHandler
         // silently, while the attribute-based lookup happens to work.
         var path = request.Path.Replace('/', Path.DirectorySeparatorChar);
 
+        // A bare drive root ("N:") is drive-relative to the shell; the root itself is "N:\".
+        if (request.Directory && path.Length == 2 && char.IsAsciiLetter(path[0]) && path[1] == ':')
+            path += Path.DirectorySeparatorChar;
+
         // A folder's own icon (desktop.ini) is read from its path; the jumbo list is index-based and
         // can hand back a different image for a custom icon, so folders use the HICON directly.
         if (request.Directory && settings.UseCustomFolderIcons && await HasCustomFolderIconAsync(path)
@@ -1386,8 +1390,9 @@ internal partial class FileSystemService : INativeMessageHandler
 
         // Folders are asked by attribute too unless a desktop.ini icon was handled above. A real
         // folder lookup depends on the shell namespace and quietly returns nothing on some systems;
-        // the attribute lookup always gives the normal Windows folder icon.
-        var byAttributes = !perFile;
+        // the attribute lookup always gives the normal Windows folder icon. Volume roots are the
+        // exception: the shell gives them the drive or share icon only through a real lookup.
+        var byAttributes = !perFile && !(request.Directory && ShellIconKey.IsVolumeRoot(path));
 
         // An extension's icon is one shared shell answer; a .lnk runs a handler that can wait on a
         // dead share. Cheap work goes first, so a wall of executables cannot hide every folder.

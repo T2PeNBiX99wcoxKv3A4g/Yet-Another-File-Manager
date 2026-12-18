@@ -88,12 +88,11 @@ internal static unsafe partial class ShellIcon
     /// <summary>
     ///     Attribute lookups depend only on the directory flag and the extension, so every file of one
     ///     type shares one shell answer instead of caching the same icon under thousands of paths.
-    ///     Actual file and custom-icon lookups stay keyed by their full path.
+    ///     Volume roots are the exception: the shell gives them a drive/share icon rather than the
+    ///     generic folder icon. Actual file and custom-icon lookups stay keyed by their full path.
     /// </summary>
     private static string CacheKey(char size, string path, bool directory, bool useFileAttributes) =>
-        useFileAttributes
-            ? $"{size}|a|{(directory ? 'd' : 'f')}|{(directory ? "" : Path.GetExtension(path))}"
-            : $"{size}|p|{(directory ? 'd' : 'f')}|{path}";
+        ShellIconKey.CacheKey(size, path, directory, useFileAttributes);
 
     public static string? DataUrl(string path, bool directory, bool useFileAttributes)
     {
@@ -338,4 +337,34 @@ internal static unsafe partial class ShellIcon
         public uint ColorsUsed;
         public uint ColorsImportant;
     }
+}
+/// <summary>
+///     Cache key rules for shell icons. Kept outside the Windows-only class so the path rules can
+///     be checked on every host without reaching a shell.
+/// </summary>
+internal static class ShellIconKey
+{
+    /// <summary>
+    ///     Whether the path names a volume root such as <c>C:\</c>, <c>C:</c> or a UNC share root.
+    ///     The shell gives these their own drive/share icon, so they cannot share the generic folder
+    ///     icon that ordinary directory attribute lookups return.
+    /// </summary>
+    internal static bool IsVolumeRoot(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+
+        var trimmed = path.TrimEnd('\\', '/');
+        if (trimmed.Length == 2 && char.IsAsciiLetter(trimmed[0]) && trimmed[1] == ':')
+            return true;
+
+        var root = Path.GetPathRoot(trimmed);
+        return root is { Length: > 0 }
+               && string.Equals(trimmed, root.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static string CacheKey(char size, string path, bool directory, bool useFileAttributes) =>
+        useFileAttributes && !(directory && IsVolumeRoot(path))
+            ? $"{size}|a|{(directory ? 'd' : 'f')}|{(directory ? "" : Path.GetExtension(path))}"
+            : $"{size}|p|{(directory ? 'd' : 'f')}|{path}";
 }
