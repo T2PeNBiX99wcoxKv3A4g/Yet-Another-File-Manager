@@ -1,18 +1,12 @@
-import {useEffect, useRef, useState} from "react";
-import styled from "styled-components";
-import type {LoadingManager, Material, Mesh, Object3D, Texture, WebGLRenderer} from "three";
-import {dataBase} from "../api/icons";
-import {
-    fetchModelInfo,
-    modelRequestUrl,
-    modelResourceRequestUrl,
-    modelResourceUrl,
-    type ModelInfo,
-} from "../api/models";
-import {baseName, extensionOf} from "../utils/format";
+import {useCallback, useEffect, useRef, useState} from "react";
+import styled, {keyframes} from "styled-components";
+import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
+import {fetchModelInfo, type ModelInfo} from "../api/models";
+import {extensionOf} from "../utils/format";
+import {LocalModelStage} from "./model/LocalStage";
+import {modelLoadPercent, type ModelLoadProgress} from "./model/protocol";
+import {WorkerModelStage} from "./model/WorkerStage";
 import {ModelIcon} from "./Icons";
-
-type ThreeModule = typeof import("three");
 
 export interface ModelViewerProps {
     path: string;
@@ -23,108 +17,13 @@ export interface ModelViewerProps {
     className?: string;
 }
 
-/** Frees every geometry, material and texture under one loaded model. */
-function disposeObject(root: Object3D) {
-    const materials = new Set<Material>();
+type StageMode = "worker" | "local";
 
-    root.traverse((object) => {
-        const mesh = object as Mesh;
-        if (mesh.geometry) mesh.geometry.dispose();
-
-        const material = mesh.material;
-        if (Array.isArray(material)) material.forEach((entry) => materials.add(entry));
-        else if (material) materials.add(material);
-    });
-
-    for (const material of materials) {
-        for (const value of Object.values(material)) {
-            const texture = value as Texture | null;
-            if (texture && typeof texture === "object" && (texture as {isTexture?: boolean}).isTexture)
-                texture.dispose();
-        }
-        material.dispose();
-    }
-}
-
-function neutralMaterial(THREE: ThreeModule, vertexColors = false): Material {
-    return new THREE.MeshStandardMaterial({
-        color: vertexColors ? 0xffffff : 0xaab8c8,
-        metalness: 0.22,
-        roughness: 0.58,
-        vertexColors,
-        side: THREE.DoubleSide,
-    });
-}
-
-/** Loads one model with the loader matching its extension; every loader is imported on demand. */
-async function loadModelObject(THREE: ThreeModule, extension: string, manager: LoadingManager,
-                               base: string, path: string, url: string): Promise<Object3D> {
-    switch (extension) {
-        case ".glb":
-        case ".gltf":
-        case ".vrm":
-        case ".blend": {
-            const {GLTFLoader} = await import("three/addons/loaders/GLTFLoader.js");
-            const gltf = await new GLTFLoader(manager).loadAsync(url);
-            return gltf.scene;
-        }
-        case ".obj": {
-            const {OBJLoader} = await import("three/addons/loaders/OBJLoader.js");
-            const loader = new OBJLoader(manager);
-            const mtlName = `${baseName(path).replace(/\.[^.]+$/, "")}.mtl`;
-
-            try {
-                const {MTLLoader} = await import("three/addons/loaders/MTLLoader.js");
-                const materials = await new MTLLoader(manager).loadAsync(modelResourceUrl(base, path, mtlName));
-                materials.preload();
-                loader.setMaterials(materials);
-            } catch {
-                // No material library beside the OBJ: keep OBJLoader's default material.
-            }
-
-            return await loader.loadAsync(url);
-        }
-        case ".stl": {
-            const {STLLoader} = await import("three/addons/loaders/STLLoader.js");
-            const geometry = await new STLLoader(manager).loadAsync(url);
-            if (!geometry.attributes.normal) geometry.computeVertexNormals();
-            return new THREE.Mesh(geometry, neutralMaterial(THREE));
-        }
-        case ".ply": {
-            const {PLYLoader} = await import("three/addons/loaders/PLYLoader.js");
-            const geometry = await new PLYLoader(manager).loadAsync(url);
-            if (!geometry.attributes.normal) geometry.computeVertexNormals();
-            return new THREE.Mesh(geometry, neutralMaterial(THREE, Boolean(geometry.attributes.color)));
-        }
-        case ".fbx": {
-            const {FBXLoader} = await import("three/addons/loaders/FBXLoader.js");
-            return await new FBXLoader(manager).loadAsync(url);
-        }
-        case ".dae": {
-            const {ColladaLoader} = await import("three/addons/loaders/ColladaLoader.js");
-            const collada = await new ColladaLoader(manager).loadAsync(url);
-            if (!collada?.scene) throw new Error("The COLLADA file has no scene");
-            return collada.scene;
-        }
-        case ".3ds": {
-            const {TDSLoader} = await import("three/addons/loaders/TDSLoader.js");
-            return await new TDSLoader(manager).loadAsync(url);
-        }
-        case ".3mf": {
-            const {ThreeMFLoader} = await import("three/addons/loaders/3MFLoader.js");
-            return await new ThreeMFLoader(manager).loadAsync(url);
-        }
-        case ".amf": {
-            const {AMFLoader} = await import("three/addons/loaders/AMFLoader.js");
-            return await new AMFLoader(manager).loadAsync(url);
-        }
-        case ".usdz": {
-            const {USDLoader} = await import("three/addons/loaders/USDLoader.js");
-            return await new USDLoader(manager).loadAsync(url);
-        }
-        default:
-            throw new Error(`No 3D loader for ${extension || "this format"}`);
-    }
+function workerModelSupported(): boolean {
+    return typeof Worker !== "undefined"
+        && typeof OffscreenCanvas !== "undefined"
+        && typeof HTMLCanvasElement !== "undefined"
+        && "transferControlToOffscreen" in HTMLCanvasElement.prototype;
 }
 
 function compactCount(value: number): string {
@@ -155,17 +54,20 @@ function infoFacts(info: ModelInfo): string[] {
 
 /**
  * Interactive Three.js preview of a model file. A `.blend` is fetched converted to binary glTF.
- * Three.js and the format loaders are imported only when a model is selected, so opening the app
- * pays nothing for them. The poster stays visible until the model is on screen and becomes the
- * fallback when loading or WebGL fails.
+ * The work runs in a worker with an OffscreenCanvas whenever the engine offers them, so parsing a
+ * large FBX does not freeze the window; engines without them keep the main-thread renderer. The
+ * poster stays visible underneath while the loading bar reports download and parse progress, and
+ * remains the fallback when loading or WebGL fails.
  */
 export function ModelViewer({path, poster, version = 0, className}: ModelViewerProps) {
+    const t = useTranslation();
     const isBlend = extensionOf(path) === ".blend";
     const hostRef = useRef<HTMLDivElement | null>(null);
-    const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const resetRef = useRef<(() => void) | null>(null);
+    const [mode, setMode] = useState<StageMode>(() => workerModelSupported() ? "worker" : "local");
     const [ready, setReady] = useState(false);
     const [failed, setFailed] = useState(false);
+    const [progress, setProgress] = useState<ModelLoadProgress>({stage: "download", loaded: 0, total: 0});
     const [info, setInfo] = useState<ModelInfo | null>(null);
 
     useEffect(() => {
@@ -182,247 +84,52 @@ export function ModelViewer({path, poster, version = 0, className}: ModelViewerP
     }, [path, version]);
 
     useEffect(() => {
-        let disposed = false;
-        let cleaned = false;
-        let disposeAll = () => {};
-
         setReady(false);
         setFailed(false);
+        setProgress({stage: "download", loaded: 0, total: 0});
         resetRef.current = null;
+    }, [path, version, isBlend, mode]);
 
-        const fail = () => {
-            if (disposed) return;
-            resetRef.current = null;
-            setReady(false);
-            setFailed(true);
-        };
-
-        void (async () => {
-            try {
-                const base = await dataBase();
-                const url = modelRequestUrl(base, path, isBlend ? "glb" : undefined);
-                if (disposed) return;
-
-                const host = hostRef.current;
-                const canvas = canvasRef.current;
-                if (!host || !canvas) return;
-
-                const THREE = await import("three");
-                const {OrbitControls} = await import("three/addons/controls/OrbitControls.js");
-                if (disposed) return;
-
-                let renderer: WebGLRenderer;
-                try {
-                    renderer = new THREE.WebGLRenderer({
-                        canvas,
-                        antialias: true,
-                        alpha: true,
-                        powerPreference: "high-performance",
-                    });
-                } catch {
-                    fail();
-                    return;
-                }
-
-                renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-                renderer.outputColorSpace = THREE.SRGBColorSpace;
-                renderer.toneMapping = THREE.ACESFilmicToneMapping;
-                renderer.toneMappingExposure = 1.05;
-                renderer.setClearColor(0x000000, 0);
-                renderer.setSize(Math.max(1, host.clientWidth), Math.max(1, host.clientHeight), false);
-
-                const scene = new THREE.Scene();
-                const camera = new THREE.PerspectiveCamera(38, 1, 0.01, 1000);
-
-                const hemisphere = new THREE.HemisphereLight(0xffffff, 0x354052, 1.6);
-                const keyLight = new THREE.DirectionalLight(0xffffff, 2.4);
-                keyLight.position.set(4, 6, 5);
-                const fillLight = new THREE.DirectionalLight(0xa9c6ff, 0.9);
-                fillLight.position.set(-5, -2, -4);
-                scene.add(hemisphere, keyLight, fillLight);
-
-                const controls = new OrbitControls(camera, canvas);
-                controls.enableDamping = true;
-                controls.dampingFactor = 0.08;
-                controls.enablePan = false;
-                controls.rotateSpeed = 0.85;
-                controls.zoomSpeed = 0.9;
-                controls.touches.ONE = THREE.TOUCH.ROTATE;
-                controls.touches.TWO = THREE.TOUCH.DOLLY_ROTATE;
-
-                let modelRoot: Object3D | null = null;
-                let resizeObserver: ResizeObserver | null = null;
-                let frame = 0;
-                let interacting = false;
-                let fitted = false;
-                const homePosition = new THREE.Vector3(0, 0, 5);
-
-                const draw = () => {
-                    frame = 0;
-                    if (disposed || cleaned) return;
-
-                    const changed = controls.update();
-                    renderer.render(scene, camera);
-
-                    if (interacting || changed) schedule();
-                };
-
-                const schedule = () => {
-                    if (disposed || cleaned || frame !== 0) return;
-                    frame = requestAnimationFrame(draw);
-                };
-
-                const onStart = () => {
-                    interacting = true;
-                    schedule();
-                };
-
-                const onEnd = () => {
-                    interacting = false;
-                    schedule();
-                };
-
-                const resetView = () => {
-                    camera.position.copy(homePosition);
-                    controls.target.set(0, 0, 0);
-                    controls.update();
-                    schedule();
-                };
-
-                const fitView = (root: Object3D) => {
-                    const box = new THREE.Box3().setFromObject(root);
-                    if (box.isEmpty()) throw new Error("The model has no visible geometry");
-
-                    const size = box.getSize(new THREE.Vector3());
-                    const center = box.getCenter(new THREE.Vector3());
-                    root.position.sub(center);
-
-                    const radius = Math.max(
-                        size.length() / 2,
-                        Math.max(size.x, size.y, size.z) * 0.5,
-                        1e-4,
-                    );
-                    const width = Math.max(1, host.clientWidth);
-                    const height = Math.max(1, host.clientHeight);
-                    const aspect = width / height;
-                    const halfFov = THREE.MathUtils.degToRad(camera.fov / 2);
-                    const distance = (radius / Math.sin(halfFov)) * (aspect < 1 ? 1 / aspect : 1) * 1.18;
-
-                    camera.aspect = aspect;
-                    camera.near = Math.max(distance / 2000, radius * 0.0005, 0.0001);
-                    camera.far = distance + radius * 12;
-                    camera.updateProjectionMatrix();
-
-                    homePosition.set(1, 0.68, 1).normalize().multiplyScalar(distance);
-                    camera.position.copy(homePosition);
-                    camera.lookAt(0, 0, 0);
-                    controls.target.set(0, 0, 0);
-                    controls.minDistance = radius * 0.05;
-                    controls.maxDistance = distance * 12;
-                    controls.update();
-                    fitted = true;
-                    schedule();
-                };
-
-                const resize = () => {
-                    const width = Math.max(1, host.clientWidth);
-                    const height = Math.max(1, host.clientHeight);
-                    renderer.setSize(width, height, false);
-
-                    if (!fitted) return;
-
-                    camera.aspect = width / height;
-                    camera.updateProjectionMatrix();
-                    schedule();
-                };
-
-                const onContextLost = (event: Event) => {
-                    event.preventDefault();
-                    fail();
-                    disposeAll();
-                };
-
-                disposeAll = () => {
-                    if (cleaned) return;
-                    cleaned = true;
-
-                    if (frame !== 0) cancelAnimationFrame(frame);
-                    frame = 0;
-                    resizeObserver?.disconnect();
-                    resizeObserver = null;
-                    canvas.removeEventListener("webglcontextlost", onContextLost);
-                    controls.removeEventListener("change", schedule);
-                    controls.removeEventListener("start", onStart);
-                    controls.removeEventListener("end", onEnd);
-                    controls.dispose();
-
-                    if (modelRoot) {
-                        scene.remove(modelRoot);
-                        disposeObject(modelRoot);
-                        modelRoot = null;
-                    }
-
-                    renderer.dispose();
-                };
-
-                resizeObserver = new ResizeObserver(resize);
-                resizeObserver.observe(host);
-                canvas.addEventListener("webglcontextlost", onContextLost);
-                controls.addEventListener("change", schedule);
-                controls.addEventListener("start", onStart);
-                controls.addEventListener("end", onEnd);
-                resetRef.current = resetView;
-
-                const manager = new THREE.LoadingManager();
-                manager.setURLModifier((requested) => modelResourceRequestUrl(base, path, requested));
-
-                const root = await loadModelObject(THREE, extensionOf(path), manager, base, path, url);
-                if (disposed) {
-                    disposeObject(root);
-                    return;
-                }
-
-                const fallback = neutralMaterial(THREE);
-                let fallbackUsed = false;
-                root.traverse((object) => {
-                    if (!(object as {isMesh?: boolean}).isMesh) return;
-
-                    const mesh = object as Mesh;
-                    if (mesh.material) {
-                        if (!Array.isArray(mesh.material) || mesh.material.length > 0) return;
-                    }
-
-                    mesh.material = fallback;
-                    fallbackUsed = true;
-                });
-
-                if (!fallbackUsed) fallback.dispose();
-
-                scene.add(root);
-                modelRoot = root;
-                fitView(root);
-                if (disposed) return;
-
-                setReady(true);
-                schedule();
-            } catch {
-                disposeAll();
-                fail();
-            }
-        })();
-
-        return () => {
-            disposed = true;
-            resetRef.current = null;
-            disposeAll();
-        };
-    }, [path, version, isBlend]);
+    const onProgress = useCallback((value: ModelLoadProgress) => setProgress(value), []);
+    const onReady = useCallback(() => setReady(true), []);
+    const onFailed = useCallback(() => {
+        setReady(false);
+        setFailed(true);
+    }, []);
+    const onUnsupported = useCallback(() => setMode("local"), []);
 
     const facts = (ready || isBlend) && info ? infoFacts(info) : [];
+    const percent = modelLoadPercent(progress);
+    const loading = !ready && !failed;
 
     return (
         <Root className={className} onDoubleClick={() => resetRef.current?.()} ref={hostRef}>
-            <canvas aria-label="3D model preview" ref={canvasRef}/>
+            {mode === "worker"
+                ? (
+                    <WorkerModelStage
+                        hostRef={hostRef}
+                        resetRef={resetRef}
+                        path={path}
+                        version={version}
+                        isBlend={isBlend}
+                        onProgress={onProgress}
+                        onReady={onReady}
+                        onFailed={onFailed}
+                        onUnsupported={onUnsupported}
+                    />
+                )
+                : (
+                    <LocalModelStage
+                        hostRef={hostRef}
+                        resetRef={resetRef}
+                        path={path}
+                        version={version}
+                        isBlend={isBlend}
+                        onProgress={onProgress}
+                        onReady={onReady}
+                        onFailed={onFailed}
+                    />
+                )}
             {!ready && (
                 poster
                     ? <Poster alt="" decoding="async" draggable={false} src={poster}/>
@@ -432,14 +139,42 @@ export function ModelViewer({path, poster, version = 0, className}: ModelViewerP
                         </Placeholder>
                     )
             )}
+            {loading && (
+                <LoadingOverlay
+                    aria-label={t("loading")}
+                    aria-valuemax={100}
+                    aria-valuemin={0}
+                    aria-valuenow={percent ?? undefined}
+                    role="progressbar"
+                >
+                    <LoadingHead>
+                        <span>{t("loading")}</span>
+                        {percent !== null && <LoadingPercent>{percent}%</LoadingPercent>}
+                    </LoadingHead>
+                    <LoadingTrack>
+                        {percent !== null
+                            ? <LoadingFill $percent={percent}/>
+                            : <LoadingIndeterminate/>}
+                    </LoadingTrack>
+                </LoadingOverlay>
+            )}
             {facts.length > 0 && (
-                <Meta>
+                <Meta $raised={!ready}>
                     {facts.map((fact) => <span key={fact}>{fact}</span>)}
                 </Meta>
             )}
         </Root>
     );
 }
+
+const loadingSlide = keyframes`
+    from {
+        transform: translateX(-110%);
+    }
+    to {
+        transform: translateX(310%);
+    }
+`;
 
 const Root = styled.div`
     position: absolute;
@@ -488,10 +223,72 @@ const Placeholder = styled.div<{ $failed: boolean }>`
     pointer-events: none;
 `;
 
-const Meta = styled.div`
+const LoadingOverlay = styled.div`
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    bottom: 10px;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 7px 10px 8px;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    background: rgba(var(--bg-rgb), 0.78);
+    color: var(--text-secondary);
+    font-family: var(--font-details), var(--font-cjk);
+    font-size: 10px;
+    line-height: 1.3;
+    pointer-events: none;
+    user-select: none;
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+`;
+
+const LoadingHead = styled.div`
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+`;
+
+const LoadingPercent = styled.span`
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    font-variant-numeric: tabular-nums;
+`;
+
+const LoadingTrack = styled.span`
+    display: block;
+    height: 4px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: rgba(var(--accent-rgb), 0.18);
+`;
+
+const LoadingFill = styled.span<{ $percent: number }>`
+    display: block;
+    width: ${({$percent}) => `${$percent}%`};
+    height: 100%;
+    border-radius: 999px;
+    background: var(--accent-gradient);
+    transition: width 120ms linear;
+`;
+
+const LoadingIndeterminate = styled.span`
+    display: block;
+    width: 34%;
+    height: 100%;
+    border-radius: 999px;
+    background: var(--accent-gradient);
+    animation: ${loadingSlide} 1.1s ease-in-out infinite;
+`;
+
+const Meta = styled.div<{ $raised?: boolean }>`
     position: absolute;
     left: 8px;
-    bottom: 8px;
+    bottom: ${({$raised}) => $raised ? "58px" : "8px"};
     display: flex;
     flex-wrap: wrap;
     gap: 2px 8px;

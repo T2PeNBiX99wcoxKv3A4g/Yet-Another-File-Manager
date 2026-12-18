@@ -31,4 +31,8 @@ export default defineConfig({
             },
         },
     },
+    // The model viewer worker imports its format loaders on demand, which needs module workers.
+    worker: {
+        format: "es",
+    },
 });

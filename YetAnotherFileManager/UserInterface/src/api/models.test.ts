@@ -20,6 +20,7 @@ import {
     parseModelInfo,
     type ModelInfo,
 } from "./models";
+import {modelLoadPercent} from "../components/model/protocol";
 
 const info: ModelInfo = {
     format: "stl",
@@ -138,5 +139,22 @@ describe("model probe helpers", () => {
             triangles: 12.5,
             vertices: 0,
         });
+    });
+});
+
+describe("model loading progress", () => {
+    it("reports whole percent only while bytes arrive with a known length", () => {
+        expect(modelLoadPercent({stage: "download", loaded: 0, total: 0})).toBeNull();
+        expect(modelLoadPercent({stage: "download", loaded: 50, total: 0})).toBeNull();
+        expect(modelLoadPercent({stage: "parse", loaded: 100, total: 100})).toBeNull();
+        expect(modelLoadPercent({stage: "download", loaded: 0, total: 200})).toBe(0);
+        expect(modelLoadPercent({stage: "download", loaded: 1, total: 200})).toBe(1);
+        expect(modelLoadPercent({stage: "download", loaded: 99, total: 100})).toBe(99);
+        expect(modelLoadPercent({stage: "download", loaded: 100, total: 100})).toBe(100);
+    });
+
+    it("clamps out-of-range figures", () => {
+        expect(modelLoadPercent({stage: "download", loaded: 150, total: 100})).toBe(100);
+        expect(modelLoadPercent({stage: "download", loaded: -5, total: 100})).toBe(0);
     });
 });
