@@ -157,7 +157,7 @@ export function PickerWindow({mode, save = false, multiple, extensions, types, t
         <Host $rounded={corners}>
             <Wallpaper bounds={backdrop} settings={settings} theme={theme}/>
             <Bar>
-                <Mark><AppIcon size={17}/></Mark>
+                <Mark><AppIcon size={28}/></Mark>
                 {/* Only the title drags; a bar-wide handler would swallow the view menu's clicks. */}
                 <BarTitle {...drag}>{save ? t("save_as") : mode === "file" ? t("choose_a_file") : t("choose_a_folder")}</BarTitle>
                 <ViewMenu
@@ -276,13 +276,9 @@ const Bar = styled.header`
 const Mark = styled.span`
     display: grid;
     place-items: center;
-    width: 26px;
-    height: 26px;
+    width: 28px;
+    height: 28px;
     flex-shrink: 0;
-    border: 1px solid var(--border-color);
-    border-radius: 8px;
-    background: rgba(var(--accent-rgb), 0.08);
-    box-shadow: 0 0 18px rgba(var(--accent-rgb), 0.12);
 `;
 
 const BarTitle = styled.span`
