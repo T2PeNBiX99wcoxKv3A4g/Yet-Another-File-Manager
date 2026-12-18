@@ -4,7 +4,11 @@
  *
  * The language list comes from `labels.mjs`; the first block is the default language.
  */
+import {readFileSync} from "node:fs";
 import {defineSite} from "@t2penbix99wcoxkv3a4g/pressroom";
+
+// The release workflow writes the version here before the Pages build runs.
+const version = readFileSync(new URL("../../../.version", import.meta.url), "utf8").trim();
 
 export default defineSite(() => ({
     name: "Yet Another File Manager",
@@ -13,6 +17,7 @@ export default defineSite(() => ({
     url: "https://t2penbix99wcoxkv3a4g.github.io/Yet-Another-File-Manager/",
     icon: "./icon.svg",
     repository: "https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager",
+    version,
     defaultLanguage: "en-US",
     appearance: "system",
     search: true,
