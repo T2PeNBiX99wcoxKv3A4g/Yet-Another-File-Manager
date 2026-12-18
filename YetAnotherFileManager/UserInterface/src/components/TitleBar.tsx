@@ -414,7 +414,7 @@ export function TitleBar({
 
     return (
         <Bar>
-            <Mark><AppIcon size={28}/></Mark>
+            <Mark><AppIcon size={24}/></Mark>
 
             <Tabs>
                 {overflow.left && (
@@ -744,8 +744,8 @@ const Mark = styled.span`
     display: grid;
     place-items: center;
     align-self: center;
-    width: 28px;
-    height: 28px;
+    width: 24px;
+    height: 24px;
     margin-left: 12px;
     flex-shrink: 0;
 `;
