@@ -1,16 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
     <defs>
-        <linearGradient id="yafm-icon-bg" x1="0" x2="1" y1="0" y2="1">
-            <stop offset="0" stop-color="#4a7bf7"/>
-            <stop offset="1" stop-color="#8b5cf6"/>
+        <linearGradient id="folder" x1="32" y1="80" x2="224" y2="220" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stop-color="#4f8ef8"/>
+            <stop offset="1" stop-color="#7f67f5"/>
         </linearGradient>
-        <linearGradient id="yafm-icon-line" x1="0" x2="1" y1="0" y2="0">
-            <stop offset="0" stop-color="#6366f1"/>
-            <stop offset="1" stop-color="#8b5cf6"/>
-        </linearGradient>
-    </defs>
-    <rect fill="url(#yafm-icon-bg)" height="128" rx="30" width="128"/>
-    <path d="M34 46a9 9 0 0 1 9-9h18a9 9 0 0 1 9 9v6H34z" fill="#dbeafe" opacity="0.9"/>
-    <rect fill="#f8fafc" height="44" rx="12" width="68" x="30" y="52"/>
-    <rect fill="url(#yafm-icon-line)" height="7" rx="3.5" width="32" x="43" y="70"/>
+</defs>
+    <path d="M32 104C32 87 46 73 63 73H88C99 73 109 78 116 87L122 95H193C210 95 224 109 224 126V190C224 207 210 221 193 221H63C46 221 32 207 32 190Z" fill="url(#folder)"/>
+    <path d="M70 132L103 163L70 194M104 132L137 163L104 194" fill="none" stroke="#173b8f" stroke-opacity="0.3" stroke-width="15" stroke-linecap="round" stroke-linejoin="round" transform="translate(2.5 3.5)"/>
+    <path d="M70 132L103 163L70 194M104 132L137 163L104 194" fill="none" stroke="#f8fbff" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="157" y="133" width="36" height="13" rx="6.5" fill="#f8fbff"/>
+    <rect x="157" y="157" width="26" height="13" rx="6.5" fill="#d8d5ff"/>
+    <rect x="157" y="181" width="44" height="13" rx="6.5" fill="#b1a6ff"/>
 </svg>
