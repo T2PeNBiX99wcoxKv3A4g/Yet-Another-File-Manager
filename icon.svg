@@ -1,15 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
     <title id="title">Yet Another File Manager</title>
     <defs>
-        <linearGradient id="folder" x1="32" y1="80" x2="224" y2="220" gradientUnits="userSpaceOnUse">
+        <linearGradient id="folder" x1="16" y1="26" x2="240" y2="230" gradientUnits="userSpaceOnUse">
             <stop offset="0" stop-color="#4f8ef8"/>
             <stop offset="1" stop-color="#7f67f5"/>
         </linearGradient>
-</defs>
-    <path d="M32 104C32 87 46 73 63 73H88C99 73 109 78 116 87L122 95H193C210 95 224 109 224 126V190C224 207 210 221 193 221H63C46 221 32 207 32 190Z" fill="url(#folder)"/>
-    <path d="M70 132L103 163L70 194M104 132L137 163L104 194" fill="none" stroke="#173b8f" stroke-opacity="0.3" stroke-width="15" stroke-linecap="round" stroke-linejoin="round" transform="translate(2.5 3.5)"/>
-    <path d="M70 132L103 163L70 194M104 132L137 163L104 194" fill="none" stroke="#f8fbff" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
-    <rect x="157" y="133" width="36" height="13" rx="6.5" fill="#f8fbff"/>
-    <rect x="157" y="157" width="26" height="13" rx="6.5" fill="#d8d5ff"/>
-    <rect x="157" y="181" width="44" height="13" rx="6.5" fill="#b1a6ff"/>
+    </defs>
+    <path d="M16 68.73C16 45.3 32.33 26 52.17 26H81.33C94.17 26 105.83 32.89 114 45.3L121 56.32H203.83C223.67 56.32 240 75.62 240 99.05V187.3C240 210.7 223.67 230 203.83 230H52.17C32.33 230 16 210.7 16 187.3Z" fill="url(#folder)"/>
+    <g transform="translate(128 142) scale(1.3) translate(-131.75 -164.75)">
+        <path d="M70 132L103 163L70 194M104 132L137 163L104 194" fill="none" stroke="#173b8f" stroke-opacity="0.3" stroke-width="15" stroke-linecap="round" stroke-linejoin="round" transform="translate(2.5 3.5)"/>
+        <path d="M70 132L103 163L70 194M104 132L137 163L104 194" fill="none" stroke="#f8fbff" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
+        <rect x="157" y="133" width="36" height="13" rx="6.5" fill="#f8fbff"/>
+        <rect x="157" y="157" width="26" height="13" rx="6.5" fill="#d8d5ff"/>
+        <rect x="157" y="181" width="44" height="13" rx="6.5" fill="#b1a6ff"/>
+    </g>
 </svg>
