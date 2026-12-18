@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.94.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.93.0..v0.94.0) - 2026-12-18
+
+### ⛰️  Features
+
+- Replace the app icon across all platforms - ([edbce4c](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/edbce4c2f45aa200ed7861f0b8b5e039badb3800))
+
+### 🐛 Bug Fixes
+
+- *(site)* Seed the version badge from the release version file - ([053e081](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/053e081111cc1c7dccadbbe79168b45f06395006))
+- Disable remaining browser-only behaviors - ([6561228](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/65612281b27685cf9ee0db9e43bbb019cdd9d4e2))
+- Lock page zoom at 100% - ([4fef726](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/4fef7267f2d9042cfb74597ab500be5206f50d1d))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([1c14483](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/1c14483a22e2f03dbebabea0b450fac426dcb64e))
+
+
 ## [0.93.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.92.1..v0.93.0) - 2026-12-18
 
 ### ⛰️  Features
