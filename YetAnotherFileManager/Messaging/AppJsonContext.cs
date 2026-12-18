@@ -4,6 +4,7 @@ using PhotinoNetUtils.Localization;
 using PhotinoNetUtils.Messaging;
 using PhotinoNetUtils.Services;
 using PhotinoNetUtils.Updates;
+using YetAnotherFileManager.Interop;
 using YetAnotherFileManager.Models;
 using YetAnotherFileManager.Security;
 using YetAnotherFileManager.Services;
@@ -66,6 +67,7 @@ namespace YetAnotherFileManager.Messaging;
 [JsonSerializable(typeof(FavoriteEntry))]
 [JsonSerializable(typeof(List<FavoriteEntry>))]
 [JsonSerializable(typeof(ArchiveAssociationBackup))]
+[JsonSerializable(typeof(CreateOptions))]
 [JsonSerializable(typeof(List<ArchiveAssociationBackup>))]
 [JsonSerializable(typeof(RegistryAssociationBackup))]
 [JsonSerializable(typeof(List<RegistryAssociationBackup>))]

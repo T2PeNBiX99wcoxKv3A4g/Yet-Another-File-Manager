@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using PhotinoNetUtils.Localization;
 using Serilog;
+using YetAnotherFileManager.Messaging;
 
 namespace YetAnotherFileManager.Interop;
 
@@ -291,14 +292,8 @@ internal static unsafe class ArchiveNative
         var pathBytes = Encoding.UTF8.GetBytes(path);
 
         // The options are the one string crossing as a NUL-terminated C string, because the call has
-        // no length argument for them.
-        var settings = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
-        {
-            method = options.Method,
-            level = options.Level,
-            encryption = options.Encryption,
-            password = options.Password
-        }) + "\0");
+        // no length argument for them. The source-generated context keeps the write trim-safe.
+        byte[] settings = [.. JsonSerializer.SerializeToUtf8Bytes(options, AppJsonContext.Default.CreateOptions), 0];
 
         nint handle;
 
