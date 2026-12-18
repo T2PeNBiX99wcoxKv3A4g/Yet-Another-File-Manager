@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.94.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.94.0..v0.94.1) - 2026-12-18
+
+### 🐛 Bug Fixes
+
+- *(icon)* Use the middle folder proportions with tight centering - ([b250c89](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/b250c893584a70ebeb33b7405295b8678022f103))
+- *(icon)* Enlarge the folder and center it in the canvas - ([3f4793e](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/3f4793eb44fe13803d3b34ccae699bf78bdc08f8))
+- *(ui)* Remove title-bar icon frame and enlarge the icon - ([60d928f](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/60d928f04ab2f3593ade3b7e4b20832b03117943))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([c1b6ae7](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/c1b6ae72dbe2c7b5a5af21dedca6d7592b874dec))
+
+
 ## [0.94.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.93.0..v0.94.0) - 2026-12-18
 
 ### ⛰️  Features
