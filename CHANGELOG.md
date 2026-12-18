@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.92.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.91.0..v0.92.0) - 2026-12-18
+
+### ⛰️  Features
+
+- Render large folder icons at jumbo size - ([a123973](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/a123973615a2c2db0c70781eefbd0d6784863afd))
+
+### 🐛 Bug Fixes
+
+- Keep drive fill opacity when the sidebar expands - ([94e719c](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/94e719ce12ea79dad0e60e78856ed560f21a7e89))
+- Rank frequent folders by decayed usage and record real visits - ([72dc82a](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/72dc82ae37a9f2acd73fcbefa40960fa43412071))
+
+### 📚 Documentation
+
+- List Linux runtime and build dependencies - ([7cc73a6](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/7cc73a6040ed8431d7d04be7bb92b805ae9eaf81))
+
+### 🎨 Styling
+
+- Make drive usage fills almost transparent - ([178a60f](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/178a60f212aad56e911963d8df1f9ac6dffa21a3))
+- Soften drive fills and tie percentage ink to usage - ([5962532](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/596253279c2c7457986c42f8cbb28f6f1534bd6a))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([4bedfa5](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/4bedfa54166ea735bef4b2f78de7b540f28a551f))
+
+### Build
+
+- *(windows)* Ship slim LGPL FFmpeg runtime DLLs - ([24711dc](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/24711dc264d272ed72e8fe6f6b7ee477f5feda05))
+
+
 ## [0.91.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.90.3..v0.91.0) - 2026-12-18
 
 ### ⛰️  Features
