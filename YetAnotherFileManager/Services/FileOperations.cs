@@ -925,8 +925,8 @@ internal static partial class FileOperations
     }
 
     /// <summary>
-    ///     Writes one archive through the engine: the members are added one at a time, so progress
-    ///     counts files and a stop ends the work between two of them.
+    ///     Writes one archive through the engine in batches: progress counts files as each is written
+    ///     and a stop ends the work before the next member.
     /// </summary>
     private static async Task<PathOperationPayload> CompressArchiveAsync(CompressRequest request,
         List<string> entries, bool recordHistory = true)

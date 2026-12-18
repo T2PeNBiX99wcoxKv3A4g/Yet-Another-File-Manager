@@ -1,5 +1,8 @@
+using System.Buffers;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using PhotinoNetUtils.Localization;
@@ -29,7 +32,7 @@ internal sealed record CreateOptions(string Method, int Level, string Encryption
 
 /// <summary>
 ///     The archive engine's C ABI: one opened archive lists its members and hands them back one at a
-///     time, and one writer takes them one at a time. Names, passwords and paths cross as UTF-8 in a
+///     time, and one writer adds them in batches. Names, passwords and paths cross as UTF-8 in a
 ///     pointer and length pair, and every string the library returns is freed here, so no caller owns
 ///     one.
 /// </summary>
@@ -54,25 +57,33 @@ internal static unsafe class ArchiveNative
         Failed = 7
     }
 
-    private static readonly OpenDelegate OpenNative;
-    private static readonly ListDelegate ListNative;
-    private static readonly ExtractDelegate ExtractNative;
-    private static readonly ExtractRangeDelegate ExtractRangeNative;
-    private static readonly ExtractInPlaceDelegate ExtractInPlaceNative;
-    private static readonly CreateDelegate CreateNative;
-    private static readonly AddFileDelegate AddFileNative;
-    private static readonly AddDirectoryDelegate AddDirectoryNative;
-    private static readonly FinishDelegate FinishNative;
-    private static readonly CloseDelegate CloseNative;
-    private static readonly LastErrorDelegate LastErrorNative;
-    private static readonly FreeStringDelegate FreeStringNative;
-    private static readonly CapabilitiesDelegate CapabilitiesNative;
+    private static readonly delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, uint, nint> OpenNative;
+    private static readonly delegate* unmanaged[Cdecl]<nint, nint> ListNative;
+    private static readonly delegate* unmanaged[Cdecl]<nint, nuint, byte*, nuint, nint, nint, int> ExtractNative;
+    private static readonly delegate* unmanaged[Cdecl]<nint, nuint, ulong, nuint, byte*, nuint, nint, nint, int> ExtractRangeNative;
+    private static readonly delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, byte*, nuint, uint, nint, nint, int> ExtractInPlaceNative;
+    private static readonly delegate* unmanaged[Cdecl]<uint, byte*, nuint, byte*, nint> CreateNative;
+    private static readonly delegate* unmanaged[Cdecl]<nint, byte*, nuint, byte*, nuint, ulong, long, int> AddFileNative;
+    private static readonly delegate* unmanaged[Cdecl]<nint, byte*, nuint, int> AddDirectoryNative;
+    private static readonly delegate* unmanaged[Cdecl]<nint, AddEntry*, nuint, byte*, nuint, nint, nint, int> AddBatchNative;
+    private static readonly delegate* unmanaged[Cdecl]<nint, int> FinishNative;
+    private static readonly delegate* unmanaged[Cdecl]<nint, void> CloseNative;
+    private static readonly delegate* unmanaged[Cdecl]<nint> LastErrorNative;
+    private static readonly delegate* unmanaged[Cdecl]<nint, void> FreeStringNative;
+    private static readonly delegate* unmanaged[Cdecl]<byte*, nuint, nint> CapabilitiesNative;
 
     /// <summary>The engine reports on the thread that called it, so one extraction runs at a time.</summary>
     private static Action<long, long, string>? _report;
 
     /// <summary>Asked by the engine whether the caller has stopped waiting.</summary>
-    private static Func<bool>? _cancelled;
+    private static CancellationToken _cancelled;
+
+    /// <summary>An exception thrown by a progress callback, rethrown after the native call returns.</summary>
+    private static Exception? _callbackError;
+
+    /// <summary>The report callback address, shared by every extraction.</summary>
+    private static readonly nint ReportPointer =
+        (nint)(delegate* unmanaged[Cdecl]<ulong, ulong, byte*, nuint, void*, int>)&Report;
 
     static ArchiveNative()
     {
@@ -80,19 +91,34 @@ internal static unsafe class ArchiveNative
         // so there is one extraction and one load rather than two racing over the same file.
         var handle = RustNative.Library;
 
-        OpenNative = RustNative.Resolve<OpenDelegate>(handle, "yafm_archive_open");
-        ListNative = RustNative.Resolve<ListDelegate>(handle, "yafm_archive_list");
-        ExtractNative = RustNative.Resolve<ExtractDelegate>(handle, "yafm_archive_extract");
-        ExtractRangeNative = RustNative.Resolve<ExtractRangeDelegate>(handle, "yafm_archive_extract_range");
-        ExtractInPlaceNative = RustNative.Resolve<ExtractInPlaceDelegate>(handle, "yafm_archive_extract_in_place");
-        CreateNative = RustNative.Resolve<CreateDelegate>(handle, "yafm_archive_create");
-        AddFileNative = RustNative.Resolve<AddFileDelegate>(handle, "yafm_archive_add_file");
-        AddDirectoryNative = RustNative.Resolve<AddDirectoryDelegate>(handle, "yafm_archive_add_directory");
-        FinishNative = RustNative.Resolve<FinishDelegate>(handle, "yafm_archive_finish");
-        CloseNative = RustNative.Resolve<CloseDelegate>(handle, "yafm_archive_close");
-        LastErrorNative = RustNative.Resolve<LastErrorDelegate>(handle, "yafm_archive_last_error");
-        FreeStringNative = RustNative.Resolve<FreeStringDelegate>(handle, "yafm_archive_free_string");
-        CapabilitiesNative = RustNative.Resolve<CapabilitiesDelegate>(handle, "yafm_archive_capabilities");
+        OpenNative = (delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, uint, nint>)
+            NativeLibrary.GetExport(handle, "yafm_archive_open");
+        ListNative = (delegate* unmanaged[Cdecl]<nint, nint>)
+            NativeLibrary.GetExport(handle, "yafm_archive_list");
+        ExtractNative = (delegate* unmanaged[Cdecl]<nint, nuint, byte*, nuint, nint, nint, int>)
+            NativeLibrary.GetExport(handle, "yafm_archive_extract");
+        ExtractRangeNative = (delegate* unmanaged[Cdecl]<nint, nuint, ulong, nuint, byte*, nuint, nint, nint, int>)
+            NativeLibrary.GetExport(handle, "yafm_archive_extract_range");
+        ExtractInPlaceNative = (delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, byte*, nuint, uint, nint, nint, int>)
+            NativeLibrary.GetExport(handle, "yafm_archive_extract_in_place");
+        CreateNative = (delegate* unmanaged[Cdecl]<uint, byte*, nuint, byte*, nint>)
+            NativeLibrary.GetExport(handle, "yafm_archive_create");
+        AddFileNative = (delegate* unmanaged[Cdecl]<nint, byte*, nuint, byte*, nuint, ulong, long, int>)
+            NativeLibrary.GetExport(handle, "yafm_archive_add_file");
+        AddDirectoryNative = (delegate* unmanaged[Cdecl]<nint, byte*, nuint, int>)
+            NativeLibrary.GetExport(handle, "yafm_archive_add_directory");
+        AddBatchNative = (delegate* unmanaged[Cdecl]<nint, AddEntry*, nuint, byte*, nuint, nint, nint, int>)
+            NativeLibrary.GetExport(handle, "yafm_archive_add_batch");
+        FinishNative = (delegate* unmanaged[Cdecl]<nint, int>)
+            NativeLibrary.GetExport(handle, "yafm_archive_finish");
+        CloseNative = (delegate* unmanaged[Cdecl]<nint, void>)
+            NativeLibrary.GetExport(handle, "yafm_archive_close");
+        LastErrorNative = (delegate* unmanaged[Cdecl]<nint>)
+            NativeLibrary.GetExport(handle, "yafm_archive_last_error");
+        FreeStringNative = (delegate* unmanaged[Cdecl]<nint, void>)
+            NativeLibrary.GetExport(handle, "yafm_archive_free_string");
+        CapabilitiesNative = (delegate* unmanaged[Cdecl]<byte*, nuint, nint>)
+            NativeLibrary.GetExport(handle, "yafm_archive_capabilities");
 
         Log.Information("The Rust archive engine is ready");
     }
@@ -100,15 +126,17 @@ internal static unsafe class ArchiveNative
     /// <summary>Opens the archive at <paramref name="path" />, with an optional password and code page.</summary>
     public static ArchiveHandle Open(string path, string? password, int codePage)
     {
-        var pathBytes = Encoding.UTF8.GetBytes(path);
-        var passwordBytes = password is { Length: > 0 } ? Encoding.UTF8.GetBytes(password) : null;
+        Span<byte> pathScratch = stackalloc byte[Utf8Scratch.StackLimit];
+        using var pathBytes = new Utf8Scratch(path, pathScratch);
+        Span<byte> passwordScratch = stackalloc byte[Utf8Scratch.StackLimit];
+        using var passwordBytes = new Utf8Scratch(password, passwordScratch, sensitive: true);
         nint handle;
 
-        fixed (byte* pathPointer = pathBytes)
-        fixed (byte* passwordPointer = passwordBytes)
+        fixed (byte* pathPointer = pathBytes.Bytes)
+        fixed (byte* passwordPointer = passwordBytes.Bytes)
         {
             handle = OpenNative(pathPointer, (nuint)pathBytes.Length, passwordPointer,
-                (nuint)(passwordBytes?.Length ?? 0), (uint)Math.Max(codePage, 0));
+                (nuint)passwordBytes.Length, (uint)Math.Max(codePage, 0));
         }
 
         return handle != 0
@@ -123,10 +151,11 @@ internal static unsafe class ArchiveNative
     /// </summary>
     public static string Capabilities(string path)
     {
-        var pathBytes = Encoding.UTF8.GetBytes(path);
+        Span<byte> scratch = stackalloc byte[Utf8Scratch.StackLimit];
+        using var pathBytes = new Utf8Scratch(path, scratch);
         nint pointer;
 
-        fixed (byte* pathPointer = pathBytes)
+        fixed (byte* pathPointer = pathBytes.Bytes)
         {
             pointer = CapabilitiesNative(pathPointer, (nuint)pathBytes.Length);
         }
@@ -172,28 +201,31 @@ internal static unsafe class ArchiveNative
         lock (typeof(ArchiveNative))
         {
             _report = progress;
-            _cancelled = cancellationToken.CanBeCanceled
-                ? () => cancellationToken.IsCancellationRequested
-                : null;
+            _cancelled = cancellationToken;
+            _callbackError = null;
+            Exception? callbackError = null;
 
             try
             {
-                var destinationBytes = Encoding.UTF8.GetBytes(destination);
+                Span<byte> scratch = stackalloc byte[Utf8Scratch.StackLimit];
+                using var destinationBytes = new Utf8Scratch(destination, scratch);
                 int status;
 
-                fixed (byte* pointer = destinationBytes)
+                fixed (byte* pointer = destinationBytes.Bytes)
                 {
                     status = ExtractNative(archive.Pointer, (nuint)index, pointer, (nuint)destinationBytes.Length,
                         Callback(), 0);
                 }
 
-                Check(status);
+                if (_callbackError is null)
+                    Check(status);
             }
             finally
             {
-                _report = null;
-                _cancelled = null;
+                callbackError = ResetCallbacks();
             }
+
+            Rethrow(callbackError);
         }
     }
 
@@ -204,28 +236,31 @@ internal static unsafe class ArchiveNative
         lock (typeof(ArchiveNative))
         {
             _report = progress;
-            _cancelled = cancellationToken.CanBeCanceled
-                ? () => cancellationToken.IsCancellationRequested
-                : null;
+            _cancelled = cancellationToken;
+            _callbackError = null;
+            Exception? callbackError = null;
 
             try
             {
-                var destinationBytes = Encoding.UTF8.GetBytes(destination);
+                Span<byte> scratch = stackalloc byte[Utf8Scratch.StackLimit];
+                using var destinationBytes = new Utf8Scratch(destination, scratch);
                 int status;
 
-                fixed (byte* pointer = destinationBytes)
+                fixed (byte* pointer = destinationBytes.Bytes)
                 {
                     status = ExtractRangeNative(archive.Pointer, (nuint)index, (ulong)Math.Max(offset, 0),
                         (nuint)Math.Max(length, 0), pointer, (nuint)destinationBytes.Length, Callback(), 0);
                 }
 
-                Check(status);
+                if (_callbackError is null)
+                    Check(status);
             }
             finally
             {
-                _report = null;
-                _cancelled = null;
+                callbackError = ResetCallbacks();
             }
+
+            Rethrow(callbackError);
         }
     }
 
@@ -249,33 +284,38 @@ internal static unsafe class ArchiveNative
         lock (typeof(ArchiveNative))
         {
             _report = progress;
-            _cancelled = cancellationToken.CanBeCanceled
-                ? () => cancellationToken.IsCancellationRequested
-                : null;
+            _cancelled = cancellationToken;
+            _callbackError = null;
+            Exception? callbackError = null;
 
             try
             {
-                var pathBytes = Encoding.UTF8.GetBytes(path);
-                var destinationBytes = Encoding.UTF8.GetBytes(destination);
-                var passwordBytes = password is { Length: > 0 } ? Encoding.UTF8.GetBytes(password) : null;
+                Span<byte> pathScratch = stackalloc byte[Utf8Scratch.StackLimit];
+                using var pathBytes = new Utf8Scratch(path, pathScratch);
+                Span<byte> destinationScratch = stackalloc byte[Utf8Scratch.StackLimit];
+                using var destinationBytes = new Utf8Scratch(destination, destinationScratch);
+                Span<byte> passwordScratch = stackalloc byte[Utf8Scratch.StackLimit];
+                using var passwordBytes = new Utf8Scratch(password, passwordScratch, sensitive: true);
                 int status;
 
-                fixed (byte* pathPointer = pathBytes)
-                fixed (byte* destinationPointer = destinationBytes)
-                fixed (byte* passwordPointer = passwordBytes)
+                fixed (byte* pathPointer = pathBytes.Bytes)
+                fixed (byte* destinationPointer = destinationBytes.Bytes)
+                fixed (byte* passwordPointer = passwordBytes.Bytes)
                 {
                     status = ExtractInPlaceNative(pathPointer, (nuint)pathBytes.Length, destinationPointer,
-                        (nuint)destinationBytes.Length, passwordPointer, (nuint)(passwordBytes?.Length ?? 0),
+                        (nuint)destinationBytes.Length, passwordPointer, (nuint)passwordBytes.Length,
                         (uint)Math.Max(codePage, 0), Callback(), 0);
                 }
 
-                Check(status);
+                if (_callbackError is null)
+                    Check(status);
             }
             finally
             {
-                _report = null;
-                _cancelled = null;
+                callbackError = ResetCallbacks();
             }
+
+            Rethrow(callbackError);
         }
     }
 
@@ -289,7 +329,8 @@ internal static unsafe class ArchiveNative
     /// </summary>
     public static ArchiveHandle Create(ArchiveFormat format, string path, CreateOptions options)
     {
-        var pathBytes = Encoding.UTF8.GetBytes(path);
+        Span<byte> scratch = stackalloc byte[Utf8Scratch.StackLimit];
+        using var pathBytes = new Utf8Scratch(path, scratch);
 
         // The options are the one string crossing as a NUL-terminated C string, because the call has
         // no length argument for them. The source-generated context keeps the write trim-safe.
@@ -297,10 +338,17 @@ internal static unsafe class ArchiveNative
 
         nint handle;
 
-        fixed (byte* pathPointer = pathBytes)
-        fixed (byte* settingsPointer = settings)
+        try
         {
-            handle = CreateNative((uint)format, pathPointer, (nuint)pathBytes.Length, settingsPointer);
+            fixed (byte* pathPointer = pathBytes.Bytes)
+            fixed (byte* settingsPointer = settings)
+            {
+                handle = CreateNative((uint)format, pathPointer, (nuint)pathBytes.Length, settingsPointer);
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(settings);
         }
 
         return handle != 0 ? new(handle) : throw Fault(LastError(), WriteFallback);
@@ -309,12 +357,14 @@ internal static unsafe class ArchiveNative
     /// <summary>Adds one file from disk under the name it keeps inside the archive.</summary>
     public static void AddFile(ArchiveHandle archive, string name, string source, long size, long modified)
     {
-        var nameBytes = Encoding.UTF8.GetBytes(name);
-        var sourceBytes = Encoding.UTF8.GetBytes(source);
+        Span<byte> nameScratch = stackalloc byte[Utf8Scratch.StackLimit];
+        using var nameBytes = new Utf8Scratch(name, nameScratch);
+        Span<byte> sourceScratch = stackalloc byte[Utf8Scratch.StackLimit];
+        using var sourceBytes = new Utf8Scratch(source, sourceScratch);
         int status;
 
-        fixed (byte* namePointer = nameBytes)
-        fixed (byte* sourcePointer = sourceBytes)
+        fixed (byte* namePointer = nameBytes.Bytes)
+        fixed (byte* sourcePointer = sourceBytes.Bytes)
         {
             status = AddFileNative(archive.Pointer, namePointer, (nuint)nameBytes.Length, sourcePointer,
                 (nuint)sourceBytes.Length, (ulong)Math.Max(size, 0), modified);
@@ -326,15 +376,198 @@ internal static unsafe class ArchiveNative
     /// <summary>Adds an empty folder, which is what keeps a folder that holds nothing.</summary>
     public static void AddDirectory(ArchiveHandle archive, string name)
     {
-        var nameBytes = Encoding.UTF8.GetBytes(name);
+        Span<byte> scratch = stackalloc byte[Utf8Scratch.StackLimit];
+        using var nameBytes = new Utf8Scratch(name, scratch);
         int status;
 
-        fixed (byte* namePointer = nameBytes)
+        fixed (byte* namePointer = nameBytes.Bytes)
         {
             status = AddDirectoryNative(archive.Pointer, namePointer, (nuint)nameBytes.Length);
         }
 
         Check(status, WriteFallback);
+    }
+
+    /// <summary>
+    ///     Adds members in order, packing their names and source paths into one UTF-8 arena per
+    ///     bounded chunk so one native call writes the chunk. Progress reports after each file and a
+    ///     non-zero cancellation answer stops before the next member. A single entry larger than the
+    ///     256 KiB arena limit gets a chunk of its own, provided its lengths and arena offsets fit in
+    ///     32 bits and its arena fits an int.
+    /// </summary>
+    public static void AddBatch(ArchiveHandle archive, IReadOnlyList<ArchiveAddItem> items,
+        Action<long, long, string>? report = null, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+
+        const int maxEntries = 1024;
+        const int maxArena = 256 * 1024;
+
+        lock (typeof(ArchiveNative))
+        {
+            var totalFiles = 0;
+
+            foreach (var item in items)
+            {
+                if (!item.IsDirectory)
+                    totalFiles++;
+            }
+
+            long completed = 0;
+            _report = report is null
+                ? null
+                : (_, _, name) => report(++completed, totalFiles, name);
+            _cancelled = token;
+            _callbackError = null;
+            Exception? callbackError = null;
+
+            try
+            {
+                for (var start = 0; start < items.Count;)
+                {
+                    token.ThrowIfCancellationRequested();
+
+                    var end = start;
+                    long arenaLength = 0;
+
+                    while (end < items.Count && end - start < maxEntries)
+                    {
+                        var item = items[end];
+                        var nameLength = Encoding.UTF8.GetByteCount((item.Name ?? "").AsSpan());
+                        var sourceLength = item.Source is { } source
+                            ? Encoding.UTF8.GetByteCount(source.AsSpan())
+                            : 0;
+                        var needed = BatchEntryLength(nameLength, sourceLength);
+
+                        if (end > start && checked(arenaLength + needed) > maxArena)
+                            break;
+
+                        arenaLength = checked(arenaLength + needed);
+                        end++;
+                    }
+
+                    var count = end - start;
+
+                    if (arenaLength > int.MaxValue)
+                        throw new OverflowException("The archive batch arena is too large.");
+
+                    var arenaSize = (int)arenaLength;
+                    var nativeEntries = ArrayPool<AddEntry>.Shared.Rent(count);
+                    byte[]? arena = null;
+
+                    try
+                    {
+                        arena = ArrayPool<byte>.Shared.Rent(Math.Max(arenaSize, 1));
+                        var arenaSpan = arena.AsSpan();
+                        long offset = 0;
+
+                        for (var index = 0; index < count; index++)
+                        {
+                            var item = items[start + index];
+                            var name = item.Name ?? "";
+                            var nameLength = Encoding.UTF8.GetByteCount(name.AsSpan());
+                            BatchSlot(offset, nameLength, arenaSize, out var nameOffset, out var nameLengthValue);
+                            Encoding.UTF8.GetBytes(name.AsSpan(),
+                                arenaSpan.Slice(checked((int)offset), nameLength));
+                            offset = checked(offset + nameLength);
+
+                            if (item.Source is { } source)
+                            {
+                                var sourceLength = Encoding.UTF8.GetByteCount(source.AsSpan());
+                                BatchSlot(offset, sourceLength, arenaSize, out var sourceOffset,
+                                    out var sourceLengthValue);
+                                Encoding.UTF8.GetBytes(source.AsSpan(),
+                                    arenaSpan.Slice(checked((int)offset), sourceLength));
+                                offset = checked(offset + sourceLength);
+                                nativeEntries[index] = new()
+                                {
+                                    NameOffset = nameOffset,
+                                    NameLength = nameLengthValue,
+                                    SourceOffset = sourceOffset,
+                                    SourceLength = sourceLengthValue,
+                                    Size = item.Size,
+                                    Modified = item.Modified,
+                                    Flags = 0
+                                };
+                            }
+                            else
+                            {
+                                nativeEntries[index] = new()
+                                {
+                                    NameOffset = nameOffset,
+                                    NameLength = nameLengthValue,
+                                    Flags = 1
+                                };
+                            }
+                        }
+
+                        int status;
+
+                        fixed (AddEntry* entriesPointer = nativeEntries)
+                        fixed (byte* arenaPointer = arena)
+                        {
+                            status = AddBatchNative(archive.Pointer, entriesPointer, (nuint)count,
+                                arenaPointer, (nuint)arenaSize, Callback(), 0);
+                        }
+
+                        if (_callbackError is null)
+                        {
+                            if (status == (int)Served.Cancelled && token.IsCancellationRequested)
+                                throw new OperationCanceledException(token);
+
+                            Check(status, WriteFallback);
+                        }
+                        else
+                        {
+                            break;
+                        }
+                    }
+                    finally
+                    {
+                        ArrayPool<AddEntry>.Shared.Return(nativeEntries);
+
+                        if (arena is not null)
+                            ArrayPool<byte>.Shared.Return(arena);
+                    }
+
+                    start = end;
+                }
+            }
+            finally
+            {
+                callbackError = ResetCallbacks();
+            }
+
+            Rethrow(callbackError);
+        }
+    }
+
+    /// <summary>One entry's UTF-8 arena bytes, checked to fit one rented arena array.</summary>
+    private static int BatchEntryLength(int nameLength, int sourceLength)
+    {
+        long name = nameLength;
+        long source = sourceLength;
+        var total = checked(name + source);
+
+        if (name < 0 || source < 0 || name > uint.MaxValue || source > uint.MaxValue || total > int.MaxValue)
+            throw new OverflowException("The archive batch entry does not fit in one arena.");
+
+        return (int)total;
+    }
+
+    /// <summary>Checks one slice's offset and length before narrowing them to the C fields' 32 bits.</summary>
+    private static void BatchSlot(long offset, int length, int arenaSize, out uint offsetValue,
+        out uint lengthValue)
+    {
+        long size = length;
+        var end = checked(offset + size);
+
+        if (offset < 0 || size < 0 || end > arenaSize || offset > uint.MaxValue || size > uint.MaxValue
+            || end > uint.MaxValue)
+            throw new OverflowException("The archive batch entry extends past its arena.");
+
+        offsetValue = (uint)offset;
+        lengthValue = (uint)size;
     }
 
     /// <summary>Writes the end of the archive. The handle stays until it is disposed.</summary>
@@ -348,22 +581,71 @@ internal static unsafe class ArchiveNative
 
     /// <summary>The callback address, or zero when the caller wants neither reports nor a stop.</summary>
     private static nint Callback() =>
-        _report is null && _cancelled is null
-            ? 0
-            : (nint)(delegate* unmanaged[Cdecl]<ulong, ulong, byte*, nuint, void*, int>)&Report;
+        _report is null && !_cancelled.CanBeCanceled ? 0 : ReportPointer;
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static int Report(ulong done, ulong total, byte* name, nuint nameLength, void* user)
     {
-        var text = name is null || nameLength == 0
-            ? ""
-            : Marshal.PtrToStringUTF8((nint)name, checked((int)nameLength)) ?? "";
+        try
+        {
+            var text = name is null || nameLength == 0
+                ? ""
+                : Marshal.PtrToStringUTF8((nint)name, checked((int)nameLength)) ?? "";
 
-        _report?.Invoke((long)done, (long)total, text);
+            _report?.Invoke((long)done, (long)total, text);
+        }
+        catch (Exception error)
+        {
+            // The callback runs behind a reverse P/Invoke boundary, so its exception is carried
+            // back and rethrown only after the native call has returned.
+            _callbackError = error;
+            return 1;
+        }
 
         // The engine stops writing and answers with its cancelled status, which the caller maps to
         // the stop it already knows.
-        return _cancelled?.Invoke() == true ? 1 : 0;
+        return _cancelled.IsCancellationRequested ? 1 : 0;
+    }
+
+    /// <summary>Clears the callback state and hands back any exception the callback left.</summary>
+    private static Exception? ResetCallbacks()
+    {
+        var error = _callbackError;
+        _report = null;
+        _cancelled = default;
+        _callbackError = null;
+        return error;
+    }
+
+    /// <summary>Rethrows a progress callback exception on the managed caller's stack.</summary>
+    private static void Rethrow(Exception? error)
+    {
+        if (error is not null)
+            ExceptionDispatchInfo.Capture(error).Throw();
+    }
+
+    /// <summary>One member a batch add writes, as the engine takes it.</summary>
+    internal readonly record struct ArchiveAddItem(string Name, string? Source, ulong Size, long Modified)
+    {
+        public bool IsDirectory => Source is null;
+
+        public static ArchiveAddItem File(string name, string source, ulong size, long modified) =>
+            new(name, source, size, modified);
+
+        public static ArchiveAddItem Directory(string name) => new(name, null, 0, 0);
+    }
+
+    /// <summary>The C layout <c>YafmArchiveAddEntry</c>: 40 bytes, names and paths relative to one arena.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    private struct AddEntry
+    {
+        public uint NameOffset;
+        public uint NameLength;
+        public uint SourceOffset;
+        public uint SourceLength;
+        public ulong Size;
+        public long Modified;
+        public ulong Flags;
     }
 
     private static void Check(int status, string? fallback = null)
@@ -493,50 +775,6 @@ internal static unsafe class ArchiveNative
 
         return int.TryParse(text, out var code) ? code : null;
     }
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate nint OpenDelegate(byte* path, nuint pathLength, byte* password, nuint passwordLength,
-        uint codePage);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate nint ListDelegate(nint archive);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int ExtractDelegate(nint archive, nuint index, byte* destination, nuint destinationLength,
-        nint progress, nint user);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int ExtractRangeDelegate(nint archive, nuint index, ulong offset, nuint length,
-        byte* destination, nuint destinationLength, nint progress, nint user);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int ExtractInPlaceDelegate(byte* path, nuint pathLength, byte* destination,
-        nuint destinationLength, byte* password, nuint passwordLength, uint codePage, nint progress, nint user);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate nint CreateDelegate(uint format, byte* path, nuint pathLength, byte* options);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int AddFileDelegate(nint archive, byte* name, nuint nameLength, byte* source,
-        nuint sourceLength, ulong size, long modified);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int AddDirectoryDelegate(nint archive, byte* name, nuint nameLength);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int FinishDelegate(nint archive);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate void CloseDelegate(nint archive);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate nint LastErrorDelegate();
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate void FreeStringDelegate(nint text);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate nint CapabilitiesDelegate(byte* path, nuint pathLength);
 }
 
 /// <summary>

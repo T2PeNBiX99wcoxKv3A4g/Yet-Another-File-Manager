@@ -132,6 +132,25 @@ use yafm_archive::{
 pub type ProgressCallback =
     extern "C" fn(done: u64, total: u64, name: *const u8, name_len: usize, user: *mut c_void) -> i32;
 
+/// One member in a [`yafm_archive_add_batch`] call.
+///
+/// `name_offset`/`name_len` and, for a file, `source_offset`/`source_len` address UTF-8 byte slices
+/// inside the batch's `arena`. `flags` bit 0 marks a directory, whose source range, `size` and
+/// `modified` are ignored; with bit 0 clear the entry is a file. All other flag bits are reserved
+/// and ignored.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct YafmArchiveAddEntry {
+    pub name_offset: u32,
+    pub name_len: u32,
+    pub source_offset: u32,
+    pub source_len: u32,
+    pub size: u64,
+    pub modified: i64,
+    /// Bit 0 set means a directory member; bit 0 clear means a file.
+    pub flags: u64,
+}
+
 /// How often an extraction reports progress, in bytes. The first and the last report always happen,
 /// so a small member still shows its start and its end.
 const STEP: u64 = 1024 * 1024;
@@ -302,6 +321,40 @@ pub unsafe extern "C" fn yafm_archive_add_directory(
     name_len: usize,
 ) -> i32 {
     caught(OTHER, || status(add_directory(handle, name, name_len)))
+}
+
+/// Adds several members to a writer in one call.
+///
+/// `entries` and `arena` are borrowed only for the call. The whole batch is structurally validated
+/// before the writer is touched: every member's name slice, and every file's source slice, must
+/// lie inside `[arena, arena + arena_len)` and be valid UTF-8, and every directory's name must
+/// likewise be valid UTF-8. A structurally invalid batch fails with [`OTHER`] without adding any
+/// member. Directory entries (`flags` bit 0 set) add a directory with only their name, ignoring
+/// their source range, `size` and `modified`; any other entry is a file added from its source path,
+/// `size` and `modified` (Unix milliseconds; zero or below means "now").
+///
+/// Entries are processed in order; the first filesystem or engine failure stops the batch and
+/// returns its status, leaving any earlier members already added. `progress`, when present, is
+/// called after each file is added with the running count of files done, the total file count
+/// (directories are not counted or reported), the member's name bytes and `user`. A non-zero
+/// return cancels the batch immediately with status 6 and leaves earlier members written. An empty
+/// batch succeeds with status 0. A null handle, a null `entries` with a non-zero count, a null
+/// `arena` with a non-zero length, or an out-of-range offset/length fails with [`OTHER`].
+#[no_mangle]
+pub unsafe extern "C" fn yafm_archive_add_batch(
+    handle: *mut ArchiveHandle,
+    entries: *const YafmArchiveAddEntry,
+    entry_count: usize,
+    arena: *const u8,
+    arena_len: usize,
+    progress: Option<ProgressCallback>,
+    user: *mut c_void,
+) -> i32 {
+    caught(OTHER, || {
+        status(add_batch(
+            handle, entries, entry_count, arena, arena_len, progress, user,
+        ))
+    })
 }
 
 /// Writes the end of the archive and closes it. The handle stays alive until
@@ -881,6 +934,148 @@ unsafe fn add_directory(handle: *mut ArchiveHandle, name: *const u8, name_len: u
     writer(handle)?.add_directory(name)
 }
 
+/// A slice of the batch arena addressed by `(offset, length)`, refusing a range whose end wraps or
+/// falls outside the arena.
+fn arena_range<'a>(
+    arena: &'a [u8],
+    offset: u32,
+    length: u32,
+    part: &str,
+) -> Result<&'a [u8]> {
+    let start = offset as usize;
+    let length = length as usize;
+    let end = start.checked_add(length).ok_or_else(|| {
+        Error::Other(format!(
+            "the batch {part} range {offset}+{length} overflows"
+        ))
+    })?;
+
+    if end > arena.len() {
+        return Err(Error::Other(format!(
+            "the batch {part} range {offset}+{length} is outside the {}-byte arena",
+            arena.len()
+        )));
+    }
+
+    Ok(&arena[start..end])
+}
+
+fn arena_text(bytes: &[u8]) -> Result<&str> {
+    std::str::from_utf8(bytes)
+        .map_err(|_| Error::Other("the caller passed text that is not UTF-8".to_string()))
+}
+
+unsafe fn add_batch(
+    handle: *mut ArchiveHandle,
+    entries: *const YafmArchiveAddEntry,
+    entry_count: usize,
+    arena: *const u8,
+    arena_len: usize,
+    progress: Option<ProgressCallback>,
+    user: *mut c_void,
+) -> Result<()> {
+    if handle.is_null() {
+        return Err(Error::Other("the archive handle is null".to_string()));
+    }
+
+    if arena_len > isize::MAX as usize {
+        return Err(Error::Other("the batch arena is too large".to_string()));
+    }
+
+    if arena_len > 0 && arena.is_null() {
+        return Err(Error::Other("the batch arena pointer is null".to_string()));
+    }
+
+    if entry_count > 0 {
+        if entries.is_null() {
+            return Err(Error::Other(
+                "the batch entries pointer is null".to_string(),
+            ));
+        }
+
+        if entry_count > isize::MAX as usize / std::mem::size_of::<YafmArchiveAddEntry>()
+            || entries as usize % std::mem::align_of::<YafmArchiveAddEntry>() != 0
+        {
+            return Err(Error::Other(
+                "the batch entries are not a valid array".to_string(),
+            ));
+        }
+    }
+
+    let arena: &[u8] = if arena_len == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(arena, arena_len)
+    };
+    let entries: &[YafmArchiveAddEntry] = if entry_count == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(entries, entry_count)
+    };
+
+    // Structural validation comes before the writer is touched, so an invalid batch adds nothing.
+    for entry in entries {
+        let name = arena_range(arena, entry.name_offset, entry.name_len, "name")?;
+        arena_text(name)?;
+
+        if entry.flags & 1 == 0 {
+            let source = arena_range(
+                arena,
+                entry.source_offset,
+                entry.source_len,
+                "source",
+            )?;
+            arena_text(source)?;
+        }
+    }
+
+    // The handle has to be a writer even when there is nothing to add.
+    writer(handle)?;
+
+    if entries.is_empty() {
+        return Ok(());
+    }
+
+    let total_files = entries
+        .iter()
+        .filter(|entry| entry.flags & 1 == 0)
+        .count() as u64;
+    let mut done_files = 0_u64;
+
+    for entry in entries {
+        let name = arena_range(arena, entry.name_offset, entry.name_len, "name")?;
+
+        if entry.flags & 1 != 0 {
+            add_directory(handle, name.as_ptr(), name.len())?;
+        } else {
+            let source = arena_range(
+                arena,
+                entry.source_offset,
+                entry.source_len,
+                "source",
+            )?;
+            add_file(
+                handle,
+                name.as_ptr(),
+                name.len(),
+                source.as_ptr(),
+                source.len(),
+                entry.size,
+                entry.modified,
+            )?;
+            done_files += 1;
+
+            if let Some(callback) = progress {
+                if callback(done_files, total_files, name.as_ptr(), name.len(), user) != 0 {
+                    return Err(Error::Cancelled);
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
 unsafe fn finish(handle: *mut ArchiveHandle) -> Result<()> {
     let handle = handle
         .as_mut()
@@ -1047,6 +1242,137 @@ mod tests {
 
     fn text_option(text: &str) -> CString {
         CString::new(text).expect("a C string")
+    }
+
+    /// The arena and descriptor array one batch call carries.
+    struct Batch {
+        arena: Vec<u8>,
+        entries: Vec<YafmArchiveAddEntry>,
+    }
+
+    impl Batch {
+        fn new() -> Self {
+            Self {
+                arena: Vec::new(),
+                entries: Vec::new(),
+            }
+        }
+
+        fn add(&mut self, name: &str, source: Option<(&str, u64, i64)>, directory: bool) {
+            let name_offset = u32::try_from(self.arena.len()).expect("the arena fits in u32");
+            self.arena.extend_from_slice(name.as_bytes());
+            let name_len = u32::try_from(name.len()).expect("the name fits in u32");
+
+            let (source_offset, source_len, size, modified) = match source {
+                Some((source, size, modified)) => {
+                    let offset = u32::try_from(self.arena.len()).expect("the arena fits in u32");
+                    self.arena.extend_from_slice(source.as_bytes());
+                    (
+                        offset,
+                        u32::try_from(source.len()).expect("the source fits in u32"),
+                        size,
+                        modified,
+                    )
+                }
+                None => (0, 0, 0, 0),
+            };
+
+            self.entries.push(YafmArchiveAddEntry {
+                name_offset,
+                name_len,
+                source_offset,
+                source_len,
+                size,
+                modified,
+                flags: if directory { 1 } else { 0 },
+            });
+        }
+
+        fn directory(&mut self, name: &str) {
+            self.add(name, None, true);
+        }
+
+        fn file(&mut self, name: &str, source: &str, size: u64, modified: i64) {
+            self.add(name, Some((source, size, modified)), false);
+        }
+
+        unsafe fn apply(&self, handle: *mut ArchiveHandle) -> i32 {
+            self.apply_with(handle, None, std::ptr::null_mut())
+        }
+
+        unsafe fn apply_with(
+            &self,
+            handle: *mut ArchiveHandle,
+            progress: Option<ProgressCallback>,
+            user: *mut c_void,
+        ) -> i32 {
+            yafm_archive_add_batch(
+                handle,
+                self.entries.as_ptr(),
+                self.entries.len(),
+                self.arena.as_ptr(),
+                self.arena.len(),
+                progress,
+                user,
+            )
+        }
+    }
+
+    fn list_entries(handle: *mut ArchiveHandle) -> Vec<Value> {
+        let json = unsafe { yafm_archive_list(handle) };
+        assert!(!json.is_null(), "the list failed: {}", last_error());
+        let listed = unsafe { CStr::from_ptr(json) }.to_string_lossy().into_owned();
+        unsafe { yafm_archive_free_string(json) };
+        serde_json::from_str(&listed).expect("the index is JSON")
+    }
+
+    #[derive(Debug)]
+    struct ProgressReport {
+        done: u64,
+        total: u64,
+        name: String,
+    }
+
+    struct ProgressLog {
+        reports: std::cell::RefCell<Vec<ProgressReport>>,
+        cancel_at: Option<u64>,
+    }
+
+    impl ProgressLog {
+        fn new(cancel_at: Option<u64>) -> Self {
+            Self {
+                reports: std::cell::RefCell::new(Vec::new()),
+                cancel_at,
+            }
+        }
+    }
+
+    extern "C" fn recording_progress(
+        done: u64,
+        total: u64,
+        name: *const u8,
+        name_len: usize,
+        user: *mut c_void,
+    ) -> i32 {
+        let log = unsafe { &*(user as *const ProgressLog) };
+        let bytes = if name.is_null() || name_len == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(name, name_len) }
+        };
+        let name = std::str::from_utf8(bytes)
+            .expect("the member name is UTF-8")
+            .to_string();
+
+        log.reports
+            .borrow_mut()
+            .push(ProgressReport { done, total, name });
+
+        if log.cancel_at.is_some_and(|at| done >= at) {
+            1
+        } else {
+            0
+        }
     }
 
     /// Counts what the progress callback was told, and cancels once it has been told `cancel_at`.
@@ -1339,6 +1665,739 @@ mod tests {
         );
         assert!(folder_out.is_dir());
 
+        unsafe { yafm_archive_close(reader) };
+
+        fs::remove_dir_all(&folder).ok();
+    }
+
+    #[test]
+    fn the_abi_adds_a_batch_of_files_and_directories() {
+        let folder = scratch("batch");
+        let alpha = folder.join("alpha.txt");
+        let beta = folder.join("beta.bin");
+        const ALPHA: &str = "alpha batch text\n";
+        const BETA: &[u8] = b"\x00\x01\x02beta";
+        fs::write(&alpha, ALPHA).expect("the alpha source");
+        fs::write(&beta, BETA).expect("the beta source");
+
+        let archive = folder.join("batch.zip");
+        let archive_text = archive.to_string_lossy().into_owned();
+        let options = text_option(r#"{"method":"store"}"#);
+
+        let writer = unsafe {
+            yafm_archive_create(
+                ZIP,
+                archive_text.as_ptr(),
+                archive_text.len(),
+                options.as_ptr(),
+            )
+        };
+        assert!(!writer.is_null(), "the writer failed: {}", last_error());
+
+        let alpha_text = alpha.to_string_lossy().into_owned();
+        let beta_text = beta.to_string_lossy().into_owned();
+        let mut batch = Batch::new();
+        batch.directory("docs");
+        // A directory ignores its source range, size and modified fields.
+        batch.entries[0].source_offset = 999_999;
+        batch.entries[0].source_len = 999_999;
+        batch.entries[0].size = 123;
+        batch.entries[0].modified = 456;
+        batch.file(
+            "docs/alpha.txt",
+            &alpha_text,
+            ALPHA.len() as u64,
+            1_700_000_000_000,
+        );
+        batch.directory("empty");
+        batch.file("beta.bin", &beta_text, BETA.len() as u64, 0);
+
+        assert_eq!(0, unsafe { batch.apply(writer) }, "{}", last_error());
+        assert_eq!(0, unsafe { yafm_archive_finish(writer) }, "{}", last_error());
+        unsafe { yafm_archive_close(writer) };
+
+        let reader = unsafe {
+            yafm_archive_open(
+                archive_text.as_ptr(),
+                archive_text.len(),
+                std::ptr::null(),
+                0,
+                0,
+            )
+        };
+        assert!(!reader.is_null(), "the reader failed: {}", last_error());
+
+        let entries = list_entries(reader);
+        assert_eq!(4, entries.len(), "{entries:?}");
+        assert_eq!("docs/", entries[0]["name"].as_str().unwrap());
+        assert!(entries[0]["isDirectory"].as_bool().unwrap());
+        assert_eq!(0, entries[0]["size"].as_u64().unwrap());
+
+        assert_eq!("docs/alpha.txt", entries[1]["name"].as_str().unwrap());
+        assert!(!entries[1]["isDirectory"].as_bool().unwrap());
+        assert_eq!(ALPHA.len() as u64, entries[1]["size"].as_u64().unwrap());
+        assert_eq!("store", entries[1]["method"].as_str().unwrap());
+        assert_eq!(1_700_000_000_000_i64, entries[1]["modified"].as_i64().unwrap());
+
+        assert_eq!("empty/", entries[2]["name"].as_str().unwrap());
+        assert!(entries[2]["isDirectory"].as_bool().unwrap());
+
+        assert_eq!("beta.bin", entries[3]["name"].as_str().unwrap());
+        assert!(!entries[3]["isDirectory"].as_bool().unwrap());
+        assert_eq!(BETA.len() as u64, entries[3]["size"].as_u64().unwrap());
+        assert!(
+            entries[3]["modified"].as_i64().is_some_and(|value| value > 0),
+            "zero means \"now\": {}",
+            entries[3]["modified"]
+        );
+
+        // The batch really wrote the files, not just their headers.
+        let out = folder.join("out").join("docs").join("alpha.txt");
+        let out_text = out.to_string_lossy().into_owned();
+        assert_eq!(
+            0,
+            unsafe {
+                yafm_archive_extract(
+                    reader,
+                    1,
+                    out_text.as_ptr(),
+                    out_text.len(),
+                    None,
+                    std::ptr::null_mut(),
+                )
+            },
+            "{}",
+            last_error()
+        );
+        assert_eq!(ALPHA.as_bytes(), fs::read(&out).expect("the extracted file"));
+
+        unsafe { yafm_archive_close(reader) };
+        fs::remove_dir_all(&folder).ok();
+    }
+
+    #[test]
+    fn a_batch_with_no_entries_succeeds() {
+        let folder = scratch("batch-empty");
+        let archive = folder.join("empty.zip");
+        let archive_text = archive.to_string_lossy().into_owned();
+        let options = text_option(r#"{"method":"store"}"#);
+
+        let writer = unsafe {
+            yafm_archive_create(
+                ZIP,
+                archive_text.as_ptr(),
+                archive_text.len(),
+                options.as_ptr(),
+            )
+        };
+        assert!(!writer.is_null(), "the writer failed: {}", last_error());
+
+        assert_eq!(
+            0,
+            unsafe {
+                yafm_archive_add_batch(
+                    writer,
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    0,
+                    None,
+                    std::ptr::null_mut(),
+                )
+            },
+            "{}",
+            last_error()
+        );
+
+        assert_eq!(0, unsafe { yafm_archive_finish(writer) }, "{}", last_error());
+        unsafe { yafm_archive_close(writer) };
+
+        let reader = unsafe {
+            yafm_archive_open(
+                archive_text.as_ptr(),
+                archive_text.len(),
+                std::ptr::null(),
+                0,
+                0,
+            )
+        };
+        assert!(!reader.is_null(), "the reader failed: {}", last_error());
+        assert!(list_entries(reader).is_empty());
+        unsafe { yafm_archive_close(reader) };
+
+        // A null handle is still refused when the batch itself is empty.
+        assert_eq!(
+            7,
+            unsafe {
+                yafm_archive_add_batch(
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    0,
+                    None,
+                    std::ptr::null_mut(),
+                )
+            }
+        );
+        assert!(!last_error().is_empty());
+
+        fs::remove_dir_all(&folder).ok();
+    }
+
+    #[test]
+    fn a_batch_reports_progress_for_files_only() {
+        let folder = scratch("batch-progress");
+        let first = folder.join("first.txt");
+        let second = folder.join("second.txt");
+        const FIRST: &str = "first file\n";
+        const SECOND: &str = "second file\n";
+        fs::write(&first, FIRST).expect("the first source");
+        fs::write(&second, SECOND).expect("the second source");
+        let first_text = first.to_string_lossy().into_owned();
+        let second_text = second.to_string_lossy().into_owned();
+
+        let archive = folder.join("progress.zip");
+        let archive_text = archive.to_string_lossy().into_owned();
+        let options = text_option(r#"{"method":"store"}"#);
+        let writer = unsafe {
+            yafm_archive_create(
+                ZIP,
+                archive_text.as_ptr(),
+                archive_text.len(),
+                options.as_ptr(),
+            )
+        };
+        assert!(!writer.is_null(), "the writer failed: {}", last_error());
+
+        let mut batch = Batch::new();
+        batch.directory("dir");
+        batch.file(
+            "first.txt",
+            &first_text,
+            FIRST.len() as u64,
+            1_700_000_000_000,
+        );
+        batch.directory("empty");
+        batch.file(
+            "dir/second.txt",
+            &second_text,
+            SECOND.len() as u64,
+            1_700_000_000_000,
+        );
+
+        let log = ProgressLog::new(None);
+        assert_eq!(
+            0,
+            unsafe {
+                batch.apply_with(
+                    writer,
+                    Some(recording_progress),
+                    std::ptr::addr_of!(log).cast_mut().cast(),
+                )
+            },
+            "{}",
+            last_error()
+        );
+
+        {
+            let reports = log.reports.borrow();
+            assert_eq!(2, reports.len(), "{reports:?}");
+            assert_eq!(1, reports[0].done);
+            assert_eq!(2, reports[0].total);
+            assert_eq!("first.txt", reports[0].name);
+            assert_eq!(2, reports[1].done);
+            assert_eq!(2, reports[1].total);
+            assert_eq!("dir/second.txt", reports[1].name);
+        }
+
+        assert_eq!(0, unsafe { yafm_archive_finish(writer) }, "{}", last_error());
+        unsafe { yafm_archive_close(writer) };
+
+        let reader = unsafe {
+            yafm_archive_open(
+                archive_text.as_ptr(),
+                archive_text.len(),
+                std::ptr::null(),
+                0,
+                0,
+            )
+        };
+        assert!(!reader.is_null(), "the reader failed: {}", last_error());
+        let entries = list_entries(reader);
+        assert_eq!(4, entries.len(), "{entries:?}");
+        assert_eq!("dir/", entries[0]["name"].as_str().unwrap());
+        assert_eq!("first.txt", entries[1]["name"].as_str().unwrap());
+        assert_eq!("empty/", entries[2]["name"].as_str().unwrap());
+        assert_eq!("dir/second.txt", entries[3]["name"].as_str().unwrap());
+        unsafe { yafm_archive_close(reader) };
+
+        fs::remove_dir_all(&folder).ok();
+    }
+
+    #[test]
+    fn a_batch_cancels_when_progress_returns_non_zero() {
+        let folder = scratch("batch-cancel");
+        let source = folder.join("source.txt");
+        const CONTENT: &str = "three files\n";
+        fs::write(&source, CONTENT).expect("the source file");
+        let source_text = source.to_string_lossy().into_owned();
+
+        let archive = folder.join("cancel.zip");
+        let archive_text = archive.to_string_lossy().into_owned();
+        let options = text_option(r#"{"method":"store"}"#);
+        let writer = unsafe {
+            yafm_archive_create(
+                ZIP,
+                archive_text.as_ptr(),
+                archive_text.len(),
+                options.as_ptr(),
+            )
+        };
+        assert!(!writer.is_null(), "the writer failed: {}", last_error());
+
+        let mut batch = Batch::new();
+        batch.directory("dir");
+        batch.file(
+            "one.txt",
+            &source_text,
+            CONTENT.len() as u64,
+            1_700_000_000_000,
+        );
+        batch.file(
+            "two.txt",
+            &source_text,
+            CONTENT.len() as u64,
+            1_700_000_000_000,
+        );
+        batch.directory("after");
+        batch.file(
+            "three.txt",
+            &source_text,
+            CONTENT.len() as u64,
+            1_700_000_000_000,
+        );
+
+        let log = ProgressLog::new(Some(2));
+        assert_eq!(
+            6,
+            unsafe {
+                batch.apply_with(
+                    writer,
+                    Some(recording_progress),
+                    std::ptr::addr_of!(log).cast_mut().cast(),
+                )
+            },
+            "{}",
+            last_error()
+        );
+        assert!(!last_error().is_empty());
+
+        {
+            let reports = log.reports.borrow();
+            assert_eq!(2, reports.len(), "{reports:?}");
+            assert_eq!(1, reports[0].done);
+            assert_eq!(3, reports[0].total);
+            assert_eq!("one.txt", reports[0].name);
+            assert_eq!(2, reports[1].done);
+            assert_eq!(3, reports[1].total);
+            assert_eq!("two.txt", reports[1].name);
+        }
+
+        assert_eq!(0, unsafe { yafm_archive_finish(writer) }, "{}", last_error());
+        unsafe { yafm_archive_close(writer) };
+
+        let reader = unsafe {
+            yafm_archive_open(
+                archive_text.as_ptr(),
+                archive_text.len(),
+                std::ptr::null(),
+                0,
+                0,
+            )
+        };
+        assert!(!reader.is_null(), "the reader failed: {}", last_error());
+        let entries = list_entries(reader);
+        assert_eq!(3, entries.len(), "{entries:?}");
+        assert_eq!("dir/", entries[0]["name"].as_str().unwrap());
+        assert_eq!("one.txt", entries[1]["name"].as_str().unwrap());
+        assert_eq!("two.txt", entries[2]["name"].as_str().unwrap());
+        unsafe { yafm_archive_close(reader) };
+
+        fs::remove_dir_all(&folder).ok();
+    }
+
+    #[test]
+    fn invalid_batch_arguments_are_refused_without_touching_the_handle() {
+        let folder = scratch("batch-invalid");
+        let source = folder.join("after.txt");
+        const CONTENT: &str = "still usable after bad batches\n";
+        fs::write(&source, CONTENT).expect("the source file");
+        let source_text = source.to_string_lossy().into_owned();
+
+        let archive = folder.join("invalid.zip");
+        let archive_text = archive.to_string_lossy().into_owned();
+        let options = text_option(r#"{"method":"store"}"#);
+
+        let writer = unsafe {
+            yafm_archive_create(
+                ZIP,
+                archive_text.as_ptr(),
+                archive_text.len(),
+                options.as_ptr(),
+            )
+        };
+        assert!(!writer.is_null(), "the writer failed: {}", last_error());
+
+        let mut good = Batch::new();
+        good.directory("ok");
+
+        // A null handle.
+        assert_eq!(
+            7,
+            unsafe { good.apply(std::ptr::null_mut()) }
+        );
+        assert!(!last_error().is_empty());
+
+        // Null entries with a non-zero count.
+        assert_eq!(
+            7,
+            unsafe {
+                yafm_archive_add_batch(
+                    writer,
+                    std::ptr::null(),
+                    1,
+                    good.arena.as_ptr(),
+                    good.arena.len(),
+                    None,
+                    std::ptr::null_mut(),
+                )
+            }
+        );
+
+        // Null arena with a non-zero length.
+        assert_eq!(
+            7,
+            unsafe {
+                yafm_archive_add_batch(
+                    writer,
+                    good.entries.as_ptr(),
+                    good.entries.len(),
+                    std::ptr::null(),
+                    1,
+                    None,
+                    std::ptr::null_mut(),
+                )
+            }
+        );
+
+        let arena = b"abc";
+        let entry = |name_offset, name_len, source_offset, source_len, flags| {
+            YafmArchiveAddEntry {
+                name_offset,
+                name_len,
+                source_offset,
+                source_len,
+                size: 0,
+                modified: 0,
+                flags,
+            }
+        };
+
+        // A name range past the end of the arena.
+        let bad_name = entry(2, 2, 0, 0, 1);
+        assert_eq!(
+            7,
+            unsafe {
+                yafm_archive_add_batch(
+                    writer,
+                    &bad_name,
+                    1,
+                    arena.as_ptr(),
+                    arena.len(),
+                    None,
+                    std::ptr::null_mut(),
+                )
+            }
+        );
+
+        // An offset/length pair whose end overflows.
+        let overflow = entry(u32::MAX, u32::MAX, 0, 0, 1);
+        assert_eq!(
+            7,
+            unsafe {
+                yafm_archive_add_batch(
+                    writer,
+                    &overflow,
+                    1,
+                    arena.as_ptr(),
+                    arena.len(),
+                    None,
+                    std::ptr::null_mut(),
+                )
+            }
+        );
+
+        // A source range past the end of the arena for a file.
+        let bad_source = entry(0, 1, 4, 1, 0);
+        assert_eq!(
+            7,
+            unsafe {
+                yafm_archive_add_batch(
+                    writer,
+                    &bad_source,
+                    1,
+                    arena.as_ptr(),
+                    arena.len(),
+                    None,
+                    std::ptr::null_mut(),
+                )
+            }
+        );
+
+        // Name bytes that are not UTF-8.
+        let invalid_utf8 = [0xff_u8];
+        let bad_name_text = entry(0, 1, 0, 0, 1);
+        assert_eq!(
+            7,
+            unsafe {
+                yafm_archive_add_batch(
+                    writer,
+                    &bad_name_text,
+                    1,
+                    invalid_utf8.as_ptr(),
+                    1,
+                    None,
+                    std::ptr::null_mut(),
+                )
+            }
+        );
+
+        // An entry count whose slice would overflow.
+        assert_eq!(
+            7,
+            unsafe {
+                yafm_archive_add_batch(
+                    writer,
+                    good.entries.as_ptr(),
+                    usize::MAX,
+                    arena.as_ptr(),
+                    3,
+                    None,
+                    std::ptr::null_mut(),
+                )
+            }
+        );
+
+        // An unaligned entries pointer, deterministically misaligned via a u64 buffer.
+        let unaligned = [0_u64; 8];
+        let unaligned_pointer =
+            unsafe { unaligned.as_ptr().cast::<u8>().add(1) as *const YafmArchiveAddEntry };
+        assert_eq!(
+            7,
+            unsafe {
+                yafm_archive_add_batch(
+                    writer,
+                    unaligned_pointer,
+                    1,
+                    arena.as_ptr(),
+                    arena.len(),
+                    None,
+                    std::ptr::null_mut(),
+                )
+            }
+        );
+
+        // The failed calls did not consume the handle; a valid batch still writes.
+        let mut valid = Batch::new();
+        valid.file(
+            "after.txt",
+            &source_text,
+            CONTENT.len() as u64,
+            1_700_000_000_000,
+        );
+        assert_eq!(0, unsafe { valid.apply(writer) }, "{}", last_error());
+        assert_eq!(0, unsafe { yafm_archive_finish(writer) }, "{}", last_error());
+        unsafe { yafm_archive_close(writer) };
+
+        let reader = unsafe {
+            yafm_archive_open(
+                archive_text.as_ptr(),
+                archive_text.len(),
+                std::ptr::null(),
+                0,
+                0,
+            )
+        };
+        assert!(!reader.is_null(), "the reader failed: {}", last_error());
+        let entries = list_entries(reader);
+        assert_eq!(1, entries.len(), "{entries:?}");
+        assert_eq!("after.txt", entries[0]["name"].as_str().unwrap());
+        assert_eq!(CONTENT.len() as u64, entries[0]["size"].as_u64().unwrap());
+        unsafe { yafm_archive_close(reader) };
+
+        fs::remove_dir_all(&folder).ok();
+    }
+
+    #[test]
+    fn invalid_batch_structure_adds_nothing_even_after_valid_entries() {
+        let folder = scratch("batch-prevalidation");
+        let source = folder.join("valid.txt");
+        const CONTENT: &str = "valid source text\n";
+        fs::write(&source, CONTENT).expect("the source file");
+        let source_text = source.to_string_lossy().into_owned();
+
+        let archive = folder.join("prevalidation.zip");
+        let archive_text = archive.to_string_lossy().into_owned();
+        let options = text_option(r#"{"method":"store"}"#);
+        let writer = unsafe {
+            yafm_archive_create(
+                ZIP,
+                archive_text.as_ptr(),
+                archive_text.len(),
+                options.as_ptr(),
+            )
+        };
+        assert!(!writer.is_null(), "the writer failed: {}", last_error());
+
+        // Valid entries followed by a directory whose name bytes are not UTF-8.
+        let mut bad_name_utf8 = Batch::new();
+        bad_name_utf8.directory("valid-dir");
+        bad_name_utf8.file(
+            "valid.txt",
+            &source_text,
+            CONTENT.len() as u64,
+            1_700_000_000_000,
+        );
+        let bad_name_offset = u32::try_from(bad_name_utf8.arena.len()).expect("arena fits u32");
+        bad_name_utf8.arena.push(0xff);
+        bad_name_utf8.entries.push(YafmArchiveAddEntry {
+            name_offset: bad_name_offset,
+            name_len: 1,
+            source_offset: 0,
+            source_len: 0,
+            size: 0,
+            modified: 0,
+            flags: 1,
+        });
+        assert_eq!(
+            7,
+            unsafe { bad_name_utf8.apply(writer) },
+            "{}",
+            last_error()
+        );
+
+        // A valid file followed by a file whose source range falls outside the arena.
+        let mut bad_source_range = Batch::new();
+        bad_source_range.file(
+            "valid2.txt",
+            &source_text,
+            CONTENT.len() as u64,
+            1_700_000_000_000,
+        );
+        bad_source_range.entries.push(YafmArchiveAddEntry {
+            name_offset: bad_source_range.entries[0].name_offset,
+            name_len: bad_source_range.entries[0].name_len,
+            source_offset: u32::try_from(bad_source_range.arena.len()).expect("arena fits u32") + 1,
+            source_len: 1,
+            size: 1,
+            modified: 0,
+            flags: 0,
+        });
+        assert_eq!(
+            7,
+            unsafe { bad_source_range.apply(writer) },
+            "{}",
+            last_error()
+        );
+
+        // A valid directory followed by a file whose source path bytes are not UTF-8.
+        let mut bad_source_utf8 = Batch::new();
+        bad_source_utf8.directory("valid-dir-2");
+        let name_offset = u32::try_from(bad_source_utf8.arena.len()).expect("arena fits u32");
+        bad_source_utf8.arena.extend_from_slice(b"ok.txt");
+        let source_offset = u32::try_from(bad_source_utf8.arena.len()).expect("arena fits u32");
+        bad_source_utf8.arena.push(0xff);
+        bad_source_utf8.entries.push(YafmArchiveAddEntry {
+            name_offset,
+            name_len: 6,
+            source_offset,
+            source_len: 1,
+            size: 0,
+            modified: 0,
+            flags: 0,
+        });
+        assert_eq!(
+            7,
+            unsafe { bad_source_utf8.apply(writer) },
+            "{}",
+            last_error()
+        );
+
+        // None of the structurally invalid batches added its earlier valid entries.
+        assert_eq!(0, unsafe { yafm_archive_finish(writer) }, "{}", last_error());
+        unsafe { yafm_archive_close(writer) };
+
+        let reader = unsafe {
+            yafm_archive_open(
+                archive_text.as_ptr(),
+                archive_text.len(),
+                std::ptr::null(),
+                0,
+                0,
+            )
+        };
+        assert!(!reader.is_null(), "the reader failed: {}", last_error());
+        assert!(
+            list_entries(reader).is_empty(),
+            "an invalid batch must not add its valid prefix"
+        );
+        unsafe { yafm_archive_close(reader) };
+
+        fs::remove_dir_all(&folder).ok();
+    }
+
+    #[test]
+    fn a_batch_stops_at_the_first_failed_entry() {
+        let folder = scratch("batch-stop");
+        let archive = folder.join("stop.zip");
+        let archive_text = archive.to_string_lossy().into_owned();
+        let options = text_option(r#"{"method":"store"}"#);
+
+        let writer = unsafe {
+            yafm_archive_create(
+                ZIP,
+                archive_text.as_ptr(),
+                archive_text.len(),
+                options.as_ptr(),
+            )
+        };
+        assert!(!writer.is_null(), "the writer failed: {}", last_error());
+
+        let missing = folder.join("missing.txt").to_string_lossy().into_owned();
+        let mut batch = Batch::new();
+        batch.directory("before");
+        batch.file("missing.txt", &missing, 1, 0);
+        batch.directory("after");
+
+        // Opening the missing source is an I/O failure, which ends the batch immediately.
+        assert_eq!(5, unsafe { batch.apply(writer) }, "{}", last_error());
+        assert_eq!(0, unsafe { yafm_archive_finish(writer) }, "{}", last_error());
+        unsafe { yafm_archive_close(writer) };
+
+        let reader = unsafe {
+            yafm_archive_open(
+                archive_text.as_ptr(),
+                archive_text.len(),
+                std::ptr::null(),
+                0,
+                0,
+            )
+        };
+        assert!(!reader.is_null(), "the reader failed: {}", last_error());
+        let entries = list_entries(reader);
+        assert_eq!(1, entries.len(), "{entries:?}");
+        assert_eq!("before/", entries[0]["name"].as_str().unwrap());
         unsafe { yafm_archive_close(reader) };
 
         fs::remove_dir_all(&folder).ok();

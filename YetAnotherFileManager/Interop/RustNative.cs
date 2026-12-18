@@ -29,35 +29,29 @@ internal static unsafe class RustNative
         TooLarge
     }
 
-    private static readonly ScanImagesDelegate ScanImagesNative;
-    private static readonly FreeBufferDelegate FreeBufferNative;
-    private static readonly CompressDelegate CompressNative;
-    private static readonly ZipCreateDelegate ZipCreateNative;
-    private static readonly SevenCreateDelegate SevenCreateNative;
-    private static readonly MeasureDelegate MeasureNative;
-    private static readonly DeleteDelegate DeleteNative;
-    private static readonly ThumbnailDelegate ThumbnailNative;
+    private static readonly delegate* unmanaged[Cdecl]<ushort*, nuint, uint, uint, ushort*, nuint, byte**, nuint*,
+        int> ScanImagesNative;
+    private static readonly delegate* unmanaged[Cdecl]<byte*, nuint, void> FreeBufferNative;
+    private static readonly delegate* unmanaged[Cdecl]<ushort*, nuint, ushort*, nuint, uint, nint, int> CompressNative;
+    private static readonly delegate* unmanaged[Cdecl]<ushort*, nuint, ushort*, nuint, uint, int, uint, ushort*, nuint,
+        nint, int> ZipCreateNative;
+    private static readonly delegate* unmanaged[Cdecl]<ushort*, nuint, ushort*, nuint, ushort*, nuint, nint, int>
+        SevenCreateNative;
+    private static readonly delegate* unmanaged[Cdecl]<ushort*, nuint, uint, ulong*, nint, int> MeasureNative;
+    private static readonly delegate* unmanaged[Cdecl]<ushort*, nuint, uint, ulong, nint, nint, int> DeleteNative;
+    private static readonly delegate* unmanaged[Cdecl]<ushort*, nuint, uint, byte**, nuint*, int> ThumbnailNative;
     // The video and model exports are resolved on first use so unrelated native features keep
     // working with a library built before they were added, and a missing export still throws when
     // called.
-    private static readonly Lazy<ModelProbeDelegate> ModelProbeNative =
-        new(() => Resolve<ModelProbeDelegate>(Library, "yafm_model_probe"));
-    private static readonly Lazy<ModelThumbnailDelegate> ModelThumbnailNative =
-        new(() => Resolve<ModelThumbnailDelegate>(Library, "yafm_model_thumbnail"));
-    private static readonly Lazy<ModelGlbDelegate> ModelGlbNative =
-        new(() => Resolve<ModelGlbDelegate>(Library, "yafm_model_glb"));
-    private static readonly Lazy<VideoProbeDelegate> VideoProbeNative =
-        new(() => Resolve<VideoProbeDelegate>(Library, "yafm_video_probe"));
-    private static readonly Lazy<VideoThumbnailDelegate> VideoThumbnailNative =
-        new(() => Resolve<VideoThumbnailDelegate>(Library, "yafm_video_thumbnail"));
-    private static readonly Lazy<VideoStreamOpenDelegate> VideoStreamOpenNative =
-        new(() => Resolve<VideoStreamOpenDelegate>(Library, "yafm_video_stream_open"));
-    private static readonly Lazy<VideoStreamReadDelegate> VideoStreamReadNative =
-        new(() => Resolve<VideoStreamReadDelegate>(Library, "yafm_video_stream_read"));
-    private static readonly Lazy<VideoStreamCancelDelegate> VideoStreamCancelNative =
-        new(() => Resolve<VideoStreamCancelDelegate>(Library, "yafm_video_stream_cancel"));
-    private static readonly Lazy<VideoStreamCloseDelegate> VideoStreamCloseNative =
-        new(() => Resolve<VideoStreamCloseDelegate>(Library, "yafm_video_stream_close"));
+    private static readonly Lazy<nint> ModelProbeNative = Optional("yafm_model_probe");
+    private static readonly Lazy<nint> ModelThumbnailNative = Optional("yafm_model_thumbnail");
+    private static readonly Lazy<nint> ModelGlbNative = Optional("yafm_model_glb");
+    private static readonly Lazy<nint> VideoProbeNative = Optional("yafm_video_probe");
+    private static readonly Lazy<nint> VideoThumbnailNative = Optional("yafm_video_thumbnail");
+    private static readonly Lazy<nint> VideoStreamOpenNative = Optional("yafm_video_stream_open");
+    private static readonly Lazy<nint> VideoStreamReadNative = Optional("yafm_video_stream_read");
+    private static readonly Lazy<nint> VideoStreamCancelNative = Optional("yafm_video_stream_cancel");
+    private static readonly Lazy<nint> VideoStreamCloseNative = Optional("yafm_video_stream_close");
 
     /// <summary>
     ///     The loaded helper. One load serves every entry point, so a second interop class asks for
@@ -69,7 +63,12 @@ internal static unsafe class RustNative
     private static Action<long, long>? _report;
 
     /// <summary>Asked by the native tree walk whether the caller has stopped waiting.</summary>
-    private static Func<bool>? _cancelled;
+    private static CancellationToken _cancelled;
+
+    /// <summary>The callback addresses shared by every native call.</summary>
+    private static readonly nint ReportPointer = (nint)(delegate* unmanaged[Cdecl]<ulong, ulong, void>)&Report;
+
+    private static readonly nint CancelledPointer = (nint)(delegate* unmanaged[Cdecl]<int>)&Cancelled;
 
     /// <summary>The native code returns this when its cancel callback asked it to stop.</summary>
     private const int NativeCancelled = -4;
@@ -88,14 +87,22 @@ internal static unsafe class RustNative
         var handle = NativeLibrary.Load(EmbeddedNative.TryExtract(name) ?? (File.Exists(local) ? local : name));
         Library = handle;
 
-        ScanImagesNative = Resolve<ScanImagesDelegate>(handle, "yafm_scan_images");
-        FreeBufferNative = Resolve<FreeBufferDelegate>(handle, "yafm_free");
-        CompressNative = Resolve<CompressDelegate>(handle, "yafm_compress");
-        ZipCreateNative = Resolve<ZipCreateDelegate>(handle, "yafm_zip_create");
-        SevenCreateNative = Resolve<SevenCreateDelegate>(handle, "yafm_7z_create");
-        MeasureNative = Resolve<MeasureDelegate>(handle, "yafm_measure");
-        DeleteNative = Resolve<DeleteDelegate>(handle, "yafm_delete");
-        ThumbnailNative = Resolve<ThumbnailDelegate>(handle, "yafm_thumbnail");
+        ScanImagesNative = (delegate* unmanaged[Cdecl]<ushort*, nuint, uint, uint, ushort*, nuint, byte**, nuint*, int>)
+            NativeLibrary.GetExport(handle, "yafm_scan_images");
+        FreeBufferNative = (delegate* unmanaged[Cdecl]<byte*, nuint, void>)
+            NativeLibrary.GetExport(handle, "yafm_free");
+        CompressNative = (delegate* unmanaged[Cdecl]<ushort*, nuint, ushort*, nuint, uint, nint, int>)
+            NativeLibrary.GetExport(handle, "yafm_compress");
+        ZipCreateNative = (delegate* unmanaged[Cdecl]<ushort*, nuint, ushort*, nuint, uint, int, uint, ushort*, nuint,
+            nint, int>)NativeLibrary.GetExport(handle, "yafm_zip_create");
+        SevenCreateNative = (delegate* unmanaged[Cdecl]<ushort*, nuint, ushort*, nuint, ushort*, nuint, nint, int>)
+            NativeLibrary.GetExport(handle, "yafm_7z_create");
+        MeasureNative = (delegate* unmanaged[Cdecl]<ushort*, nuint, uint, ulong*, nint, int>)
+            NativeLibrary.GetExport(handle, "yafm_measure");
+        DeleteNative = (delegate* unmanaged[Cdecl]<ushort*, nuint, uint, ulong, nint, nint, int>)
+            NativeLibrary.GetExport(handle, "yafm_delete");
+        ThumbnailNative = (delegate* unmanaged[Cdecl]<ushort*, nuint, uint, byte**, nuint*, int>)
+            NativeLibrary.GetExport(handle, "yafm_thumbnail");
 
         Log.Information("The Rust filesystem helper is ready");
     }
@@ -118,7 +125,7 @@ internal static unsafe class RustNative
         fixed (char* extensionPointer = extensions)
         {
             var status = ScanImagesNative((ushort*)rootPointer, (nuint)root.Length, (uint)depth,
-                Threads, (ushort*)extensionPointer, (nuint)extensions.Length, out result, out length);
+                Threads, (ushort*)extensionPointer, (nuint)extensions.Length, &result, &length);
 
             if (status != 0)
                 throw new IOException($"The native gallery scan failed with {status}.");
@@ -153,7 +160,7 @@ internal static unsafe class RustNative
 
         fixed (char* pointer = path)
         {
-            var status = ThumbnailNative((ushort*)pointer, (nuint)path.Length, (uint)size, out result, out length);
+            var status = ThumbnailNative((ushort*)pointer, (nuint)path.Length, (uint)size, &result, &length);
 
             if (status != 0 || result is null || length == 0)
             {
@@ -185,8 +192,8 @@ internal static unsafe class RustNative
 
         fixed (char* pointer = path)
         {
-            var status = VideoThumbnailNative.Value((ushort*)pointer, (nuint)path.Length, (uint)size, out result,
-                out length);
+            var status = ((delegate* unmanaged[Cdecl]<ushort*, nuint, uint, byte**, nuint*, int>)
+                VideoThumbnailNative.Value)((ushort*)pointer, (nuint)path.Length, (uint)size, &result, &length);
 
             if (status != 0 || result is null || length == 0)
             {
@@ -218,8 +225,8 @@ internal static unsafe class RustNative
 
         fixed (char* pointer = path)
         {
-            var status = ModelThumbnailNative.Value((ushort*)pointer, (nuint)path.Length, (uint)size, out result,
-                out length);
+            var status = ((delegate* unmanaged[Cdecl]<ushort*, nuint, uint, byte**, nuint*, int>)
+                ModelThumbnailNative.Value)((ushort*)pointer, (nuint)path.Length, (uint)size, &result, &length);
 
             if (status != 0 || result is null || length == 0)
             {
@@ -251,7 +258,8 @@ internal static unsafe class RustNative
 
         fixed (char* pointer = path)
         {
-            var status = ModelGlbNative.Value((ushort*)pointer, (nuint)path.Length, out result, out length);
+            var status = ((delegate* unmanaged[Cdecl]<ushort*, nuint, byte**, nuint*, int>)ModelGlbNative.Value)(
+                (ushort*)pointer, (nuint)path.Length, &result, &length);
 
             if (status != 0 || result is null || length == 0)
             {
@@ -284,7 +292,8 @@ internal static unsafe class RustNative
 
         fixed (char* pointer = path)
         {
-            var status = ModelProbeNative.Value((ushort*)pointer, (nuint)path.Length, out result, out length);
+            var status = ((delegate* unmanaged[Cdecl]<ushort*, nuint, byte**, nuint*, int>)ModelProbeNative.Value)(
+                (ushort*)pointer, (nuint)path.Length, &result, &length);
 
             if (status != 0 || result is null || length == 0)
             {
@@ -317,7 +326,8 @@ internal static unsafe class RustNative
 
         fixed (char* pointer = path)
         {
-            var status = VideoProbeNative.Value((ushort*)pointer, (nuint)path.Length, out result, out length);
+            var status = ((delegate* unmanaged[Cdecl]<ushort*, nuint, byte**, nuint*, int>)VideoProbeNative.Value)(
+                (ushort*)pointer, (nuint)path.Length, &result, &length);
 
             if (status != 0 || result is null || length == 0)
             {
@@ -352,7 +362,8 @@ internal static unsafe class RustNative
 
         fixed (char* pointer = path)
         {
-            var status = VideoStreamOpenNative.Value((ushort*)pointer, (nuint)path.Length, startMs,
+            var status = ((delegate* unmanaged[Cdecl]<ushort*, nuint, ulong, uint, uint, nint*, byte**, nuint*, int>)
+                VideoStreamOpenNative.Value)((ushort*)pointer, (nuint)path.Length, startMs,
                 (uint)Math.Max(0, maxWidth), (uint)Math.Max(0, maxHeight), &handle, &error, &errorLength);
             var message = TakeError(ref error, ref errorLength);
 
@@ -361,7 +372,7 @@ internal static unsafe class RustNative
 
             if (handle != IntPtr.Zero)
             {
-                VideoStreamCloseNative.Value(handle);
+                ((delegate* unmanaged[Cdecl]<nint, void>)VideoStreamCloseNative.Value)(handle);
                 handle = IntPtr.Zero;
             }
 
@@ -383,7 +394,8 @@ internal static unsafe class RustNative
 
         fixed (byte* pointer = buffer)
         {
-            var status = VideoStreamReadNative.Value(handle, pointer, (nuint)buffer.Length, &read);
+            var status = ((delegate* unmanaged[Cdecl]<nint, byte*, nuint, nuint*, int>)VideoStreamReadNative.Value)(
+                handle, pointer, (nuint)buffer.Length, &read);
 
             return status switch
             {
@@ -399,14 +411,14 @@ internal static unsafe class RustNative
     public static void VideoStreamCancel(IntPtr handle)
     {
         if (handle != IntPtr.Zero)
-            VideoStreamCancelNative.Value(handle);
+            ((delegate* unmanaged[Cdecl]<nint, void>)VideoStreamCancelNative.Value)(handle);
     }
 
     /// <summary>Releases a native video stream handle. Call once, after reading has stopped.</summary>
     public static void VideoStreamClose(IntPtr handle)
     {
         if (handle != IntPtr.Zero)
-            VideoStreamCloseNative.Value(handle);
+            ((delegate* unmanaged[Cdecl]<nint, void>)VideoStreamCloseNative.Value)(handle);
     }
 
     /// <summary>Takes ownership of a native UTF-8 error buffer and frees it.</summary>
@@ -438,7 +450,7 @@ internal static unsafe class RustNative
 
         lock (typeof(RustNative))
         {
-            _cancelled = () => cancellationToken.IsCancellationRequested;
+            _cancelled = cancellationToken;
 
             try
             {
@@ -447,7 +459,7 @@ internal static unsafe class RustNative
                 {
                     var status = CompressNative((ushort*)pathsPointer, (nuint)joined.Length,
                         (ushort*)outputPointer, (nuint)output.Length, Threads,
-                        (IntPtr)(delegate* unmanaged[Cdecl]<int>)&Cancelled);
+                        CancelledPointer);
 
                     if (status == NativeWriterCancelled)
                         throw new OperationCanceledException(cancellationToken);
@@ -462,7 +474,7 @@ internal static unsafe class RustNative
             }
             finally
             {
-                _cancelled = null;
+                _cancelled = default;
             }
         }
     }
@@ -483,7 +495,7 @@ internal static unsafe class RustNative
 
         lock (typeof(RustNative))
         {
-            _cancelled = () => cancellationToken.IsCancellationRequested;
+            _cancelled = cancellationToken;
 
             try
             {
@@ -494,7 +506,7 @@ internal static unsafe class RustNative
                     var status = ZipCreateNative((ushort*)pathsPointer, (nuint)joined.Length,
                         (ushort*)outputPointer, (nuint)output.Length, method, level, encryption,
                         (ushort*)passwordPointer, (nuint)(password?.Length ?? 0),
-                        (IntPtr)(delegate* unmanaged[Cdecl]<int>)&Cancelled);
+                        CancelledPointer);
 
                     if (status == NativeWriterCancelled)
                         throw new OperationCanceledException(cancellationToken);
@@ -505,7 +517,7 @@ internal static unsafe class RustNative
             }
             finally
             {
-                _cancelled = null;
+                _cancelled = default;
             }
         }
     }
@@ -518,7 +530,7 @@ internal static unsafe class RustNative
 
         lock (typeof(RustNative))
         {
-            _cancelled = () => cancellationToken.IsCancellationRequested;
+            _cancelled = cancellationToken;
 
             try
             {
@@ -529,7 +541,7 @@ internal static unsafe class RustNative
                     var status = SevenCreateNative((ushort*)pathsPointer, (nuint)joined.Length,
                         (ushort*)outputPointer, (nuint)output.Length,
                         (ushort*)passwordPointer, (nuint)(password?.Length ?? 0),
-                        (IntPtr)(delegate* unmanaged[Cdecl]<int>)&Cancelled);
+                        CancelledPointer);
 
                     if (status == NativeWriterCancelled)
                         throw new OperationCanceledException(cancellationToken);
@@ -540,7 +552,7 @@ internal static unsafe class RustNative
             }
             finally
             {
-                _cancelled = null;
+                _cancelled = default;
             }
         }
     }
@@ -552,14 +564,15 @@ internal static unsafe class RustNative
 
         lock (typeof(RustNative))
         {
-            _cancelled = () => cancellationToken.IsCancellationRequested;
+            _cancelled = cancellationToken;
 
             try
             {
                 fixed (char* pointer = joined)
                 {
-                    var status = MeasureNative((ushort*)pointer, (nuint)joined.Length, Threads, out var files,
-                        (IntPtr)(delegate* unmanaged[Cdecl]<int>)&Cancelled);
+                    ulong files = 0;
+                    var status = MeasureNative((ushort*)pointer, (nuint)joined.Length, Threads, &files,
+                        CancelledPointer);
 
                     if (status == NativeCancelled)
                         throw new OperationCanceledException(cancellationToken);
@@ -571,7 +584,7 @@ internal static unsafe class RustNative
             }
             finally
             {
-                _cancelled = null;
+                _cancelled = default;
             }
         }
     }
@@ -588,7 +601,7 @@ internal static unsafe class RustNative
         lock (typeof(RustNative))
         {
             _report = progress;
-            _cancelled = () => cancellationToken.IsCancellationRequested;
+            _cancelled = cancellationToken;
 
             try
             {
@@ -596,8 +609,8 @@ internal static unsafe class RustNative
                 {
                     var failures = DeleteNative((ushort*)pointer, (nuint)joined.Length, Threads,
                         (ulong)Math.Max(total, 0),
-                        (IntPtr)(delegate* unmanaged[Cdecl]<ulong, ulong, void>)&Report,
-                        (IntPtr)(delegate* unmanaged[Cdecl]<int>)&Cancelled);
+                        ReportPointer,
+                        CancelledPointer);
 
                     if (failures == NativeCancelled)
                         throw new OperationCanceledException(cancellationToken);
@@ -610,7 +623,7 @@ internal static unsafe class RustNative
             finally
             {
                 _report = null;
-                _cancelled = null;
+                _cancelled = default;
             }
         }
     }
@@ -626,7 +639,7 @@ internal static unsafe class RustNative
     private static void Report(ulong done, ulong total) => _report?.Invoke((long)done, (long)total);
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    private static int Cancelled() => _cancelled?.Invoke() == true ? 1 : 0;
+    private static int Cancelled() => _cancelled.IsCancellationRequested ? 1 : 0;
 
     private static List<GalleryEntry> Parse(byte* data, nuint length)
     {
@@ -672,75 +685,6 @@ internal static unsafe class RustNative
         return value;
     }
 
-    internal static T Resolve<T>(IntPtr handle, string name) where T : Delegate =>
-        Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(handle, name));
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int ScanImagesDelegate(ushort* root, nuint rootLength, uint depth, uint threads,
-        ushort* extensions, nuint extensionsLength, out byte* result, out nuint length);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate void FreeBufferDelegate(byte* pointer, nuint length);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int CompressDelegate(ushort* paths, nuint pathsLength, ushort* output,
-        nuint outputLength, uint threads, IntPtr cancel);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int CompressXzDelegate(ushort* paths, nuint pathsLength, ushort* output,
-        nuint outputLength, int level);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int ZipCreateDelegate(ushort* paths, nuint pathsLength, ushort* output,
-        nuint outputLength, uint method, int level, uint encryption, ushort* password, nuint passwordLength,
-        IntPtr cancel);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int SevenCreateDelegate(ushort* paths, nuint pathsLength, ushort* output,
-        nuint outputLength, ushort* password, nuint passwordLength, IntPtr cancel);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int MeasureDelegate(ushort* paths, nuint pathsLength, uint threads, out ulong files,
-        IntPtr cancel);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int DeleteDelegate(ushort* paths, nuint pathsLength, uint threads, ulong total,
-        IntPtr progress, IntPtr cancel);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int ThumbnailDelegate(ushort* path, nuint pathLength, uint size, out byte* result,
-        out nuint length);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int ModelProbeDelegate(ushort* path, nuint pathLength, out byte* result,
-        out nuint length);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int ModelThumbnailDelegate(ushort* path, nuint pathLength, uint size, out byte* result,
-        out nuint length);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int ModelGlbDelegate(ushort* path, nuint pathLength, out byte* result, out nuint length);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int VideoProbeDelegate(ushort* path, nuint pathLength, out byte* result,
-        out nuint length);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int VideoThumbnailDelegate(ushort* path, nuint pathLength, uint size, out byte* result,
-        out nuint length);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int VideoStreamOpenDelegate(ushort* path, nuint pathLength, ulong startMs,
-        uint maxWidth, uint maxHeight, IntPtr* handle, byte** error, nuint* errorLength);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int VideoStreamReadDelegate(IntPtr handle, byte* buffer, nuint bufferLength,
-        nuint* read);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate void VideoStreamCancelDelegate(IntPtr handle);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate void VideoStreamCloseDelegate(IntPtr handle);
+    private static Lazy<nint> Optional(string name) =>
+        new(() => NativeLibrary.GetExport(Library, name));
 }

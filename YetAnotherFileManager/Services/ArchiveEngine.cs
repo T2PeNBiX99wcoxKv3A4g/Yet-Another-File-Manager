@@ -66,35 +66,38 @@ internal sealed record ArchiveMember(string Name, string? Source)
 internal static class ArchiveEngine
 {
     /// <summary>
-    ///     Writes a new archive of <paramref name="format" />, taking the members one at a time. The
-    ///     writer is closed whatever happens, so a failed call never leaves a handle open on the file;
-    ///     the half-written file itself is the caller's to remove. Progress counts files, which is the
-    ///     only part of the work that takes time.
+    ///     Writes a new archive of <paramref name="format" /> in batches. The writer is closed whatever
+    ///     happens, so a failed call never leaves a handle open on the file; the half-written file
+    ///     itself is the caller's to remove. Progress counts files and reports after each file, and a
+    ///     stop ends the work before the next member.
     /// </summary>
     public static void Create(string path, ArchiveFormat format, CreateOptions options,
         IReadOnlyList<ArchiveMember> members, Action<int, int>? progress = null, CancellationToken token = default)
     {
         using var archive = ArchiveNative.Create(format, path, options);
-        var total = members.Count(member => !member.IsDirectory);
-        var done = 0;
+        token.ThrowIfCancellationRequested();
+        var items = new List<ArchiveNative.ArchiveAddItem>(members.Count);
 
         foreach (var member in members)
         {
-            // A stop is honoured between two members: the engine writes one of them in a single call,
-            // so there is no smaller step to interrupt.
             token.ThrowIfCancellationRequested();
 
             if (member.Source is not { } source)
             {
-                ArchiveNative.AddDirectory(archive, member.Name);
+                items.Add(ArchiveNative.ArchiveAddItem.Directory(member.Name));
                 continue;
             }
 
             var info = new FileInfo(source);
-            ArchiveNative.AddFile(archive, member.Name, source, info.Length, Modified(info));
-            progress?.Invoke(++done, total);
+            items.Add(ArchiveNative.ArchiveAddItem.File(member.Name, source,
+                (ulong)Math.Max(info.Length, 0), Modified(info)));
         }
 
+        Action<long, long, string>? report = progress is null
+            ? null
+            : (done, total, _) => progress((int)done, (int)total);
+
+        ArchiveNative.AddBatch(archive, items, report, token);
         token.ThrowIfCancellationRequested();
         ArchiveNative.Finish(archive);
     }
