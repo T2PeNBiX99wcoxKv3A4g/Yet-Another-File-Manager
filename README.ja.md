@@ -88,8 +88,9 @@
 
 ## インストール
 
-公開ビルドは自己完結で、.NET ランタイムを同梱しています。必要なのは Web ビューと、Linux では
-トレイ用ライブラリだけです。
+公開ビルドは .NET ランタイムを同梱しており、Windows ではスリムな FFmpeg 実行時 DLL も含みます。
+Linux ではディストリビューションが提供するシステムライブラリを使い、Linux パッケージの依存関係に
+宣言されているため、パッケージマネージャーが自動でインストールします。
 
 | ファイル                                      | 対象                                                            |
 |-----------------------------------------------|-----------------------------------------------------------------|
@@ -99,8 +100,13 @@
 | `yafm-<version>-1-x86_64.pkg.tar.zst`         | Arch — `sudo pacman -U yafm-<version>-1-x86_64.pkg.tar.zst`     |
 
 Windows 10/11 には WebView2 が入っています。コード署名はしていないため、初回に SmartScreen の警告が
-出ることがあります。Linux は WebKitGTK 4.1 と libnotify が必要で、Fedora + KDE Plasma（Wayland）で
-動作確認しています。クリップボードは Wayland では wl-clipboard、X11 では xclip を使います。
+出ることがあります。Linux では WebKitGTK 4.1、GTK 3、libnotify、ICU、OpenSSL、zlib、Kerberos、
+fontconfig、FreeType と、FFmpeg 実行時ライブラリ（`ffmpeg`、各ディストリビューションの
+`libavformat`・`libavcodec`・`libswscale`・`libswresample` パッケージ。Fedora では `ffmpeg-libs`
+または `ffmpeg-free` 系ライブラリパッケージ）が必要です。Linux パッケージはこれらの依存関係を
+宣言しているため、`apt`・`dnf`・`pacman` が自動でインストールします。手動でコピーしたバイナリを
+動かす場合は、これらが入っている必要があります。クリップボードは Wayland では wl-clipboard、
+X11 では xclip を使います。Fedora + KDE Plasma（Wayland）で動作確認しています。
 
 タイル型ウィンドウマネージャーでは、Web 共有の承認ウィンドウを浮かせてください。アプリの上に
 出す小さなダイアログで、タイルに収めるものではありません。GlazeWM の例:
@@ -152,7 +158,9 @@ Release ビルドはインターフェース用のローカルサーバーを起
 cargo は必須で、ないとビルドが止まります。Windows では FFmpeg のヘッダーとインポート
 ライブラリを `FFmpeg.LGPL` NuGet パッケージから取得し、スリムな LGPL 実行時 DLL は
 `YetAnotherFileManager/Native/ffmpeg/win-x64` にコミットしており `scripts/ffmpeg-slim/build.sh`
-で再ビルドできます。Linux ビルドでは pkg-config が見つけられる FFmpeg 開発ライブラリと bindgen 用の
+で再ビルドできます。Linux ビルドでは `pkg-config`、FFmpeg 開発ライブラリ（`libavformat`、
+`libavcodec`、`libavutil`、`libswscale`、`libswresample`。Debian/Ubuntu では
+`libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev`）、bindgen 用の
 `libclang` が必要です。ウェブサイトとドキュメントは `Site` にあります。
 
 ```bash

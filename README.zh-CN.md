@@ -78,7 +78,8 @@
 
 ## 安装
 
-发布版本自带 .NET 运行时，除了 Web 视图（以及 Linux 的托盘库）外不需要安装别的东西。
+发布版本自带 .NET 运行时；Windows 包内还包含精简的 FFmpeg 运行时 DLL。Linux 使用发行版提供的系统库，
+Linux 包已经在依赖中声明，包管理器会自动安装它们。
 
 | 文件                                          | 适用                                                            |
 |-----------------------------------------------|-----------------------------------------------------------------|
@@ -88,8 +89,11 @@
 | `yafm-<version>-1-x86_64.pkg.tar.zst`         | Arch — `sudo pacman -U yafm-<version>-1-x86_64.pkg.tar.zst`     |
 
 Windows 10/11 自带 WebView2；构建没有代码签名，首次运行时 SmartScreen 可能提示一次。Linux 需要
-WebKitGTK 4.1 和 libnotify，目前在 Fedora + KDE Plasma（Wayland）上测试。剪贴板在 Wayland 使用
-wl-clipboard，在 X11 使用 xclip。
+WebKitGTK 4.1、GTK 3、libnotify、ICU、OpenSSL、zlib、Kerberos、fontconfig、FreeType，以及 FFmpeg
+运行时库（`ffmpeg`，或各发行版的 `libavformat`、`libavcodec`、`libswscale`、`libswresample` 包；
+Fedora 可以使用 `ffmpeg-libs` 或 `ffmpeg-free` 系列库包）。Linux 包已声明这些依赖，`apt`、`dnf`
+或 `pacman` 会自动安装；手动复制的二进制文件则需要确保这些库已安装。剪贴板在 Wayland 使用
+wl-clipboard，在 X11 使用 xclip；目前在 Fedora + KDE Plasma（Wayland）上测试。
 
 使用平铺式窗口管理器时，要让 Web 分享的授权窗口浮动：它是一个小对话框，应该显示在程序上方，
 而不是被排进格子。以 GlazeWM 为例：
@@ -137,8 +141,10 @@ Release 构建不会为界面启动本地服务器：界面、页面的调用与
 
 cargo 是必需的，缺少时构建会停止。Windows 上 FFmpeg 的头文件和导入库来自 `FFmpeg.LGPL`
 NuGet 包，精简的 LGPL 运行时 DLL 提交在 `YetAnotherFileManager/Native/ffmpeg/win-x64`，可用
-`scripts/ffmpeg-slim/build.sh` 重新构建；Linux 构建需要 pkg-config 能找到的 FFmpeg 开发库，以及
-供 bindgen 使用的 `libclang`。网站与文档在 `Site`：
+`scripts/ffmpeg-slim/build.sh` 重新构建；Linux 构建需要 `pkg-config`、FFmpeg 开发库
+（`libavformat`、`libavcodec`、`libavutil`、`libswscale`、`libswresample`；Debian/Ubuntu 为
+`libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev`），以及供 bindgen
+使用的 `libclang`。网站与文档在 `Site`：
 
 ```bash
 cd Site

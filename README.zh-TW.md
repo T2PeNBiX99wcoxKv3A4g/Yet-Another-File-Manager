@@ -79,7 +79,8 @@
 
 ## 安裝
 
-發佈版本自帶 .NET 執行階段，除了 Web 檢視（以及 Linux 的托盤函式庫）外不需要安裝其他東西。
+發佈版本自帶 .NET 執行階段；Windows 套件內也包含精簡的 FFmpeg 執行階段 DLL。Linux 則使用發行版
+提供的系統程式庫，Linux 套件已在相依欄位宣告，套件管理器會自動安裝。
 
 | 檔案                                          | 適用                                                            |
 |-----------------------------------------------|-----------------------------------------------------------------|
@@ -89,8 +90,11 @@
 | `yafm-<version>-1-x86_64.pkg.tar.zst`         | Arch — `sudo pacman -U yafm-<version>-1-x86_64.pkg.tar.zst`     |
 
 Windows 10/11 內建 WebView2；建置沒有程式碼簽章，第一次執行時 SmartScreen 可能提示一次。Linux 需要
-WebKitGTK 4.1 與 libnotify，目前測試於 Fedora + KDE Plasma（Wayland）。剪貼簿在 Wayland 使用
-wl-clipboard，在 X11 使用 xclip。
+WebKitGTK 4.1、GTK 3、libnotify、ICU、OpenSSL、zlib、Kerberos、fontconfig、FreeType，以及 FFmpeg
+執行階段程式庫（`ffmpeg`，或各發行版的 `libavformat`、`libavcodec`、`libswscale`、`libswresample`
+套件；Fedora 可用 `ffmpeg-libs` 或 `ffmpeg-free` 系列程式庫套件）。Linux 套件已宣告這些相依，
+`apt`、`dnf` 或 `pacman` 會自動安裝；手動複製執行檔時則需自行確保安裝。剪貼簿在 Wayland 使用
+wl-clipboard，在 X11 使用 xclip；目前測試於 Fedora + KDE Plasma（Wayland）。
 
 使用平鋪式視窗管理員時，要讓 Web 分享的授權視窗浮動：它是一個小對話框，應該顯示在程式上方，
 而不是被排進格子。以 GlazeWM 為例：
@@ -138,8 +142,10 @@ Release 建置不會為介面啟動本機伺服器：介面、頁面的呼叫與
 
 cargo 是必要的，缺少時建置會停止。Windows 上 FFmpeg 的標頭與匯入函式庫來自 `FFmpeg.LGPL`
 NuGet 套件，精簡 LGPL 執行階段 DLL 則提交在 `YetAnotherFileManager/Native/ffmpeg/win-x64`，
-可用 `scripts/ffmpeg-slim/build.sh` 重建；Linux 建置需要 pkg-config 能找到的 FFmpeg 開發函式庫，
-以及供 bindgen 使用的 `libclang`。網站與文件在 `Site`：
+可用 `scripts/ffmpeg-slim/build.sh` 重建；Linux 建置需要 `pkg-config`、FFmpeg 開發函式庫
+（`libavformat`、`libavcodec`、`libavutil`、`libswscale`、`libswresample`；Debian/Ubuntu 為
+`libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev`），以及供 bindgen
+使用的 `libclang`。網站與文件在 `Site`：
 
 ```bash
 cd Site

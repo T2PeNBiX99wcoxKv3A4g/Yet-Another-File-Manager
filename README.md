@@ -91,8 +91,9 @@ A desktop file manager with tabs, archives, tags and a gallery in one window.
 
 ## Install
 
-Published builds are self-contained: the .NET runtime is inside. Only the web view, and the tray
-library on Linux, have to be there.
+Published builds are self-contained: the .NET runtime is inside, and on Windows so are the slim
+FFmpeg runtime DLLs. Linux uses the platform libraries provided by the distribution; the Linux
+packages declare their dependencies, so the package manager installs them automatically.
 
 | File                                          | For                                                             |
 |-----------------------------------------------|-----------------------------------------------------------------|
@@ -102,8 +103,12 @@ library on Linux, have to be there.
 | `yafm-<version>-1-x86_64.pkg.tar.zst`         | Arch — `sudo pacman -U yafm-<version>-1-x86_64.pkg.tar.zst`     |
 
 Windows 10 and 11 already have WebView2; the build is not code-signed, so SmartScreen may warn once.
-Linux needs WebKitGTK 4.1 and libnotify, and is tested on Fedora with KDE Plasma on Wayland. The
-clipboard uses wl-clipboard on Wayland or xclip on X11.
+Linux needs WebKitGTK 4.1, GTK 3, libnotify, ICU, OpenSSL, zlib, Kerberos, fontconfig and FreeType,
+plus the FFmpeg runtime libraries (`ffmpeg`, or the `libavformat`, `libavcodec`, `libswscale` and
+`libswresample` packages; Fedora can use `ffmpeg-libs` or its `ffmpeg-free` library packages). The
+Linux packages declare these dependencies, so `apt`, `dnf` or `pacman` installs them automatically;
+a manually copied binary needs them present. The clipboard uses wl-clipboard on Wayland or xclip on
+X11, and the build is tested on Fedora with KDE Plasma on Wayland.
 
 A tiling window manager has to leave the web share approval window alone: it is a small dialog that
 belongs on top of the app instead of in a tile. For GlazeWM:
@@ -154,8 +159,10 @@ when the FFmpeg video fallback streams a transcode.
 Cargo is required; the build stops without it. On Windows the FFmpeg headers and import libraries
 come from the `FFmpeg.LGPL` NuGet package, while the slim LGPL runtime DLLs are committed under
 `YetAnotherFileManager/Native/ffmpeg/win-x64` and rebuilt with `scripts/ffmpeg-slim/build.sh`; Linux
-builds need the FFmpeg development libraries discoverable through pkg-config and `libclang` for
-bindgen. The website and its documentation live in `Site`:
+builds need `pkg-config`, the FFmpeg development libraries (`libavformat`, `libavcodec`, `libavutil`,
+`libswscale`, `libswresample`; on Debian/Ubuntu `libavformat-dev libavcodec-dev libavutil-dev
+libswscale-dev libswresample-dev`) and `libclang` for bindgen. The website and its documentation live
+in `Site`:
 
 ```bash
 cd Site
