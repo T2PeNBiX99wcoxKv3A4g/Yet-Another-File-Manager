@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.90.2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.90.1..v0.90.2) - 2026-12-18
+
+### ⚡ Performance
+
+- Cut startup, listing and icon latency - ([22927dd](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/22927dd45235b77e1476cd5df48f54267628d6ed))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([17304ca](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/17304caae6a934ebebbcb84f3341e47d0ea27510))
+
+
 ## [0.90.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.90.0..v0.90.1) - 2026-12-17
 
 ### 🐛 Bug Fixes
