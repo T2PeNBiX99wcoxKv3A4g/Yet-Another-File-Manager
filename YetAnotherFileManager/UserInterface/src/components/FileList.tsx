@@ -100,6 +100,7 @@ import {
     type ListingSnapshotData,
 } from "../ui/listingKeys";
 import {appendListingSnapshot, buildListingSnapshot} from "../ui/listingSnapshot";
+import {isPerfEnabled, perfFolderPainted} from "../api/perf";
 import {
     createListingWorkerClient,
     ListingWorkerThreshold,
@@ -1000,6 +1001,26 @@ export function FileList({
     const workerListingPending = rowsPending.current;
     const loadingRows = (loading && !listing) || workerListingPending;
     rowsRef.current = rows;
+
+    // Startup/folder-open timing: records the first frame after the live listing's rows commit.
+    // The hook itself is a no-op unless `yafmPerf=1` was requested.
+    useEffect(() => {
+        if (!isPerfEnabled() || !listing || loading)
+            return;
+        if (listing.entries.length > 0 && rows.length === 0)
+            return;
+
+        let cancelled = false;
+        const frame = requestAnimationFrame(() => {
+            if (!cancelled)
+                perfFolderPainted(listing.path, rows.length, listing.total);
+        });
+
+        return () => {
+            cancelled = true;
+            cancelAnimationFrame(frame);
+        };
+    }, [listing?.path, listing?.entries, listing?.entries.length, listing?.total, loading, rows.length]);
 
     // The find bar's "select all matches" button asks the list to take every row the search matched,
     // including the ones dimmed rather than hidden.

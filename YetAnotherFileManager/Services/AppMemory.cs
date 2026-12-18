@@ -15,8 +15,11 @@ namespace YetAnotherFileManager.Services;
 /// </summary>
 internal static partial class AppMemory
 {
-    /// <summary>The heap level worth collecting when no setting says otherwise.</summary>
-    private const long Bloated = 256 * 1024 * 1024;
+    /// <summary>
+    ///     The lenient heap level worth collecting when no setting says otherwise: 1 GiB, matching
+    ///     the default threshold of the opt-in periodic trim.
+    /// </summary>
+    private const long Bloated = 1024 * 1024 * 1024;
 
     /// <summary>How many checks in a row must see a bloated heap before it is given back.</summary>
     private const int BloatedSamples = 3;
@@ -25,6 +28,21 @@ internal static partial class AppMemory
 
     private static readonly Lock TrimGate = new();
     private static CancellationTokenSource? _pendingTrim;
+
+    /// <summary>The collection a background or explicit trim performs, kept pure so tests can pin it.</summary>
+    internal readonly record struct TrimPlan(
+        GCCollectionMode Mode,
+        bool Blocking,
+        bool Compacting,
+        bool WaitForFinalizers,
+        bool CompactLargeObjectHeap);
+
+    internal static TrimPlan PlanFor(bool explicitTrim) => explicitTrim
+        ? new(GCCollectionMode.Aggressive, true, true, true, true)
+        : new(GCCollectionMode.Optimized, false, false, false, false);
+
+    /// <summary>Periodic auto-trim only runs while opted in and the window is idle.</summary>
+    internal static bool ShouldAutoTrim(bool autoTrimEnabled, bool active) => autoTrimEnabled && !active;
 
     /// <summary>Schedules one background trim per inactive episode, cancelled on return.</summary>
     private static void OnActivityChanged(bool active)
@@ -56,7 +74,9 @@ internal static partial class AppMemory
                 if (!AppActivity.Instance.IsActive || !SettingsService.Instance.Current.ReducesUsageInBackground)
                     return;
 
-                Trim();
+                // The window is out of view: give pages back with a non-blocking collection instead of
+                // the aggressive compacting trim the explicit memory action uses.
+                TrimBackground();
             }
             catch (OperationCanceledException)
             {
@@ -162,7 +182,9 @@ internal static partial class AppMemory
             {
                 var settings = SettingsService.Instance.Current;
 
-                if (!settings.AutoTrimMemory || !AppActivity.Instance.IsActive)
+                // Periodic auto-trim is opt-in and only runs while the window is idle (minimized,
+                // covered or hidden); a visible, active window is never paused for a collection.
+                if (!ShouldAutoTrim(settings.AutoTrimMemory, AppActivity.Instance.IsActive))
                 {
                     _bloated = 0;
                     waited = 0;
@@ -198,11 +220,14 @@ internal static partial class AppMemory
 
         _bloated = 0;
 
-        // A background collection keeps the pause off the interface. Compacting the large object
-        // heap is left to the explicit trim, which the user asks for.
-        GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, false, false);
-        ReleasePages();
+        TrimBackground();
     }
+
+    /// <summary>
+    ///     A non-blocking, non-compacting collection for background trims. Compaction and waiting on
+    ///     finalizers are left to the explicit trim the user asks for.
+    /// </summary>
+    private static void TrimBackground() => Collect(PlanFor(explicitTrim: false));
 
     /// <summary>
     ///     Collects everything (including the large object heap) and hands the pages back to the
@@ -210,13 +235,24 @@ internal static partial class AppMemory
     /// </summary>
     public static MemoryPayload Trim()
     {
-        GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
-        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, true, true);
-        GC.WaitForPendingFinalizers();
-        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, true, true);
-        ReleasePages();
-
+        Collect(PlanFor(explicitTrim: true));
         return Report();
+    }
+
+    private static void Collect(TrimPlan plan)
+    {
+        if (plan.CompactLargeObjectHeap)
+            GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+
+        GC.Collect(GC.MaxGeneration, plan.Mode, plan.Blocking, plan.Compacting);
+
+        if (plan.WaitForFinalizers)
+        {
+            GC.WaitForPendingFinalizers();
+            GC.Collect(GC.MaxGeneration, plan.Mode, plan.Blocking, plan.Compacting);
+        }
+
+        ReleasePages();
     }
 
     /// <summary>

@@ -3,6 +3,7 @@ import {
     lazy,
     type MouseEvent as ReactMouseEvent,
     type RefObject,
+    startTransition,
     useCallback,
     useDeferredValue,
     useEffect,
@@ -44,6 +45,8 @@ import {
     type ViewDefaults,
 } from "./api/files";
 import {fetchEncrypted, fetchMeasurements} from "./api/listing";
+import {bootstrapped} from "./api/bootstrap";
+import {perfBeginFolderOpen, perfMarkFolderMeta, perfMarkFolderPage} from "./api/perf";
 import {placeOf, sortEntries} from "./sorting";
 import {onPing} from "./api/notifications";
 import {
@@ -117,6 +120,7 @@ import {
 import {type QuickAccess, QuickAccessProvider, quickName, quickPlace} from "./quick";
 import {shareTitle} from "./shareLocation";
 import {useShareNames} from "./shareNames";
+import {useWindowCorners} from "./ui/windowCorners";
 import {
     ArchiveIcon,
     ArrowLeftIcon,
@@ -154,7 +158,6 @@ import {
     type Translate,
     useTheme,
     useTranslation,
-    useWindowCorners,
 } from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {
     applyRelativeTime,
@@ -340,7 +343,7 @@ interface ExtractDialogState {
  * How many remaining entries one backfill request asks for. Pages are cut from the walk the
  * folder already keeps in memory, so a bigger slice saves round trips without touching the disk.
  */
-const BulkPageSize = 4_000;
+const BulkPageSize = 1_000;
 
 /**
  * A folder up to this many entries fills in the background for the grid: its sections cannot be
@@ -696,8 +699,22 @@ function useStatusDock(mainRef: RefObject<HTMLElement | null>) {
     return {setCard, bottom};
 }
 
+interface PendingAppend {
+    id: string;
+    token: number;
+    path: string;
+    signature: number;
+    sort: string;
+    descending: boolean;
+    offset: number;
+    count: number;
+    lastEntry: FileEntry;
+    settle: (accepted: boolean) => void;
+}
+
 export default function App() {
     const t = useTranslation();
+    const startupBoot = bootstrapped();
     const [tabs, setTabs] = useState<Tab[]>(() => [createTab()]);
     const [activeId, setActiveId] = useState(() => tabs[0].id);
     /** The tabs a Ctrl- or Shift-click has picked out; a right click acts on all of them. */
@@ -725,10 +742,11 @@ export default function App() {
     /** The timer that ends a closing split, and the tab pair it will remove when it fires. */
     const splitCloseTimer = useRef<number | null>(null);
     const pendingSplitClose = useRef<{hostId: string; paneId: string} | null>(null);
-    const [places, setPlaces] = useState<Place[]>([]);
-    const [drives, setDrives] = useState<Drive[]>([]);
-    const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
-    const [update, setUpdate] = useState<UpdateCheck | null>(null);
+    const [places, setPlaces] = useState<Place[]>(() => startupBoot?.places?.places ?? []);
+    const [drives, setDrives] = useState<Drive[]>(() => startupBoot?.drives?.drives ?? []);
+    const [appInfo, setAppInfo] = useState<AppInfo | null>(
+        () => startupBoot?.info && startupBoot.info.platform !== "web" ? startupBoot.info : null);
+    const [update, setUpdate] = useState<UpdateCheck | null>(() => startupBoot?.update ?? null);
     const [settingsFocus, setSettingsFocus] = useState<string | null>(null);
     const corners = useWindowCorners();
     const propertiesRequest = usePropertiesRequest();
@@ -777,7 +795,7 @@ export default function App() {
     const [archiveEncoding, setArchiveEncoding] = useState(0);
     const archiveEncodingRef = useRef(archiveEncoding);
     archiveEncodingRef.current = archiveEncoding;
-    const [recent, setRecent] = useState<RecentEntry[]>([]);
+    const [recent, setRecent] = useState<RecentEntry[]>(() => startupBoot?.recent?.entries ?? []);
     const [recentLimit, setRecentLimit] = useState(10);
     const [settings, setSettings] = useState<AppSettings | null>(null);
     // The window chrome follows the stored mode; while "system" a change in the OS flips it live.
@@ -1362,6 +1380,7 @@ export default function App() {
     // can be added after them instead of replacing them.
     const restored = useRef(false);
     const pendingStartup = useRef<string[]>([]);
+    const initialHomeHandled = useRef(false);
 
     const patch = useCallback((id: string, update: (tab: Tab) => Partial<Tab>) => {
         setTabs((current) => current.map((tab) => tab.id === id ? {...tab, ...update(tab)} : tab));
@@ -1476,6 +1495,7 @@ export default function App() {
 
     /** Opens a folder in a tab, recording it in that tab's history. */
     const readTab = useCallback(async (id: string, path?: string, keepFresh = false) => {
+        const trace = perfBeginFolderOpen(path ?? "");
         const current = beginLoad(id);
 
         resetFind();
@@ -1530,7 +1550,7 @@ export default function App() {
                     ? stateRef.current.tabs.find((tab) => tab.id === id)?.listing?.signature ?? 0
                     : 0)
                 : await listDirectory(path, true, includeLinksRef.current, archiveEncodingRef.current,
-                    path ? archivePasswordFor(path) : undefined, id, keepFresh);
+                    path ? archivePasswordFor(path) : undefined, id, keepFresh, trace);
             if (!current()) return;
 
             // The share still holds what the tab already shows.
@@ -1538,6 +1558,9 @@ export default function App() {
                 patch(id, () => ({loading: false}));
                 return;
             }
+
+            perfMarkFolderMeta(trace, listing.path, listing.total);
+            perfMarkFolderPage(trace, listing.path, listing.entries.length, listing.total);
 
             // A stale shared promise or cache read answered for another folder; leave the tab on
             // the folder it asked for instead of painting those rows under the new pathbar.
@@ -1635,6 +1658,38 @@ export default function App() {
     /** The bulk loads running right now, keyed by the tab, load token, folder and order. */
     const loadingAll = useRef(new Set<string>());
 
+    /** Appended bulk pages waiting for their transition to commit (or be rejected on commit). */
+    const pendingAppends = useRef(new Map<number, PendingAppend>());
+    const appendSequence = useRef(0);
+    useEffect(() => {
+        if (pendingAppends.current.size === 0)
+            return;
+
+        for (const [key, pending] of [...pendingAppends.current]) {
+            const live = tabs.find((tab) => tab.id === pending.id)?.listing;
+
+            if ((loads.current.get(pending.id) ?? 0) !== pending.token || !live
+                || !samePath(live.path, pending.path)
+                || live.signature !== pending.signature
+                || (live.view?.sort ?? "name") !== pending.sort
+                || (live.view?.sortDescending ?? false) !== pending.descending) {
+                pendingAppends.current.delete(key);
+                pending.settle(false);
+                continue;
+            }
+
+            const targetLength = pending.offset + pending.count;
+
+            if (live.entries.length === targetLength && live.entries[targetLength - 1] === pending.lastEntry) {
+                pendingAppends.current.delete(key);
+                pending.settle(true);
+            } else if (live.entries.length !== pending.offset) {
+                pendingAppends.current.delete(key);
+                pending.settle(false);
+            }
+        }
+    }, [tabs]);
+
     /** The key one page or bulk read belongs to: a newer load, folder, sort or order is another. */
     const pageScopeKey = (id: string, token: number, path: string, sort: string, descending: boolean) =>
         `${id}\u0000${token}\u0000${normalizePath(path)}\u0000${sort}\u0000${descending ? 1 : 0}`;
@@ -1670,26 +1725,28 @@ export default function App() {
         try {
             const page = await listPage(listing.path, from, sort, descending);
 
-            patch(id, (current) => {
-                const live = current.listing;
+            startTransition(() => {
+                patch(id, (current) => {
+                    const live = current.listing;
 
-                // The folder, its sort or its pages may have changed while this one was in flight.
-                if ((loads.current.get(id) ?? 0) !== token || !live
-                    || !samePath(live.path, listing.path) || live.entries.length !== from
-                    || live.signature !== listing.signature
-                    || (live.view?.sort ?? "name") !== sort
-                    || (live.view?.sortDescending ?? false) !== descending
-                    || (live.total ?? 0) !== (listing.total ?? 0))
-                    return {};
+                    // The folder, its sort or its pages may have changed while this one was in flight.
+                    if ((loads.current.get(id) ?? 0) !== token || !live
+                        || !samePath(live.path, listing.path) || live.entries.length !== from
+                        || live.signature !== listing.signature
+                        || (live.view?.sort ?? "name") !== sort
+                        || (live.view?.sortDescending ?? false) !== descending
+                        || (live.total ?? 0) !== (listing.total ?? 0))
+                        return {};
 
-                const entries = [...live.entries, ...encryptEntries(live.path, page.entries)];
-                const total = page.total;
-                const ordered = resortEntries(id, entries, resolveView(tab, viewDefaults));
+                    const entries = [...live.entries, ...encryptEntries(live.path, page.entries)];
+                    const total = page.total;
+                    const ordered = resortEntries(id, entries, resolveView(tab, viewDefaults));
 
-                if (total > 0 && ordered.length >= total)
-                    resorted.current.delete(id);
+                    if (total > 0 && ordered.length >= total)
+                        resorted.current.delete(id);
 
-                return {listing: {...live, entries: ordered, total}};
+                    return {listing: {...live, entries: ordered, total}};
+                });
             });
         } catch {
             // A page that fails leaves what is already on screen alone; the next scroll retries.
@@ -1717,9 +1774,9 @@ export default function App() {
         if (!loadingAll.current.add(scope)) return;
 
         try {
-            const pages: FileEntry[][] = [];
             let from = listing.entries.length;
             let total = listing.total ?? 0;
+            let appended = 0;
 
             while (from < total) {
                 // The user may have gone back, opened another folder or changed the sort while
@@ -1740,30 +1797,58 @@ export default function App() {
                 if ((loads.current.get(id) ?? 0) !== token) return;
                 if (page.entries.length === 0) break;
 
-                pages.push(encryptEntries(listing.path, page.entries));
-                from += page.entries.length;
-                total = page.total;
+                const entries = encryptEntries(listing.path, page.entries);
+                const offset = from;
+                const pageTotal = page.total;
+                const key = ++appendSequence.current;
+
+                // Append each page as it lands in a transition, so search and select-all start
+                // seeing rows without waiting for the whole folder to decode. The loop only moves
+                // on after the commit effect confirms the page landed, and stops when rejected.
+                const accepted = await new Promise<boolean>((resolve) => {
+                    pendingAppends.current.set(key, {
+                        id,
+                        token,
+                        path: listing.path,
+                        signature: listing.signature,
+                        sort,
+                        descending,
+                        offset,
+                        count: entries.length,
+                        lastEntry: entries[entries.length - 1],
+                        settle: resolve,
+                    });
+
+                    startTransition(() => {
+                        patch(id, (current) => {
+                            const live = current.listing;
+
+                            // The folder or its pages changed while the rest was being fetched.
+                            if ((loads.current.get(id) ?? 0) !== token || !live
+                                || !samePath(live.path, listing.path)
+                                || live.entries.length !== offset
+                                || live.signature !== listing.signature
+                                || (live.view?.sort ?? "name") !== sort
+                                || (live.view?.sortDescending ?? false) !== descending)
+                                return {};
+
+                            return {listing: {...live, entries: [...live.entries, ...entries], total: pageTotal}};
+                        });
+                    });
+                });
+
+                if (!accepted)
+                    return;
+
+                appended += entries.length;
+                from += entries.length;
+                total = pageTotal;
             }
 
-            if (pages.length === 0) return;
+            if (appended === 0) return;
 
-            patch(id, (current) => {
-                const live = current.listing;
-
-                // The folder or its pages changed while the rest was being fetched.
-                if ((loads.current.get(id) ?? 0) !== token || !live
-                    || !samePath(live.path, listing.path)
-                    || live.entries.length !== listing.entries.length
-                    || live.signature !== listing.signature
-                    || (live.view?.sort ?? "name") !== sort
-                    || (live.view?.sortDescending ?? false) !== descending)
-                    return {};
-
-                // Everything is here now, so the order the host gave is the whole order again.
-                resorted.current.delete(id);
-
-                return {listing: {...live, entries: [...live.entries, ...pages.flat()], total}};
-            });
+            // Everything is here now, so the order the host gave is the whole order again.
+            resorted.current.delete(id);
         } catch {
             // What is already loaded stays usable; the next search asks again.
         } finally {
@@ -1830,6 +1915,7 @@ export default function App() {
 
     /** Shows a location already in the tab's history, without adding it again. */
     const goTo = useCallback(async (id: string, target: string, index: number) => {
+        const trace = perfBeginFolderOpen(target);
         resetFind();
 
         if (viewKind(target)) {
@@ -1855,13 +1941,16 @@ export default function App() {
             const listing = isShareLocation(target)
                 ? await listSharedDirectory(target)
                 : await listDirectory(target, true, includeLinksRef.current, archiveEncodingRef.current,
-                    archivePasswordFor(target), id);
+                    archivePasswordFor(target), id, false, trace);
             if (!current()) return;
 
             if (listing.unchanged) {
                 patch(id, () => ({loading: false}));
                 return;
             }
+
+            perfMarkFolderMeta(trace, listing.path, listing.total);
+            perfMarkFolderPage(trace, listing.path, listing.entries.length, listing.total);
 
             if (!listingAnswers(listing, target))
                 throw new Error("The listing answered for another folder.");
@@ -3612,9 +3701,12 @@ export default function App() {
         if (first && first.fresh && kindOf(first) === "files")
             void load(first.id, folderOf(first), true);
 
-        reloadPlaces();
+        const startup = bootstrapped();
+        if (!startup?.places)
+            reloadPlaces();
         reloadSettings();
-        reloadDrives();
+        if (!startup?.drives)
+            reloadDrives();
     }, [load, reloadPlaces, reloadSettings, reloadDrives]);
 
     // The footer's build line comes from the host. This runs once on mount: a rejection used to
@@ -3622,6 +3714,10 @@ export default function App() {
     // could overwrite a good answer with null. A failed request now keeps retrying with backoff and
     // never clears what was already shown.
     useEffect(() => {
+        const info = bootstrapped()?.info;
+        if (info && info.platform !== "web")
+            return;
+
         let alive = true;
         let timer: number | undefined;
 
@@ -3655,7 +3751,10 @@ export default function App() {
 
     // The footer shows a dot when a newer build is published; the backend caches the answer.
     useEffect(() => {
-        void getUpdateStatus().then(setUpdate, () => setUpdate(null));
+        // A successful bootstrap owns the initial answer, including the explicit null that means
+        // the 200 ms probe was still running; only a failed bootstrap asks update.status here.
+        if (!bootstrapped())
+            void getUpdateStatus().then(setUpdate, () => setUpdate(null));
 
         if (!Native.available) return;
 
@@ -3701,6 +3800,16 @@ export default function App() {
     // The recent list and the volumes change while the app runs; refresh them when the overview shows.
     useEffect(() => {
         if (kind !== "home") return;
+
+        if (!initialHomeHandled.current) {
+            initialHomeHandled.current = true;
+            const startup = bootstrapped();
+            if (!startup?.recent?.entries)
+                reloadRecent();
+            if (!startup?.drives?.drives)
+                reloadDrives();
+            return;
+        }
 
         reloadRecent();
         reloadDrives();

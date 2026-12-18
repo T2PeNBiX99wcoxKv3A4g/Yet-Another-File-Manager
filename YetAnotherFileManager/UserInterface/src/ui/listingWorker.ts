@@ -8,7 +8,7 @@ import type {ListingQuerySpec, ListingSnapshotPayload} from "./listingKeys";
 import type {ListingWorkerReply, ListingWorkerRequest} from "./listingProtocol";
 
 /** Below this many entries the synchronous path is already instant; above it the worker takes over. */
-export const ListingWorkerThreshold = 8_000;
+export const ListingWorkerThreshold = 1_500;
 
 export interface ListingWorkerResult {
     generation: number;

@@ -64,6 +64,7 @@ import {
     type UpdateCheck
 } from "../api/system";
 import {requestFile, requestFolder} from "../folder-picker";
+import {knownLocales} from "../Localization";
 import {SelectMenu} from "./SelectMenu";
 import {ConfirmDialog} from "./ConfirmDialog";
 import {type PageFind, useTextSearch} from "../ui/textSearch";
@@ -751,6 +752,12 @@ export function SettingsView({
 
     // The translation files that exist, for the language picker; the list does not change at runtime.
     useEffect(() => {
+        const cached = knownLocales();
+        if (cached) {
+            setLanguages(cached);
+            return;
+        }
+
         void loadStrings().then((payload) => setLanguages(payload.available), () => setLanguages([]));
     }, []);
 

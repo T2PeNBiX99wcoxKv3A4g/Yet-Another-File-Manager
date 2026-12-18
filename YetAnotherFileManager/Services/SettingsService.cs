@@ -26,13 +26,53 @@ internal sealed class SettingsService : SettingsServiceBase<SettingsService, App
 
     private readonly SemaphoreSlim _writeGate = new(1, 1);
 
-    public SettingsService() : base(new TomlSettingsStore<AppSettings>(
+    /// <summary>Serializes every store write, including the shared base's settings.save path.</summary>
+    private sealed class SerializedSettingsStore(ISettingsStore<AppSettings> inner) : ISettingsStore<AppSettings>
+    {
+        private readonly SemaphoreSlim _gate = new(1, 1);
+
+        public string FilePath => inner.FilePath;
+
+        public AppSettings Current => inner.Current;
+
+        public AppSettings Load() => inner.Load();
+
+        public async Task<AppSettings> LoadAsync(CancellationToken token = default)
+        {
+            await _gate.WaitAsync(token);
+            try
+            {
+                return await inner.LoadAsync(token);
+            }
+            finally
+            {
+                _gate.Release();
+            }
+        }
+
+        public async Task<bool> SaveAsync(AppSettings settings, CancellationToken token = default)
+        {
+            await _gate.WaitAsync(token);
+            try
+            {
+                return await inner.SaveAsync(settings, token);
+            }
+            finally
+            {
+                _gate.Release();
+            }
+        }
+
+        public AppSettings CreateDefaults() => inner.CreateDefaults();
+    }
+
+    public SettingsService() : base(new SerializedSettingsStore(new TomlSettingsStore<AppSettings>(
         Path.Combine(Constants.SettingsDirectory, "settings.toml"),
         AppSettings.Default,
         AppTomlContext.Default.AppSettings,
         json => JsonSerializer.Deserialize(json, AppJsonContext.Default.AppSettings),
         LegacySettingsPath,
-        Header))
+        Header)))
     {
     }
 
@@ -76,8 +116,60 @@ internal sealed class SettingsService : SettingsServiceBase<SettingsService, App
         }
     }
 
+    /// <summary>
+    ///     Moves the old aggressive idle auto-trim defaults (on / 256 MB / 15 s) to the lenient
+    ///     opt-in defaults once on load. Any other stored combination is left alone.
+    /// </summary>
+    internal static AppSettings MigrateLegacyMemoryDefaults(AppSettings settings) =>
+        settings is { MemoryAutoTrim: true, MemoryTrimThresholdMb: 256, MemoryTrimIntervalSeconds: 15 }
+            ? settings with { MemoryAutoTrim = false, MemoryTrimThresholdMb = 1024, MemoryTrimIntervalSeconds = 300 }
+            : settings;
+
+    protected override void OnLoaded(AppSettings settings)
+    {
+        var migrated = MigrateLegacyMemoryDefaults(settings);
+        if (ReferenceEquals(migrated, settings))
+            return;
+
+        Log.Information("Migrated legacy memory auto-trim defaults");
+        _ = PersistMigratedAsync(migrated);
+    }
+
+    /// <summary>
+    ///     Writes the migrated settings under the same write gate as other YAFM updates; the store
+    ///     also serializes base settings.save calls. Failures are observed and logged.
+    /// </summary>
+    private async Task PersistMigratedAsync(AppSettings migrated)
+    {
+        try
+        {
+            await _writeGate.WaitAsync();
+            try
+            {
+                if (!await SaveSilentlyAsync(migrated))
+                    Log.Warning("Could not persist migrated memory auto-trim defaults");
+            }
+            finally
+            {
+                _writeGate.Release();
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Could not persist migrated memory auto-trim defaults");
+        }
+    }
+
     /// <summary>The settings as the interface reads them, with the protection rules filled in.</summary>
     protected override AppSettings Payload(AppSettings settings) => Protection.Resolve(settings);
+
+    /// <summary>
+    ///     The same payloads the individual settings messages return, reused by <c>app.bootstrap</c>
+    ///     so its single reply matches <c>settings.get</c> and <c>settings.defaults</c> exactly.
+    /// </summary>
+    public AppSettings CurrentPayload => Payload(Current);
+
+    public AppSettings DefaultsPayload => Payload(AppSettings.Default);
 
     /// <summary>
     ///     Keeps the fields the interface must not own: the window records its own tabs, and the

@@ -257,9 +257,13 @@ public sealed record AppSettings(
             ThemeMode = "system",
             ConflictDefaultAction = "none",
             ConflictRememberChoice = false,
-            MemoryAutoTrim = true,
-            MemoryTrimThresholdMb = 256,
-            MemoryTrimIntervalSeconds = 15,
+            // Periodic auto-trim is off by default: a busy session should not pay for repeated
+            // collections. When the user turns it on, the lenient defaults (1 GiB / 5 minutes)
+            // only run while the window is idle (minimized, covered or hidden) and use a
+            // non-blocking collection with no large-object-heap compaction.
+            MemoryAutoTrim = false,
+            MemoryTrimThresholdMb = 1024,
+            MemoryTrimIntervalSeconds = 300,
             MemoryTrimOnTray = false,
             ReduceUsageInBackground = true,
             DirectoryIndexSizeDays = 1,
@@ -288,14 +292,18 @@ public sealed record AppSettings(
     [JsonIgnore]
     public int CachedSizeDays => Math.Clamp(DirectoryIndexSizeDays ?? 1, 0, 365);
 
+    /// <summary>
+    ///     Periodic background collection is opt-in; the fallbacks match Default: disabled, a
+    ///     1 GiB threshold and a 5 minute interval.
+    /// </summary>
     [JsonIgnore]
-    public bool AutoTrimMemory => MemoryAutoTrim ?? true;
+    public bool AutoTrimMemory => MemoryAutoTrim ?? false;
 
     [JsonIgnore]
-    public int TrimThresholdMb => Math.Clamp(MemoryTrimThresholdMb ?? 256, 16, 8192);
+    public int TrimThresholdMb => Math.Clamp(MemoryTrimThresholdMb ?? 1024, 16, 8192);
 
     [JsonIgnore]
-    public int TrimIntervalSeconds => Math.Clamp(MemoryTrimIntervalSeconds ?? 15, 5, 3600);
+    public int TrimIntervalSeconds => Math.Clamp(MemoryTrimIntervalSeconds ?? 300, 5, 3600);
 
     [JsonIgnore]
     public bool TrimOnTray => MemoryTrimOnTray ?? false;

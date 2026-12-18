@@ -79,6 +79,7 @@ internal sealed class ListingSource : IListingSource
 
     private long _cachedEntries;
     private long _version;
+    private long _walkSequence;
 
     /// <summary>
     ///     Metadata for the window. A folder the watcher covers, whose walk landed within the folder's
@@ -170,6 +171,7 @@ internal sealed class ListingSource : IListingSource
 
         Instance._versions[path] = Interlocked.Increment(ref Instance._version);
         Instance._inflight.TryRemove(path, out _);
+        ListingPages.Instance.Invalidate(path);
     }
 
     /// <summary>
@@ -275,7 +277,13 @@ internal sealed class ListingSource : IListingSource
         // older than the walk and costs one more read, rather than being kept as if it matched.
         var visibility = Visibility();
         var started = Environment.TickCount64;
+        var perfStarted = Perf.Now();
+        var walkId = Perf.Enabled ? Interlocked.Increment(ref _walkSequence) : 0;
         var payload = await FileSystemService.List(path, measure);
+
+        if (Perf.Enabled)
+            Log.Information("listing.walk id={Listing} path={Path} measure={Measure} ms={Ms:F1}",
+                walkId, payload.Path, measure, Perf.Ms(perfStarted));
 
         // Remembered even when the walk is old news, so the next request can tell how long this
         // folder takes to read before deciding to read it again.

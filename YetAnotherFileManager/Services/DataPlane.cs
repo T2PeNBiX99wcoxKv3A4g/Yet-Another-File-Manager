@@ -36,6 +36,7 @@ internal static class DataPlane
     private static readonly object GlbCacheLock = new();
     private static readonly Dictionary<string, GlbCacheEntry> GlbCache = new(StringComparer.OrdinalIgnoreCase);
     private static long _glbSequence;
+    private static long _listRequests;
 
     /// <summary>Answers one route; the path is <c>/data/…</c> as the page asked for it.</summary>
     public static async Task<PhotinoResourceResponse> HandleAsync(string path, string query, string? requestHeaders)
@@ -86,18 +87,19 @@ internal static class DataPlane
 
         try
         {
-            var page = await ListingPages.Instance.ReadAsync(path, sort, descending, from, count,
-                CancellationToken.None);
+            var requestId = Perf.Enabled ? Interlocked.Increment(ref _listRequests) : 0;
+            var page = await ListingPages.Instance.ReadEncodedAsync(path, sort, descending, from, count,
+                CancellationToken.None, requestId);
 
-            var etag = $"\"{page.Signature:x8}\"";
-            var headers = $"Cache-Control: no-cache\r\nETag: {etag}\r\n{ListingFormat.TotalHeader}: {page.Total}";
+            var headers = $"Cache-Control: no-cache\r\nETag: {page.ETag}\r\n{ListingFormat.TotalHeader}: {page.Total}" +
+                          $"\r\nX-Listing-Signature: {page.Signature:x8}";
 
-            // The signature is the folder's content, so a repeat request for the first page can be
-            // answered without a body at all.
-            if (from == 0 && request["If-None-Match"].Contains(etag, StringComparison.Ordinal))
+            // Every page and sort carries a tag over the content signature, order and range, so a
+            // conditional request can be answered without a body at all.
+            if (request["If-None-Match"].Contains(page.ETag, StringComparison.Ordinal))
                 return new PhotinoResourceResponse { StatusCode = 304, Headers = headers };
 
-            var block = ListingFormat.Encode(page.Entries, page.Path);
+            var block = page.Bytes;
             var text = string.Equals(query["format"], "text", StringComparison.OrdinalIgnoreCase)
                 ? ListingFormat.Dump(block, page.Total)
                 : "";
@@ -292,21 +294,21 @@ internal static class DataPlane
 
         // The details pane asks for a 1024px preview; the native decoders cap at the same size.
         var size = Math.Clamp(query.Number("size", 128), 32, 1024);
-        var bytes = await Thumbnails.GetAsync(path, size, query["v"], CancellationToken.None);
+        var content = await Thumbnails.GetContentAsync(path, size, query["v"], CancellationToken.None);
 
-        return bytes is null
+        return content is null
             ? AppSchemeHandler.Error(404, "Not Found")
-            : Bytes(bytes, Thumbnails.ContentTypeOf(path), TimeSpan.FromDays(30));
+            : Bytes(content.Bytes, Thumbnails.ContentTypeOf(path), TimeSpan.FromDays(30), content.ETag);
     }
 
     /// <summary>A PDF's first page, rendered by the isolated helper that owns PDFium.</summary>
     private static async Task<PhotinoResourceResponse> PdfAsync(QueryValues query)
     {
-        var bytes = await Thumbnails.PdfAsync(query["path"], query["v"], CancellationToken.None);
+        var content = await Thumbnails.PdfContentAsync(query["path"], query["v"], CancellationToken.None);
 
-        return bytes is null
+        return content is null
             ? AppSchemeHandler.Error(404, "Not Found")
-            : Bytes(bytes, "image/png", TimeSpan.FromDays(1));
+            : Bytes(content.Bytes, "image/png", TimeSpan.FromDays(1), content.ETag);
     }
 
     /// <summary>The loopback HTTP base of the native video server, started on first use.</summary>
@@ -570,12 +572,13 @@ internal static class DataPlane
         };
     }
 
-    private static PhotinoResourceResponse Bytes(byte[] bytes, string contentType, TimeSpan maxAge) =>
+    private static PhotinoResourceResponse Bytes(byte[] bytes, string contentType, TimeSpan maxAge,
+        string? etag = null) =>
         new()
         {
             Headers = $"Content-Type: {contentType}\r\n" +
                       $"Cache-Control: public, max-age={(long)maxAge.TotalSeconds}\r\n" +
-                      $"ETag: {ETag(bytes)}\r\nContent-Length: {bytes.Length}",
+                      $"ETag: {etag ?? ETag(bytes)}\r\nContent-Length: {bytes.Length}",
             Body = new MemoryStream(bytes)
         };
 

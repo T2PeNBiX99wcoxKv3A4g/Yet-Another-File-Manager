@@ -10,9 +10,13 @@ import "@fontsource/inter/latin-700.css";
 import "@fontsource/jetbrains-mono/latin-400.css";
 import "@fontsource/jetbrains-mono/latin-500.css";
 import App from "./App";
-import {LocalizationProvider, systemPrefersDark} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
+import {LocalizationProvider, seedLocalization} from "./Localization";
+import {systemPrefersDark} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {getPickerRequest} from "./api/picker";
-import {getSettingDefaults} from "./api/settings";
+import {loadBootstrap, type AppBootstrapPayload} from "./api/bootstrap";
+import {getSettingDefaults, primeBootstrapSettings, primeSettingDefaults} from "./api/settings";
+import {seedAppInfo, seedStartupStatus, seedTrayStatus} from "./api/system";
+import {enablePerf} from "./api/perf";
 import {applyShortcutDefaults} from "./shortcuts";
 import {applyTimeFormat} from "./utils/format";
 import {loadStoredState, flushStoredState} from "./storage";
@@ -66,6 +70,58 @@ const pickRequest = PickerWindow === null
     ? Promise.resolve(null)
     : getPickerRequest().catch(() => null);
 
+/** How long the first paint waits for bootstrap defaults before using the defaults request. */
+const BootstrapDefaultsWaitMs = 300;
+
+/** Sentinel for the first-paint wait losing to the defaults fallback. */
+const BootstrapTimedOut = Symbol("bootstrap-timeout");
+
+function seedBootstrap(payload: AppBootstrapPayload | null): AppBootstrapPayload | null {
+    if (!payload)
+        return null;
+
+    try {
+        if (payload.info && (payload.info as unknown as {perf?: unknown}).perf === true)
+            enablePerf();
+        if (payload.defaults)
+            primeSettingDefaults(payload.defaults);
+        if (payload.settings && payload.defaults)
+            primeBootstrapSettings(payload.settings, payload.defaults);
+        if (payload.info)
+            seedAppInfo(payload.info);
+        if (payload.i18n)
+            seedLocalization(payload.i18n, payload.settings ? payload.settings.language : undefined);
+        if (payload.tray)
+            seedTrayStatus(payload.tray);
+        if (payload.startup)
+            seedStartupStatus(payload.startup);
+        return payload;
+    } catch {
+        return null;
+    }
+}
+
+function waitForBootstrap(): Promise<AppBootstrapPayload | null | typeof BootstrapTimedOut> {
+    return new Promise((resolve) => {
+        let settled = false;
+        const finish = (outcome: AppBootstrapPayload | null | typeof BootstrapTimedOut) => {
+            if (settled)
+                return;
+
+            settled = true;
+            window.clearTimeout(timer);
+            resolve(outcome);
+        };
+        const timer = window.setTimeout(() => finish(BootstrapTimedOut), BootstrapDefaultsWaitMs);
+
+        // A picker window does not register the bootstrap service, so it skips the call entirely.
+        if (PickerWindow === null)
+            void loadBootstrap().then((payload) => finish(payload), () => finish(null));
+        else
+            finish(null);
+    });
+}
+
 if (rootElement) {
     const start = (request: Awaited<typeof pickRequest>) => {
         createRoot(rootElement).render(
@@ -95,8 +151,19 @@ if (rootElement) {
     };
 
     // The host owns every default. Apply the ones the modules need synchronously before the
-    // first paint, so no component has to carry a copy of them.
-    void Promise.all([getSettingDefaults().catch(() => null), pickRequest])
+    // first paint, so no component has to carry a copy of them. The whole bootstrap reply must not
+    // hold the window: only the defaults it carries are waited for, briefly, before falling back.
+    // If the fallback wins, a late bootstrap reply is dropped instead of seeding state over the
+    // services the fallback already started.
+    const defaults = waitForBootstrap().then((outcome) => {
+        if (outcome === BootstrapTimedOut)
+            return getSettingDefaults().catch(() => null);
+
+        const payload = seedBootstrap(outcome);
+        return payload?.defaults ?? getSettingDefaults().catch(() => null);
+    });
+
+    void Promise.all([defaults, pickRequest])
         .then(([defaults, request]) => {
             if (defaults !== null) {
                 applyShortcutDefaults(defaults.shortcuts);

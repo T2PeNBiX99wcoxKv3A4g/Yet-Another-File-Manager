@@ -40,10 +40,17 @@ internal partial class FileSystemService : INativeMessageHandler
     /// <summary>
     ///     Whether a folder defines its own icon, keyed by the folder and the write stamp of its
     ///     <c>desktop.ini</c>. A folder icon is asked for again after every refresh, and the answer only
-    ///     changes when that file does.
+    ///     changes when that file does; a short TTL keeps a burst of icon requests from statting the
+    ///     file on every row while still noticing a changed <c>desktop.ini</c> after a moment.
     /// </summary>
-    private static readonly ConcurrentDictionary<string, (bool Custom, long Stamp)> CustomFolderIcons =
+    private static readonly ConcurrentDictionary<string, (bool Custom, long Stamp, long Checked)> CustomFolderIcons =
         new(PathComparison.Comparer);
+
+    /// <summary>How long a <c>desktop.ini</c> existence answer is reused before it is statted again.</summary>
+    private const long CustomFolderIconCheckMs = 2000;
+
+    /// <summary>A bound on the folder cache, so a long session cannot keep one entry per folder forever.</summary>
+    private const int CustomFolderIconLimit = 4096;
 
     /// <summary>
     ///     Types whose icon lives in the file itself or in the handler it is registered with. Asking
@@ -1466,6 +1473,12 @@ internal partial class FileSystemService : INativeMessageHandler
     [SupportedOSPlatform("windows")]
     private static async Task<bool> HasCustomFolderIconAsync(string directory)
     {
+        var now = Environment.TickCount64;
+
+        if (CustomFolderIcons.TryGetValue(directory, out var recent) &&
+            now - recent.Checked < CustomFolderIconCheckMs)
+            return recent.Custom;
+
         var desktopIni = Path.Combine(directory, "desktop.ini");
 
         // One stat answers both "does it exist" and "did it change". A missing file reports the
@@ -1476,7 +1489,10 @@ internal partial class FileSystemService : INativeMessageHandler
             Try.Run(() => File.GetLastWriteTimeUtc(desktopIni).Ticks).GetOrElse(_ => 0L));
 
         if (CustomFolderIcons.TryGetValue(directory, out var known) && known.Stamp == stamp)
+        {
+            CustomFolderIcons[directory] = (known.Custom, stamp, Environment.TickCount64);
             return known.Custom;
+        }
 
         var custom = false;
 
@@ -1496,7 +1512,10 @@ internal partial class FileSystemService : INativeMessageHandler
                 Serilog.Log.Debug(ex, "Could not read {Path}", desktopIni);
             }
 
-        CustomFolderIcons[directory] = (custom, stamp);
+        if (CustomFolderIcons.Count > CustomFolderIconLimit)
+            CustomFolderIcons.Clear();
+
+        CustomFolderIcons[directory] = (custom, stamp, Environment.TickCount64);
         return custom;
     }
 
@@ -1959,6 +1978,7 @@ internal partial class FileSystemService : INativeMessageHandler
     private static async Task<NativeResponse?> ListMetaAsync(NativeContext context)
     {
         var request = context.Payload<FsListRequest>();
+        var perfStarted = Perf.Now();
 
         // The window asks for metadata before it paints a folder, and that call is the one that
         // decides whether the saved listing is still current. A watched folder answers from the walk
@@ -1992,7 +2012,7 @@ internal partial class FileSystemService : INativeMessageHandler
 
         _ = GitStatus.Instance.ScanRepositoriesAsync(payload.Path, children);
 
-        return context.Reply("fs.list.meta.result", new FsListMetaPayload(
+        var metaReply = context.Reply("fs.list.meta.result", new FsListMetaPayload(
             payload.Path,
             payload.Parent,
             payload.Entries.Count,
@@ -2007,6 +2027,12 @@ internal partial class FileSystemService : INativeMessageHandler
             repositories,
             await git,
             payload.Archive));
+
+        if (Perf.Enabled)
+            Serilog.Log.Information("fs.list.meta id={Id} path={Path} ms={Ms:F1}",
+                request?.Id ?? "", payload.Path, Perf.Ms(perfStarted));
+
+        return metaReply;
     }
 
     /// <summary>
@@ -2818,7 +2844,7 @@ internal partial class FileSystemService : INativeMessageHandler
             TaskCenter.Instance.Fail(taskId, error);
     }
 
-    private static Task<List<PlaceEntry>> GetPlacesAsync() => Task.Run(GetPlaces);
+    internal static Task<List<PlaceEntry>> GetPlacesAsync() => Task.Run(GetPlaces);
 
     /// <summary>
     ///     The shortcuts shown above the drive list: the folders the user pinned in the settings, or
@@ -2948,7 +2974,7 @@ internal partial class FileSystemService : INativeMessageHandler
         string.Equals(first.TrimEnd('\\', '/'), second.TrimEnd('\\', '/'),
             OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
-    private static Task<List<DriveEntry>> GetDrivesAsync() => Task.Run(GetDrives);
+    internal static Task<List<DriveEntry>> GetDrivesAsync() => Task.Run(GetDrives);
 
     /// <summary>The ready volumes, with their free space for the sidebar's capacity hint.</summary>
     private static List<DriveEntry> GetDrives() =>

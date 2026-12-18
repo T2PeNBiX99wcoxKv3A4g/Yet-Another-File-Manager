@@ -6,7 +6,6 @@ import {onPing} from "./notifications";
 export {
     cancelUpdateDownload,
     checkForUpdates as checkUpdate,
-    getTrayStatus,
     getUpdateStatus,
     installUpdate,
     onUpdateChangelog,
@@ -27,16 +26,47 @@ export type {AppInfo};
 /** How long the footer waits for the host's build answer before asking again. */
 const AppInfoTimeoutMs = 4_000;
 
+let cachedAppInfo: AppInfo | null = null;
+let appInfoRequest: Promise<AppInfo> | null = null;
+
+/** Seeds the shared `app.info` cache from an `app.bootstrap` reply. */
+export function seedAppInfo(info: AppInfo): void {
+    if (info.platform === "web")
+        return;
+
+    cachedAppInfo = info;
+    appInfoRequest = Promise.resolve(info);
+}
+
 /**
  * Reads the version, platform and debug flag from the desktop host. Without a host the shared
- * browser stub is returned; with one, a short deadline lets the caller retry a request that was
- * lost while the window was still starting instead of leaving the footer stuck.
+ * browser stub is returned; with one, the answer is shared so the footer, rounded corners and
+ * picker never issue duplicate `app.info` requests. A short deadline lets callers retry a request
+ * that was lost while the window was still starting instead of leaving the footer stuck.
  */
 export async function getAppInfo(): Promise<AppInfo> {
     if (!Native.available)
         return {version: "dev", platform: "web", logDirectory: "", rounded: false, debug: false};
 
-    return await Native.request<AppInfo>("app.info", undefined, AppInfoTimeoutMs);
+    if (cachedAppInfo)
+        return cachedAppInfo;
+
+    appInfoRequest ??= Native.request<AppInfo>("app.info", undefined, AppInfoTimeoutMs)
+        .then((info) => {
+            // A browser stub is not a desktop answer; keep retrying through the next caller.
+            if (info.platform !== "web") {
+                cachedAppInfo = info;
+                return info;
+            }
+
+            appInfoRequest = null;
+            return info;
+        }, (error) => {
+            appInfoRequest = null;
+            throw error;
+        });
+
+    return await appInfoRequest;
 }
 
 export interface MemoryUsage {
@@ -132,11 +162,42 @@ export interface StartupStatus {
 
 const EmptyStartup: StartupStatus = {supported: false, mode: "none", active: false, error: null};
 
+let cachedStartup: StartupStatus | null = null;
+let cachedTray: TrayStatus | null = null;
+
+/** Seeds the startup and tray answers from an `app.bootstrap` reply. */
+export function seedStartupStatus(status: StartupStatus): void {
+    cachedStartup = status;
+}
+
+export function seedTrayStatus(status: TrayStatus): void {
+    cachedTray = status;
+}
+
 /** Reads the startup entry without changing anything. */
 export async function getStartup(): Promise<StartupStatus> {
     if (!Native.available) return EmptyStartup;
 
+    if (cachedStartup) {
+        const value = cachedStartup;
+        cachedStartup = null;
+        return value;
+    }
+
     return await Native.request<StartupStatus>("app.startup");
+}
+
+/** Whether the host has a notification-area tray icon right now. */
+export async function getTrayStatus(): Promise<TrayStatus> {
+    if (!Native.available) return {available: false};
+
+    if (cachedTray) {
+        const value = cachedTray;
+        cachedTray = null;
+        return value;
+    }
+
+    return await Native.request<TrayStatus>("app.tray");
 }
 
 /** Creates or removes the chosen startup mechanism and returns what the host really has. */

@@ -1,7 +1,8 @@
 import type {FileEntry, GalleryEntry} from "./files";
 import {dataBase} from "./icons";
 import {readCborBody} from "./cbor";
-import {baseName, pathSeparator, samePath} from "../utils/format";
+import {baseName, normalizePath, pathSeparator, samePath} from "../utils/format";
+import {type FolderOpenTrace, perfMarkFolderPage} from "./perf";
 
 /**
  * One page of a folder listing, decoded from the binary block the local server sends.
@@ -37,6 +38,61 @@ export interface ListingOptions {
     sort?: string;
     descending?: boolean;
     signal?: AbortSignal;
+    /** Startup/folder-open timing hook; absent unless `yafmPerf=1` is enabled. */
+    trace?: FolderOpenTrace;
+}
+
+interface CachedListingPage {
+    etag: string;
+    page: ListingPage;
+    pathKey: string;
+}
+
+/** Decoded pages by their exact range, so a 304 can be answered without decoding the bytes again. */
+const PageCache = new Map<string, CachedListingPage>();
+const PageCacheLimit = 64;
+
+function cachePathKey(path: string): string {
+    return normalizePath(path);
+}
+
+function rememberPage(key: string, etag: string, page: ListingPage): void {
+    PageCache.delete(key);
+    PageCache.set(key, {etag, page, pathKey: cachePathKey(page.path)});
+
+    while (PageCache.size > PageCacheLimit) {
+        const oldest = PageCache.keys().next().value;
+
+        if (oldest === undefined)
+            break;
+
+        PageCache.delete(oldest);
+    }
+}
+
+/** Drops cached pages for a folder (and its descendants) after a listing is forgotten or changed. */
+export function forgetListingPages(path: string): void {
+    const target = cachePathKey(path);
+
+    if (!target) {
+        PageCache.clear();
+        return;
+    }
+
+    const separator = target.startsWith("/") ? "/" : "\\";
+    const prefix = target.endsWith(separator) ? target : `${target}${separator}`;
+
+    for (const [key, cached] of PageCache)
+        if (cached.pathKey === target || cached.pathKey.startsWith(prefix))
+            PageCache.delete(key);
+}
+
+function parseHexTag(value: string | null): number | null {
+    if (!value)
+        return null;
+
+    const parsed = Number.parseInt(value.replaceAll('"', ""), 16);
+    return Number.isFinite(parsed) ? parsed : null;
 }
 
 /** Asks the local server for one page of a folder, newest layout first. */
@@ -55,23 +111,42 @@ export async function fetchListing(path: string, options: ListingOptions = {}): 
     if (options.sort) query.set("sort", options.sort);
     if (options.descending) query.set("dir", "desc");
 
+    const cacheKey = `${path}\u0000${options.sort ?? "name"}\u0000${options.descending ? 1 : 0}` +
+        `\u0000${options.from ?? 0}\u0000${options.count ?? 400}`;
+    const cached = PageCache.get(cacheKey);
     const response = await fetch(`${base}/list?${query}`, {
         cache: "no-cache",
-        signal: options.signal
+        signal: options.signal,
+        headers: cached?.etag ? {"If-None-Match": cached.etag} : undefined,
     });
+
+    if (response.status === 304 && cached) {
+        throwIfAborted(options.signal);
+        perfMarkFolderPage(options.trace, cached.page.path, cached.page.entries.length, cached.page.total);
+        return cached.page;
+    }
 
     if (!response.ok)
         throw new Error(`The listing failed (${response.status}).`);
 
     const total = Number(response.headers.get("x-listing-total") ?? 0);
-    const signature = Number.parseInt((response.headers.get("etag") ?? "").replaceAll('"', ""), 16) || 0;
-    const page = decodeListing(await response.arrayBuffer(), total, signature);
+    // The new data plane tags each page separately and puts the folder signature in its own header;
+    // fall back to the old ETag shape only when that header is absent.
+    const signature = parseHexTag(response.headers.get("x-listing-signature"))
+        ?? parseHexTag(response.headers.get("etag"))
+        ?? 0;
+    const page = await decodeListingAsync(await response.arrayBuffer(), total, signature, options.signal);
 
     // A page carries the folder it was cut from. Never hand a page from another path (an archive
     // or a folder the request raced with) back to a caller that asked for this one.
     if (page.path && isRootedPath(path) && !pathContainsParent(path) && !samePath(page.path, path))
         throw new Error("The listing answered for another folder.");
 
+    const etag = response.headers.get("etag") ?? "";
+    if (etag)
+        rememberPage(cacheKey, etag, page);
+
+    perfMarkFolderPage(options.trace, page.path, page.entries.length, page.total);
     return page;
 }
 
@@ -85,8 +160,27 @@ function pathContainsParent(path: string): boolean {
     return path.split(/[\\/]/).includes("..");
 }
 
-/** The block itself, for a caller that already has the bytes. */
-export function decodeListing(buffer: ArrayBuffer, total: number, signature: number): ListingPage {
+interface ListingLayout {
+    count: number;
+    absolute: boolean;
+    size: Float64Array;
+    modified: Float64Array;
+    created: Float64Array;
+    nameOffset: Uint32Array;
+    nameLength: Uint16Array;
+    iconIndex: Uint16Array;
+    linkIndex: Uint16Array;
+    flags: Uint8Array;
+    linkCount: Uint8Array;
+    links: Map<number, { offset: number; length: number }>;
+    pool: Uint8Array;
+    decoder: TextDecoder;
+    path: string;
+    separator: string;
+    iconValues: string[];
+}
+
+function readListingLayout(buffer: ArrayBuffer): ListingLayout {
     const view = new DataView(buffer);
 
     if (buffer.byteLength < HeaderSize || view.getUint32(0, true) !== Magic)
@@ -147,11 +241,36 @@ export function decodeListing(buffer: ArrayBuffer, total: number, signature: num
     const separator = pathSeparator(path);
     const iconValues = icons.map((icon) => decode(icon.offset, icon.length));
 
-    const entries = new Array<FileEntry>(count);
+    return {
+        count,
+        absolute,
+        size,
+        modified,
+        created,
+        nameOffset,
+        nameLength,
+        iconIndex,
+        linkIndex,
+        flags,
+        linkCount,
+        links,
+        pool,
+        decoder,
+        path,
+        separator,
+        iconValues,
+    };
+}
 
-    for (let index = 0; index < count; index++) {
+function decodeEntryRange(layout: ListingLayout, entries: FileEntry[], from: number, to: number): void {
+    const {
+        absolute, size, modified, created, nameOffset, nameLength, iconIndex, linkIndex, flags,
+        linkCount, links, decoder, pool, path, separator, iconValues,
+    } = layout;
+
+    for (let index = from; index < to; index++) {
         const entryFlags = flags[index];
-        const stored = decode(nameOffset[index], nameLength[index]);
+        const stored = decoder.decode(pool.subarray(nameOffset[index], nameOffset[index] + nameLength[index]));
         const link = linkIndex[index] === None ? undefined : links.get(index);
 
         // In an absolute block the stored name is the whole path, and the label is its last segment.
@@ -171,14 +290,69 @@ export function decodeListing(buffer: ArrayBuffer, total: number, signature: num
             isSystem: (entryFlags & SystemFlag) !== 0,
             iconSource: iconIndex[index] === None ? null : iconValues[iconIndex[index]] ?? null,
             created: created[index],
-            linkTarget: link ? decode(link.offset, link.length) : null,
+            linkTarget: link ? decoder.decode(pool.subarray(link.offset, link.offset + link.length)) : null,
             linkValid: linkIndex[index] === None ? null : (entryFlags & LinkValidFlag) !== 0,
             linkCount: linkCount[index],
             isEncrypted: (entryFlags & EncryptedFlag) !== 0 ? true : null
         };
     }
+}
 
-    return {path, signature, total, entries};
+/** The block itself, for a caller that already has the bytes. */
+export function decodeListing(buffer: ArrayBuffer, total: number, signature: number): ListingPage {
+    const layout = readListingLayout(buffer);
+    const entries = new Array<FileEntry>(layout.count);
+
+    decodeEntryRange(layout, entries, 0, layout.count);
+
+    return {path: layout.path, signature, total, entries};
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+    if (signal?.aborted)
+        throw new DOMException("The request was superseded.", "AbortError");
+}
+
+async function yieldToMain(): Promise<void> {
+    const scheduler = (globalThis as {scheduler?: {yield?: () => Promise<void>}}).scheduler;
+
+    if (scheduler?.yield) {
+        await scheduler.yield();
+        return;
+    }
+
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+}
+
+/**
+ * Async decode for pages arriving over the data plane: yields between chunks so a bulk page of
+ * thousands of rows never holds the frame, while marking the page done only after every row exists.
+ * A superseded request stops between chunks instead of decoding rows nobody shows.
+ */
+export async function decodeListingAsync(buffer: ArrayBuffer, total: number, signature: number,
+                                        signal?: AbortSignal): Promise<ListingPage> {
+    throwIfAborted(signal);
+    const layout = readListingLayout(buffer);
+    const entries = new Array<FileEntry>(layout.count);
+    const Chunk = 512;
+
+    if (layout.count <= Chunk) {
+        decodeEntryRange(layout, entries, 0, layout.count);
+        throwIfAborted(signal);
+        return {path: layout.path, signature, total, entries};
+    }
+
+    for (let from = 0; from < layout.count; from += Chunk) {
+        throwIfAborted(signal);
+        const to = Math.min(from + Chunk, layout.count);
+        decodeEntryRange(layout, entries, from, to);
+
+        if (to < layout.count)
+            await yieldToMain();
+    }
+
+    throwIfAborted(signal);
+    return {path: layout.path, signature, total, entries};
 }
 
 /**
@@ -201,7 +375,7 @@ export async function fetchGalleryPage(offset: number, count: number, refresh = 
         throw new Error(`The gallery failed (${response.status}).`);
 
     const total = Number(response.headers.get("x-listing-total") ?? 0);
-    const page = decodeListing(await response.arrayBuffer(), total, 0);
+    const page = await decodeListingAsync(await response.arrayBuffer(), total, 0, signal);
 
     return {
         entries: page.entries.map((entry) => ({

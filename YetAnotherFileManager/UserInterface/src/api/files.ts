@@ -1,6 +1,7 @@
 import {Native} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {askProtected, type GuardedChange} from "./safety";
-import {fetchListing} from "./listing";
+import {fetchListing, forgetListingPages} from "./listing";
+import {type FolderOpenTrace, perfMarkFolderMeta, perfMarkFolderPage} from "./perf";
 import {configDefaults} from "./settings";
 import {decodeBlock} from "./data";
 import {dataBase} from "./icons";
@@ -285,7 +286,7 @@ export interface DirectoryMeta {
     parent: string | null;
     /** How many entries the folder has in total, across every page. */
     total: number;
-    /** The folder's content signature, which the data plane also uses as its ETag. */
+    /** The folder's content signature, also reported by the data plane as `X-Listing-Signature`. */
     signature: number;
     /** This directory's own view settings, or null when it inherits the default. */
     view: DirectoryView | null;
@@ -482,11 +483,11 @@ export async function listMeta(path?: string, sizes = true, includeLinks = false
 /** One read of a folder: its metadata from the host, then the first page of entries. */
 async function readDirectory(path: string | undefined, sizes: boolean, includeLinks: boolean,
                              codePage: number, password: string | undefined, id: string | undefined,
-                             refresh: boolean): Promise<DirectoryListing> {
+                             refresh: boolean, trace?: FolderOpenTrace): Promise<DirectoryListing> {
     // A folder inside an archive is still opened by the host: it is a virtual path the data plane
     // does not walk, and it may need a password that must not travel in a URL.
-    if (path && isArchiveLocation(path))
-        return await Native.request<DirectoryListing>("fs.list", {
+    if (path && isArchiveLocation(path)) {
+        const listing = await Native.request<DirectoryListing>("fs.list", {
             path,
             sizes,
             includeLinks,
@@ -496,11 +497,19 @@ async function readDirectory(path: string | undefined, sizes: boolean, includeLi
             refresh
         });
 
+        perfMarkFolderMeta(trace, listing.path, listing.total);
+        perfMarkFolderPage(trace, listing.path, listing.entries.length, listing.total);
+        return listing;
+    }
+
     const meta = await listMeta(path, sizes, includeLinks, codePage, password, id, refresh);
+    perfMarkFolderMeta(trace, meta.path, meta.total);
+
     const page = await fetchListing(meta.path, {
         count: PageSize,
         sort: meta.view?.sort ?? "name",
-        descending: meta.view?.sortDescending ?? false
+        descending: meta.view?.sortDescending ?? false,
+        trace
     });
 
     return {...meta, entries: page.entries, ordered: true};
@@ -557,6 +566,8 @@ export function forgetListing(path: string): void {
     for (const key of SharedListings.keys())
         if (key.startsWith(exact) || (nested.length > 0 && key.startsWith(nested)))
             SharedListings.delete(key);
+
+    forgetListingPages(path);
 }
 
 /**
@@ -589,7 +600,7 @@ function sweepListings(now: number): void {
  */
 export async function listDirectory(path?: string, sizes = true, includeLinks = false,
                                     codePage = 0, password?: string, id?: string,
-                                    refresh = false): Promise<DirectoryListing> {
+                                    refresh = false, trace?: FolderOpenTrace): Promise<DirectoryListing> {
     const key = sharedListingKey(path, includeLinks, codePage, password);
     const measured = key + MeasuredSuffix;
 
@@ -620,8 +631,11 @@ export async function listDirectory(path?: string, sizes = true, includeLinks = 
             try {
                 const listing = await reused.promise;
 
-                if (listingAnswers(listing.path, path))
+                if (listingAnswers(listing.path, path)) {
+                    perfMarkFolderMeta(trace, listing.path, listing.total);
+                    perfMarkFolderPage(trace, listing.path, listing.entries.length, listing.total);
                     return listing;
+                }
 
                 for (const candidate of candidates)
                     if (SharedListings.get(candidate) === reused)
@@ -647,7 +661,7 @@ export async function listDirectory(path?: string, sizes = true, includeLinks = 
         }
 
         const entry: SharedListing = {
-            promise: readDirectory(path, sizes, includeLinks, codePage, password, id, refresh),
+            promise: readDirectory(path, sizes, includeLinks, codePage, password, id, refresh, trace),
             at: 0,
             running: true,
         };

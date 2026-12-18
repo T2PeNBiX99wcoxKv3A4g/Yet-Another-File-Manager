@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Reflection;
 using System.Text;
 using Microsoft.Extensions.FileProviders;
@@ -15,9 +16,9 @@ namespace YetAnotherFileManager.Services;
 ///     native layer asks this class and the answer goes straight back to the web view.
 /// </summary>
 /// <remarks>
-///     A request is answered inline when it is cheap (a file, an error). Anything that touches the
-///     disk or waits is handed to the thread pool and answered later with
-///     <see cref="PhotinoWindow.ReplyResource" />, so the browser's own thread is never held.
+///     Data routes and bridge calls are handed to the thread pool and answered later with
+///     <see cref="PhotinoWindow.ReplyResource" />, so the browser's own thread is never held; the
+///     small embedded interface files are answered from memory inline.
 /// </remarks>
 internal sealed class AppSchemeHandler
 {
@@ -26,8 +27,14 @@ internal sealed class AppSchemeHandler
     private const string DataPrefix = "/data";
 
     private readonly IFileProvider _files;
+    private readonly ManifestEmbeddedFileProvider _embedded;
+    private readonly ConcurrentDictionary<string, byte[]> _embeddedCache = new(StringComparer.OrdinalIgnoreCase);
 
-    private AppSchemeHandler(IFileProvider files) => _files = files;
+    private AppSchemeHandler(IFileProvider files, ManifestEmbeddedFileProvider embedded)
+    {
+        _files = files;
+        _embedded = embedded;
+    }
 
     /// <summary>
     ///     Builds the handler for one app. A <c>wwwroot</c> folder under <paramref name="contentRoot" />
@@ -46,10 +53,37 @@ internal sealed class AppSchemeHandler
                 providers.Add(new PhysicalFileProvider(directory));
         }
 
-        providers.Add(new ManifestEmbeddedFileProvider(
-            assembly ?? typeof(AppSchemeHandler).Assembly, EmbeddedRoot));
+        var embedded = new ManifestEmbeddedFileProvider(
+            assembly ?? typeof(AppSchemeHandler).Assembly, EmbeddedRoot);
 
-        return new AppSchemeHandler(providers.Count == 1 ? providers[0] : new CompositeFileProvider(providers));
+        providers.Add(embedded);
+
+        return new AppSchemeHandler(providers.Count == 1 ? providers[0] : new CompositeFileProvider(providers),
+            embedded);
+    }
+
+    /// <summary>
+    ///     Reads the small embedded interface into memory on a worker thread while the window is
+    ///     still being built, so the first request answers from the cache instead of opening
+    ///     assembly resources on the UI thread. A failure here only leaves the lazy per-request load.
+    /// </summary>
+    public void WarmUp() =>
+        _ = Task.Run(() => Try.Run(() => WarmEmbedded()).OnFailure(ex => Log.Debug(ex, "Could not warm up the interface")));
+
+    private void WarmEmbedded(string directory = "", int depth = 0)
+    {
+        if (depth > 8)
+            return;
+
+        foreach (var entry in _embedded.GetDirectoryContents(directory))
+        {
+            var relative = directory.Length == 0 ? entry.Name : $"{directory}/{entry.Name}";
+
+            if (entry.IsDirectory)
+                WarmEmbedded(relative, depth + 1);
+            else if (entry.Exists)
+                EmbeddedBytes(relative, entry);
+        }
     }
 
     /// <summary>The handler <see cref="PhotinoWindow.RegisterResourceHandler" /> installs.</summary>
@@ -67,6 +101,10 @@ internal sealed class AppSchemeHandler
             if (path.Equals(DataPrefix, StringComparison.Ordinal) || path.StartsWith($"{DataPrefix}/", StringComparison.Ordinal))
                 return Defer(requestId, () => DataPlane.HandleAsync(path, uri.Query, requestHeaders));
 
+            // Static assets are answered inline from memory (the embedded copy is cached by
+            // WarmUp/lazily), so the browser's request never waits on a thread-pool reply. Deferring
+            // them raced the native deferral registration on very fast replies and dropped the
+            // answer, leaving the page stuck before first paint.
             return File(path);
         }
         catch (Exception ex)
@@ -151,11 +189,28 @@ internal sealed class AppSchemeHandler
         var headers = $"Content-Type: {ContentType(relative)}\r\nCache-Control: {cache}\r\nContent-Length: {file.Length}";
 
         // A file on disk is streamed by the native layer; one that only exists inside the assembly
-        // has to be read here.
+        // is cached in memory once, because the built assets never change during a run.
         if (file.PhysicalPath is { Length: > 0 } physical)
             return new PhotinoResourceResponse { Headers = headers, FilePath = physical };
 
-        return new PhotinoResourceResponse { Headers = headers, Body = file.CreateReadStream() };
+        return new PhotinoResourceResponse
+        {
+            Headers = headers,
+            Body = new MemoryStream(EmbeddedBytes(relative, file), writable: false)
+        };
+    }
+
+    private byte[] EmbeddedBytes(string relative, IFileInfo file)
+    {
+        if (_embeddedCache.TryGetValue(relative, out var known))
+            return known;
+
+        using var stream = file.CreateReadStream();
+        using var memory = new MemoryStream(file.Length is > 0 and <= int.MaxValue ? (int)file.Length : 0);
+        stream.CopyTo(memory);
+        var bytes = memory.ToArray();
+
+        return _embeddedCache.GetOrAdd(relative, bytes);
     }
 
     /// <summary>The media types the built interface can contain.</summary>

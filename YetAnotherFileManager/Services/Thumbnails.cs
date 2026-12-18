@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Security.Cryptography;
 using PhotinoNetUtils.Extensions;
 using PhotinoNetUtils.Utils;
 using YetAnotherFileManager.Interop;
@@ -23,14 +24,36 @@ internal static class Thumbnails
     private const long CacheBytes = 512L * 1024 * 1024;
 
     private static readonly SemaphoreSlim PdfGate = new(2, 2);
-    private static readonly ConcurrentDictionary<string, byte[]> Cache = new(PathComparison.Comparer);
+
+    /// <summary>One cached thumbnail and its ETag, hashed once when the bytes are stored.</summary>
+    internal sealed record ThumbnailContent(byte[] Bytes, string ETag);
+
+    private static readonly ConcurrentDictionary<string, ThumbnailContent> Cache = new(PathComparison.Comparer);
     private static readonly ConcurrentQueue<string> Order = new();
 
     /// <summary>A temporary copy of an entry read out of an archive, keyed by its virtual path.</summary>
     private static readonly ConcurrentDictionary<string, string> Extracted = new(PathComparison.Comparer);
 
     /// <summary>Decodes running now, shared by every request for the same key.</summary>
-    private static readonly ConcurrentDictionary<string, Task<byte[]?>> Loads = new(PathComparison.Comparer);
+    private static readonly ConcurrentDictionary<string, SharedLoad> Loads = new(PathComparison.Comparer);
+
+    /// <summary>
+    ///     One in-flight decode shared by every caller asking for the same key. Callers that cancel
+    ///     while waiting leave the load; when the last one has gone the queued work is cancelled so
+    ///     a tile that scrolled away does not take a decode slot. A request start that is already
+    ///     decoding cannot be interrupted safely in the native helper, so its result is still cached.
+    /// </summary>
+    private sealed class SharedLoad
+    {
+        public TaskCompletionSource<ThumbnailContent?> Completion { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public CancellationTokenSource Cancel { get; } = new();
+
+        public int Waiters { get; set; } = 1;
+
+        public bool Closed { get; set; }
+    }
 
     /// <summary>How many requests may wait before the oldest, already scrolled away, gives its place up.</summary>
     private const int WaitingLimit = 64;
@@ -52,44 +75,114 @@ internal static class Thumbnails
     }
 
     /// <summary>The thumbnail for a path (WebP for images, PNG for video frames and model previews), or null when none exists.</summary>
-    public static Task<byte[]?> GetAsync(string path, int size, string version,
+    public static async Task<byte[]?> GetAsync(string path, int size, string version,
+        CancellationToken cancellationToken) =>
+        (await GetContentAsync(path, size, version, cancellationToken))?.Bytes;
+
+    /// <summary>The thumbnail together with its precomputed ETag, for the data plane.</summary>
+    public static async Task<ThumbnailContent?> GetContentAsync(string path, int size, string version,
         CancellationToken cancellationToken)
     {
         var key = $"{path}|{size}|{version}";
         if (Cache.TryGetValue(key, out var cached))
-            return Task.FromResult<byte[]?>(cached);
+            return cached;
 
         // Two tiles asking for the same picture (the grid and the preview strip, or a remount while
         // the request is still running) share one decode instead of queueing a second behind it.
-        var task = Loads.GetOrAdd(key, _ => LoadSharedAsync(key, path, size));
-        return task.WaitAsync(cancellationToken);
+        while (true)
+        {
+            if (Cache.TryGetValue(key, out cached))
+                return cached;
+
+            if (!Loads.TryGetValue(key, out var load))
+            {
+                var created = new SharedLoad();
+                if (!Loads.TryAdd(key, created))
+                    continue;
+
+                load = created;
+                _ = RunSharedAsync(key, path, size, created);
+            }
+            else
+            {
+                lock (load)
+                {
+                    if (load.Closed)
+                    {
+                        Loads.TryRemove(new KeyValuePair<string, SharedLoad>(key, load));
+                        continue;
+                    }
+
+                    load.Waiters++;
+                }
+            }
+
+            try
+            {
+                return await load.Completion.Task.WaitAsync(cancellationToken);
+            }
+            finally
+            {
+                lock (load)
+                {
+                    load.Waiters--;
+                    if (load.Waiters <= 0 && !load.Closed)
+                        Try.Run(() => load.Cancel.Cancel());
+                }
+            }
+        }
     }
 
-    private static async Task<byte[]?> LoadSharedAsync(string key, string path, int size)
+    private static async Task RunSharedAsync(string key, string path, int size, SharedLoad load)
     {
         try
         {
-            return await LoadAsync(key, path, size);
+            load.Completion.TrySetResult(await LoadAsync(key, path, size, load.Cancel.Token));
+        }
+        catch (OperationCanceledException)
+        {
+            load.Completion.TrySetResult(null);
+        }
+        catch (Exception ex)
+        {
+            load.Completion.TrySetException(ex);
+
+            // Every waiter may have cancelled before this fault surfaced; observe the fault so it
+            // never turns into an UnobservedTaskException and log enough to diagnose it.
+            _ = load.Completion.Task.ContinueWith(static task => _ = task.Exception, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+            Serilog.Log.Debug(ex, "Thumbnail load failed for {Path}", path);
         }
         finally
         {
+            lock (load)
+            {
+                load.Closed = true;
+                load.Cancel.Dispose();
+            }
+
             // The result is cached by now; a failed or skipped load is asked again by the next caller.
-            Loads.TryRemove(key, out _);
+            Loads.TryRemove(new KeyValuePair<string, SharedLoad>(key, load));
         }
     }
 
-    private static async Task<byte[]?> LoadAsync(string key, string path, int size)
+    private static async Task<ThumbnailContent?> LoadAsync(string key, string path, int size,
+        CancellationToken cancellationToken)
     {
         if (Cache.TryGetValue(key, out var cached))
             return cached;
 
-        if (!await EnterAsync())
+        if (!await EnterAsync(cancellationToken))
             return null;
 
         try
         {
             if (Cache.TryGetValue(key, out cached))
                 return cached;
+
+            if (cancellationToken.IsCancellationRequested)
+                return null;
 
             // A file inside an archive has no copy on disk yet; extract it once so the decoder can
             // read it. The cache stays keyed by the virtual path, so the temporary copy never
@@ -114,10 +207,7 @@ internal static class Thumbnails
                     : RustNative.Thumbnail(source, size);
             });
 
-            if (bytes is not null)
-                Remember(key, bytes);
-
-            return bytes;
+            return bytes is null ? null : Remember(key, bytes);
         }
         finally
         {
@@ -154,8 +244,11 @@ internal static class Thumbnails
     ///     scrolled into view, so a full queue drops its oldest waiter instead of making the new
     ///     one wait behind work for rows already gone.
     /// </summary>
-    private static async Task<bool> EnterAsync()
+    private static async Task<bool> EnterAsync(CancellationToken cancellationToken)
     {
+        if (cancellationToken.IsCancellationRequested)
+            return false;
+
         Waiter waiter;
 
         lock (Admission)
@@ -179,9 +272,9 @@ internal static class Thumbnails
 
         try
         {
-            return await waiter.Ready.Task.WaitAsync(WaitingFor);
+            return await waiter.Ready.Task.WaitAsync(WaitingFor, cancellationToken);
         }
-        catch (TimeoutException)
+        catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
         {
             var handedOver = false;
 
@@ -222,7 +315,12 @@ internal static class Thumbnails
     }
 
     /// <summary>Renders a PDF page in the isolated helper and caches the PNG it returns.</summary>
-    public static async Task<byte[]?> PdfAsync(string path, string version, CancellationToken cancellationToken)
+    public static async Task<byte[]?> PdfAsync(string path, string version, CancellationToken cancellationToken) =>
+        (await PdfContentAsync(path, version, cancellationToken))?.Bytes;
+
+    /// <summary>The PDF page PNG together with its precomputed ETag, for the data plane.</summary>
+    public static async Task<ThumbnailContent?> PdfContentAsync(string path, string version,
+        CancellationToken cancellationToken)
     {
         var key = $"pdf|{path}|{version}";
         if (Cache.TryGetValue(key, out var cached))
@@ -238,10 +336,7 @@ internal static class Thumbnails
                 return cached;
 
             var bytes = await RenderPdfAsync(path, cancellationToken);
-            if (bytes is not null)
-                Remember(key, bytes);
-
-            return bytes;
+            return bytes is null ? null : Remember(key, bytes);
         }
         finally
         {
@@ -332,14 +427,18 @@ internal static class Thumbnails
         return source;
     }
 
-    private static void Remember(string key, byte[] bytes)
+    private static ThumbnailContent Remember(string key, byte[] bytes)
     {
+        // The ETag is derived from the encoded image once, when it enters the cache, instead of
+        // rehashing the same bytes on every cache-hit response.
+        var content = new ThumbnailContent(bytes, ETagFor(bytes));
+
         // A replaced entry must not be queued again: a duplicate key would later evict an entry that
         // is still wanted, and the cache would shrink below its own limit.
-        if (!Cache.TryAdd(key, bytes))
+        if (!Cache.TryAdd(key, content))
         {
-            Cache[key] = bytes;
-            return;
+            Cache[key] = content;
+            return content;
         }
 
         Interlocked.Add(ref _cachedBytes, bytes.Length);
@@ -348,6 +447,12 @@ internal static class Thumbnails
         while ((Order.Count > CacheLimit || Interlocked.Read(ref _cachedBytes) > CacheBytes)
                && Order.TryDequeue(out var oldest))
             if (Cache.TryRemove(oldest, out var removed))
-                Interlocked.Add(ref _cachedBytes, -removed.Length);
+                Interlocked.Add(ref _cachedBytes, -removed.Bytes.Length);
+
+        return content;
     }
+
+    /// <summary>A quoted ETag derived from the bytes; stable until the bytes change.</summary>
+    private static string ETagFor(ReadOnlySpan<byte> bytes) =>
+        $"\"{Convert.ToHexString(SHA256.HashData(bytes)[..8]).ToLowerInvariant()}\"";
 }

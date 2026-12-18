@@ -1,4 +1,7 @@
 using System.Text.Json.Serialization;
+using PhotinoNetUtils.Localization;
+using PhotinoNetUtils.Services;
+using PhotinoNetUtils.Updates;
 using YetAnotherFileManager.Models;
 using YetAnotherFileManager.Services;
 
@@ -15,6 +18,24 @@ internal sealed record UrlPayload(string Url);
 
 /// <summary>Body for <c>app.fonts</c>: every family the operating system offers.</summary>
 internal sealed record FontsPayload(IReadOnlyList<string> Fonts);
+
+/// <summary>
+///     Body for <c>app.bootstrap</c>: the initial state the interface needs on load in one round
+///     trip. Every field has the same shape as its individual message, which stays available; the
+///     update check may be null when it has not answered within the short bootstrap wait, and then
+///     the page can still ask <c>update.status</c> or wait for the <c>update.checked</c> ping.
+/// </summary>
+internal sealed record AppBootstrapPayload(
+    AppInfoPayload Info,
+    AppSettings Settings,
+    AppSettings Defaults,
+    LocalePayload I18n,
+    TrayAvailablePayload Tray,
+    StartupStatusPayload? Startup = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] UpdateCheckPayload? Update = null,
+    FsPlacesPayload? Places = null,
+    FsDrivesPayload? Drives = null,
+    FsRecentPayload? Recent = null);
 
 /// <summary>Payload for <c>fs.list</c>. An empty path means the user's home directory.</summary>
 internal sealed record FsListRequest(

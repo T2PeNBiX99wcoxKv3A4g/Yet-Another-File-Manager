@@ -170,10 +170,14 @@ internal partial class StartupService
     }
 
     [NativeMessage("app.startup")]
-    private async Task<NativeResponse?> StatusAsync(NativeContext context)
+    private async Task<NativeResponse?> StatusAsync(NativeContext context) =>
+        context.Reply("app.startup.result", await GetStatusAsync());
+
+    /// <summary>The same status <c>app.startup</c> answers with, for <c>app.bootstrap</c>.</summary>
+    internal async Task<StartupStatusPayload> GetStatusAsync()
     {
         if (ProfileMode.IsIsolated)
-            return context.Reply("app.startup.result", new StartupStatusPayload(false, "none", false, null));
+            return new(false, "none", false, null);
 
         var stored = SettingsService.Instance.Current.Startup;
         var active = await IsActiveAsync(stored);
@@ -190,7 +194,7 @@ internal partial class StartupService
         // A login entry that starts a copy in another folder is not this app starting, so it is
         // reported as none rather than leaving the setting looking enabled.
         var mode = active ? stored : "none";
-        return context.Reply("app.startup.result", new StartupStatusPayload(IsSupported, mode, active, null));
+        return new(IsSupported, mode, active, null);
     }
 
     /// <summary>Stores the mode the filesystem already shows, so the page and the file agree.</summary>

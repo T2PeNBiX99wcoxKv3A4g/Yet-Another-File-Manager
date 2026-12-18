@@ -1,6 +1,6 @@
 import {useEffect, useRef, useState} from "react";
 import styled from "styled-components";
-import {Native, ResizeHandles, useTheme, useWindowCorners, useWindowDrag, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
+import {Native, ResizeHandles, useTheme, useWindowDrag, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {type AppSettings, getSettings} from "./api/settings";
 import {getAppInfo} from "./api/system";
 import {defaultViewSettings, type DirectoryView, type ResolvedView} from "./api/files";
@@ -13,6 +13,7 @@ import {FolderPicker} from "./components/FolderPicker";
 import {ViewMenu} from "./components/ViewMenu";
 import {Wallpaper} from "./components/Wallpaper";
 import {useMainWindowBackdrop} from "./ui/windowBounds";
+import {useWindowCorners} from "./ui/windowCorners";
 import {ProtectedDeleteDialog} from "./components/ProtectedDeleteDialog";
 import {MessageDialog} from "./components/MessageDialog";
 import {ElevationDialog} from "./components/ElevationDialog";

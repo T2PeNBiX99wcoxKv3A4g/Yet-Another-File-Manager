@@ -85,12 +85,22 @@ internal static unsafe partial class ShellIcon
         return value;
     }
 
+    /// <summary>
+    ///     Attribute lookups depend only on the directory flag and the extension, so every file of one
+    ///     type shares one shell answer instead of caching the same icon under thousands of paths.
+    ///     Actual file and custom-icon lookups stay keyed by their full path.
+    /// </summary>
+    private static string CacheKey(char size, string path, bool directory, bool useFileAttributes) =>
+        useFileAttributes
+            ? $"{size}|a|{(directory ? 'd' : 'f')}|{(directory ? "" : Path.GetExtension(path))}"
+            : $"{size}|p|{(directory ? 'd' : 'f')}|{path}";
+
     public static string? DataUrl(string path, bool directory, bool useFileAttributes)
     {
         if (string.IsNullOrWhiteSpace(path))
             return null;
 
-        return Cached($"l|{(directory ? 'd' : 'f')}|{(useFileAttributes ? '1' : '0')}|{path}",
+        return Cached(CacheKey('l', path, directory, useFileAttributes),
             () => ReadDataUrl(path, directory, useFileAttributes));
     }
 
@@ -123,7 +133,7 @@ internal static unsafe partial class ShellIcon
         if (string.IsNullOrWhiteSpace(path))
             return null;
 
-        return Cached($"j|{(directory ? 'd' : 'f')}|{(useFileAttributes ? '1' : '0')}|{path}",
+        return Cached(CacheKey('j', path, directory, useFileAttributes),
             () => ReadJumboDataUrl(path, directory, useFileAttributes));
     }
 

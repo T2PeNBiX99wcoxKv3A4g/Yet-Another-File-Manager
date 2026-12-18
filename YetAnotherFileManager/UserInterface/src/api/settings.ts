@@ -224,6 +224,7 @@ export interface BackgroundLook {
 }
 
 let defaults: AppSettings | null = null;
+let primedSettings: AppSettings | null = null;
 
 /**
  * The settings the interface last loaded or stored. A reader that cannot wait for the host — the
@@ -256,6 +257,27 @@ function remember(settings: AppSettings): AppSettings {
     return settings;
 }
 
+/** Seeds the defaults from `app.bootstrap` so no `settings.defaults` round trip is needed. */
+export function primeSettingDefaults(known: AppSettings): void {
+    defaults = known;
+}
+
+/**
+ * Adopts the settings `app.bootstrap` already carried. The next {@link getSettings} answers with
+ * this resolved copy instead of asking the host again; later calls read fresh settings as before.
+ */
+export function primeBootstrapSettings(stored: Partial<AppSettings> | null | undefined,
+                                       known: AppSettings): AppSettings | null {
+    if (!stored)
+        return null;
+
+    defaults = known;
+    const resolved = fill(stored, known);
+    remember(resolved);
+    primedSettings = resolved;
+    return resolved;
+}
+
 /**
  * The values a fresh install starts with. The shared bridge owns asking and remembering the
  * answer; this module only mirrors it once it arrives because {@link configDefaults} has to be
@@ -279,6 +301,12 @@ export function configDefaults(): AppSettings {
 
 /** The interface settings, with every value the host left null taken from its own defaults. */
 export async function getSettings(): Promise<AppSettings> {
+    if (primedSettings) {
+        const value = primedSettings;
+        primedSettings = null;
+        return value;
+    }
+
     const known = await getSettingDefaults();
     const stored = await Native.request<Partial<AppSettings> | null>("settings.get");
 

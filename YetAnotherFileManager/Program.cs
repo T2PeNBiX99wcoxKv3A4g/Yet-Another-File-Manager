@@ -326,6 +326,7 @@ internal static partial class Program
 
             // Touching each singleton constructs it, which is what registers its message handlers.
             _ = AppInfoService.Instance;
+            _ = BootstrapService.Instance;
             _ = FileSystemService.Instance;
             _ = StartupService.Instance;
 
@@ -371,7 +372,9 @@ internal static partial class Program
 
 #if !DEBUG
             // The interface, its calls and its data all answer over yafm:// in this process.
-            manager.Scheme = AppSchemeHandler.Create(Constants.DataDirectory, typeof(Program).Assembly);
+            var scheme = AppSchemeHandler.Create(Constants.DataDirectory, typeof(Program).Assembly);
+            scheme.WarmUp();
+            manager.Scheme = scheme;
 #endif
             manager.IconPath = AppIconFile.EnsureExtracted(typeof(Program).Assembly, Constants.DataDirectory);
 
@@ -489,7 +492,9 @@ internal static partial class Program
         manager.AppUrl = CliPicker.AppendTo(appUrl, picker);
 
 #if !DEBUG
-        manager.Scheme = AppSchemeHandler.Create(Constants.DataDirectory, typeof(Program).Assembly);
+        var scheme = AppSchemeHandler.Create(Constants.DataDirectory, typeof(Program).Assembly);
+        scheme.WarmUp();
+        manager.Scheme = scheme;
 #endif
         manager.IconPath = AppIconFile.EnsureExtracted(typeof(Program).Assembly, Constants.DataDirectory);
         manager.Picker = picker;

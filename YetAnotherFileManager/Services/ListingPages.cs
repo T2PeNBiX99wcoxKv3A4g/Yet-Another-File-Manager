@@ -1,4 +1,9 @@
+using System.Collections;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using PhotinoNetUtils.Hosting.Listing;
 using PhotinoNetUtils.Utils;
+using Serilog;
 using YetAnotherFileManager.Messaging;
 using YetAnotherFileManager.Models;
 
@@ -16,11 +21,121 @@ internal sealed class ListingPages
     /// <summary>The folders a window can page from before the oldest one is dropped.</summary>
     private const int Keep = 6;
 
+    /// <summary>Bounds on the encoded page cache, so paging one huge folder cannot grow without end.</summary>
+    private const int MaxPageCacheEntries = 256;
+    private const long MaxPageCacheBytes = 32L * 1024 * 1024;
+
     private readonly Dictionary<string, Folder> _folders = new(PathComparison.Comparer);
     private readonly Lock _gate = new();
+    private readonly Lock _pageGate = new();
+    private readonly Dictionary<string, LinkedListNode<CachedPage>> _pageIndex = new(StringComparer.Ordinal);
+    private readonly LinkedList<CachedPage> _pageOrder = new();
+    private long _pageBytes;
+    private long _folderSequence;
 
     public async Task<Page> ReadAsync(string path, string sort, bool descending, int from, int count,
         CancellationToken cancellationToken)
+    {
+        var folder = await FolderAsync(path, cancellationToken);
+        var list = folder.SortedFor(sort, descending);
+
+        var start = Math.Min(Math.Max(from, 0), list.Count);
+        var length = Math.Min(count, list.Count - start);
+
+        return new(folder.Path, folder.Signature, list.Count, new Slice(list, start, length));
+    }
+
+    /// <summary>
+    ///     The encoded block for one page, reused from a bounded LRU when the same listing identity,
+    ///     sort and slice are asked for again. The ETag covers the listing signature, sort and slice,
+    ///     so it changes whenever the directory content, order or requested range changes.
+    /// </summary>
+    public async Task<EncodedPage> ReadEncodedAsync(string path, string sort, bool descending, int from, int count,
+        CancellationToken cancellationToken, long requestId = 0)
+    {
+        var folder = await FolderAsync(path, cancellationToken);
+        var key = $"{folder.Id}|{sort}|{(descending ? 1 : 0)}|{from}|{count}";
+
+        lock (_pageGate)
+        {
+            if (_pageIndex.TryGetValue(key, out var cached))
+            {
+                _pageOrder.Remove(cached);
+                _pageOrder.AddLast(cached);
+                return cached.Value.Page;
+            }
+        }
+
+        var sortStarted = Perf.Enabled ? Stopwatch.GetTimestamp() : 0;
+        var list = folder.SortedFor(sort, descending);
+        var sortMs = Perf.Enabled ? Stopwatch.GetElapsedTime(sortStarted).TotalMilliseconds : 0;
+
+        var start = Math.Min(Math.Max(from, 0), list.Count);
+        var length = Math.Min(count, list.Count - start);
+
+        var encodeStarted = Perf.Enabled ? Stopwatch.GetTimestamp() : 0;
+        var bytes = ListingFormat.Encode(new Slice(list, start, length), folder.Path);
+        var etag = ETagFor(folder.Signature, sort, descending, from, count);
+        var encodeMs = Perf.Enabled ? Stopwatch.GetElapsedTime(encodeStarted).TotalMilliseconds : 0;
+
+        var encoded = new EncodedPage(folder.Path, folder.Signature, list.Count, bytes, etag);
+
+        // StorePage re-checks Invalidated under the page gate, so an old folder invalidated while
+        // this page was encoding can never reinsert an unreachable entry after PurgeFolder.
+        StorePage(key, folder, encoded);
+
+        if (Perf.Enabled)
+            Log.Information(
+                "listing.page request={Request} listing={Listing} path={Path} sort={Sort} dir={Dir} from={From} count={Count} total={Total} sortMs={SortMs:F1} encodeMs={EncodeMs:F1}",
+                requestId, folder.Id, folder.Path, sort, descending ? "desc" : "asc", from, count, list.Count,
+                sortMs, encodeMs);
+
+        return encoded;
+    }
+
+    /// <summary>Drops a changed folder and its encoded pages so no cached bytes outlive the change.</summary>
+    public void Invalidate(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return;
+
+        List<long> ids = [];
+
+        lock (_gate)
+        {
+            foreach (var pair in _folders.ToArray())
+                if (string.Equals(pair.Key, path, PathComparison.Comparison)
+                    || string.Equals(pair.Value.Path, path, PathComparison.Comparison))
+                {
+                    pair.Value.Invalidated = true;
+                    ids.Add(pair.Value.Id);
+                    _folders.Remove(pair.Key);
+                }
+        }
+
+        lock (_pageGate)
+        {
+            var node = _pageOrder.First;
+
+            while (node is not null)
+            {
+                var next = node.Next;
+                var cached = node.Value;
+
+                if (ids.Contains(cached.FolderId)
+                    || string.Equals(cached.Path, path, PathComparison.Comparison))
+                {
+                    _pageOrder.Remove(node);
+                    _pageIndex.Remove(cached.Key);
+                    _pageBytes -= cached.Page.Bytes.Length;
+                }
+
+                node = next;
+            }
+        }
+    }
+
+    private async Task<Folder> FolderAsync(string path, CancellationToken cancellationToken)
     {
         var payload = await ListingSource.Instance.PayloadAsync(path, cancellationToken);
 
@@ -29,13 +144,7 @@ internal sealed class ListingPages
         if (!ListingSource.BelongsTo(path, payload.Path))
             payload = await FileSystemService.List(path, false, cancellationToken);
 
-        var folder = FolderFor(path, payload);
-        var list = Sorted(folder, sort, descending);
-
-        var start = Math.Min(Math.Max(from, 0), list.Count);
-        var length = Math.Min(count, list.Count - start);
-
-        return new(folder.Path, folder.Signature, list.Count, list.GetRange(start, length));
+        return FolderFor(path, payload);
     }
 
     /// <summary>
@@ -56,7 +165,10 @@ internal sealed class ListingPages
 
         // Mapping a walk of a big folder costs as much as sorting it, so it happens outside the gate
         // too: one folder's hundred thousand rows must never hold another folder's scroll.
-        var folder = new Folder(payload, DirectoryIndex.SignatureOf(payload.Entries));
+        var folder = new Folder(Interlocked.Increment(ref _folderSequence), payload,
+            DirectoryIndex.SignatureOf(payload.Entries));
+
+        List<long> replacedIds = [];
 
         lock (_gate)
         {
@@ -69,45 +181,106 @@ internal sealed class ListingPages
                 return raced;
             }
 
+            // The old folder's pages become unreachable when the path is mapped again or evicted.
+            // Mark it invalidated before releasing the gate so an in-flight old read cannot store a
+            // page after the purge, then drop its cached pages.
+            if (_folders.TryGetValue(path, out var previous) && !ReferenceEquals(previous, folder))
+            {
+                previous.Invalidated = true;
+                replacedIds.Add(previous.Id);
+            }
+
             _folders[path] = folder;
 
             while (_folders.Count > Keep)
             {
                 var oldest = _folders.MinBy(pair => pair.Value.Used).Key;
 
-                if (oldest == path || !_folders.Remove(oldest))
+                if (oldest == path || !_folders.Remove(oldest, out var evicted))
                     break;
+
+                evicted.Invalidated = true;
+                replacedIds.Add(evicted.Id);
             }
 
-            return folder;
+        }
+
+        foreach (var id in replacedIds)
+            PurgeFolder(id);
+
+        return folder;
+    }
+
+    /// <summary>Drops every encoded page cached for one folder generation.</summary>
+    private void PurgeFolder(long folderId)
+    {
+        lock (_pageGate)
+        {
+            var node = _pageOrder.First;
+
+            while (node is not null)
+            {
+                var next = node.Next;
+
+                if (node.Value.FolderId == folderId)
+                {
+                    _pageIndex.Remove(node.Value.Key);
+                    _pageOrder.Remove(node);
+                    _pageBytes -= node.Value.Page.Bytes.Length;
+                }
+
+                node = next;
+            }
         }
     }
 
-    /// <summary>One sort of a folder, built the first time that page order is asked for.</summary>
-    private List<ListingEntry> Sorted(Folder folder, string sort, bool descending)
+    private void StorePage(string key, Folder folder, EncodedPage page)
     {
-        var key = $"{sort}|{(descending ? 1 : 0)}";
-
-        lock (_gate)
+        lock (_pageGate)
         {
-            if (folder.Sorted.TryGetValue(key, out var known))
-                return known;
+            if (folder.Invalidated)
+                return;
+
+            if (_pageIndex.TryGetValue(key, out var existing))
+            {
+                _pageOrder.Remove(existing);
+                _pageOrder.AddLast(existing);
+                return;
+            }
+
+            var cached = new CachedPage(key, folder.Id, folder.Path, page);
+            _pageIndex[key] = _pageOrder.AddLast(cached);
+            _pageBytes += page.Bytes.Length;
+
+            while ((_pageIndex.Count > MaxPageCacheEntries || _pageBytes > MaxPageCacheBytes)
+                   && _pageOrder.First is { } oldest)
+            {
+                _pageOrder.RemoveFirst();
+                _pageIndex.Remove(oldest.Value.Key);
+                _pageBytes -= oldest.Value.Page.Bytes.Length;
+            }
         }
+    }
 
-        // Built outside the gate: sorting one folder's hundred thousand entries would otherwise hold
-        // every other page request for as long as it takes.
-        var list = Order(folder, sort, descending);
+    /// <summary>
+    ///     A quoted tag over the folder signature, sort and page slice. Deterministic FNV-1a keeps it
+    ///     stable across launches and changing the content, order, direction or range changes the tag.
+    /// </summary>
+    private static string ETagFor(int signature, string sort, bool descending, int from, int count)
+    {
+        var hash = 2166136261u;
 
-        lock (_gate)
-        {
-            // A second request may have built this same order meanwhile; either copy is that order,
-            // and keeping the one already there is what makes the two agree from then on.
-            if (folder.Sorted.TryGetValue(key, out var raced))
-                return raced;
+        static void Mix(ref uint value, uint part) => value = (value ^ part) * 16777619u;
 
-            folder.Sorted[key] = list;
-            return list;
-        }
+        Mix(ref hash, (uint)signature);
+        Mix(ref hash, descending ? 1u : 0u);
+        Mix(ref hash, (uint)from);
+        Mix(ref hash, (uint)count);
+
+        foreach (var character in sort)
+            Mix(ref hash, character);
+
+        return $"\"{hash:x8}\"";
     }
 
     /// <summary>
@@ -248,8 +421,38 @@ internal sealed class ListingPages
 
     public sealed record Page(string Path, int Signature, int Total, IReadOnlyList<ListingEntry> Entries);
 
-    private sealed class Folder(FsListPayload payload, int signature)
+    public sealed record EncodedPage(string Path, int Signature, int Total, byte[] Bytes, string ETag);
+
+    private sealed class CachedPage(string key, long folderId, string path, EncodedPage page)
     {
+        public string Key { get; } = key;
+        public long FolderId { get; } = folderId;
+        public string Path { get; } = path;
+        public EncodedPage Page { get; } = page;
+    }
+
+    /// <summary>
+    ///     A view of one page slice without copying the entries out of an immutable sorted list.
+    /// </summary>
+    private sealed class Slice(IReadOnlyList<ListingEntry> items, int start, int count) : IReadOnlyList<ListingEntry>
+    {
+        public int Count { get; } = count;
+
+        public ListingEntry this[int index] => items[start + index];
+
+        public IEnumerator<ListingEntry> GetEnumerator()
+        {
+            for (var index = 0; index < Count; index++)
+                yield return items[start + index];
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private sealed class Folder(long id, FsListPayload payload, int signature)
+    {
+        public long Id { get; } = id;
+
         public FsListPayload Payload { get; } = payload;
 
         public string Path { get; } = payload.Path;
@@ -258,13 +461,33 @@ internal sealed class ListingPages
 
         public long Used { get; set; } = Environment.TickCount64;
 
+        /// <summary>Set when the folder was invalidated, so an in-flight build does not re-cache it.</summary>
+        public volatile bool Invalidated;
+
         /// <summary>
         ///     The walk's own order, which the name order is served from as it is: it is read by
         ///     every request on this walk, so nothing may sort or change it.
         /// </summary>
         public List<ListingEntry> Entries { get; } = [.. payload.Entries.Select(ToEntry)];
 
-        /// <summary>The same list under one sort, so scrolling never re-sorts.</summary>
-        public Dictionary<string, List<ListingEntry>> Sorted { get; } = new(StringComparer.Ordinal);
+        /// <summary>The same list under one sort, built at most once per key without the folder gate.</summary>
+        private ConcurrentDictionary<string, Lazy<List<ListingEntry>>> Sorted { get; } =
+            new(StringComparer.Ordinal);
+
+        public List<ListingEntry> SortedFor(string sort, bool descending)
+        {
+            if (sort == "name" && !descending)
+                return Entries;
+
+            var key = $"{sort}|{(descending ? 1 : 0)}";
+
+            if (Sorted.TryGetValue(key, out var known))
+                return known.Value;
+
+            var created = new Lazy<List<ListingEntry>>(() => Order(this, sort, descending),
+                LazyThreadSafetyMode.ExecutionAndPublication);
+
+            return Sorted.GetOrAdd(key, created).Value;
+        }
     }
 }

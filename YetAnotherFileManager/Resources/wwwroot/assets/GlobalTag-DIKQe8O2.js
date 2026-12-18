@@ -1,0 +1,1 @@
+import{cn as e,ln as t}from"./panel-DHniPmvt.js";import{t as n}from"./atoms-CS9JKiP_.js";var r=t();function i(){let t=e();return(0,r.jsx)(n,{title:t(`always_applies_to_every_folder`),children:t(`global`)})}export{i as t};
