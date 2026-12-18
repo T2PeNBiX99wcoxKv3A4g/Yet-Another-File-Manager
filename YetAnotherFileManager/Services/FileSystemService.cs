@@ -1377,9 +1377,12 @@ internal partial class FileSystemService : INativeMessageHandler
             path += Path.DirectorySeparatorChar;
 
         // A folder's own icon (desktop.ini) is read from its path; the jumbo list is index-based and
-        // can hand back a different image for a custom icon, so folders use the HICON directly.
+        // can hand back a different image for a custom icon, so folders use the shell item factory
+        // for a large image and the HICON directly for a small one.
         if (request.Directory && settings.UseCustomFolderIcons && await HasCustomFolderIconAsync(path)
-            && await StaThread.RunAsync(() => ShellIcon.DataUrl(path, true, false),
+            && await StaThread.RunAsync(() => request.Large
+                    ? ShellIcon.ShellItemDataUrl(path) ?? ShellIcon.DataUrl(path, true, false)
+                    : ShellIcon.DataUrl(path, true, false),
                 ShellWorkPriority.Foreground, StaThread.IconDeadline) is { } custom)
             return custom;
 
@@ -1398,9 +1401,9 @@ internal partial class FileSystemService : INativeMessageHandler
         var priority = perFile ? ShellWorkPriority.Background : ShellWorkPriority.Foreground;
 
         // Per-file icon handlers need an STA caller; the thread pool silently gets a generic glyph.
-        // Only files use the jumbo list; a folder's HICON is always the right one.
-        return await StaThread.RunAsync(() => request.Large && !request.Directory
-                ? ShellIcon.JumboDataUrl(path, false, byAttributes)
+        // Large requests use the 256px image list for folders too, not just files.
+        return await StaThread.RunAsync(() => request.Large
+                ? ShellIcon.JumboDataUrl(path, request.Directory, byAttributes)
                 : ShellIcon.DataUrl(path, request.Directory, byAttributes),
             priority, StaThread.IconDeadline);
     }

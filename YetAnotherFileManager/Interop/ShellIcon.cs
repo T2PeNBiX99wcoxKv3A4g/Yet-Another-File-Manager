@@ -26,6 +26,8 @@ internal static unsafe partial class ShellIcon
     /// <summary><c>SHIL_JUMBO</c>: the 256×256 image list, for grid tiles that need sharp icons.</summary>
     private const int ShilJumbo = 0x4;
 
+    private const uint SiigbfIconOnly = 0x4;
+
     /// <summary><c>ILD_TRANSPARENT</c>.</summary>
     private const uint IldTransparent = 0x1;
 
@@ -37,10 +39,14 @@ internal static unsafe partial class ShellIcon
     /// </summary>
     private const int GetIconSlot = 10;
 
+    /// <summary><c>IShellItemImageFactory::GetImage</c>, after the three IUnknown slots.</summary>
+    private const int GetImageSlot = 3;
+
     private const int DibRgbColors = 0;
     private const int BiRgb = 0;
 
     private static readonly Guid ImageListId = new("46EB5926-582E-4017-9FDF-E8998DAA0950");
+    private static readonly Guid ImageFactoryId = new("bcc18b79-ba16-442f-80c4-8a59c30c463b");
 
     private const int CacheLimit = 4096;
 
@@ -124,8 +130,8 @@ internal static unsafe partial class ShellIcon
     }
 
     /// <summary>
-    ///     The 256×256 version of the same icon, for grid tiles. Falls back to the normal large icon
-    ///     when the jumbo image list or the icon itself is missing.
+    ///     The 256×256 version of the same icon, for grid tiles and the details preview. Falls back to
+    ///     the normal large icon when the jumbo image list or the icon itself is missing.
     /// </summary>
     public static string? JumboDataUrl(string path, bool directory, bool useFileAttributes)
     {
@@ -181,6 +187,58 @@ internal static unsafe partial class ShellIcon
         }
     }
 
+    /// <summary>
+    ///     The 256×256 icon through the shell item factory. Unlike the shared image list this keeps a
+    ///     folder's own desktop.ini icon, which the index-based jumbo list can replace with the
+    ///     generic folder. Returns null when the shell has no image so the caller can fall back.
+    /// </summary>
+    public static string? ShellItemDataUrl(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return null;
+
+        return Cached(CacheKey('s', path, true, false), () => ReadShellItemDataUrl(path));
+    }
+
+    private static string? ReadShellItemDataUrl(string path)
+    {
+        try
+        {
+            if (SHCreateItemFromParsingName(path, IntPtr.Zero, in ImageFactoryId, out var item) != 0
+                || item == IntPtr.Zero)
+                return null;
+
+            try
+            {
+                var getImage = (delegate* unmanaged[Stdcall]<IntPtr, NativeSize, uint, IntPtr*, int>)
+                    (*(IntPtr**)item)[GetImageSlot];
+                var size = new NativeSize {Width = 256, Height = 256};
+                var bitmap = IntPtr.Zero;
+
+                if (getImage(item, size, SiigbfIconOnly, &bitmap) != 0 || bitmap == IntPtr.Zero)
+                    return null;
+
+                try
+                {
+                    return BitmapToDataUrl(bitmap);
+                }
+                finally
+                {
+                    DeleteObject(bitmap);
+                }
+            }
+            finally
+            {
+                ((delegate* unmanaged[Stdcall]<IntPtr, uint>)(*(IntPtr**)item)[ReleaseSlot])(item);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Debug(ex, "Could not read a shell item icon for {Path}", path);
+            return null;
+        }
+    }
+
     private static string? ToDataUrl(IntPtr icon)
     {
         if (!GetIconInfo(icon, out var info))
@@ -188,61 +246,7 @@ internal static unsafe partial class ShellIcon
 
         try
         {
-            if (info.ColorBitmap == IntPtr.Zero)
-                return null;
-
-            if (GetObject(info.ColorBitmap, Marshal.SizeOf<Bitmap>(), out var bitmap) == 0)
-                return null;
-
-            var width = bitmap.Width;
-            var height = Math.Abs(bitmap.Height);
-            if (width <= 0 || height <= 0 || width > 256 || height > 256)
-                return null;
-
-            var header = new BitmapInfoHeader
-            {
-                Size = (uint)Marshal.SizeOf<BitmapInfoHeader>(),
-                Width = width,
-                Height = -height, // top-down rows
-                Planes = 1,
-                BitCount = 32,
-                Compression = BiRgb
-            };
-
-            var pixels = new byte[width * height * 4];
-            var dc = GetDC(IntPtr.Zero);
-
-            if (dc == IntPtr.Zero)
-                return null;
-
-            try
-            {
-                fixed (byte* buffer = pixels)
-                    if (GetDIBits(dc, info.ColorBitmap, 0, (uint)height, buffer, ref header, DibRgbColors) == 0)
-                        return null;
-            }
-            finally
-            {
-                ReleaseDC(IntPtr.Zero, dc);
-            }
-
-            // The shell stores BGRA; icons drawn without alpha come back fully transparent.
-            var hasAlpha = false;
-            for (var index = 3; index < pixels.Length; index += 4)
-                if (pixels[index] != 0)
-                {
-                    hasAlpha = true;
-                    break;
-                }
-
-            for (var index = 0; index < pixels.Length; index += 4)
-            {
-                (pixels[index], pixels[index + 2]) = (pixels[index + 2], pixels[index]);
-                if (!hasAlpha)
-                    pixels[index + 3] = 0xFF;
-            }
-
-            return $"data:image/png;base64,{Base64.EncodeToString(Png.Encode(width, height, pixels))}";
+            return info.ColorBitmap == IntPtr.Zero ? null : BitmapToDataUrl(info.ColorBitmap);
         }
         finally
         {
@@ -254,12 +258,78 @@ internal static unsafe partial class ShellIcon
         }
     }
 
+    private static string? BitmapToDataUrl(IntPtr source)
+    {
+        if (GetObject(source, Marshal.SizeOf<Bitmap>(), out var bitmap) == 0)
+            return null;
+
+        var width = bitmap.Width;
+        var height = Math.Abs(bitmap.Height);
+        if (width <= 0 || height <= 0 || width > 256 || height > 256)
+            return null;
+
+        var header = new BitmapInfoHeader
+        {
+            Size = (uint)Marshal.SizeOf<BitmapInfoHeader>(),
+            Width = width,
+            Height = -height, // top-down rows
+            Planes = 1,
+            BitCount = 32,
+            Compression = BiRgb
+        };
+
+        var pixels = new byte[width * height * 4];
+        var dc = GetDC(IntPtr.Zero);
+
+        if (dc == IntPtr.Zero)
+            return null;
+
+        try
+        {
+            fixed (byte* buffer = pixels)
+                if (GetDIBits(dc, source, 0, (uint)height, buffer, ref header, DibRgbColors) == 0)
+                    return null;
+        }
+        finally
+        {
+            ReleaseDC(IntPtr.Zero, dc);
+        }
+
+        // The shell stores BGRA; icons drawn without alpha come back fully transparent.
+        var hasAlpha = false;
+        for (var index = 3; index < pixels.Length; index += 4)
+            if (pixels[index] != 0)
+            {
+                hasAlpha = true;
+                break;
+            }
+
+        for (var index = 0; index < pixels.Length; index += 4)
+        {
+            (pixels[index], pixels[index + 2]) = (pixels[index + 2], pixels[index]);
+            if (!hasAlpha)
+                pixels[index + 3] = 0xFF;
+        }
+
+        return $"data:image/png;base64,{Base64.EncodeToString(Png.Encode(width, height, pixels))}";
+    }
+
     [LibraryImport("shell32.dll", EntryPoint = "SHGetFileInfoW", StringMarshalling = StringMarshalling.Utf16)]
     private static partial IntPtr ShellGetFileInfo(string path, uint attributes, ref ShellFileInfo info, uint size,
         uint flags);
 
     [LibraryImport("shell32.dll")]
     private static partial int SHGetImageList(int imageList, in Guid riid, out IntPtr list);
+
+    [LibraryImport("shell32.dll", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial int SHCreateItemFromParsingName(string path, IntPtr bindContext, in Guid riid, out IntPtr item);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeSize
+    {
+        public int Width;
+        public int Height;
+    }
 
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
