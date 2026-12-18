@@ -608,7 +608,7 @@ import{Ct as e,D as t,Dt as n,Et as r,F as i,G as a,H as o,J as s,K as c,Lt as l
 `,Un=v.span`
     display: block;
     height: 100%;
-    opacity: 0.3;
+    opacity: 0.14;
     transition: width 130ms ease, background 130ms ease;
     -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 70%, transparent 100%);
     mask-image: linear-gradient(90deg, #000 0%, #000 70%, transparent 100%);

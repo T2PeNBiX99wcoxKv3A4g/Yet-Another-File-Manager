@@ -711,7 +711,7 @@ import{$ as e,Ct as t,D as n,Dt as r,F as i,H as a,Tt as o,_n as s,a as c,bn as 
 `,Tn=m.span`
     display: block;
     height: 100%;
-    opacity: 0.3;
+    opacity: 0.14;
     transition: width 130ms ease, background 130ms ease;
     -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 70%, transparent 100%);
     mask-image: linear-gradient(90deg, #000 0%, #000 70%, transparent 100%);
