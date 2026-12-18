@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.94.2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.94.1..v0.94.2) - 2026-12-18
+
+### 🐛 Bug Fixes
+
+- *(ui)* Use 20px title-bar icon - ([6a1f711](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/6a1f711e38c78c22eb2f59a2b47fbb079557ad0c))
+- *(ui)* Reduce title-bar icon size - ([b4b8b6c](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/b4b8b6cf6e7c09286e32f8a34d79b4796bcebb14))
+
+### 📚 Documentation
+
+- Refresh README screenshots - ([cfe1408](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/cfe14083362fa9cb22d72c926bbc3f79bc24f8b6))
+- Refresh README screenshots - ([7077f25](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/7077f255ca48bfc3ee269c3ffd48dc5af6a86321))
+- Refresh README screenshots - ([c618d5f](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/c618d5f3e577ba50d5a519019f73a9410e5748b8))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([560bcb4](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/560bcb4ad91aeeb949fe12ef2d023b36df6c2b86))
+
+
 ## [0.94.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.94.0..v0.94.1) - 2026-12-18
 
 ### 🐛 Bug Fixes
