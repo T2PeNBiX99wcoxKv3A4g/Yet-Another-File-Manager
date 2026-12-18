@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.93.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.92.1..v0.93.0) - 2026-12-18
+
+### ⛰️  Features
+
+- Show the running app in in-use badges - ([1f78384](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/1f783848f23ca0a6d7b837087f97abe27f5516d5))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([fa1231d](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/fa1231d5c2a48b6041e8853c3e28d2fdfd6e32a3))
+
+
 ## [0.92.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.92.0..v0.92.1) - 2026-12-18
 
 ### 🐛 Bug Fixes
