@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.90.3](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.90.2..v0.90.3) - 2026-12-18
+
+### 🐛 Bug Fixes
+
+- Serialize archive create options with source generator - ([b47fe7f](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/b47fe7f45b3d3ea28184d3369b03dd95eae07090))
+
+### ⚡ Performance
+
+- Batch archive adds and tighten native interop - ([f0f79ad](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/f0f79ad084a308e33313974f7a087c18226ab6bf))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([cff20b0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/cff20b0a9bf3518c189c4ed16ee543550b831d74))
+
+
 ## [0.90.2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.90.1..v0.90.2) - 2026-12-18
 
 ### ⚡ Performance
