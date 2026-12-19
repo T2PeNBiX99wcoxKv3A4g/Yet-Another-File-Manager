@@ -493,8 +493,10 @@ internal partial class FileSystemService : INativeMessageHandler
                 try
                 {
                     var failedIds = new List<string>();
+                    var restoredTo = new List<string>();
                     var done = await RecycleBin.RestoreManyAsync(ids,
-                        (count, _) => TaskCenter.Instance.Progress(taskId, count, 0), token, failedIds);
+                        (count, _) => TaskCenter.Instance.Progress(taskId, count, 0), token, failedIds,
+                        restoredTo);
 
                     var elevatedIds = failedIds.Where(RecycleBin.ShouldRetryRestoreElevated).ToList();
                     if (elevatedIds.Count > 0 && OperatingSystem.IsWindows() && !ElevatedOperation.IsHelper)
@@ -504,6 +506,9 @@ internal partial class FileSystemService : INativeMessageHandler
                             done += elevatedIds.Count;
                         else if (elevated.Failed is { } stillFailed)
                             done += elevatedIds.Count - stillFailed.Length;
+
+                        if (elevated.Restored is { Length: > 0 } elevatedPaths)
+                            restoredTo.AddRange(elevatedPaths);
 
                         done = Math.Min(done, ids.Count);
                         RecycleBin.Invalidate();
@@ -518,7 +523,7 @@ internal partial class FileSystemService : INativeMessageHandler
                         TaskCenter.Instance.Fail(taskId, Localization.Get("some_items_could_not_be_restored"));
 
                     return context.Reply("fs.recycle.restoreMany.result",
-                        new RecycleBatchPayload(done == ids.Count, done));
+                        new RecycleBatchPayload(done == ids.Count, done, RestoredTo: restoredTo));
                 }
                 catch (OperationCanceledException)
                 {

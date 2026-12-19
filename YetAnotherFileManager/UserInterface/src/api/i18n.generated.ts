@@ -862,6 +862,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "restore": true;
         "restored_done_of_1_item": true;
         "restored_done_of_total_items": true;
+        "restored_to_a_different_location": true;
         "restore_defaults": true;
         "restore_default_panels": true;
         "restore_section_to_its_defaults": true;

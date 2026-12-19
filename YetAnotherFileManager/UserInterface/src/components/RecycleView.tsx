@@ -46,7 +46,7 @@ import {MetaTag, Pill, Spinner} from "../ui/atoms";
 import {onPing} from "../api/notifications";
 import {matchesName} from "../find";
 import {type PageFind, useTextSearch} from "../ui/textSearch";
-import {formatBytes, formatDate, errorText, plural} from "../utils/format";
+import {formatBytes, formatDate, errorText, plural, samePath} from "../utils/format";
 import {copyText} from "../utils/clipboard";
 import {groupEntries, GridRules, PreviewKindRules} from "../ui/grouping";
 import {useImageStrip, useStripPresence} from "../ui/imageStrip";
@@ -475,8 +475,20 @@ export function RecycleView({
         if (ids.length === 0) return;
 
         setBusy(true);
+        setAdminNotice(null);
         try {
+            const originals = allRows
+                .filter((entry) => ids.includes(entry.id))
+                .map((entry) => entry.originalPath);
             const result = await restoreRecycleEntries(ids);
+
+            // A foreign-profile restore can land somewhere other than the original folder. Say
+            // exactly where it went instead of leaving the item apparently missing.
+            const moved = (result.restoredTo ?? [])
+                .filter((path) => !originals.some((original) => samePath(original, path)));
+            if (moved.length > 0)
+                setAdminNotice(t("restored_to_a_different_location", {paths: moved.join("\n")}));
+
             if (!result.ok && !result.cancelled)
                 await showMessage(plural(t, ids.length, "restored_done_of_1_item", "restored_done_of_total_items", {
                     done: result.done,
@@ -494,7 +506,7 @@ export function RecycleView({
         } finally {
             setBusy(false);
         }
-    }, [reload, t, view]);
+    }, [allRows, reload, t, view]);
 
     const restoreSelected = useCallback(async () => {
         await restoreEntries(removable.map((entry) => entry.id));

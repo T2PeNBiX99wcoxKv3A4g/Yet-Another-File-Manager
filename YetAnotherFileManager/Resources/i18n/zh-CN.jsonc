@@ -1225,5 +1225,6 @@
   "ssh_invalid_connection": "SSH 连接设置无效：{error}",
   "elevation_was_declined_nothing_was_removed": "已取消管理员权限提升，未移除任何项目。",
   "elevation_was_declined_protected_items_were_not_read": "已取消管理员权限提升，未读取受保护的项目。",
-  "the_elevated_helper_could_not_produce_a_report_try_again": "提升权限的辅助程序无法生成报告，请重试。"
+  "the_elevated_helper_could_not_produce_a_report_try_again": "提升权限的辅助程序无法生成报告，请重试。",
+  "restored_to_a_different_location": "已还原到其他位置：\n{paths}"
 }

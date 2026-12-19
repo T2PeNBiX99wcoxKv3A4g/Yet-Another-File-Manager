@@ -829,7 +829,8 @@ internal sealed record RecycleBatchPayload(
     string? Token = null,
     IReadOnlyList<ProtectedHit>? Protected = null,
     int DelaySeconds = 0,
-    bool Cancelled = false);
+    bool Cancelled = false,
+    IReadOnlyList<string>? RestoredTo = null);
 
 /// <summary>A tag the app has seen, for the Settings tag manager.</summary>
 internal sealed record TagCatalogEntry(string Id, string Name, string? Color, int Folders);

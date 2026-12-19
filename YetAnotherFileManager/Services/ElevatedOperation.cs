@@ -375,18 +375,25 @@ internal static class ElevatedOperation
                 try
                 {
                     var failed = new List<string>();
+                    var restored = new List<string>();
 
                     foreach (var id in request.Paths)
                     {
                         token.ThrowIfCancellationRequested();
 
-                        if (!RecycleBin.Restore(id))
+                        if (RecycleBin.RestoreTo(id, out var destination))
+                        {
+                            if (destination is { Length: > 0 })
+                                restored.Add(destination);
+                        }
+                        else
                             failed.Add(id);
                     }
 
                     return failed.Count == 0
-                        ? new(true, null, [], null)
-                        : new(false, "Windows could not restore the deleted items.", [], null, [.. failed]);
+                        ? new(true, null, [], null, Restored: [.. restored])
+                        : new(false, "Windows could not restore the deleted items.", [], null,
+                            Failed: [.. failed], Restored: [.. restored]);
                 }
                 finally
                 {

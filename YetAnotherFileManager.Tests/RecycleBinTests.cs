@@ -31,6 +31,19 @@ public sealed class RecycleBinTests : IDisposable
     }
 
     [Fact]
+    public void Restore_reports_the_folder_it_landed_in()
+    {
+        var path = CreateFile("restored-report.txt");
+        var entry = Recycle(path);
+
+        Assert.NotNull(entry);
+        Assert.True(RecycleBin.RestoreTo(entry.Id, out var target));
+        Assert.NotNull(target);
+        Assert.Equal(Path.GetFullPath(path), Path.GetFullPath(target));
+        Assert.True(File.Exists(target));
+    }
+
+    [Fact]
     public void A_read_only_file_does_not_stop_the_delete()
     {
         var path = Path.Combine(_root, "read-only");

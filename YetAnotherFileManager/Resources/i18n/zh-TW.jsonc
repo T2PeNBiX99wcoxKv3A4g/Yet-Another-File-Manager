@@ -1225,5 +1225,6 @@
   "ssh_invalid_connection": "SSH 連線設定無效：{error}",
   "elevation_was_declined_nothing_was_removed": "已取消系統管理員權限提升，未移除任何項目。",
   "elevation_was_declined_protected_items_were_not_read": "已取消系統管理員權限提升，未讀取受保護的項目。",
-  "the_elevated_helper_could_not_produce_a_report_try_again": "提高權限的輔助程式無法產生報告，請再試一次。"
+  "the_elevated_helper_could_not_produce_a_report_try_again": "提高權限的輔助程式無法產生報告，請再試一次。",
+  "restored_to_a_different_location": "已還原到其他位置：\n{paths}"
 }

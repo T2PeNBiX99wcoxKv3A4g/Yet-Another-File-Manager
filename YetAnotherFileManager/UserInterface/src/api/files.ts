@@ -1043,10 +1043,20 @@ export async function deleteRecycleEntry(id: string): Promise<void> {
 }
 
 /** Restores several entries at once; `done` is how many actually went back. */
-export async function restoreRecycleEntries(ids: string[]): Promise<{ ok: boolean; done: number; cancelled?: boolean }> {
+export async function restoreRecycleEntries(ids: string[]): Promise<{
+    ok: boolean;
+    done: number;
+    cancelled?: boolean;
+    restoredTo?: string[];
+}> {
     if (!Native.available || ids.length === 0) return {ok: false, done: 0};
 
-    return await Native.request<{ ok: boolean; done: number; cancelled?: boolean }>("fs.recycle.restoreMany", {ids});
+    return await Native.request<{
+        ok: boolean;
+        done: number;
+        cancelled?: boolean;
+        restoredTo?: string[];
+    }>("fs.recycle.restoreMany", {ids});
 }
 
 /** Permanently deletes several entries at once. */

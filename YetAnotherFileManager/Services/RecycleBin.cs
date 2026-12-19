@@ -325,14 +325,22 @@ internal static class RecycleBin
     ///     Puts one entry back at its original path. Returns false when the stored content is gone
     ///     or the original folder no longer exists.
     /// </summary>
-    public static bool Restore(string id)
+    public static bool Restore(string id) => RestoreTo(id, out _);
+
+    /// <summary>
+    ///     Puts one entry back at its target path and answers where it landed; null when the stored
+    ///     content is gone or the target folder cannot be used.
+    /// </summary>
+    internal static bool RestoreTo(string id, out string? destination)
     {
+        string? target = null;
         var restored = false;
         try
         {
-            restored = OperatingSystem.IsWindows()
+            target = OperatingSystem.IsWindows()
                 ? RestoreWindows(id)
-                : OperatingSystem.IsLinux() && RestoreUnix(id);
+                : OperatingSystem.IsLinux() ? RestoreUnix(id) : null;
+            restored = target is not null;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -346,6 +354,7 @@ internal static class RecycleBin
             Invalidate();
         }
 
+        destination = restored ? target : null;
         return restored;
     }
 
@@ -796,9 +805,16 @@ internal static class RecycleBin
         RestoreManyAsync(ids, null, cancellationToken);
 
     public static Task<int> RestoreManyAsync(IReadOnlyList<string> ids, Action<int, int>? progress,
-        CancellationToken cancellationToken = default, List<string>? failedIds = null) =>
-        Task.Run(() => RunMany(ids, (id, _) => (Restore(id), 0L, 0L), progress, cancellationToken, failedIds, null),
-            cancellationToken);
+        CancellationToken cancellationToken = default, List<string>? failedIds = null,
+        List<string>? restoredPaths = null) =>
+        Task.Run(() => RunMany(ids, (id, _) =>
+        {
+            var ok = RestoreTo(id, out var destination);
+            if (ok && destination is { Length: > 0 })
+                restoredPaths?.Add(destination);
+
+            return (ok, 0L, 0L);
+        }, progress, cancellationToken, failedIds, null), cancellationToken);
 
     /// <summary>Permanently deletes several entries; answers how many succeeded.</summary>
     public static Task<int> DeleteManyAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken = default) =>
@@ -1407,24 +1423,24 @@ internal static class RecycleBin
     }
 
     [SupportedOSPlatform("windows")]
-    private static bool RestoreWindows(string infoPath)
+    private static string? RestoreWindows(string infoPath)
     {
         // Content whose record is gone has no original path to go back to.
         if (Path.GetFileName(infoPath).StartsWith("$R", StringComparison.Ordinal))
-            return false;
+            return null;
 
         // Another profile's files and record need the administrator token; the caller retries the
         // whole entry in the elevated helper instead of moving content and then failing on ACLs.
         var otherProfile = IsOtherProfile(infoPath);
         if (otherProfile && !ElevatedOperation.IsHelper)
-            return false;
+            return null;
 
         if (ReadWindowsOriginalPath(infoPath) is not { Length: > 0 } original)
-            return false;
+            return null;
 
         var content = ContentPath(infoPath);
         if (!Directory.Exists(content) && !File.Exists(content))
-            return false;
+            return null;
 
         var currentHome = RestoreContext?.Home is { Length: > 0 } requestedHome
             ? requestedHome
@@ -1433,20 +1449,20 @@ internal static class RecycleBin
             ? OtherProfileRestoreTarget(original, currentHome)
             : UniqueTarget(original);
         if (Path.GetDirectoryName(target) is not { } folder)
-            return false;
+            return null;
 
         if (otherProfile)
         {
             var sharedLocation = string.Equals(Path.GetFullPath(target), Path.GetFullPath(original),
                 StringComparison.OrdinalIgnoreCase);
             if (sharedLocation && !Directory.Exists(folder))
-                return false;
+                return null;
             if (!sharedLocation)
                 Directory.CreateDirectory(folder);
         }
         else if (!Directory.Exists(folder))
         {
-            return false;
+            return null;
         }
 
         target = UniqueTarget(target);
@@ -1461,7 +1477,7 @@ internal static class RecycleBin
         else
         {
             if (!FileTransfer.CopyToAsync(content, target, CancellationToken.None).GetAwaiter().GetResult())
-                return false;
+                return null;
 
             if (!TreeRemoval.Run(content, CancellationToken.None, directory ? -1 : 1))
             {
@@ -1472,14 +1488,14 @@ internal static class RecycleBin
                     else
                         File.Delete(target);
                 });
-                return false;
+                return null;
             }
         }
 
         if (!TreeRemoval.Run(infoPath, CancellationToken.None, 1))
             throw new IOException($"{Path.GetFileName(infoPath)} could not be removed after restoring");
 
-        return true;
+        return target;
     }
 
     [SupportedOSPlatform("windows")]
@@ -1754,23 +1770,23 @@ internal static class RecycleBin
     }
 
     [SupportedOSPlatform("linux")]
-    private static bool RestoreUnix(string infoPath)
+    private static string? RestoreUnix(string infoPath)
     {
         // Content whose record is gone has no original path to go back to.
         if (IsUnixContent(infoPath) || StoredPathName(Path.GetFileName(infoPath)) is null)
-            return false;
+            return null;
 
         var original = ReadTrashInfoPath(infoPath);
         if (string.IsNullOrWhiteSpace(original))
-            return false;
+            return null;
 
         var stored = StoredPath(new(infoPath), TrashFilesRoot(infoPath));
         if (!Directory.Exists(stored) && !File.Exists(stored))
-            return false;
+            return null;
 
         var target = UniqueTarget(original);
         if (Path.GetDirectoryName(target) is not { } folder || !Directory.Exists(folder))
-            return false;
+            return null;
 
         if (Directory.Exists(stored))
             Directory.Move(stored, target);
@@ -1778,7 +1794,7 @@ internal static class RecycleBin
             File.Move(stored, target);
 
         File.Delete(infoPath);
-        return true;
+        return target;
     }
 
     [SupportedOSPlatform("linux")]

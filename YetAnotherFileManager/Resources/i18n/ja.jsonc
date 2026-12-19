@@ -1225,5 +1225,6 @@
   "ssh_invalid_connection": "SSH 接続設定が無効です: {error}",
   "elevation_was_declined_nothing_was_removed": "昇格が拒否されたため、何も削除されませんでした。",
   "elevation_was_declined_protected_items_were_not_read": "昇格が拒否されたため、保護された項目は読み取られませんでした。",
-  "the_elevated_helper_could_not_produce_a_report_try_again": "昇格したヘルパーはレポートを作成できませんでした。もう一度お試しください。"
+  "the_elevated_helper_could_not_produce_a_report_try_again": "昇格したヘルパーはレポートを作成できませんでした。もう一度お試しください。",
+  "restored_to_a_different_location": "別の場所に復元しました:\n{paths}"
 }
