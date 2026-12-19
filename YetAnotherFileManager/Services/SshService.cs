@@ -158,7 +158,8 @@ internal partial class SshService
             {
                 var remote = SshLocation.Resolve(request.Path, session.HomePath);
                 var entries = BuildBrowseEntries(profile.Id, remote, session.HomePath,
-                    await transport.ListDirectoryAsync(remote, token), FileVisibility.ShowHidden);
+                    await transport.ListDirectoryAsync(remote, token), FileVisibility.ShowHidden,
+                    DotfileRules.SettingEnabled);
 
                 var signature = DirectoryIndex.SignatureOf(entries);
                 var unchanged = ShareService.StillHolds(request.Since, signature);
@@ -227,32 +228,50 @@ internal partial class SshService
     }
 
     /// <summary>
-    ///     A POSIX-style home path (for example <c>/home/me</c>) identifies a Unix-like remote, where
-    ///     dot-names are hidden the way Linux treats them; a Windows drive path does not.
+    ///     A drive-letter home path (for example <c>C:/Users/me</c>, sometimes spelled
+    ///     <c>/C:/Users/me</c> by an SFTP server) identifies a Windows remote.
     /// </summary>
-    internal static bool RemoteHidesDotfiles(string? homePath)
+    internal static bool RemoteLooksWindows(string? homePath)
     {
-        if (string.IsNullOrWhiteSpace(homePath) || !homePath.StartsWith('/'))
+        if (string.IsNullOrWhiteSpace(homePath))
             return false;
 
-        // Some Windows SFTP servers spell a drive as /C:/Users/name; that is not a Unix remote.
-        return !(homePath.Length > 2 && char.IsAsciiLetter(homePath[1]) && homePath[2] == ':');
+        var path = homePath.Replace('\\', '/');
+        if (path.Length >= 2 && char.IsAsciiLetter(path[0]) && path[1] == ':')
+            return true;
+
+        return path.Length > 2 && path[0] == '/' && char.IsAsciiLetter(path[1]) && path[2] == ':';
+    }
+
+    /// <summary>
+    ///     A POSIX home path identifies a Unix-like remote, where dot-names are always hidden.
+    ///     A Windows remote follows the app's own "treat dotfiles as hidden" setting instead.
+    /// </summary>
+    internal static bool RemoteHidesDotfiles(string? homePath, bool hideDotfilesSetting)
+    {
+        if (string.IsNullOrWhiteSpace(homePath))
+            return false;
+
+        if (RemoteLooksWindows(homePath))
+            return hideDotfilesSetting;
+
+        return homePath.StartsWith('/');
     }
 
     /// <summary>
     ///     Builds the rows of one remote folder and applies the hidden-files filter. A Unix-like
-    ///     remote marks dot-names hidden and hides them unless the app's Show hidden files switch is
-    ///     on, so Ctrl+H and the view menu work inside SSH folders too.
+    ///     remote marks dot-names hidden; a Windows remote applies the app's dotfile setting and
+    ///     any hidden flag the transport could read. Hidden rows appear when Show hidden files is on.
     /// </summary>
     internal static List<FileEntry> BuildBrowseEntries(string connectionId, string remote, string homePath,
-        IEnumerable<SshRemoteItem> files, bool showHidden)
+        IEnumerable<SshRemoteItem> files, bool showHidden, bool hideDotfilesSetting)
     {
-        var dotfilesHidden = RemoteHidesDotfiles(homePath);
+        var dotfilesHidden = RemoteHidesDotfiles(homePath, hideDotfilesSetting);
         var entries = new List<FileEntry>();
 
         foreach (var file in files)
         {
-            var hidden = dotfilesHidden && file.Name.StartsWith('.');
+            var hidden = file.IsHidden || dotfilesHidden && file.Name.StartsWith('.');
             if (hidden && !showHidden)
                 continue;
 

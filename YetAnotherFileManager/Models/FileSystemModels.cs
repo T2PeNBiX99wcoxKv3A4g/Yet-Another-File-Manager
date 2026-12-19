@@ -102,4 +102,5 @@ public sealed record RecycleEntry(
     bool Removable,
     string ContentPath,
     bool HasContent,
-    bool IsHidden = false);
+    bool IsHidden = false,
+    string? OwnerName = null);

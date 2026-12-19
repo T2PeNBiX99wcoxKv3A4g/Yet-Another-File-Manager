@@ -240,8 +240,14 @@ internal static class DataPlane
     /// <summary>The recycle bin, including the leftovers only an elevated run can see.</summary>
     private static async Task<PhotinoResourceResponse> RecycleAsync(QueryValues query, QueryValues request)
     {
-        var includeOrphans = query["orphans"] == "1";
-        var etag = RecycleBin.IsWatching ? $"\"r{RecycleBin.Version}\"" : null;
+        var mode = query["mode"].Trim().ToLowerInvariant() switch
+        {
+            "all" => RecycleListing.AllAccounts,
+            "orphans" => RecycleListing.Orphans,
+            "current" => RecycleListing.Current,
+            _ => query["orphans"] == "1" ? RecycleListing.Orphans : RecycleListing.Current
+        };
+        var etag = RecycleBin.IsWatching ? $"\"r{RecycleBin.Version}-{mode}\"" : null;
 
         if (etag is not null && request["If-None-Match"].Contains(etag, StringComparison.Ordinal))
             return new PhotinoResourceResponse
@@ -250,7 +256,7 @@ internal static class DataPlane
                 Headers = $"ETag: {etag}\r\nCache-Control: no-cache"
             };
 
-        var entries = await RecycleBin.ListAsync(includeOrphans, CancellationToken.None);
+        var entries = await RecycleBin.ListAsync(mode, CancellationToken.None);
 
         var block = new DataBlock(RecycleKind)
             .Text("id")
@@ -258,6 +264,7 @@ internal static class DataPlane
             .Text("originalPath")
             .Text("owner")
             .Text("contentPath")
+            .Text("ownerName")
             .Number("size")
             .Number("deleted")
             .Number("isDirectory")
@@ -273,7 +280,8 @@ internal static class DataPlane
                     entry.Name,
                     entry.OriginalPath,
                     entry.Owner ?? "",
-                    entry.ContentPath
+                    entry.ContentPath,
+                    entry.OwnerName ?? ""
                 ],
                 entry.Size,
                 entry.Deleted,

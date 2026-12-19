@@ -4025,32 +4025,30 @@ export function SettingsView({
                                 </Toggle>
                             </RowEnd>
                         </Row>
+                        <Row>
+                            <RowText>
+                                <Label>{t("treat_dotfiles_as_hidden")}</Label>
+                                <Note>{t("hide_files_and_folders_whose_names_start_with_a_dot")}</Note>
+                            </RowText>
+                            <RowEnd>
+                                <Toggle
+                                    $on={settings?.hideDotfiles ?? configDefaults().hideDotfiles}
+                                    disabled={!settings}
+                                    onClick={() => void update({
+                                        hideDotfiles: !(settings?.hideDotfiles ?? configDefaults().hideDotfiles),
+                                    })}
+                                    title={t("treat_dotfiles_as_hidden")}
+                                    type="button"
+                                >
+                                    <Knob/>
+                                </Toggle>
+                            </RowEnd>
+                        </Row>
                         {isWindows && (
-                            <>
-                                <Row>
-                                    <RowText>
-                                        <Label>{t("treat_dotfiles_as_hidden")}</Label>
-                                        <Note>{t("hide_files_and_folders_whose_names_start_with_a_dot")}</Note>
-                                    </RowText>
-                                    <RowEnd>
-                                        <Toggle
-                                            $on={settings?.hideDotfiles ?? configDefaults().hideDotfiles}
-                                            disabled={!settings}
-                                            onClick={() => void update({
-                                                hideDotfiles: !(settings?.hideDotfiles ?? configDefaults().hideDotfiles),
-                                            })}
-                                            title={t("treat_dotfiles_as_hidden")}
-                                            type="button"
-                                        >
-                                            <Knob/>
-                                        </Toggle>
-                                    </RowEnd>
-                                </Row>
-                                <Row>
-                                    <Label>{t("protected_operating_system_files")}</Label>
-                                    <Value>{describe(t, visibility?.showSystem)}</Value>
-                                </Row>
-                            </>
+                            <Row>
+                                <Label>{t("protected_operating_system_files")}</Label>
+                                <Value>{describe(t, visibility?.showSystem)}</Value>
+                            </Row>
                         )}
                     </Rows>
                     {isWindows && (

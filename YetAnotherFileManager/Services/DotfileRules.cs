@@ -7,10 +7,12 @@ namespace YetAnotherFileManager.Services;
 /// </summary>
 internal static class DotfileRules
 {
+    /// <summary>Whether the shared Windows/dotfile option is switched on.</summary>
+    public static bool SettingEnabled => SettingsService.Instance.Current.HideDotfiles == true;
+
     /// <summary>Whether this platform and the user's saved setting ask for dotfiles to be hidden.</summary>
     public static bool TreatedAsHidden =>
-        OperatingSystem.IsLinux()
-        || OperatingSystem.IsWindows() && SettingsService.Instance.Current.HideDotfiles == true;
+        OperatingSystem.IsLinux() || OperatingSystem.IsWindows() && SettingEnabled;
 
     /// <summary>True when the name is a dotfile and the given dotfile-hiding switch is on.</summary>
     public static bool IsHidden(string? name, bool enabled) =>

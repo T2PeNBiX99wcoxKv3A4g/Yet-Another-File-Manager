@@ -27,6 +27,21 @@ internal sealed record RecycleProgress(
     long FilesDone = 0,
     long FilesTotal = 0);
 
+internal enum RecycleListing
+{
+    /// <summary>The current account's complete recycle bin records.</summary>
+    Current,
+
+    /// <summary>Complete recycle bin records from every profile folder.</summary>
+    AllAccounts,
+
+    /// <summary>Only leftovers: a record without content or content without a record.</summary>
+    Orphans,
+
+    /// <summary>Every entry from every profile, leftovers included; used by operations that look up ids.</summary>
+    All
+}
+
 internal static class RecycleBin
 {
     private const int MaxPathChars = 32 * 1024;
@@ -54,21 +69,30 @@ internal static class RecycleBin
         Try.Run(() => WindowsIdentity.GetCurrent().User?.Value).GetOrNull();
 
     public static IReadOnlyList<RecycleEntry> List(bool includeOrphans = false,
+        CancellationToken cancellationToken = default) =>
+        List(includeOrphans ? RecycleListing.All : RecycleListing.Current, cancellationToken);
+
+    public static IReadOnlyList<RecycleEntry> List(RecycleListing listing,
         CancellationToken cancellationToken = default)
     {
         var entries = OperatingSystem.IsWindows()
-            ? ListWindows(includeOrphans, cancellationToken)
+            ? ListWindows(listing, cancellationToken)
             : OperatingSystem.IsLinux()
-                ? ListUnix(includeOrphans, cancellationToken)
+                ? ListUnix(listing, cancellationToken)
                 : [];
 
-        return [.. VisibleEntries(entries).OrderByDescending(entry => entry.Deleted)];
+        IEnumerable<RecycleEntry> scoped = listing switch
+        {
+            RecycleListing.Orphans => entries.Where(entry => entry.IsOrphan),
+            RecycleListing.AllAccounts => entries.Where(entry => !entry.IsOrphan),
+            _ => entries
+        };
+
+        return [.. scoped.Select(WithOwnerName).OrderByDescending(entry => entry.Deleted)];
     }
 
     /// <summary>
-    ///     The rows the app lists: this account's entries and every orphan. Another profile's normal
-    ///     recycle record is neither restorable nor deletable here and is not an orphan, so it is
-    ///     not shown in the orphan cleanup view (otherwise clearing orphans can never empty it).
+    ///     The rows the app lists: this account's entries and every orphan.
     /// </summary>
     internal static List<RecycleEntry> VisibleEntries(IEnumerable<RecycleEntry> entries) =>
         entries.Where(entry => entry.Removable || entry.IsOrphan).ToList();
@@ -77,8 +101,32 @@ internal static class RecycleBin
     internal static List<RecycleEntry> OrphanEntries(IEnumerable<RecycleEntry> entries) =>
         entries.Where(entry => entry.IsOrphan).ToList();
 
+    private static readonly ConcurrentDictionary<string, string> OwnerNameCache = new(StringComparer.OrdinalIgnoreCase);
+
+    private static RecycleEntry WithOwnerName(RecycleEntry entry) =>
+        entry with { OwnerName = OwnerNameFor(entry.Owner) };
+
+    private static string OwnerNameFor(string? owner)
+    {
+        if (!OperatingSystem.IsWindows())
+            return string.IsNullOrWhiteSpace(owner) ? Environment.UserName : owner;
+
+        return WindowsOwnerNameFor(owner);
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static string WindowsOwnerNameFor(string? owner)
+    {
+        if (string.IsNullOrWhiteSpace(owner))
+            return OwnerNameCache.GetOrAdd("__current__", static _ =>
+                Try.Run(() => WindowsIdentity.GetCurrent().Name).GetOrElse(_ => Environment.UserName));
+
+        return OwnerNameCache.GetOrAdd(owner, static sid =>
+            Try.Run(() => new SecurityIdentifier(sid).Translate(typeof(NTAccount)).Value).GetOrElse(_ => sid));
+    }
+
     private static readonly Lock ListingGate = new();
-    private static readonly Dictionary<bool, (long Version, IReadOnlyList<RecycleEntry> Entries)> ListingCache = [];
+    private static readonly Dictionary<RecycleListing, (long Version, IReadOnlyList<RecycleEntry> Entries)> ListingCache = [];
     private static long _version;
     private static bool _watching;
 
@@ -102,24 +150,28 @@ internal static class RecycleBin
     ///     watcher is running, an unchanged bin answers from the cache instead of walking it again.
     /// </summary>
     public static Task<IReadOnlyList<RecycleEntry>> ListAsync(bool includeOrphans = false,
+        CancellationToken cancellationToken = default) =>
+        ListAsync(includeOrphans ? RecycleListing.All : RecycleListing.Current, cancellationToken);
+
+    public static Task<IReadOnlyList<RecycleEntry>> ListAsync(RecycleListing listing,
         CancellationToken cancellationToken = default)
     {
         if (_watching)
             EnsureWatching();
 
         lock (ListingGate)
-            if (_watching && ListingCache.TryGetValue(includeOrphans, out var cached) && cached.Version == _version)
+            if (_watching && ListingCache.TryGetValue(listing, out var cached) && cached.Version == _version)
                 return Task.FromResult(cached.Entries);
 
         return Task.Run(() =>
         {
             var version = _version;
-            var entries = List(includeOrphans, cancellationToken);
+            var entries = List(listing, cancellationToken);
 
             if (_watching)
                 lock (ListingGate)
                     if (version == _version)
-                        ListingCache[includeOrphans] = (version, entries);
+                        ListingCache[listing] = (version, entries);
 
             return entries;
         }, cancellationToken);
@@ -709,8 +761,8 @@ internal static class RecycleBin
         RestoreManyAsync(ids, null, cancellationToken);
 
     public static Task<int> RestoreManyAsync(IReadOnlyList<string> ids, Action<int, int>? progress,
-        CancellationToken cancellationToken = default) =>
-        Task.Run(() => RunMany(ids, (id, _) => (Restore(id), 0L, 0L), progress, cancellationToken, null, null),
+        CancellationToken cancellationToken = default, List<string>? failedIds = null) =>
+        Task.Run(() => RunMany(ids, (id, _) => (Restore(id), 0L, 0L), progress, cancellationToken, failedIds, null),
             cancellationToken);
 
     /// <summary>Permanently deletes several entries; answers how many succeeded.</summary>
@@ -791,10 +843,13 @@ internal static class RecycleBin
         Task.Run(() => PurgeOrphanMetadata(entries, cancellationToken), cancellationToken);
 
     [SupportedOSPlatform("windows")]
-    private static IEnumerable<RecycleEntry> ListWindows(bool includeOrphans, CancellationToken cancellationToken)
+    private static IEnumerable<RecycleEntry> ListWindows(RecycleListing listing, CancellationToken cancellationToken)
     {
         if (CurrentSid is not { Length: > 0 } sid)
             yield break;
+
+        var allProfiles = listing is RecycleListing.AllAccounts or RecycleListing.Orphans or RecycleListing.All;
+        var includeOrphans = listing is RecycleListing.Orphans or RecycleListing.All;
 
         foreach (var root in Drives())
         {
@@ -803,7 +858,7 @@ internal static class RecycleBin
             if (!IsReady(root))
                 continue;
 
-            foreach (var entry in ListWindowsDrive(root, sid, includeOrphans, cancellationToken))
+            foreach (var entry in ListWindowsDrive(root, sid, allProfiles, includeOrphans, cancellationToken))
                 yield return entry;
         }
     }
@@ -862,15 +917,15 @@ internal static class RecycleBin
     ///     this account normally cannot write there.
     /// </summary>
     [SupportedOSPlatform("windows")]
-    private static IReadOnlyList<RecycleEntry> ListWindowsDrive(string root, string sid, bool includeOrphans,
-        CancellationToken cancellationToken) =>
+    private static IReadOnlyList<RecycleEntry> ListWindowsDrive(string root, string sid, bool allProfiles,
+        bool includeOrphans, CancellationToken cancellationToken) =>
         Try.Run(() =>
         {
             var bin = new DirectoryInfo(Path.Combine(root, "$Recycle.Bin"));
             if (!bin.Exists)
                 return [];
 
-            var folders = includeOrphans
+            var folders = allProfiles
                 ? bin.EnumerateDirectories("*", Readable).ToList()
                 : [new(Path.Combine(bin.FullName, sid))];
 
@@ -1251,11 +1306,51 @@ internal static class RecycleBin
                 span[index] = (char)('A' + random.Next(26));
         });
 
+    /// <summary>Whether a Windows record lives in another profile's recycle bin folder.</summary>
+    [SupportedOSPlatform("windows")]
+    private static bool IsOtherProfile(string infoPath)
+    {
+        var owner = Path.GetFileName(Path.GetDirectoryName(infoPath));
+        return owner is { Length: > 0 }
+               && !string.Equals(owner, CurrentSid, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    ///     A folder outside another account's profile keeps its original location; a file from that
+    ///     profile's own tree is remapped into the current user's profile, falling back to Downloads.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    internal static string OtherProfileRestoreTarget(string original, string currentHome)
+    {
+        var normalized = original.Replace('/', '\\');
+        var parts = normalized.Split('\\', StringSplitOptions.RemoveEmptyEntries);
+
+        if (parts.Length >= 4 && parts[0].EndsWith(':') && parts[0].Length == 2
+            && parts[1].Equals("Users", StringComparison.OrdinalIgnoreCase))
+        {
+            var relative = string.Join('\\', parts.Skip(3));
+            if (relative.Length > 0)
+                return Path.Combine(currentHome, relative);
+        }
+
+        var name = Path.GetFileName(normalized.TrimEnd('\\'));
+        if (name.Length == 0)
+            name = "item";
+
+        return Path.Combine(currentHome, "Downloads", name);
+    }
+
     [SupportedOSPlatform("windows")]
     private static bool RestoreWindows(string infoPath)
     {
         // Content whose record is gone has no original path to go back to.
         if (Path.GetFileName(infoPath).StartsWith("$R", StringComparison.Ordinal))
+            return false;
+
+        // Another profile's files and record need the administrator token; the caller retries the
+        // whole entry in the elevated helper instead of moving content and then failing on ACLs.
+        var otherProfile = IsOtherProfile(infoPath);
+        if (otherProfile && !ElevatedOperation.IsHelper)
             return false;
 
         if (ReadWindowsOriginalPath(infoPath) is not { Length: > 0 } original)
@@ -1265,14 +1360,49 @@ internal static class RecycleBin
         if (!Directory.Exists(content) && !File.Exists(content))
             return false;
 
-        var target = UniqueTarget(original);
-        if (Path.GetDirectoryName(target) is not { } folder || !Directory.Exists(folder))
+        var target = otherProfile
+            ? OtherProfileRestoreTarget(original,
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))
+            : UniqueTarget(original);
+        if (Path.GetDirectoryName(target) is not { } folder)
             return false;
 
-        if (Directory.Exists(content))
-            Directory.Move(content, target);
+        if (otherProfile)
+            Directory.CreateDirectory(folder);
+        else if (!Directory.Exists(folder))
+            return false;
+
+        target = UniqueTarget(target);
+        var directory = Directory.Exists(content);
+        if (string.Equals(Path.GetPathRoot(content), Path.GetPathRoot(target), StringComparison.OrdinalIgnoreCase))
+        {
+            if (directory)
+                Directory.Move(content, target);
+            else
+                File.Move(content, target);
+        }
+        else if (directory)
+        {
+            // A recycle bin on another volume cannot rename a directory to the current profile.
+            var copied = FileTransfer.CopyQuietAsync(content, folder).GetAwaiter().GetResult();
+            if (copied is null || !Directory.Exists(copied))
+                return false;
+
+            if (!TreeRemoval.Run(content, CancellationToken.None, -1))
+            {
+                Try.Run(() => Directory.Delete(copied, true));
+                return false;
+            }
+        }
         else
-            File.Move(content, target);
+        {
+            File.Copy(content, target, false);
+            if (!TreeRemoval.Run(content, CancellationToken.None, 1))
+            {
+                Try.Run(() => File.Delete(target));
+                return false;
+            }
+        }
 
         File.Delete(infoPath);
         return true;
@@ -1350,10 +1480,16 @@ internal static class RecycleBin
     // ---- freedesktop.org trash ----
 
     [SupportedOSPlatform("linux")]
-    private static IEnumerable<RecycleEntry> ListUnix(bool includeOrphans, CancellationToken cancellationToken)
+    private static IEnumerable<RecycleEntry> ListUnix(RecycleListing listing, CancellationToken cancellationToken)
     {
+        var allProfiles = listing is RecycleListing.AllAccounts or RecycleListing.Orphans or RecycleListing.All;
+        var includeOrphans = listing is RecycleListing.Orphans or RecycleListing.All;
+
         foreach (var root in TrashRoots().Distinct(StringComparer.Ordinal))
         {
+            if (!allProfiles && !IsOwnTrashRoot(root))
+                continue;
+
             cancellationToken.ThrowIfCancellationRequested();
 
             foreach (var entry in ListTrashRoot(root, includeOrphans))

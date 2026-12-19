@@ -1,1 +1,0 @@
-import{gn as e,hn as t}from"./buttons-BdGfPVuI.js";import{t as n}from"./atoms-CCyGdX2b.js";var r=e();function i(){let e=t();return(0,r.jsx)(n,{title:e(`always_applies_to_every_folder`),children:e(`global`)})}export{i as t};

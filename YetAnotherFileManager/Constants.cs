@@ -40,6 +40,9 @@ public static class Constants
     /// <summary>Adds deletion to the elevated report run.</summary>
     public const string OrphansDeleteArgument = "--delete";
 
+    /// <summary>Reports every account's normal recycle bin records instead of only leftovers.</summary>
+    public const string AllAccountsArgument = "--all-accounts";
+
     /// <summary>
     ///     Elevated helper that toggles the NTFS case-sensitivity flag: <c>--case-sensitive path 1</c>.
     ///     Windows only allows the change with administrator rights.

@@ -113,8 +113,18 @@ internal partial class FileSystemService : INativeMessageHandler
                 return context.Reply("fs.drives.result", new FsDrivesPayload(await GetDrivesAsync()));
 
             case "fs.recycle":
-                return context.Reply("fs.recycle.result", new FsRecyclePayload(
-                    await RecycleBin.ListAsync(context.Payload<RecycleListRequest>()?.IncludeOrphans ?? false)));
+            {
+                var request = context.Payload<RecycleListRequest>();
+                var listing = request?.Mode?.Trim().ToLowerInvariant() switch
+                {
+                    "all" => RecycleListing.AllAccounts,
+                    "orphans" => RecycleListing.Orphans,
+                    "current" => RecycleListing.Current,
+                    _ => request?.IncludeOrphans == true ? RecycleListing.Orphans : RecycleListing.Current
+                };
+                return context.Reply("fs.recycle.result",
+                    new FsRecyclePayload(await RecycleBin.ListAsync(listing)));
+            }
 
             case "fs.visibility":
             {
@@ -272,11 +282,17 @@ internal partial class FileSystemService : INativeMessageHandler
             case "fs.recycle.restore":
             {
                 var taskId = TaskCenter.Instance.Start("restore", Localization.Get("restoring_from_the_recycle_bin"));
+                var id = context.Payload<RecycleRequest>()?.Id ?? "";
+                var restored = await RecycleBin.RestoreAsync(id);
 
-                var restored = await RecycleBin.RestoreAsync(context.Payload<RecycleRequest>()?.Id ?? "");
+                if (!restored && OperatingSystem.IsWindows() && !ElevatedOperation.IsHelper)
+                    restored = (await ElevatedOperation.RestoreRecycleAsync([id])).Ok;
 
                 if (restored)
+                {
+                    RecycleBin.Invalidate();
                     TaskCenter.Instance.Complete(taskId);
+                }
                 else
                     TaskCenter.Instance.Fail(taskId, Localization.Get("some_items_could_not_be_restored"));
 
@@ -443,6 +459,9 @@ internal partial class FileSystemService : INativeMessageHandler
                     if (!deleted && OperatingSystem.IsWindows() && !ElevatedOperation.IsHelper)
                         deleted = (await ElevatedOperation.DeleteRecycleAsync([id], null, token)).Ok;
 
+                    if (deleted)
+                        RecycleBin.Invalidate();
+
                     report(new RecycleProgress(deleted ? 1 : 0, 1, null, null));
 
                     if (deleted)
@@ -469,8 +488,19 @@ internal partial class FileSystemService : INativeMessageHandler
 
                 try
                 {
+                    var failedIds = new List<string>();
                     var done = await RecycleBin.RestoreManyAsync(ids,
-                        (count, _) => TaskCenter.Instance.Progress(taskId, count, 0), token);
+                        (count, _) => TaskCenter.Instance.Progress(taskId, count, 0), token, failedIds);
+
+                    if (failedIds.Count > 0 && OperatingSystem.IsWindows() && !ElevatedOperation.IsHelper)
+                    {
+                        var elevated = await ElevatedOperation.RestoreRecycleAsync([.. failedIds]);
+                        if (elevated.Ok)
+                            done = ids.Count;
+                    }
+
+                    if (done > 0)
+                        RecycleBin.Invalidate();
 
                     if (done == ids.Count)
                         TaskCenter.Instance.Complete(taskId);
@@ -535,7 +565,10 @@ internal partial class FileSystemService : INativeMessageHandler
                         }, token);
 
                         if (elevated.Ok)
+                        {
                             done = ids.Count;
+                            RecycleBin.Invalidate();
+                        }
                         else
                         {
                             var remaining = await RecycleBin.ListAsync(true, CancellationToken.None);
@@ -1802,7 +1835,11 @@ internal partial class FileSystemService : INativeMessageHandler
     {
         var taskId = TaskCenter.Instance.Start("operation", Localization.Get("scanning_the_recycle_bin"));
         var report = TempReportPath();
-        var started = await RunElevatedAsync(Constants.OrphansReportArgument, report);
+        var allAccounts = string.Equals(context.Payload<RecycleListRequest>()?.Mode, "all",
+            StringComparison.OrdinalIgnoreCase);
+        var started = allAccounts
+            ? await RunElevatedAsync(Constants.OrphansReportArgument, report, Constants.AllAccountsArgument)
+            : await RunElevatedAsync(Constants.OrphansReportArgument, report);
 
         if (!started)
         {

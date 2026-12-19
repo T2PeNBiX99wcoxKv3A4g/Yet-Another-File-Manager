@@ -292,6 +292,18 @@ public sealed class RecycleBinTests : IDisposable
 
             var listed = RecycleBin.List(true).Where(entry => tracked.Contains(entry.Id)).ToList();
 
+            var normalView = RecycleBin.List(RecycleListing.AllAccounts)
+                .Where(entry => tracked.Contains(entry.Id)).ToList();
+            Assert.Contains(normalView, entry => entry.Id == normal.Id);
+            Assert.DoesNotContain(normalView, entry => entry.IsOrphan);
+            Assert.All(normalView, entry => Assert.False(string.IsNullOrWhiteSpace(entry.OwnerName)));
+
+            var orphanView = RecycleBin.List(RecycleListing.Orphans)
+                .Where(entry => tracked.Contains(entry.Id)).ToList();
+            Assert.DoesNotContain(orphanView, entry => entry.Id == normal.Id);
+            Assert.Equal(3, orphanView.Count);
+            Assert.All(orphanView, entry => Assert.True(entry.IsOrphan));
+
             var removed = RecycleBin.PurgeOrphanMetadata(listed);
 
             Assert.Equal(3, removed);
@@ -340,6 +352,23 @@ public sealed class RecycleBinTests : IDisposable
         {
             Cleanup(IdOf(entry));
         }
+    }
+
+    [Fact]
+    public void Other_profiles_restore_into_the_current_user_profile()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var home = @"C:\Users\Current";
+        Assert.Equal(@"C:\Users\Current\Desktop\report.txt",
+            RecycleBin.OtherProfileRestoreTarget(@"C:\Users\Old\Desktop\report.txt", home));
+        Assert.Equal(@"C:\Users\Current\Documents\notes",
+            RecycleBin.OtherProfileRestoreTarget(@"D:\Users\Old\Documents\notes", home));
+        Assert.Equal(@"C:\Users\Current\Downloads\plugins",
+            RecycleBin.OtherProfileRestoreTarget(@"D:\steam\steamapps\plugins", home));
+        Assert.Equal(@"C:\Users\Current\Downloads\XBGHOST",
+            RecycleBin.OtherProfileRestoreTarget(@"E:\XBGHOST", home));
     }
 
     [Fact]

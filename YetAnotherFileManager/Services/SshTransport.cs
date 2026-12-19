@@ -2,7 +2,8 @@ using Renci.SshNet;
 
 namespace YetAnotherFileManager.Services;
 
-internal sealed record SshRemoteItem(string Name, bool IsDirectory, long Size, DateTime ModifiedUtc);
+internal sealed record SshRemoteItem(string Name, bool IsDirectory, long Size, DateTime ModifiedUtc,
+    bool IsHidden = false);
 
 /// <summary>What the SSH service needs from either built-in or system-SSH SFTP transport.</summary>
 internal interface ISshTransport : IDisposable

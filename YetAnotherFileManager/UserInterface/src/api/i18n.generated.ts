@@ -330,6 +330,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "empties_the_archive_as_it_unpacks_it_so_an_extraction_that_would_not_fit_beside_it_still_comes_out_only_for_zip_and_plain_tar_on_the_same_drive_and_off_by_default": true;
         "empty": true;
         "emptying_the_recycle_bin": true;
+        "empty_all_recycle_bins": true;
         "empty_the_bin": true;
         "empty_the_recycle_bin": true;
         "encrypted": true;
@@ -804,6 +805,9 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "recent_items": true;
         "record_missing": true;
         "recycle_bin": true;
+        "recycle_view_all": true;
+        "recycle_view_current": true;
+        "recycle_view_orphans": true;
         "red": true;
         "redo": true;
         "reduce_usage_in_background": true;

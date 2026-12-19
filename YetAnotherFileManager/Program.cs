@@ -815,17 +815,21 @@ internal static partial class Program
 
         try
         {
-            var entries = RecycleBin.OrphanEntries(await RecycleBin.ListAsync(true));
+            var allAccounts = args.Contains(Constants.AllAccountsArgument);
+            var listing = allAccounts ? RecycleListing.AllAccounts : RecycleListing.Orphans;
+            var entries = await RecycleBin.ListAsync(listing);
             var index = Array.IndexOf(args, Constants.OrphansReportArgument);
 
             if (args.Contains(Constants.OrphansDeleteArgument))
             {
-                var removed = await RecycleBin.PurgeOrphanMetadataAsync(entries);
+                var removed = allAccounts
+                    ? entries.Count(entry => RecycleBin.Delete(entry.Id))
+                    : await RecycleBin.PurgeOrphanMetadataAsync(entries);
                 Log.Information("Removed {Count} leftover recycle bin entries", removed);
 
                 // Report what is still there after the pass, so the window can name the exact paths
                 // that refused deletion instead of assuming success.
-                entries = RecycleBin.OrphanEntries(await RecycleBin.ListAsync(true));
+                entries = await RecycleBin.ListAsync(listing);
                 Log.Information("Remaining {Count} leftover recycle bin entries", entries.Count);
             }
 

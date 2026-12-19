@@ -428,7 +428,11 @@ export interface RecycleEntry {
     contentPath: string;
     /** The stored content carried the hidden attribute. */
     isHidden: boolean;
+    /** Resolved account name shown on the all-accounts badge, or null on the bridge fallback. */
+    ownerName?: string | null;
 }
+
+export type RecycleViewMode = "current" | "all" | "orphans";
 
 export interface GalleryEntry {
     path: string;
@@ -926,15 +930,15 @@ export async function listDrives(): Promise<Drive[]> {
 
 const RecycleCache = new Map<string, { etag: string; entries: RecycleEntry[] }>();
 
-/** What is currently in the recycle bin, newest first. */
-export async function listRecycle(includeOrphans = false): Promise<RecycleEntry[]> {
-    const key = includeOrphans ? "orphans" : "current";
+/** One recycle-bin view, newest first: current account, every account, or orphan leftovers. */
+export async function listRecycle(mode: RecycleViewMode = "current"): Promise<RecycleEntry[]> {
+    const key = mode;
     const cached = RecycleCache.get(key);
     const base = await dataBase();
 
     if (base) {
         try {
-            const response = await fetch(`${base}/recycle?orphans=${includeOrphans ? 1 : 0}`, {
+            const response = await fetch(`${base}/recycle?mode=${encodeURIComponent(mode)}`, {
                 cache: "no-cache",
                 headers: cached?.etag ? {"If-None-Match": cached.etag} : undefined,
             });
@@ -956,6 +960,7 @@ export async function listRecycle(includeOrphans = false): Promise<RecycleEntry[
                     isOrphan: Number(row.isOrphan) !== 0,
                     hasContent: Number(row.hasContent) !== 0,
                     owner: typeof row.owner === "string" && row.owner.length > 0 ? row.owner : null,
+                    ownerName: typeof row.ownerName === "string" && row.ownerName.length > 0 ? row.ownerName : null,
                     removable: Number(row.removable) !== 0,
                     contentPath: String(row.contentPath),
                     isHidden: Number(row.isHidden) !== 0,
@@ -969,7 +974,10 @@ export async function listRecycle(includeOrphans = false): Promise<RecycleEntry[
         }
     }
 
-    const data = await Native.request<{ entries: RecycleEntry[] }>("fs.recycle", {includeOrphans});
+    const data = await Native.request<{ entries: RecycleEntry[] }>("fs.recycle", {
+        includeOrphans: mode === "orphans",
+        mode,
+    });
     return data.entries;
 }
 
@@ -1059,14 +1067,16 @@ export async function showRecycleProperties(id: string): Promise<void> {
 }
 
 /**
- * Asks the elevated helper for every leftover record it can see. Windows shows a UAC prompt; when it
- * is declined the answer is marked cancelled and nothing is returned.
+ * Asks the elevated helper for one recycle-bin view's files, including the ones only an
+ * administrator can reach. Windows shows a UAC prompt; when it is declined the answer is marked
+ * cancelled and nothing is returned.
  */
-export async function listOrphansAsAdmin(): Promise<{ entries: RecycleEntry[]; cancelled: boolean; failed: boolean }> {
+export async function listRecycleAsAdmin(mode: "all" | "orphans" = "orphans"):
+    Promise<{ entries: RecycleEntry[]; cancelled: boolean; failed: boolean }> {
     if (!Native.available) return {entries: [], cancelled: true, failed: false};
 
     const data = await Native.request<{ entries: RecycleEntry[]; cancelled: boolean; failed: boolean }>(
-        "fs.recycle.admin.list");
+        "fs.recycle.admin.list", {mode});
 
     return {entries: data.entries ?? [], cancelled: data.cancelled, failed: data.failed};
 }

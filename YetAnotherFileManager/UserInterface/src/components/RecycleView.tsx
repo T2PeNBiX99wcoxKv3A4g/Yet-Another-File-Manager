@@ -4,11 +4,12 @@ import styled from "styled-components";
 import {
     deleteRecycleEntries,
     emptyRecycleBin,
-    listOrphansAsAdmin,
     listRecycle,
+    listRecycleAsAdmin,
     purgeOrphansAsAdmin,
     type RecycleEntry,
     type RecycleProgress,
+    type RecycleViewMode,
     recycleWatching,
     restoreRecycleEntries,
     showRecycleProperties,
@@ -64,6 +65,7 @@ import {
 } from "./Icons";
 import {ToolbarButton, ToolbarSeparator} from "../ui/toolbar";
 import RestoreSvg from "./icons/restore.svg?react";
+import {SelectMenu} from "./SelectMenu";
 import {ConfirmDialog} from "./ConfirmDialog";
 import {ContextMenu, type ContextMenuItem} from "./ContextMenu";
 import {type PreviewInfo} from "./PreviewPane";
@@ -150,7 +152,7 @@ export function RecycleView({
     const [loading, setLoading] = useState(true);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
-    const [showOrphans, setShowOrphans] = useState(false);
+    const [view, setView] = useState<RecycleViewMode>("current");
     const [deletingIds, setDeletingIds] = useState<Set<string>>(() => new Set());
     const [progress, setProgress] = useState<RecycleProgress | null>(null);
     const [operation, setOperation] = useState<"empty" | "delete" | "purge" | null>(null);
@@ -189,22 +191,22 @@ export function RecycleView({
         setError(null);
 
         try {
-            setEntries(await listRecycle(showOrphans));
+            setEntries(await listRecycle(view));
         } catch (cause) {
             setError(errorText(cause));
         } finally {
             setLoading(false);
         }
-    }, [showOrphans]);
+    }, [view]);
 
     /** Recycle bin changes come from the shell, not a watched folder, so poll quietly while open. */
     const refreshQuietly = useCallback(async () => {
         try {
-            setEntries(await listRecycle(showOrphans));
+            setEntries(await listRecycle(view));
         } catch {
             // Keep the entries already on screen; the next poll tries again.
         }
-    }, [showOrphans]);
+    }, [view]);
 
     useEffect(() => {
         void reload();
@@ -278,12 +280,11 @@ export function RecycleView({
     }, []);
 
     useEffect(() => {
-        if (!showOrphans) {
-            setAdminEntries([]);
-            setAdminLoaded(false);
-            setAdminNotice(null);
-        }
-    }, [showOrphans]);
+        setSelected(new Set());
+        setAdminEntries([]);
+        setAdminLoaded(false);
+        setAdminNotice(null);
+    }, [view]);
 
     // A new listing invalidates ids that no longer exist.
     useEffect(() => {
@@ -407,13 +408,20 @@ export function RecycleView({
         () => rows.filter((entry) => selected.has(entry.id)),
         [rows, selected]
     );
-    const includeAdminOrphans = showOrphans && isWindows && adminLoaded
-        && adminEntries.some((entry) => entry.isOrphan && !entry.removable);
     const emptyTargets = useMemo(
-        () => allRows.filter((entry) => entry.removable || (includeAdminOrphans && entry.isOrphan)),
-        [includeAdminOrphans, allRows]);
-    const removable = selectedEntries.filter((entry) => entry.removable && !entry.isOrphan);
-    const deletable = selectedEntries.filter((entry) => entry.removable);
+        () => view === "orphans"
+            ? []
+            : allRows.filter((entry) => !entry.isOrphan
+                && (view === "all" || entry.removable)),
+        [allRows, view]);
+    /** Restore is hidden in the orphan view and available for normal entries in the other two. */
+    const removable = selectedEntries.filter((entry) =>
+        view !== "orphans" && !entry.isOrphan && entry.hasContent
+        && (view === "all" || entry.removable));
+    const deletable = selectedEntries.filter((entry) =>
+        view === "orphans"
+            ? entry.isOrphan
+            : !entry.isOrphan && (view === "all" || entry.removable));
 
     const select = (entry: RecycleEntry, event: ReactMouseEvent) => {
         const additive = event.ctrlKey || event.metaKey;
@@ -450,8 +458,7 @@ export function RecycleView({
     const selectAll = useCallback(() => setSelected(new Set(visibleRows.map((entry) => entry.id))), [visibleRows]);
     const allSelected = visibleRows.length > 0 && visibleRows.every((entry) => selected.has(entry.id));
 
-    const restoreSelected = useCallback(async () => {
-        const ids = removable.map((entry) => entry.id);
+    const restoreEntries = useCallback(async (ids: string[]) => {
         if (ids.length === 0) return;
 
         setBusy(true);
@@ -463,11 +470,17 @@ export function RecycleView({
                     total: ids.length
                 }));
             setSelected(new Set());
+            if (result.ok)
+                setAdminEntries((current) => current.filter((entry) => !ids.includes(entry.id)));
             await reload();
         } finally {
             setBusy(false);
         }
-    }, [reload, removable, t]);
+    }, [reload, t]);
+
+    const restoreSelected = useCallback(async () => {
+        await restoreEntries(removable.map((entry) => entry.id));
+    }, [removable, restoreEntries]);
 
     const deleteSelected = useCallback(async () => {
         const ids = deletable.map((entry) => entry.id);
@@ -487,6 +500,8 @@ export function RecycleView({
                     total: ids.length
                 }));
             setSelected(new Set());
+            if (result.ok)
+                setAdminEntries((current) => current.filter((entry) => !ids.includes(entry.id)));
             await reload();
         } catch (cause) {
             await showMessage(errorText(cause));
@@ -502,8 +517,9 @@ export function RecycleView({
     const empty = async () => {
         setConfirm(null);
 
-        const adminIncluded = includeAdminOrphans;
         const targets = emptyTargets.map((entry) => entry.id);
+        if (targets.length === 0) return;
+
         activeOperation.current = "empty";
         setOperation("empty");
         setDeletingIds(new Set(targets));
@@ -511,27 +527,34 @@ export function RecycleView({
         setBusy(true);
 
         try {
-            const result = await emptyRecycleBin(showOrphans, adminIncluded);
-            const remaining = result.remaining ?? [];
-
-            // What stayed behind is what the user came here to get rid of, so it is said out loud.
-            if (!result.ok && result.failed)
-                await showMessage(plural(t, result.failed, "k_1_item_could_not_be_deleted",
-                    "count_items_could_not_be_deleted", {count: result.failed}));
-
-            if (remaining.length > 0) {
-                if (adminIncluded) {
-                    const adminRemaining = remaining.filter((entry) => !entry.removable);
-                    setAdminEntries(adminRemaining);
-                    setAdminLoaded(adminRemaining.length > 0);
+            if (view === "all") {
+                // Every account's normal records; elevation finishes the other profiles' ones.
+                const result = await deleteRecycleEntries(targets);
+                if (!result.ok && !result.cancelled)
+                    await showMessage(plural(t, targets.length, "deleted_done_of_1_item",
+                        "deleted_done_of_total_items", {done: result.done, total: targets.length}));
+                if (result.ok) {
+                    setAdminEntries([]);
+                    setAdminLoaded(false);
+                    setAdminNotice(null);
+                } else if (!result.cancelled) {
+                    setAdminNotice(t("some_items_could_not_be_deleted"));
                 }
+            } else {
+                const result = await emptyRecycleBin(false, false);
+                const remaining = result.remaining ?? [];
 
-                setAdminNotice(`${t("some_items_could_not_be_deleted")}\n${
-                    remaining.map((entry) => entry.originalPath || entry.id).join("\n")}`);
-            } else if (adminIncluded && result.ok) {
-                setAdminEntries([]);
-                setAdminLoaded(false);
-                setAdminNotice(null);
+                // What stayed behind is what the user came here to get rid of, so it is said out loud.
+                if (!result.ok && result.failed)
+                    await showMessage(plural(t, result.failed, "k_1_item_could_not_be_deleted",
+                        "count_items_could_not_be_deleted", {count: result.failed}));
+
+                if (remaining.length > 0) {
+                    setAdminNotice(`${t("some_items_could_not_be_deleted")}\n${
+                        remaining.map((entry) => entry.originalPath || entry.id).join("\n")}`);
+                } else if (result.ok) {
+                    setAdminNotice(null);
+                }
             }
 
             setSelected(new Set());
@@ -549,16 +572,16 @@ export function RecycleView({
 
     const loadAdmin = async () => {
         // The elevated all-profiles scan is a Windows helper; the button is hidden elsewhere.
-        if (!isWindows) return;
+        if (!isWindows || view === "current") return;
 
         setBusy(true);
         setAdminNotice(null);
 
         try {
-            const result = await listOrphansAsAdmin();
+            const result = await listRecycleAsAdmin(view === "all" ? "all" : "orphans");
 
             if (result.cancelled) {
-                setAdminNotice("Elevation was declined — nothing was read.");
+                setAdminNotice("Elevation was declined - nothing was read.");
                 return;
             }
 
@@ -589,7 +612,7 @@ export function RecycleView({
             const result = await purgeOrphansAsAdmin();
 
             if (result.cancelled) {
-                setAdminNotice("Elevation was declined — nothing was removed.");
+                setAdminNotice("Elevation was declined - nothing was removed.");
             } else if (result.failed) {
                 setAdminNotice("The elevated helper could not produce a report. Try again.");
             } else if (!result.ok) {
@@ -604,6 +627,7 @@ export function RecycleView({
                 setAdminNotice(null);
             }
 
+            setSelected(new Set());
             await reload();
         } catch (cause) {
             setAdminNotice(errorText(cause));
@@ -666,12 +690,12 @@ export function RecycleView({
     }, [deletable.length, removable.length, restoreSelected, selectAll]);
 
     const menuItems: ContextMenuItem[] = [
-        {
+        ...(view === "orphans" ? [] : [{
             label: t("restore"),
             icon: <RestoreSvg width={14} height={14}/>,
             disabled: removable.length === 0,
             onSelect: () => void restoreSelected(),
-        },
+        }]),
         {
             label: t("delete_permanently"),
             icon: <TrashIcon size={14}/>,
@@ -736,12 +760,14 @@ export function RecycleView({
                     label: t("size"),
                     value: previewEntry.isDirectory ? "—" : formatBytes(previewEntry.size),
                 },
-                ...(previewEntry.owner ? [{label: t("owner"), value: previewEntry.owner}] : []),
+                ...(previewEntry.ownerName || previewEntry.owner
+                    ? [{label: t("owner"), value: previewEntry.ownerName ?? previewEntry.owner ?? ""}]
+                    : []),
                 {
                     label: t("status"),
                     value: previewEntry.isOrphan
                         ? t((previewEntry.hasContent ? "record_missing" : "metadata_only") as LocalizationKey)
-                        : previewEntry.removable ? t("restorable") : t("other_profile"),
+                        : previewEntry.hasContent ? t("restorable") : t("other_profile"),
                 },
             ],
         }
@@ -833,18 +859,24 @@ export function RecycleView({
                             {t((entry.hasContent ? "record_missing" : "metadata_only") as LocalizationKey)}
                         </MetaTag>
                     )}
-                    {entry.owner && <MetaTag>{t("other_profile")}</MetaTag>}
+                    {view === "all" && (entry.ownerName || entry.owner) && (
+                        <MetaTag title={entry.owner ?? undefined}>{entry.ownerName ?? entry.owner}</MetaTag>
+                    )}
+                    {view !== "all" && entry.owner && (
+                        <MetaTag title={entry.owner}>{entry.ownerName ?? t("other_profile")}</MetaTag>
+                    )}
                 </NameCell>
                 {columns.includes("original") && <Origin>{entry.originalPath || "—"}</Origin>}
                 {columns.includes("deleted") && <Deleted>{formatDate(entry.deleted)}</Deleted>}
                 {columns.includes("size") && <Size>{entry.isDirectory ? "—" : formatBytes(entry.size)}</Size>}
                 {columns.includes("type") && <Type>{t(typeOf(entry) as LocalizationKey)}</Type>}
                 <RowActions>
-                    {entry.removable && !entry.isOrphan && (
+                    {view !== "orphans" && !entry.isOrphan && entry.hasContent
+                        && (view === "all" || entry.removable) && (
                         <RowButton
                             onClick={(event) => {
                                 event.stopPropagation();
-                                void restoreRecycleEntries([entry.id]).then(reload);
+                                void restoreEntries([entry.id]);
                             }}
                             title={t("restore_to_its_original_folder")}
                             type="button"
@@ -852,7 +884,9 @@ export function RecycleView({
                             <RestoreSvg/>
                         </RowButton>
                     )}
-                    {entry.removable && (
+                    {(view === "orphans"
+                        ? entry.isOrphan
+                        : !entry.isOrphan && (view === "all" || entry.removable)) && (
                         <RowButton
                             $danger
                             onClick={(event) => {
@@ -907,48 +941,57 @@ export function RecycleView({
             {toolbarSlot && createPortal(
                 <>
                     <ToolbarSeparator/>
-                    <ToggleButton
-                        $on={showOrphans}
-                        onClick={() => setShowOrphans((current) => !current)}
-                        title={t("show_metadata_records_whose_content_is_already_gone")}
-                        type="button"
-                    >
-                        <EyeIcon size={16}/>
-                    </ToggleButton>
+                    <ViewPicker>
+                        <SelectMenu
+                            icon={<EyeIcon size={16}/>}
+                            onChange={(value) => setView(value === "all" ? "all" : value === "orphans"
+                                ? "orphans" : "current")}
+                            options={[
+                                {value: "current", label: t("recycle_view_current")},
+                                {value: "all", label: t("recycle_view_all")},
+                                {value: "orphans", label: t("recycle_view_orphans")},
+                            ]}
+                            tooltip={view === "current"
+                                ? t("recycle_view_current")
+                                : view === "all" ? t("recycle_view_all") : t("recycle_view_orphans")}
+                            value={view}
+                        />
+                    </ViewPicker>
 
-                    {showOrphans && isWindows && (
-                        <>
-                            <ToolbarButton
-                                disabled={busy || adminLoaded}
-                                onClick={() => void loadAdmin()}
-                                title={adminLoaded
-                                    ? t("the_administrator_view_is_already_loaded")
-                                    : t("ask_for_administrator_rights_and_list_every_profile_s_leftovers")}
-                                type="button"
-                            >
-                                <LockIcon size={16}/>
-                            </ToolbarButton>
-                            {adminLoaded && adminEntries.length > 0 && (
-                                <DangerButton
-                                    disabled={busy}
-                                    onClick={() => setConfirm("purge")}
-                                    title={t("delete_every_orphan")}
-                                    type="button"
-                                >
-                                    <EraserIcon size={16}/>
-                                </DangerButton>
-                            )}
-                        </>
+                    {isWindows && view !== "current" && (
+                        <ToolbarButton
+                            disabled={busy || adminLoaded}
+                            onClick={() => void loadAdmin()}
+                            title={adminLoaded
+                                ? t("the_administrator_view_is_already_loaded")
+                                : t("ask_for_administrator_rights_and_list_every_profile_s_leftovers")}
+                            type="button"
+                        >
+                            <LockIcon size={16}/>
+                        </ToolbarButton>
                     )}
 
-                    <ToolbarButton
-                        disabled={busy || removable.length === 0}
-                        onClick={() => void restoreSelected()}
-                        title={t("restore")}
-                        type="button"
-                    >
-                        <RestoreSvg height={16} width={16}/>
-                    </ToolbarButton>
+                    {view === "orphans" && (
+                        <DangerButton
+                            disabled={busy}
+                            onClick={() => setConfirm("purge")}
+                            title={t("delete_every_orphan")}
+                            type="button"
+                        >
+                            <EraserIcon size={16}/>
+                        </DangerButton>
+                    )}
+
+                    {view !== "orphans" && (
+                        <ToolbarButton
+                            disabled={busy || removable.length === 0}
+                            onClick={() => void restoreSelected()}
+                            title={t("restore")}
+                            type="button"
+                        >
+                            <RestoreSvg height={16} width={16}/>
+                        </ToolbarButton>
+                    )}
 
                     <DangerButton
                         disabled={busy || deletable.length === 0}
@@ -959,14 +1002,16 @@ export function RecycleView({
                         <TrashIcon size={16}/>
                     </DangerButton>
 
-                    <DangerButton
-                        disabled={busy || emptyTargets.length === 0}
-                        onClick={() => setConfirm("empty")}
-                        title={t("empty")}
-                        type="button"
-                    >
-                        <TrashXIcon size={16}/>
-                    </DangerButton>
+                    {view !== "orphans" && (
+                        <DangerButton
+                            disabled={busy || emptyTargets.length === 0}
+                            onClick={() => setConfirm("empty")}
+                            title={view === "all" ? t("empty_all_recycle_bins") : t("empty")}
+                            type="button"
+                        >
+                            <TrashXIcon size={16}/>
+                        </DangerButton>
+                    )}
 
                     {selectionMenu.available && (
                         <ToolbarButton
@@ -1423,11 +1468,11 @@ const Page = styled.div`
     min-height: 0;
 `;
 
-/** Keeps a toggle's state visible in a row of plain buttons. */
-const ToggleButton = styled(ToolbarButton)<{ $on: boolean }>`
-    color: ${({$on}) => $on ? "var(--text-primary)" : "var(--text-secondary)"};
-    background: ${({$on}) => $on ? "rgba(var(--accent-secondary-rgb), 0.16)" : "transparent"};
-    border-color: ${({$on}) => $on ? "var(--border-color-hover)" : "transparent"};
+/** Keeps the view dropdown beside the toolbar's plain buttons. */
+const ViewPicker = styled.div`
+    display: flex;
+    align-items: center;
+    height: 100%;
 `;
 
 /** A destructive action, tinted the way the old text buttons were. */
