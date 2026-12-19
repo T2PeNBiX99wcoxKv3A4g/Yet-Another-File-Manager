@@ -554,9 +554,9 @@ export function RecycleView({
                 // One elevated run reaches profiles that are not visible to this window.
                 const result = await emptyAllRecycleAsAdmin();
                 if (result.cancelled) {
-                    setAdminNotice("Elevation was declined - nothing was removed.");
+                    setAdminNotice(t("elevation_was_declined_nothing_was_removed"));
                 } else if (result.failed) {
-                    setAdminNotice("The elevated helper could not produce a report. Try again.");
+                    setAdminNotice(t("the_elevated_helper_could_not_produce_a_report_try_again"));
                 } else if (!result.ok) {
                     setAdminEntries(result.remaining);
                     setAdminLoaded(result.remaining.length > 0);
@@ -611,12 +611,12 @@ export function RecycleView({
             if (viewRef.current !== targetView) return;
 
             if (result.cancelled) {
-                setAdminNotice("Elevation was declined - nothing was read.");
+                setAdminNotice(t("elevation_was_declined_protected_items_were_not_read"));
                 return;
             }
 
             if (result.failed) {
-                setAdminNotice("The elevated helper could not produce a report. Try again.");
+                setAdminNotice(t("the_elevated_helper_could_not_produce_a_report_try_again"));
                 return;
             }
 
@@ -642,9 +642,9 @@ export function RecycleView({
             const result = await purgeOrphansAsAdmin();
 
             if (result.cancelled) {
-                setAdminNotice("Elevation was declined - nothing was removed.");
+                setAdminNotice(t("elevation_was_declined_nothing_was_removed"));
             } else if (result.failed) {
-                setAdminNotice("The elevated helper could not produce a report. Try again.");
+                setAdminNotice(t("the_elevated_helper_could_not_produce_a_report_try_again"));
             } else if (!result.ok) {
                 setAdminEntries(result.remaining);
                 setAdminLoaded(result.remaining.length > 0);

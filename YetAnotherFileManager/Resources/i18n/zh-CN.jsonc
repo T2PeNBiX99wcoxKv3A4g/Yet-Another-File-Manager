@@ -1222,5 +1222,8 @@
   "ssh_connection_failed": "无法连接到 SSH 服务器：{error}",
   "ssh_connection_not_found": "该 SSH 连接已不存在。",
   "ssh_unavailable": "SSH 连接需要桌面应用。",
-  "ssh_invalid_connection": "SSH 连接设置无效：{error}"
+  "ssh_invalid_connection": "SSH 连接设置无效：{error}",
+  "elevation_was_declined_nothing_was_removed": "已取消管理员权限提升，未移除任何项目。",
+  "elevation_was_declined_protected_items_were_not_read": "已取消管理员权限提升，未读取受保护的项目。",
+  "the_elevated_helper_could_not_produce_a_report_try_again": "提升权限的辅助程序无法生成报告，请重试。"
 }

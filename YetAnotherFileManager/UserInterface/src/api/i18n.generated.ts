@@ -326,6 +326,8 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "edit_connection": true;
         "edit_location": true;
         "edit_tags": true;
+        "elevation_was_declined_nothing_was_removed": true;
+        "elevation_was_declined_protected_items_were_not_read": true;
         "ember": true;
         "empties_the_archive_as_it_unpacks_it_so_an_extraction_that_would_not_fit_beside_it_still_comes_out_only_for_zip_and_plain_tar_on_the_same_drive_and_off_by_default": true;
         "empty": true;
@@ -1080,6 +1082,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "the_destination_is_used_for_every_selected_archive": true;
         "the_device_is_not_paired": true;
         "the_device_is_unknown": true;
+        "the_elevated_helper_could_not_produce_a_report_try_again": true;
         "the_entries_you_hide_here_leave_the_right_click_menu_of_the_file_list_copy_cut_paste_delete_rename_and_properties_always_stay_and_everything_else_keeps_its_place": true;
         "the_entry_has_no_parent_folder": true;
         "the_entry_is_no_longer_there": true;

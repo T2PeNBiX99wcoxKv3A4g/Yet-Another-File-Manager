@@ -72,7 +72,8 @@ internal partial class FileSystemService
             or FileLinkCreation.ErrorPrivilegeNotHeld;
 
         if (OperatingSystem.IsWindows() && symbolic && needsElevation
-            && await RunElevatedAsync(Constants.CreateLinkArgument, request.Kind, sourceToWrite, request.Link))
+            && await RunElevatedAsync(Constants.CreateLinkArgument, request.Kind, sourceToWrite, request.Link)
+                == ElevatedStart.Started)
             return new(true, request.Link);
 
         return new(false, null, result.Error);

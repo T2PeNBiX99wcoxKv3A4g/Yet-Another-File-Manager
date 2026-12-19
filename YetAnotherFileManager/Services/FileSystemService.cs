@@ -28,6 +28,9 @@ internal partial class FileSystemService : INativeMessageHandler
     /// <summary>The entries of the last successful elevated all-profiles scan, used to guard Empty.</summary>
     private static IReadOnlyList<RecycleEntry>? _lastAdminEntries;
 
+    /// <summary>Outcome of starting the elevated helper: it ran, the user declined, or it could not run.</summary>
+    private enum ElevatedStart { Started, Cancelled, Failed }
+
     /// <summary>ERROR_ACCESS_DENIED: the volume label needs administrator rights.</summary>
     private const int ErrorAccessDenied = 5;
 
@@ -372,7 +375,7 @@ internal partial class FileSystemService : INativeMessageHandler
 
                         var (started, remaining) = await RunElevatedPurgeAsync();
 
-                        if (started && remaining is not null)
+                        if (started == ElevatedStart.Started && remaining is not null)
                         {
                             _lastAdminEntries = remaining;
                             remainingAdminIds = remaining.Select(entry => entry.Id)
@@ -1854,11 +1857,17 @@ internal partial class FileSystemService : INativeMessageHandler
             ? await RunElevatedAsync(Constants.OrphansReportArgument, report, Constants.AllAccountsArgument)
             : await RunElevatedAsync(Constants.OrphansReportArgument, report);
 
-        if (!started)
+        if (started != ElevatedStart.Started)
         {
             _lastAdminEntries = null;
-            TaskCenter.Instance.Complete(taskId);
-            return context.Reply("fs.recycle.admin.list.result", new AdminOrphansPayload([], true, false));
+            var cancelled = started == ElevatedStart.Cancelled;
+            if (cancelled)
+                TaskCenter.Instance.Dismiss(taskId);
+            else
+                TaskCenter.Instance.Fail(taskId, Localization.Get("the_recycle_bin_could_not_be_read"));
+
+            return context.Reply("fs.recycle.admin.list.result",
+                new AdminOrphansPayload([], Cancelled: cancelled, Failed: !cancelled));
         }
 
         var json = (await Try.Run(() => File.ReadAllTextAsync(report))).GetOrNull();
@@ -1887,16 +1896,16 @@ internal partial class FileSystemService : INativeMessageHandler
     ///     helper re-lists after deleting, so a non-empty answer is the exact remaining set.
     /// </summary>
     [SupportedOSPlatform("windows")]
-    private static async Task<(bool Started, IReadOnlyList<RecycleEntry>? Remaining)> RunElevatedPurgeAsync()
+    private static async Task<(ElevatedStart Started, IReadOnlyList<RecycleEntry>? Remaining)> RunElevatedPurgeAsync()
     {
         var report = TempReportPath();
         var started = await RunElevatedAsync(Constants.OrphansReportArgument, report,
             Constants.OrphansDeleteArgument);
 
-        if (!started)
+        if (started != ElevatedStart.Started)
         {
             await RemoveFileAsync(report);
-            return (false, null);
+            return (started, null);
         }
 
         var json = (await Try.Run(() => File.ReadAllTextAsync(report))).GetOrNull();
@@ -1909,8 +1918,8 @@ internal partial class FileSystemService : INativeMessageHandler
         await RemoveFileAsync(report);
 
         return entries is null
-            ? (true, null)
-            : (true, RecycleBin.OrphanEntries(entries));
+            ? (ElevatedStart.Started, null)
+            : (ElevatedStart.Started, RecycleBin.OrphanEntries(entries));
     }
 
     /// <summary>Runs the same elevated helper with deletion enabled.</summary>
@@ -1962,14 +1971,21 @@ internal partial class FileSystemService : INativeMessageHandler
             Localization.Get("purging_orphaned_recycle_bin_records"));
         var (started, remaining) = await RunElevatedPurgeAsync();
 
-        if (started)
+        if (started == ElevatedStart.Started)
             RecycleBin.Invalidate();
 
-        if (!started)
+        if (started == ElevatedStart.Cancelled)
         {
             TaskCenter.Instance.Dismiss(taskId);
             return context.Reply("fs.recycle.admin.purge.result",
                 new AdminPurgePayload(false, Cancelled: true, Failed: false, []));
+        }
+
+        if (started == ElevatedStart.Failed)
+        {
+            TaskCenter.Instance.Fail(taskId, Localization.Get("the_recycle_bin_could_not_be_read"));
+            return context.Reply("fs.recycle.admin.purge.result",
+                new AdminPurgePayload(false, Cancelled: false, Failed: true, []));
         }
 
         if (remaining is null)
@@ -1999,12 +2015,19 @@ internal partial class FileSystemService : INativeMessageHandler
         var started = await RunElevatedAsync(Constants.OrphansReportArgument, report,
             Constants.AllAccountsArgument, Constants.OrphansDeleteArgument);
 
-        if (!started)
+        if (started != ElevatedStart.Started)
         {
             await RemoveFileAsync(report);
-            TaskCenter.Instance.Dismiss(taskId);
+            if (started == ElevatedStart.Cancelled)
+            {
+                TaskCenter.Instance.Dismiss(taskId);
+                return context.Reply("fs.recycle.admin.emptyAll.result",
+                    new AdminPurgePayload(false, Cancelled: true, Failed: false, []));
+            }
+
+            TaskCenter.Instance.Fail(taskId, Localization.Get("the_recycle_bin_could_not_be_read"));
             return context.Reply("fs.recycle.admin.emptyAll.result",
-                new AdminPurgePayload(false, Cancelled: true, Failed: false, []));
+                new AdminPurgePayload(false, Cancelled: false, Failed: true, []));
         }
 
         var json = (await Try.Run(() => File.ReadAllTextAsync(report))).GetOrNull();
@@ -2047,13 +2070,13 @@ internal partial class FileSystemService : INativeMessageHandler
     ///     declining it is not an error, so the caller only learns that nothing happened.
     /// </summary>
     [SupportedOSPlatform("windows")]
-    private static async Task<bool> RunElevatedAsync(params string[] arguments)
+    private static async Task<ElevatedStart> RunElevatedAsync(params string[] arguments)
     {
         if (!OperatingSystem.IsWindows())
-            return false;
+            return ElevatedStart.Failed;
 
         if (Environment.ProcessPath is not { Length: > 0 } executable)
-            return false;
+            return ElevatedStart.Failed;
 
         var startInfo = new ProcessStartInfo(executable)
         {
@@ -2067,17 +2090,24 @@ internal partial class FileSystemService : INativeMessageHandler
         try
         {
             var code = await ProcessRunner.RunAsync(startInfo);
-            return code == 0;
+            if (code == 0)
+                return ElevatedStart.Started;
+
+            if (code is null)
+                Instance.Log.Warning("The elevated helper did not start");
+            else
+                Instance.Log.Warning("The elevated helper exited with code {Code}", code);
+            return ElevatedStart.Failed;
         }
         catch (Win32Exception ex) when (ex.NativeErrorCode == ErrorCancelledByUser)
         {
             Instance.Log.Information("The user declined the elevation prompt");
-            return false;
+            return ElevatedStart.Cancelled;
         }
         catch (Exception ex)
         {
             Instance.Log.Warning(ex, "Could not start the elevated helper");
-            return false;
+            return ElevatedStart.Failed;
         }
     }
 

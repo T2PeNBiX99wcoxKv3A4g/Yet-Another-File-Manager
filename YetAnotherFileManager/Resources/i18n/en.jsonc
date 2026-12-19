@@ -1222,5 +1222,8 @@
   "ssh_connection_failed": "Could not connect to the SSH server: {error}",
   "ssh_connection_not_found": "That SSH connection no longer exists.",
   "ssh_unavailable": "SSH connections need the desktop app.",
-  "ssh_invalid_connection": "The SSH connection settings are not valid: {error}"
+  "ssh_invalid_connection": "The SSH connection settings are not valid: {error}",
+  "elevation_was_declined_nothing_was_removed": "Elevation was declined; nothing was removed.",
+  "elevation_was_declined_protected_items_were_not_read": "Elevation was declined; protected items were not read.",
+  "the_elevated_helper_could_not_produce_a_report_try_again": "The elevated helper could not produce a report. Try again."
 }
