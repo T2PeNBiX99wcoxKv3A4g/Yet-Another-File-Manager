@@ -729,9 +729,9 @@ internal partial class WindowManager
             // A picker has to be reachable even when the program that asked for it is a game in
             // full screen; a topmost window is what comes back into sight there.
             .SetTopMost(Picker is not null)
-            // Starting hidden keeps the window in the task switcher for a moment instead of
-            // flashing on screen; the interface hides it for good once it has rendered.
-            .SetMinimized(Picker is null && !ShowMainWindowOnStartup)
+            // Windows creates a hidden start unshown below; the other platforms keep the native
+            // minimized startup until their first render.
+            .SetMinimized(Picker is null && !ShowMainWindowOnStartup && !OperatingSystem.IsWindows())
             .ApplyAppPolicy(AppUrl)
             .RegisterWebMessageReceivedHandler((sender, message) =>
                 _ = NativeBridge.HandleMessageAsync(sender as PhotinoWindow, message))
@@ -805,7 +805,7 @@ internal partial class WindowManager
             if (Picker is null && !ShowMainWindowOnStartup)
             {
                 _hideWhenRendered = true;
-                Log.Information("Starting hidden; the window stays minimised until its interface has rendered");
+                Log.Information("Starting hidden; the window stays unshown until its interface has rendered");
                 _ = Task.Delay(TimeSpan.FromSeconds(10)).ContinueWith(_ => HideWhenRendered());
             }
 
@@ -820,7 +820,7 @@ internal partial class WindowManager
         window.Load(AppUrl);
         _mainWindow = window;
         _mainHidden = Picker is null && !ShowMainWindowOnStartup;
-        _mainMinimized = _mainHidden;
+        _mainMinimized = _mainHidden && !OperatingSystem.IsWindows();
 
         if (Picker is null)
         {
@@ -843,7 +843,18 @@ internal partial class WindowManager
         // The main window is the application, in the picker-only mode as well: a picker or the share
         // prompt must not keep the process resident once it is gone.
         PhotinoApplication.Current.ShutdownMode = PhotinoShutdownMode.OnMainWindowClose;
-        _mainWindow?.WaitForClose();
+
+        if (_mainWindow is { } window)
+        {
+            // On Windows a hidden start must create the window without showing it first: the normal
+            // startup show() displays the window before applying a minimized state, which showed the
+            // main window at launch before it hid to the tray. Linux needs the window realized so its
+            // transparency can be applied, so it keeps the native minimized startup there.
+            if (Picker is null && !ShowMainWindowOnStartup && OperatingSystem.IsWindows())
+                window.Initialize();
+
+            window.WaitForClose();
+        }
     }
 
     /// <summary>
@@ -949,8 +960,8 @@ internal partial class WindowManager
 
     /// <summary>
     ///     Hides the window once its interface has reported in. A window hidden before the web view
-    ///     renders can come back blank, which is why the native window starts minimised and only
-    ///     leaves the taskbar here (or after the ten-second fallback).
+    ///     renders can come back blank, so a hidden start keeps the window unshown until then and
+    ///     only leaves the taskbar here (or after the ten-second fallback).
     /// </summary>
     private void HideWhenRendered()
     {
@@ -964,6 +975,7 @@ internal partial class WindowManager
 
             _hideWhenRendered = false;
             _mainHidden = true;
+            _mainMinimized = false;
             _minimizeSuspended = false;
             Hide(window);
             _pageSuspension?.Hidden();
