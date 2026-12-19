@@ -1,4 +1,6 @@
+using System.Text.Json;
 using PhotinoNetUtils.Utils;
+using YetAnotherFileManager.Messaging;
 using YetAnotherFileManager.Models;
 using YetAnotherFileManager.Services;
 using Xunit;
@@ -417,6 +419,17 @@ public sealed class RecycleBinTests : IDisposable
         Assert.Contains(combined, entry => entry.Id == own.Id);
         Assert.Contains(combined, entry => entry.Id == otherOrphan.Id);
         Assert.DoesNotContain(combined, entry => entry.Id == otherNormal.Id);
+    }
+
+    [Fact]
+    public void Elevated_report_serializes_the_read_only_listing()
+    {
+        var entries = RecycleBin.List(RecycleListing.Orphans);
+        var json = Program.RecycleReportJson(entries);
+        var restored = JsonSerializer.Deserialize(json, AppJsonContext.Default.ListRecycleEntry);
+
+        Assert.NotNull(restored);
+        Assert.Equal(entries.Count, restored.Count);
     }
 
     [Fact]

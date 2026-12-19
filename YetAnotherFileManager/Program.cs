@@ -17,6 +17,7 @@ using PhotinoNetUtils.Utils;
 using Serilog;
 using YetAnotherFileManager.Interop;
 using YetAnotherFileManager.Messaging;
+using YetAnotherFileManager.Models;
 using YetAnotherFileManager.Services;
 using SingleInstance = PhotinoNetUtils.Services.SingleInstance;
 
@@ -834,14 +835,25 @@ internal static partial class Program
             }
 
             if (index >= 0 && index + 1 < args.Length)
-                await File.WriteAllTextAsync(args[index + 1],
-                    JsonSerializer.Serialize(entries, AppJsonContext.Default.ListRecycleEntry));
+                await File.WriteAllTextAsync(args[index + 1], RecycleReportJson(entries));
+        }
+        catch (Exception exception)
+        {
+            Log.Error(exception, "The recycle bin report could not be produced");
+            Environment.ExitCode = 1;
         }
         finally
         {
             Logging.Shutdown();
         }
     }
+
+    /// <summary>
+    ///     Serializes an elevated recycle-bin report. The listing is a read-only wrapper around the
+    ///     sorted rows, so copying it to a List keeps the serializer's declared collection type.
+    /// </summary>
+    internal static string RecycleReportJson(IReadOnlyList<RecycleEntry> entries) =>
+        JsonSerializer.Serialize(entries.ToList(), AppJsonContext.Default.ListRecycleEntry);
 
     /// <summary>
     ///     Opens every http(s) argument in the default browser, like <c>explorer https://…</c>. True
