@@ -269,6 +269,7 @@ internal partial class TrayWindowService
             // DWM rounds both the acrylic backdrop and the window itself with antialiased
             // corners; a SetWindowRgn clip leaves the acrylic rectangle square behind them.
             WindowCorners.Round(handle);
+            WindowCorners.HideBorder(handle);
         }
     }
 
