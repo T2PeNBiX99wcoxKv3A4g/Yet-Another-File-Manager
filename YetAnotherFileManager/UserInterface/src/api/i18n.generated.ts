@@ -67,6 +67,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "archive_encoding": true;
         "archive_name": true;
         "archive_password": true;
+        "ascending": true;
         "asks_before_moving_items_to_the_recycle_bin_shift_del_always_asks_because_that_deletes_permanently": true;
         "ask_for_administrator_rights_and_list_every_profile_s_leftovers": true;
         "ask_the_shell_for_the_icon_of_each_file_type_instead_of_the_built_in_glyphs": true;
@@ -294,6 +295,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "deleting_from_the_recycle_bin": true;
         "deleting_moving_renaming_or_writing_to_a_protected_folder_anything_inside_a_recursive_entry_or_a_folder_that_contains_one_always_waits_for_an_explicit_confirmation": true;
         "deleting_permanently": true;
+        "descending": true;
         "deselect": true;
         "design_files": true;
         "destination": true;
@@ -736,7 +738,6 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "permanently_delete_1_selected_item_this_cannot_be_undone": true;
         "permanently_delete_count_items_this_cannot_be_undone": true;
         "permanently_delete_count_selected_items_this_cannot_be_undone": true;
-        "permanently_delete_every_leftover_record_including_the_ones_owned_by_other_profiles_this_cannot_be_undone": true;
         "permanently_delete_n_items": true;
         "permanently_delete_target_this_cannot_be_undone": true;
         "permissions": true;
@@ -998,6 +999,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "some_inner_archives_were_not_extracted": true;
         "some_items_could_not_be_deleted": true;
         "some_items_could_not_be_restored": true;
+        "sort_by": true;
         "source": true;
         "source_file": true;
         "source_is_newer": true;

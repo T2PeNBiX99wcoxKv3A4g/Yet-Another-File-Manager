@@ -6,7 +6,7 @@ import {
     emptyRecycleBin,
     listRecycle,
     listRecycleAsAdmin,
-    purgeOrphansAsAdmin,
+    purgeRecycleOrphans,
     type RecycleEntry,
     type RecycleProgress,
     type RecycleViewMode,
@@ -50,7 +50,8 @@ import {formatBytes, formatDate, errorText, plural, samePath} from "../utils/for
 import {copyText} from "../utils/clipboard";
 import {type EntryGroup, groupEntries, GridRules, PreviewKindRules} from "../ui/grouping";
 import {resolveViewLayout} from "../ui/viewMode";
-import {recycleEmptyTargets} from "../ui/recycleView";
+import {purgeOrphanTargets, recycleEmptyTargets} from "../ui/recycleView";
+import {GridSortControls, type GridSortOption} from "./GridSortControls";
 import {useImageStrip, useStripPresence} from "../ui/imageStrip";
 import {readStoredJson, writeStoredJson} from "../storage";
 import {
@@ -74,6 +75,15 @@ import {type PreviewInfo} from "./PreviewPane";
 import {type LocalizationKey, Native, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 type SortColumn = "name" | "original" | "deleted" | "size" | "type";
+
+/** The columns the recycle bin can sort by, shown above the grid where no headers exist. */
+const RecycleSortOptions: GridSortOption[] = [
+    {id: "name", label: "name"},
+    {id: "original", label: "original_location"},
+    {id: "deleted", label: "date_deleted"},
+    {id: "size", label: "size"},
+    {id: "type", label: "type"},
+];
 
 type ListItem =
     | {kind: "header"; group: EntryGroup<RecycleEntry>}
@@ -259,7 +269,7 @@ export function RecycleView({
 
     // The host reports which entry is being deleted and how many files of it are gone.
     useEffect(() => onPing<RecycleProgress>("fs.recycle.progress", (data) => {
-        if (activeOperation.current !== "empty" && activeOperation.current !== "delete")
+        if (activeOperation.current === null)
             return;
 
         setProgress({
@@ -443,6 +453,9 @@ export function RecycleView({
     const emptyTargets = useMemo(
         () => recycleEmptyTargets(view, rows, allRows),
         [allRows, rows, view]);
+    const orphanTargets = useMemo(
+        () => purgeOrphanTargets(view === "orphans" ? rows : []),
+        [rows, view]);
     /** Restore is hidden in the orphan view and available for normal entries in the other two. */
     const removable = selectedEntries.filter((entry) =>
         view !== "orphans" && !entry.isOrphan && entry.hasContent
@@ -581,7 +594,7 @@ export function RecycleView({
             if (view === "all") {
                 // Only the rows currently listed are removed; the helper receives their ids
                 // instead of discovering entries the window has not loaded.
-                const result = await emptyRecycleBin(false, false, targets);
+                const result = await emptyRecycleBin(false, targets);
                 const remaining = result.remaining ?? [];
                 if (result.cancelled) {
                     setAdminNotice(t("cancelled"));
@@ -598,7 +611,7 @@ export function RecycleView({
                     setAdminNotice(null);
                 }
             } else {
-                const result = await emptyRecycleBin(false, false);
+                const result = await emptyRecycleBin();
                 const remaining = result.remaining ?? [];
 
                 // What stayed behind is what the user came here to get rid of, so it is said out loud.
@@ -660,25 +673,28 @@ export function RecycleView({
         setConfirm(null);
         if (!isWindows) return;
 
-        const orphanIds = allRows.filter((entry) => entry.isOrphan).map((entry) => entry.id);
+        // Only the leftover rows currently listed are removed; elevation handles those ids that
+        // refuse the current token and never scans for profiles the window has not loaded.
+        const targets = orphanTargets.map((entry) => entry.id);
+        if (targets.length === 0) return;
+
         activeOperation.current = "purge";
         setOperation("purge");
-        setDeletingIds(new Set(orphanIds));
-        setProgress(null);
+        setDeletingIds(new Set(targets));
+        setProgress({done: 0, total: targets.length, id: null, name: null, filesDone: 0, filesTotal: 0});
         setBusy(true);
 
         try {
-            const result = await purgeOrphansAsAdmin();
-
+            const result = await purgeRecycleOrphans(targets);
+            const remaining = result.remaining ?? [];
             if (result.cancelled) {
-                setAdminNotice(t("elevation_was_declined_nothing_was_removed"));
-            } else if (result.failed) {
-                setAdminNotice(t("the_elevated_helper_could_not_produce_a_report_try_again"));
+                setAdminNotice(t("cancelled"));
             } else if (!result.ok) {
-                setAdminEntries(result.remaining);
-                setAdminLoaded(result.remaining.length > 0);
-                setAdminNotice(result.remaining.length > 0
-                    ? `${t("some_items_could_not_be_deleted")}\n${result.remaining.map((entry) => entry.id || entry.originalPath).join("\n")}`
+                const remainingIds = new Set(remaining.map((entry) => entry.id));
+                setAdminEntries((current) => current.filter((entry) => remainingIds.has(entry.id)));
+                setAdminLoaded((current) => current && adminEntries.some((entry) => remainingIds.has(entry.id)));
+                setAdminNotice(remaining.length > 0
+                    ? `${t("some_items_could_not_be_deleted")}\n${remaining.map((entry) => entry.originalPath || entry.id).join("\n")}`
                     : t("some_items_could_not_be_deleted"));
             } else {
                 setAdminEntries([]);
@@ -1087,7 +1103,7 @@ export function RecycleView({
     const percent = fileProgress
         ? Math.min(100, ((progress?.filesDone ?? 0) / (progress?.filesTotal ?? 1)) * 100)
         : progress && progress.total > 0 ? Math.min(100, (progress.done / progress.total) * 100) : 0;
-    const indeterminate = operation === "purge" || !progress || (!fileProgress && progress.total === 0);
+    const indeterminate = !progress || (!fileProgress && progress.total === 0);
 
     return (
         <Page ref={root} onContextMenu={(event) => openMenu(event)}>
@@ -1157,7 +1173,7 @@ export function RecycleView({
                     {view === "orphans"
                         ? isWindows && (
                             <DangerButton
-                                disabled={busy}
+                                disabled={busy || orphanTargets.length === 0}
                                 onClick={() => setConfirm("purge")}
                                 title={t("delete_every_orphan")}
                                 type="button"
@@ -1239,6 +1255,13 @@ export function RecycleView({
                                             {allSelected ? <CheckIcon size={10}/> : selected.size > 0 ? <Dash/> : null}
                                         </SelectAll>
                                         <span>{allSelected ? t("select_none") : t("select_all")}</span>
+                                        <GridSortControls
+                                            descending={sort.descending}
+                                            onChange={(column) => toggleSort(column as SortColumn)}
+                                            onToggle={() => toggleSort(sort.column)}
+                                            options={RecycleSortOptions}
+                                            sort={sort.column}
+                                        />
                                     </GridSelectAll>
                                 )}
                                 {!loading && noRows && (
@@ -1440,7 +1463,8 @@ export function RecycleView({
                     ? plural(t, emptyTargets.length, "permanently_delete_1_item_this_cannot_be_undone",
                         "permanently_delete_count_items_this_cannot_be_undone")
                     : confirm === "purge"
-                        ? t("permanently_delete_every_leftover_record_including_the_ones_owned_by_other_profiles_this_cannot_be_undone")
+                        ? plural(t, orphanTargets.length, "permanently_delete_1_item_this_cannot_be_undone",
+                            "permanently_delete_count_items_this_cannot_be_undone")
                         : plural(t, deletable.length, "permanently_delete_1_selected_item_this_cannot_be_undone", "permanently_delete_count_selected_items_this_cannot_be_undone")}
                 onCancel={() => setConfirm(null)}
                 onConfirm={() => {

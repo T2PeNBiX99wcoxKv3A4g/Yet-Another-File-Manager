@@ -380,7 +380,9 @@ export const GridSelectAll = styled.div`
     z-index: 2;
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 8px;
+    row-gap: 6px;
     margin: -12px -14px 10px;
     padding: 9px 14px;
     background: var(--bg-primary);

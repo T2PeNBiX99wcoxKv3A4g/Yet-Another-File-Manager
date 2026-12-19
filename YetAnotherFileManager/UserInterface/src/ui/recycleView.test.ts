@@ -5,7 +5,7 @@ vi.mock("@t2penbix99wcoxkv3a4g/photino-net-utils", () => ({
     Native: {available: false},
 }));
 
-import {recycleEmptyTargets} from "./recycleView";
+import {purgeOrphanTargets, recycleEmptyTargets} from "./recycleView";
 
 const entry = (id: string, overrides: Partial<RecycleEntry> = {}): RecycleEntry => ({
     id,
@@ -50,5 +50,15 @@ describe("recycle empty targets", () => {
 
         expect(recycleEmptyTargets("current", all.slice(0, 3), all).map((item) => item.id))
             .toEqual(["own", "hidden"]);
+    });
+
+    it("purges only the leftover rows currently listed", () => {
+        const listed = [
+            entry("normal"),
+            entry("orphan", {isOrphan: true}),
+            entry("other-orphan", {isOrphan: true, removable: false, owner: "S-1-5-21-other"}),
+        ];
+
+        expect(purgeOrphanTargets(listed).map((item) => item.id)).toEqual(["orphan", "other-orphan"]);
     });
 });

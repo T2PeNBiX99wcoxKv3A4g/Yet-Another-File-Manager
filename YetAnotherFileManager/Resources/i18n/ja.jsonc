@@ -206,7 +206,7 @@
   "default_apps": "既定のアプリ…",
   "default_view": "既定の表示",
   "delete": "削除",
-  "delete_every_orphan": "すべての孤立項目を削除",
+  "delete_every_orphan": "孤立項目を削除",
   "delete_permanently": "完全に削除",
   "deselect": "選択解除",
   "dim": "淡色",
@@ -361,7 +361,6 @@
   "paste": "貼り付け",
   "paste_into_folder": "フォルダーに貼り付け",
   "path": "パス",
-  "permanently_delete_every_leftover_record_including_the_ones_owned_by_other_profiles_this_cannot_be_undone": "他のプロファイルが所有するものも含め、ごみ箱内のすべての残存データを完全に削除しますか？この操作は元に戻せません。",
   "permanently_delete_target_this_cannot_be_undone": "{target}を完全に削除しますか？この操作は元に戻せません。",
   "pin_a_directory_here": "ここにディレクトリをピン留め",
   "pin_a_folder_here": "ここにフォルダーをピン留め",
@@ -1231,5 +1230,8 @@
   "auto_view_note": "自動表示は画像または動画がファイルの 80% 以上の場合にグリッド、それ以外はリストを使用します。",
   "show_categories_in_list_view_note": "リスト表示でフォルダー、画像、動画などの種類ごとの分類を表示します。",
   "show_categories_in_grid_view_note": "グリッド表示でフォルダー、画像、動画などの種類ごとの分類を表示します。",
-  "the_mode_every_folder_starts_with_auto_list_or_grid_a_folder_can_still_remember_its_own_from_the_title_bar": "各フォルダーの開始時のモードです。フォルダーはタイトルバーから自動、リスト、グリッドの各モードを個別に記憶できます。"
+  "the_mode_every_folder_starts_with_auto_list_or_grid_a_folder_can_still_remember_its_own_from_the_title_bar": "各フォルダーの開始時のモードです。フォルダーはタイトルバーから自動、リスト、グリッドの各モードを個別に記憶できます。",
+  "sort_by": "並び替え",
+  "ascending": "昇順",
+  "descending": "降順"
 }

@@ -206,7 +206,7 @@
   "default_apps": "默认应用…",
   "default_view": "默认视图",
   "delete": "删除",
-  "delete_every_orphan": "删除所有孤立项",
+  "delete_every_orphan": "删除孤立项",
   "delete_permanently": "永久删除",
   "deselect": "取消选择",
   "dim": "变暗",
@@ -361,7 +361,6 @@
   "paste": "粘贴",
   "paste_into_folder": "粘贴到文件夹",
   "path": "路径",
-  "permanently_delete_every_leftover_record_including_the_ones_owned_by_other_profiles_this_cannot_be_undone": "要永久删除回收站中的所有残留内容（包括其他配置文件拥有的）吗？此操作无法撤销。",
   "permanently_delete_target_this_cannot_be_undone": "要永久删除{target}吗？此操作无法撤销。",
   "pin_a_directory_here": "在此固定目录",
   "pin_a_folder_here": "在此固定文件夹",
@@ -1231,5 +1230,8 @@
   "auto_view_note": "自动视图会在图片或视频文件达到至少 80% 时使用网格，否则使用列表。",
   "show_categories_in_list_view_note": "在列表视图显示文件夹、图片、视频等类型分类。",
   "show_categories_in_grid_view_note": "在网格视图显示文件夹、图片、视频等类型分类。",
-  "the_mode_every_folder_starts_with_auto_list_or_grid_a_folder_can_still_remember_its_own_from_the_title_bar": "每个文件夹起始时的模式。文件夹仍可从标题栏记住自己的自动、列表或网格模式。"
+  "the_mode_every_folder_starts_with_auto_list_or_grid_a_folder_can_still_remember_its_own_from_the_title_bar": "每个文件夹起始时的模式。文件夹仍可从标题栏记住自己的自动、列表或网格模式。",
+  "sort_by": "排序方式",
+  "ascending": "升序",
+  "descending": "降序"
 }

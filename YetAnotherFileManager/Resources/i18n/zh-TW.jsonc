@@ -206,7 +206,7 @@
   "default_apps": "預設應用程式…",
   "default_view": "預設檢視",
   "delete": "刪除",
-  "delete_every_orphan": "刪除所有孤兒項目",
+  "delete_every_orphan": "刪除孤兒項目",
   "delete_permanently": "永久刪除",
   "deselect": "取消選取",
   "dim": "變暗",
@@ -361,7 +361,6 @@
   "paste": "貼上",
   "paste_into_folder": "貼到資料夾",
   "path": "路徑",
-  "permanently_delete_every_leftover_record_including_the_ones_owned_by_other_profiles_this_cannot_be_undone": "要永久刪除資源回收桶中的所有殘留內容（包括其他設定檔擁有的）嗎？此動作無法復原。",
   "permanently_delete_target_this_cannot_be_undone": "要永久刪除{target}嗎？此動作無法復原。",
   "pin_a_directory_here": "在此釘選目錄",
   "pin_a_folder_here": "在此釘選資料夾",
@@ -1231,5 +1230,8 @@
   "auto_view_note": "自動檢視會在圖片或影片檔案達到至少 80% 時使用格狀，否則使用清單。",
   "show_categories_in_list_view_note": "在清單檢視顯示資料夾、圖片、影片等類型分類。",
   "show_categories_in_grid_view_note": "在格狀檢視顯示資料夾、圖片、影片等類型分類。",
-  "the_mode_every_folder_starts_with_auto_list_or_grid_a_folder_can_still_remember_its_own_from_the_title_bar": "每個資料夾起始時的模式。資料夾仍可從標題列記住自己的自動、清單或格狀模式。"
+  "the_mode_every_folder_starts_with_auto_list_or_grid_a_folder_can_still_remember_its_own_from_the_title_bar": "每個資料夾起始時的模式。資料夾仍可從標題列記住自己的自動、清單或格狀模式。",
+  "sort_by": "排序方式",
+  "ascending": "遞增",
+  "descending": "遞減"
 }

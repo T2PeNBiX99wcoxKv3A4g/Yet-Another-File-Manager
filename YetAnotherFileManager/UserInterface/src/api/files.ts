@@ -1036,13 +1036,12 @@ async function confirmRecycle<T extends GuardedChange>(
 
 /**
  * Permanently removes every removable listed entry, including this user's leftovers when orphans
- * are shown. `includeAdminOrphans` also runs the elevated all-profile orphan cleanup after the
- * normal pass; it never elevates for the current user's own orphans alone. When `ids` is given,
- * only those listed entries are removed and elevation is asked only for their own ids.
+ * are shown. When `ids` is given, only those listed entries are removed and elevation is asked
+ * only for their own ids.
  */
-export async function emptyRecycleBin(includeOrphans = false, includeAdminOrphans = false, ids?: string[]):
+export async function emptyRecycleBin(includeOrphans = false, ids?: string[]):
     Promise<GuardedChange & { remaining?: RecycleEntry[] | null }> {
-    const payload = ids ? {ids} : {includeOrphans, includeAdminOrphans};
+    const payload = ids ? {ids} : {includeOrphans};
     const result = await Native.request<GuardedChange & { remaining?: RecycleEntry[] | null }>(
         "fs.recycle.empty", payload);
     return await confirmRecycle("fs.recycle.empty", payload, result);
@@ -1103,28 +1102,13 @@ export async function listRecycleAsAdmin(mode: "all" | "orphans" = "orphans"):
     return {entries: data.entries ?? [], cancelled: data.cancelled, failed: data.failed};
 }
 
-/** Deletes every leftover record, including the ones only an administrator can reach. */
-export async function purgeOrphansAsAdmin(): Promise<{
-    ok: boolean;
-    cancelled: boolean;
-    failed: boolean;
-    remaining: RecycleEntry[];
-}> {
-    if (!Native.available) return {ok: false, cancelled: true, failed: false, remaining: []};
-
-    const data = await Native.request<{
-        ok: boolean;
-        cancelled: boolean;
-        failed: boolean;
-        remaining?: RecycleEntry[];
-    }>("fs.recycle.admin.purge");
-
-    return {
-        ok: data.ok === true,
-        cancelled: data.cancelled === true,
-        failed: data.failed === true,
-        remaining: data.remaining ?? [],
-    };
+/** Permanently deletes the listed leftover records, elevating only for their own ids. */
+export async function purgeRecycleOrphans(ids: string[]):
+    Promise<GuardedChange & { remaining?: RecycleEntry[] | null }> {
+    const payload = {ids, orphanPurge: true};
+    const result = await Native.request<GuardedChange & { remaining?: RecycleEntry[] | null }>(
+        "fs.recycle.empty", payload);
+    return await confirmRecycle("fs.recycle.empty", payload, result);
 }
 
 /** One progress event of a recycle-bin empty or batch delete. */

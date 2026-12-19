@@ -1,1 +1,0 @@
-import{u as e}from"./grouping-Bl9rekKp.js";function t(t){let n=e(t);return n===`image`||n===`video`}function n(e,n){if(e===`grid`)return`grid`;if(e===`list`||!n||n.length===0)return`list`;let r=0,i=0;for(let e of n)e.isDirectory||(r+=1,t(e.name)&&(i+=1));return r>0&&i/r>=.8?`grid`:`list`}export{n as t};

@@ -217,7 +217,7 @@ internal sealed record RecycleWatchPayload(bool Watching);
 
 /// <summary>Payload for <c>fs.recycle</c>: whether leftover metadata records are listed too.</summary>
 internal sealed record RecycleListRequest(bool IncludeOrphans = false, string? Confirm = null,
-    bool IncludeAdminOrphans = false, string? Mode = null, IReadOnlyList<string>? Ids = null);
+    string? Mode = null, IReadOnlyList<string>? Ids = null, bool OrphanPurge = false);
 
 /// <summary>Payload for <c>fs.icon.set</c>: the icon recorded for one entry of a folder.</summary>
 internal sealed record IconOverrideRequest(string Directory, string Name, string? Source);
@@ -294,13 +294,6 @@ internal sealed record AdminOrphansPayload(
     IReadOnlyList<RecycleEntry> Entries,
     bool Cancelled,
     bool Failed);
-
-/// <summary>Body for <c>fs.recycle.admin.purge</c>: leftovers that remained after the elevated pass.</summary>
-internal sealed record AdminPurgePayload(
-    bool Ok,
-    bool Cancelled,
-    bool Failed,
-    IReadOnlyList<RecycleEntry> Remaining);
 
 /// <summary>Body for <c>fs.gallery</c>: a slice of the pictures, newest first, plus the total.</summary>
 internal sealed record FsGalleryPayload(IReadOnlyList<GalleryEntry> Entries, int Total);

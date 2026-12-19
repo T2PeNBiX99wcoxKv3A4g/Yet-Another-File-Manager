@@ -85,3 +85,8 @@ export function recycleEmptyTargets(view: "current" | "all" | "orphans",
 
     return allRows.filter((entry) => !entry.isOrphan && entry.removable);
 }
+
+/** The leftover rows a purge removes: only those currently listed, never unseen elevated ones. */
+export function purgeOrphanTargets(rows: readonly RecycleEntry[]) {
+    return rows.filter((entry) => entry.isOrphan);
+}

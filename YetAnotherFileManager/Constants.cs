@@ -38,7 +38,6 @@ public static class Constants
     public const string OrphansReportArgument = "--orphans-report";
 
     /// <summary>Adds deletion to the elevated report run.</summary>
-    public const string OrphansDeleteArgument = "--delete";
 
     /// <summary>Reports every account's normal recycle bin records instead of only leftovers.</summary>
     public const string AllAccountsArgument = "--all-accounts";

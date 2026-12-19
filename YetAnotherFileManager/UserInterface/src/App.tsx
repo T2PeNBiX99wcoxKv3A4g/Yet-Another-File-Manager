@@ -4728,6 +4728,7 @@ export default function App() {
                 onSetTags={(name, tags, colors) => setEntryTagsFor(tab.id, name, tags, colors)}
                 selectionMenuRequest={primary ? selectionMenus.primary : selectionMenus.secondary}
                 onSort={(column) => sortByFor(tab.id, column)}
+                showSortControls
                 onPaste={pasteFinished}
                 onClipboardChanged={() => void refreshClipboard()}
                 onTransfer={transferTo}

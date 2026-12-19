@@ -73,6 +73,7 @@ import {
     TileTextPage,
     Tiles,
 } from "./EntryTiles";
+import {GridSortControls, type GridSortOption} from "./GridSortControls";
 import {useTextSnippet} from "../api/textPreview";
 import {isTextCandidate, snippetPreviewText} from "../utils/textPreview";
 import {PlaceIcon} from "./PlaceIcon";
@@ -135,6 +136,8 @@ interface FileListProps {
     imageStripHeight?: number;
     onImageStripHeight?: (height: number) => void;
     onSort: (column: string) => void;
+    /** Show the sort field and direction above a grid, where no column headers exist. */
+    showSortControls?: boolean;
     onSetTags?: (name: string, tags: string[], colors?: Record<string, string>) => void;
     onOpen: (path: string, newTab?: boolean) => void;
     /** Double-clicking a file hands it to the system; without this, files are inert. */
@@ -279,6 +282,14 @@ const ListBodyPadding = 8 + 22;
 /** The fixed height of a category heading in the grouped list, so the virtual window can place it. */
 const ListSectionHeaderHeight = 32;
 
+/** Everything a folder grid can sort by; the list offers the same fields through its headers. */
+const GridSortOptions: GridSortOption[] = [
+    {id: "name", label: "name"},
+    ...ViewColumns
+        .filter((column) => column.id !== "linkTarget")
+        .map((column) => ({id: column.id, label: column.label})),
+];
+
 /** Key for one row of a listing; the source index keeps duplicate archive paths distinct. */
 export function listingRowKey(path: string, index: number): string {
     return `${path}\u0000${index}`;
@@ -391,6 +402,7 @@ export function FileList({
                              imageStripHeight = DefaultStripHeight,
                              onImageStripHeight,
                              onSort,
+                             showSortControls = false,
                              onSetTags,
                              onOpen,
                              onOpenFile,
@@ -2644,25 +2656,38 @@ export function FileList({
                             gridOnScroll(element);
                         }}
                     >
-                        {showCheckboxes && rows.length > 0 && (
+                        {rows.length > 0 && (showCheckboxes || showSortControls) && (
                             <GridSelectAll>
-                                <SelectAll
-                                    $checked={!singleSelect && allSelected}
-                                    $partial={!singleSelect && someSelected}
-                                    aria-label={allSelected ? t("select_none") : t("select_all")}
-                                    disabled={singleSelect}
-                                    onClick={(event) => {
-                                        // The grid body clears the selection on a click that misses
-                                        // a row; without this the select-all click is undone at once.
-                                        event.stopPropagation();
-                                        toggleAll();
-                                    }}
-                                    title={allSelected ? t("select_none") : t("select_all")}
-                                    type="button"
-                                >
-                                    {allSelected ? <CheckIcon size={10}/> : someSelected ? <Dash/> : null}
-                                </SelectAll>
-                                <span>{allSelected ? t("select_none") : t("select_all")}</span>
+                                {showCheckboxes && (
+                                    <>
+                                        <SelectAll
+                                            $checked={!singleSelect && allSelected}
+                                            $partial={!singleSelect && someSelected}
+                                            aria-label={allSelected ? t("select_none") : t("select_all")}
+                                            disabled={singleSelect}
+                                            onClick={(event) => {
+                                                // The grid body clears the selection on a click that misses
+                                                // a row; without this the select-all click is undone at once.
+                                                event.stopPropagation();
+                                                toggleAll();
+                                            }}
+                                            title={allSelected ? t("select_none") : t("select_all")}
+                                            type="button"
+                                        >
+                                            {allSelected ? <CheckIcon size={10}/> : someSelected ? <Dash/> : null}
+                                        </SelectAll>
+                                        <span>{allSelected ? t("select_none") : t("select_all")}</span>
+                                    </>
+                                )}
+                                {showSortControls && (
+                                    <GridSortControls
+                                        descending={view.sortDescending}
+                                        onChange={onSort}
+                                        onToggle={() => onSort(view.sort)}
+                                        options={GridSortOptions}
+                                        sort={view.sort}
+                                    />
+                                )}
                             </GridSelectAll>
                         )}
 
