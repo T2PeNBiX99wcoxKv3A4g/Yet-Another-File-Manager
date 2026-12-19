@@ -426,6 +426,8 @@ export interface RecycleEntry {
     removable: boolean;
     /** The stored `$R…` content that can be previewed, even though its original path is gone. */
     contentPath: string;
+    /** The stored content carried the hidden attribute. */
+    isHidden: boolean;
 }
 
 export interface GalleryEntry {
@@ -468,6 +470,8 @@ export interface FileVisibility {
     showSystem: boolean;
     /** True when this app shows hidden items differently from Explorer, which sets the choice. */
     overridden: boolean;
+    /** True when dot-names count as hidden here (Linux, or the Windows setting). */
+    dotfilesHidden: boolean;
 }
 
 /** The folder's metadata: the view, tags, cached sizes and how many entries there are. */
@@ -954,6 +958,7 @@ export async function listRecycle(includeOrphans = false): Promise<RecycleEntry[
                     owner: typeof row.owner === "string" && row.owner.length > 0 ? row.owner : null,
                     removable: Number(row.removable) !== 0,
                     contentPath: String(row.contentPath),
+                    isHidden: Number(row.isHidden) !== 0,
                 }));
 
                 RecycleCache.set(key, {etag: response.headers.get("etag") ?? "", entries});
@@ -1158,29 +1163,13 @@ export async function getVisibility(): Promise<FileVisibility> {
 }
 
 /** Flips ordinary hidden files for this session, leaving protected system files alone. */
-export async function toggleHiddenFiles(): Promise<{
-    showHidden: boolean;
-    showSystem: boolean;
-    overridden: boolean;
-}> {
-    return await Native.request<{
-        showHidden: boolean;
-        showSystem: boolean;
-        overridden: boolean;
-    }>("fs.hidden.toggle");
+export async function toggleHiddenFiles(): Promise<FileVisibility> {
+    return await Native.request<FileVisibility>("fs.hidden.toggle");
 }
 
 /** Chooses whether hidden items are shown here; null goes back to following Explorer. */
-export async function setHiddenFiles(show: boolean | null): Promise<{
-    showHidden: boolean;
-    showSystem: boolean;
-    overridden: boolean;
-}> {
-    return await Native.request<{
-        showHidden: boolean;
-        showSystem: boolean;
-        overridden: boolean;
-    }>("fs.hidden.set", {show});
+export async function setHiddenFiles(show: boolean | null): Promise<FileVisibility> {
+    return await Native.request<FileVisibility>("fs.hidden.set", {show});
 }
 
 /** The work the app is doing besides the folder on screen, newest state first. */

@@ -306,6 +306,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "directory_junction": true;
         "disconnect": true;
         "disconnected": true;
+        "display": true;
         "document": true;
         "documents": true;
         "done": true;

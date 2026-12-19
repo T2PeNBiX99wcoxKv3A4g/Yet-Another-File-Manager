@@ -263,7 +263,8 @@ internal static class DataPlane
             .Number("isDirectory")
             .Number("isOrphan")
             .Number("hasContent")
-            .Number("removable");
+            .Number("removable")
+            .Number("isHidden");
 
         foreach (var entry in entries)
             block.Row(
@@ -279,7 +280,8 @@ internal static class DataPlane
                 entry.IsDirectory ? 1 : 0,
                 entry.IsOrphan ? 1 : 0,
                 entry.HasContent ? 1 : 0,
-                entry.Removable ? 1 : 0);
+                entry.Removable ? 1 : 0,
+                entry.IsHidden ? 1 : 0);
 
         return Block(block, etag is null ? null : $"ETag: {etag}");
     }

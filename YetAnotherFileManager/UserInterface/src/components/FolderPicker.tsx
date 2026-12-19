@@ -71,6 +71,8 @@ interface FolderPickerProps {
     /** The window title bar owns the view controls, so it passes the resolved view in. */
     fileView?: ResolvedView;
     showImages?: boolean;
+    /** Bumped by the picker window's hidden-files switch, so the listing reads again. */
+    visibilityVersion?: number;
     /** Save mode: the name box returns a path that does not have to exist yet. */
     save?: boolean;
     initialName?: string;
@@ -108,6 +110,7 @@ export function FolderPicker({
                                  places: suppliedPlaces,
                                  fileView,
                                  showImages,
+                                 visibilityVersion = 0,
                                  save = false,
                                  initialName = "",
                                  defaultExtension = "",
@@ -306,7 +309,7 @@ export function FolderPicker({
         return () => {
             alive = false;
         };
-    }, [path, reload, isFileMode]);
+    }, [path, reload, isFileMode, visibilityVersion]);
 
     useEffect(() => {
         const onKey = (event: KeyboardEvent) => {
@@ -990,7 +993,7 @@ export function FolderPicker({
                                 readOnly
                                 recent={recent}
                                 recentLimit={10}
-                                visibilityVersion={0}
+                                visibilityVersion={visibilityVersion}
                             />
                             {selectionBar(setFileName)}
                         </>
@@ -1001,6 +1004,7 @@ export function FolderPicker({
                                 onSelectionChange={handleSelection}
                                 platform={platform}
                                 showCheckboxes={settings?.showCheckboxes ?? configDefaults().showCheckboxes}
+                                visibilityVersion={visibilityVersion}
                                 view={{...defaultDirectoryView(), columns: []}}
                             />
                             {selectionBar(setFileName)}

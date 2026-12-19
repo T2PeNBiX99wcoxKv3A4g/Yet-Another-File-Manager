@@ -120,7 +120,8 @@ internal partial class FileSystemService : INativeMessageHandler
             {
                 var visibility = await Task.Run(() => new FsVisibilityPayload(FileVisibility.ShowHidden,
                     FileVisibility.ShowSystem,
-                    FileVisibility.ShowHidden != FileVisibility.FollowsSystemHidden));
+                    FileVisibility.ShowHidden != FileVisibility.FollowsSystemHidden,
+                    DotfileRules.TreatedAsHidden));
                 return context.Reply("fs.visibility.result", visibility);
             }
 
@@ -145,7 +146,7 @@ internal partial class FileSystemService : INativeMessageHandler
                         ShowHidden = showHidden
                     });
                     return new HiddenFilesPayload(showHidden, FileVisibility.ShowSystem,
-                        showHidden != FileVisibility.FollowsSystemHidden);
+                        showHidden != FileVisibility.FollowsSystemHidden, DotfileRules.TreatedAsHidden);
                 }));
 
             case "fs.hidden.set":
@@ -158,7 +159,7 @@ internal partial class FileSystemService : INativeMessageHandler
                         ShowHidden = show
                     });
                     return new HiddenFilesPayload(FileVisibility.ShowHidden, FileVisibility.ShowSystem,
-                        show is not null);
+                        show is not null, DotfileRules.TreatedAsHidden);
                 }));
 
             case "fs.gallery":

@@ -52,6 +52,8 @@ interface GalleryViewProps {
     shortcuts?: ShortcutMap;
     /** The grid size and icon size of the file browser. */
     view: ResolvedView;
+    /** Bumped when hidden items change, so the wall reads the new filtered pages. */
+    visibilityVersion?: number;
     /** The page search; matching pictures stay and are highlighted. */
     find?: PageFind | null;
     /** Reports how many loaded pictures matched, for the find bar's counter. */
@@ -94,6 +96,7 @@ export function GalleryView({
                                 confirmDelete = false,
                                 shortcuts,
                                 view,
+                                visibilityVersion = 0,
                                 find,
                                 selectMatchesToken,
                                 onSearchMatches,
@@ -158,7 +161,7 @@ export function GalleryView({
 
     useEffect(() => {
         void load(false);
-    }, [load]);
+    }, [load, visibilityVersion]);
 
     // A refresh walks the disk behind the pictures already on screen; the host says when the list it
     // found is ready.

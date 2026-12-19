@@ -3,13 +3,14 @@ namespace YetAnotherFileManager.Services;
 /// <summary>
 ///     On Windows a file or folder is hidden by its attributes; dotfiles are ordinary entries there.
 ///     This optional setting treats names starting with a dot as hidden, matching Unix, where the
-///     platform already marks them hidden. Linux ignores the setting.
+///     platform already treats dot-names that way. Linux always ignores the Windows-only setting.
 /// </summary>
 internal static class DotfileRules
 {
-    /// <summary>Whether Windows and the user's saved setting both ask for dotfiles to be hidden.</summary>
+    /// <summary>Whether this platform and the user's saved setting ask for dotfiles to be hidden.</summary>
     public static bool TreatedAsHidden =>
-        OperatingSystem.IsWindows() && SettingsService.Instance.Current.HideDotfiles == true;
+        OperatingSystem.IsLinux()
+        || OperatingSystem.IsWindows() && SettingsService.Instance.Current.HideDotfiles == true;
 
     /// <summary>True when the name is a dotfile and the given dotfile-hiding switch is on.</summary>
     public static bool IsHidden(string? name, bool enabled) =>

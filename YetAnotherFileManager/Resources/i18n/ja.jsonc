@@ -503,6 +503,7 @@
   "version": "バージョン",
   "video_previews_play_muted_by_default_turn_this_on_to_hear_their_audio_while_the_details_panel_is_open": "動画プレビューは既定でミュート再生されます。オンにすると詳細パネルを開いている間、音声が聞こえます。",
   "view": "表示",
+  "display": "表示",
   "working": "処理中…",
   "write_the_selected_tray_entries_to_the_system_clipboard": "選択したトレイ項目をシステムのクリップボードに書き込む",
   "built_in_source": "組み込み: {source}",

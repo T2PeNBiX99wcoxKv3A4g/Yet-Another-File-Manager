@@ -38,6 +38,26 @@ public sealed class DotfileRulesTests : IDisposable
     }
 
     [Fact]
+    public void Gallery_hides_dot_and_attribute_entries_according_to_switches()
+    {
+        GalleryEntry[] entries =
+        [
+            new("/p/a.jpg", "a.jpg", 1, 1),
+            new("/p/.hidden.jpg", ".hidden.jpg", 2, 2, IsDotHidden: true),
+            new("/p/h.jpg", "h.jpg", 3, 3, IsHidden: true),
+        ];
+
+        Assert.Equal(["a.jpg"], Gallery.VisibleEntries(entries, showHidden: false, dotfilesHidden: true)
+            .Select(entry => entry.Name));
+        Assert.Equal(["a.jpg", ".hidden.jpg"], Gallery.VisibleEntries(entries, showHidden: false,
+                dotfilesHidden: false)
+            .Select(entry => entry.Name));
+        Assert.Equal(["a.jpg", ".hidden.jpg", "h.jpg"], Gallery.VisibleEntries(entries, showHidden: true,
+                dotfilesHidden: true)
+            .Select(entry => entry.Name));
+    }
+
+    [Fact]
     public async Task Dotfile_setting_defaults_off_and_survives_toml_persistence()
     {
         Assert.False(AppSettings.Default.HideDotfiles);

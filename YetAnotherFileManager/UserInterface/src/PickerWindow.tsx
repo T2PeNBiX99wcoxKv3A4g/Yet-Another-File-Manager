@@ -3,7 +3,14 @@ import styled from "styled-components";
 import {Native, ResizeHandles, useTheme, useWindowDrag, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {type AppSettings, getSettings} from "./api/settings";
 import {getAppInfo} from "./api/system";
-import {defaultViewSettings, type DirectoryView, type ResolvedView} from "./api/files";
+import {
+    defaultViewSettings,
+    type DirectoryView,
+    getVisibility,
+    type ResolvedView,
+    setHiddenFiles,
+    type FileVisibility,
+} from "./api/files";
 import {type ProtectedPrompt, setProtectedAsker} from "./api/safety";
 import {applyTheme, normalizeThemeMode} from "./theme";
 import {applyFonts} from "./fonts";
@@ -89,6 +96,8 @@ export function PickerWindow({mode, save = false, multiple, extensions, types, t
     const [settings, setSettings] = useState<AppSettings | null>(null);
     // The picker is a second window of the same host, so its menus need the same platform.
     const [platform, setPlatform] = useState<string | undefined>(undefined);
+    const [visibility, setVisibility] = useState<FileVisibility | null>(null);
+    const [visibilityVersion, setVisibilityVersion] = useState(0);
     const theme = useTheme(normalizeThemeMode(settings?.themeMode));
     // The picker's view is a session choice; it starts from the app defaults and is not saved.
     const [viewOverrides, setViewOverrides] = useState<Partial<DirectoryView>>({});
@@ -118,6 +127,7 @@ export function PickerWindow({mode, save = false, multiple, extensions, types, t
     useEffect(() => {
         void getSettings().then(setSettings, () => undefined);
         void getAppInfo().then((info) => setPlatform(info.platform), () => undefined);
+        void getVisibility().then(setVisibility, () => setVisibility(null));
     }, []);
 
     useEffect(() => {
@@ -152,6 +162,14 @@ export function PickerWindow({mode, save = false, multiple, extensions, types, t
     };
     const changeView = (change: Partial<DirectoryView>) =>
         setViewOverrides((current) => ({...current, ...change}));
+    const showHidden = visibility?.showHidden ?? settings?.showHidden ?? false;
+    const changeShowHidden = (show: boolean) => {
+        void setHiddenFiles(show).then((next) => {
+            setVisibility(next);
+            setSettings((current) => current ? {...current, showHidden: next.showHidden} : current);
+            setVisibilityVersion((version) => version + 1);
+        }, () => undefined);
+    };
 
     return (
         <Host $rounded={corners}>
@@ -166,6 +184,13 @@ export function PickerWindow({mode, save = false, multiple, extensions, types, t
                     onColumns={setColumns}
                     onShowImages={setShowImages}
                     showImages={showImages ?? viewDefaults.showImages}
+                    toggles={[{
+                        id: "hidden",
+                        label: t("show_hidden_files"),
+                        checked: showHidden,
+                        onChange: changeShowHidden,
+                    }]}
+                    togglesTitle="display"
                     view={view}
                 />
                 <CloseArea>
@@ -199,6 +224,7 @@ export function PickerWindow({mode, save = false, multiple, extensions, types, t
                     save={save}
                     showImages={showImages ?? viewDefaults.showImages}
                     fileView={view}
+                    visibilityVersion={visibilityVersion}
                     theme={theme}
                 />
             </Content>

@@ -25,6 +25,7 @@ import {
     forceArchive,
     extractArchiveEntry,
     getArchiveCapabilities,
+    getVisibility,
     type FileEntry,
     forgetListing,
     listDirectory,
@@ -41,7 +42,9 @@ import {
     type ResolvedView,
     saveDirectoryView,
     saveTags,
+    setHiddenFiles,
     toggleHiddenFiles,
+    type FileVisibility,
     type ViewDefaults,
 } from "./api/files";
 import {fetchEncrypted, fetchMeasurements} from "./api/listing";
@@ -815,6 +818,8 @@ export default function App() {
     const [settingsVersion, setSettingsVersion] = useState(0);
     const [locationFocus, setLocationFocus] = useState(0);
     const [visibilityVersion, setVisibilityVersion] = useState(0);
+    /** The host's current hidden-item switches, kept in step with settings and the view menu. */
+    const [visibility, setVisibility] = useState<FileVisibility | null>(null);
     /** Last hidden-item switches seen in settings, so a change made on the settings page refreshes listings. */
     const lastVisibilityKey = useRef<string | null>(null);
     /** Repaints after a one-time forced archive mark is dropped, so previews and menus see the change. */
@@ -3007,6 +3012,27 @@ export default function App() {
                 void load(tab.id, tab.listing.path, true);
     }, [load]);
 
+    /** Applies a visibility answer from the host and refreshes the pages that show hidden entries. */
+    const applyHiddenVisibility = useCallback((next: FileVisibility) => {
+        setVisibility(next);
+        setSettings((current) => current ? {...current, showHidden: next.showHidden} : current);
+        setVisibilityVersion((version) => version + 1);
+        refreshAll();
+    }, [refreshAll]);
+
+    /** The view menu's Show hidden files checkbox; it writes the same setting as the settings page. */
+    const changeShowHidden = useCallback((show: boolean) => {
+        if (!Native.available)
+            return;
+        void setHiddenFiles(show).then(applyHiddenVisibility, () => undefined);
+    }, [applyHiddenVisibility]);
+
+    const reloadVisibility = useCallback(() => {
+        if (!Native.available)
+            return;
+        void getVisibility().then(setVisibility, () => setVisibility(null));
+    }, []);
+
     const addTrayItems = useCallback((items: TrayItem[]) => {
         if (items.length === 0) return;
 
@@ -3674,6 +3700,7 @@ export default function App() {
         void getSettings().then((settings) => {
             setSettings(settings);
             setRecentLimit(settings.recentLimit);
+            reloadVisibility();
 
             const visibilityKey = `${settings.showHidden ?? ""}|${settings.hideDotfiles ?? ""}`;
             if (lastVisibilityKey.current !== null && lastVisibilityKey.current !== visibilityKey) {
@@ -3700,7 +3727,7 @@ export default function App() {
             restored.current = true;
             flushStartup(false);
         });
-    }, [flushStartup, refreshAll, restoreOpenTabs]);
+    }, [flushStartup, refreshAll, reloadVisibility, restoreOpenTabs]);
 
     const reloadRecent = useCallback(() => {
         void listRecent().then(setRecent, () => setRecent([]));
@@ -4123,10 +4150,7 @@ export default function App() {
 
             if (comboMatches(shortcuts, "hidden", combo)) {
                 event.preventDefault();
-                void toggleHiddenFiles().then(() => {
-                    setVisibilityVersion((version) => version + 1);
-                    refreshAll();
-                });
+                void toggleHiddenFiles().then(applyHiddenVisibility, () => undefined);
             }
 
             if (comboMatches(shortcuts, "undo", combo)) {
@@ -4232,7 +4256,7 @@ export default function App() {
         return () => window.removeEventListener("keydown", onKey);
     }, [shortcuts, kind, find.open, closeTab, reopenTab, openFiles, goBack, goForward, goUp, openFind, openViewFind,
         resetFind, startFind, changeView, cycleTab, navigate, places, refreshAll, runHistory, toggleSplit, openView,
-        focusSidebar, toggleTray]);
+        focusSidebar, toggleTray, applyHiddenVisibility]);
 
     // Back and forward on the mouse: WebView2 would otherwise walk its own history and reload the app.
     useEffect(() => {
@@ -5177,6 +5201,17 @@ export default function App() {
      * The menu no longer reads the host's defaults itself — that would put the window's settings
      * behind a component the public share page also draws — so they are passed in here.
      */
+    const showHidden = visibility?.showHidden ?? settings?.showHidden ?? false;
+    const dotfilesHidden = visibility?.dotfilesHidden ?? (
+        appInfo?.platform === "linux"
+            ? true
+            : appInfo?.platform === "windows" && (settings?.hideDotfiles ?? configDefaults().hideDotfiles));
+    const hiddenToggles = useMemo(() => [{
+        id: "hidden",
+        label: t("show_hidden_files"),
+        checked: showHidden,
+        onChange: changeShowHidden,
+    }], [showHidden, changeShowHidden, t]);
     const viewMenu = useMemo(() => kind === "recycle"
         ? {
             columnList: RecycleColumns,
@@ -5189,6 +5224,8 @@ export default function App() {
             resetSizes: {iconSize: RecycleIconSize},
             resetWidths: false,
             showImages: recyclePreview,
+            toggles: hiddenToggles,
+            togglesTitle: "display" as const,
             view: recycleView,
         }
         : kind === "gallery"
@@ -5198,6 +5235,8 @@ export default function App() {
                 listIconSize: false,
                 modeSwitch: false,
                 onChange: changeGalleryView,
+                toggles: hiddenToggles,
+                togglesTitle: "display" as const,
                 view: galleryView,
             }
             : {
@@ -5206,10 +5245,12 @@ export default function App() {
                 onColumns: setColumns,
                 onShowImages: setShowImages,
                 showImages,
+                toggles: hiddenToggles,
+                togglesTitle: "display" as const,
                 view,
             }, [kind, recycleColumns, recyclePreview, recycleView, changeRecycleColumns,
         changeRecyclePreview, changeRecycleView, galleryView, changeGalleryView,
-        view, changeView, setColumns, showImages, setShowImages]);
+        view, changeView, setColumns, showImages, setShowImages, hiddenToggles]);
 
     return (
         <QuickAccessProvider value={quickAccess}>
@@ -5638,6 +5679,7 @@ export default function App() {
                                     showCheckboxes={settings?.showCheckboxes ?? configDefaults().showCheckboxes}
                                     selectMatchesToken={selectMatchesToken}
                                     onPreviewChange={reportGalleryPreview}
+                                    visibilityVersion={visibilityVersion}
                                     view={view}
                                 />
                             ) : kind === "history" ? (
@@ -5663,6 +5705,8 @@ export default function App() {
                                     selectMatchesToken={selectMatchesToken}
                                     showPreview={recyclePreview}
                                     onPreviewChange={reportRecyclePreview}
+                                    showHidden={showHidden}
+                                    dotfilesHidden={dotfilesHidden}
                                 />
                             )}
                             </Suspense>

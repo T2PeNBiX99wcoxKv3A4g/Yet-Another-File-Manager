@@ -1020,7 +1020,8 @@ internal static class RecycleBin
                     removable ? null : owner,
                     removable,
                     content,
-                    !isOrphan), false);
+                    !isOrphan,
+                    HasHiddenAttribute(content)), false);
             }
             catch (ArgumentOutOfRangeException)
             {
@@ -1048,8 +1049,14 @@ internal static class RecycleBin
             removable ? null : owner,
             removable,
             content,
-            state is ContentState.File or ContentState.Directory);
+            state is ContentState.File or ContentState.Directory,
+            HasHiddenAttribute(content));
     }
+
+    /// <summary>Whether stored content carries the hidden attribute; dotnames are filtered by the interface.</summary>
+    private static bool HasHiddenAttribute(string? path) =>
+        !string.IsNullOrEmpty(path)
+        && Try.Run(() => File.GetAttributes(path).HasFlag(FileAttributes.Hidden)).GetOrElse(_ => false);
 
     /// <summary>
     ///     Whether the stored content is there. <see cref="ContentState.Unknown" /> means the entry
@@ -1498,7 +1505,8 @@ internal static class RecycleBin
             owner,
             removable,
             stored,
-            !isOrphan), false);
+            !isOrphan,
+            HasHiddenAttribute(stored)), false);
     }
 
     [SupportedOSPlatform("linux")]
@@ -1519,7 +1527,8 @@ internal static class RecycleBin
             owner,
             removable,
             stored,
-            state is ContentState.File or ContentState.Directory);
+            state is ContentState.File or ContentState.Directory,
+            HasHiddenAttribute(stored));
     }
 
     [SupportedOSPlatform("linux")]

@@ -503,6 +503,7 @@
   "version": "Version",
   "video_previews_play_muted_by_default_turn_this_on_to_hear_their_audio_while_the_details_panel_is_open": "Video previews play muted by default. Turn this on to hear their audio while the details panel is open.",
   "view": "View",
+  "display": "Display",
   "working": "Working…",
   "write_the_selected_tray_entries_to_the_system_clipboard": "Write the selected tray entries to the system clipboard",
   "built_in_source": "built-in: {source}",

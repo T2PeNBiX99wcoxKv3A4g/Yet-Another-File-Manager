@@ -38,8 +38,14 @@ public sealed record DriveEntry(
     string Kind = "volume",
     string? Provider = null);
 
-/// <summary>One picture in the gallery.</summary>
-public sealed record GalleryEntry(string Path, string Name, long Modified, long Size);
+/// <summary>One picture in the gallery. Hidden files carry their attribute and dot-path flags.</summary>
+public sealed record GalleryEntry(
+    string Path,
+    string Name,
+    long Modified,
+    long Size,
+    bool IsHidden = false,
+    bool IsDotHidden = false);
 
 /// <summary>A file or folder pinned to the overview's Favorites panel.</summary>
 public sealed record FavoriteEntry(string Path, string Name, bool IsDirectory);
@@ -95,4 +101,5 @@ public sealed record RecycleEntry(
     string? Owner,
     bool Removable,
     string ContentPath,
-    bool HasContent);
+    bool HasContent,
+    bool IsHidden = false);

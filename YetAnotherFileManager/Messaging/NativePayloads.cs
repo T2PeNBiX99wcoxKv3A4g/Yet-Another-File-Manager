@@ -385,13 +385,15 @@ internal sealed record SchemeRequest(bool Enabled);
 internal sealed record SchemeStatusPayload(bool Registered, bool PathMatches, string? RegisteredPath);
 
 /// <summary>Body for <c>fs.visibility</c>: the shell's hidden-item options and this app's own choice.</summary>
-internal sealed record FsVisibilityPayload(bool ShowHidden, bool ShowSystem, bool Overridden);
+internal sealed record FsVisibilityPayload(bool ShowHidden, bool ShowSystem, bool Overridden,
+    bool DotfilesHidden = false);
 
 /// <summary>Body for <c>fs.hidden.set</c>: null follows the shell again, a value overrides it.</summary>
 internal sealed record HiddenFilesRequest(bool? Show);
 
 /// <summary>Body for <c>fs.hidden.toggle</c>: the session's ordinary-hidden state.</summary>
-internal sealed record HiddenFilesPayload(bool ShowHidden, bool ShowSystem, bool Overridden);
+internal sealed record HiddenFilesPayload(bool ShowHidden, bool ShowSystem, bool Overridden,
+    bool DotfilesHidden = false);
 
 /// <summary>
 ///     Body for the <c>app.navigate</c> event: the folder the window should show, and whether it came

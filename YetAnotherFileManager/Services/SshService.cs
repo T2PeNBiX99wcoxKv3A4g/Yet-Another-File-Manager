@@ -157,30 +157,8 @@ internal partial class SshService
             var payload = await WithSessionAsync(session, async (transport, token) =>
             {
                 var remote = SshLocation.Resolve(request.Path, session.HomePath);
-                var entries = new List<FileEntry>();
-
-                foreach (var file in await transport.ListDirectoryAsync(remote, token))
-                {
-                    var child = SshLocation.Join(remote, file.Name);
-                    var directory = file.IsDirectory;
-                    var modified = ToUnixMilliseconds(file.ModifiedUtc);
-                    entries.Add(new FileEntry(
-                        file.Name,
-                        SshLocation.Build(profile.Id, child),
-                        directory,
-                        directory ? 0 : Math.Max(0, file.Size),
-                        modified,
-                        file.Name.StartsWith('.'),
-                        false,
-                        null,
-                        Created: modified));
-                }
-
-                entries.Sort((left, right) =>
-                {
-                    var byKind = right.IsDirectory.CompareTo(left.IsDirectory);
-                    return byKind != 0 ? byKind : StringComparer.OrdinalIgnoreCase.Compare(left.Name, right.Name);
-                });
+                var entries = BuildBrowseEntries(profile.Id, remote, session.HomePath,
+                    await transport.ListDirectoryAsync(remote, token), FileVisibility.ShowHidden);
 
                 var signature = DirectoryIndex.SignatureOf(entries);
                 var unchanged = ShareService.StillHolds(request.Since, signature);
@@ -246,6 +224,60 @@ internal partial class SshService
             InvalidateIfDisconnected(profile.Id, session);
             return context.Reply("ssh.download.result", new SshDownloadPayload(false, Error: ex.Message));
         }
+    }
+
+    /// <summary>
+    ///     A POSIX-style home path (for example <c>/home/me</c>) identifies a Unix-like remote, where
+    ///     dot-names are hidden the way Linux treats them; a Windows drive path does not.
+    /// </summary>
+    internal static bool RemoteHidesDotfiles(string? homePath)
+    {
+        if (string.IsNullOrWhiteSpace(homePath) || !homePath.StartsWith('/'))
+            return false;
+
+        // Some Windows SFTP servers spell a drive as /C:/Users/name; that is not a Unix remote.
+        return !(homePath.Length > 2 && char.IsAsciiLetter(homePath[1]) && homePath[2] == ':');
+    }
+
+    /// <summary>
+    ///     Builds the rows of one remote folder and applies the hidden-files filter. A Unix-like
+    ///     remote marks dot-names hidden and hides them unless the app's Show hidden files switch is
+    ///     on, so Ctrl+H and the view menu work inside SSH folders too.
+    /// </summary>
+    internal static List<FileEntry> BuildBrowseEntries(string connectionId, string remote, string homePath,
+        IEnumerable<SshRemoteItem> files, bool showHidden)
+    {
+        var dotfilesHidden = RemoteHidesDotfiles(homePath);
+        var entries = new List<FileEntry>();
+
+        foreach (var file in files)
+        {
+            var hidden = dotfilesHidden && file.Name.StartsWith('.');
+            if (hidden && !showHidden)
+                continue;
+
+            var child = SshLocation.Join(remote, file.Name);
+            var directory = file.IsDirectory;
+            var modified = ToUnixMilliseconds(file.ModifiedUtc);
+            entries.Add(new FileEntry(
+                file.Name,
+                SshLocation.Build(connectionId, child),
+                directory,
+                directory ? 0 : Math.Max(0, file.Size),
+                modified,
+                hidden,
+                false,
+                null,
+                Created: modified));
+        }
+
+        entries.Sort((left, right) =>
+        {
+            var byKind = right.IsDirectory.CompareTo(left.IsDirectory);
+            return byKind != 0 ? byKind : StringComparer.OrdinalIgnoreCase.Compare(left.Name, right.Name);
+        });
+
+        return entries;
     }
 
     private static SshConnection? FindProfile(string? id)

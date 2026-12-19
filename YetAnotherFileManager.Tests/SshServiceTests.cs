@@ -71,6 +71,38 @@ public sealed class SshServiceTests : IDisposable
     }
 
     [Fact]
+    public void Remote_browse_hides_dotfiles_on_unix_remotes_until_show_hidden_is_on()
+    {
+        Assert.True(SshService.RemoteHidesDotfiles("/home/me"));
+        Assert.False(SshService.RemoteHidesDotfiles("C:/Users/me"));
+        Assert.False(SshService.RemoteHidesDotfiles("/C:/Users/me"));
+        Assert.False(SshService.RemoteHidesDotfiles(null));
+
+        SshRemoteItem[] files =
+        [
+            new(".git", true, 0, DateTime.UnixEpoch),
+            new("notes", true, 0, DateTime.UnixEpoch),
+            new(".bashrc", false, 120, DateTime.UnixEpoch),
+            new("readme.md", false, 80, DateTime.UnixEpoch),
+        ];
+
+        var hidden = SshService.BuildBrowseEntries("box", "/home/me", "/home/me", files, showHidden: false);
+        Assert.Equal(["notes", "readme.md"], hidden.Select(entry => entry.Name));
+        Assert.All(hidden, entry => Assert.False(entry.IsHidden));
+
+        var shown = SshService.BuildBrowseEntries("box", "/home/me", "/home/me", files, showHidden: true);
+        Assert.Equal(4, shown.Count);
+        Assert.Contains(shown, entry => entry.Name == ".git" && entry.IsHidden && entry.IsDirectory);
+        Assert.Contains(shown, entry => entry.Name == ".bashrc" && entry.IsHidden);
+        Assert.Contains(shown, entry => entry.Name == "readme.md" && !entry.IsHidden);
+
+        // A Windows remote keeps dotfiles ordinary and leaves the local hidden setting out of it.
+        var windows = SshService.BuildBrowseEntries("win", "C:/Users/me", "C:/Users/me", files, showHidden: false);
+        Assert.Equal(4, windows.Count);
+        Assert.Contains(windows, entry => entry.Name == ".bashrc" && !entry.IsHidden);
+    }
+
+    [Fact]
     public void Managed_key_ids_resolve_to_their_stored_path_and_fall_back_to_saved_paths()
     {
         SshKey[] keys = [new("work", "Work key", "/home/me/.ssh/id_work")];

@@ -109,6 +109,10 @@ interface RecycleViewProps {
     toolbarSlot?: HTMLElement | null;
     /** The window's footer, where this page reports what it holds. */
     onStatusChange?: (text: string) => void;
+    /** Whether hidden entries are shown; follows the app's Show hidden files switch. */
+    showHidden?: boolean;
+    /** Whether dot-names count as hidden here (Linux, or the Windows setting). */
+    dotfilesHidden?: boolean;
 }
 
 /**
@@ -133,6 +137,8 @@ export function RecycleView({
                                 platform,
                                 toolbarSlot,
                                 onStatusChange,
+                                showHidden = false,
+                                dotfilesHidden = false,
                             }: RecycleViewProps) {
     const t = useTranslation();
     const selectionMenu = useSelectionMenu("recycle");
@@ -288,7 +294,7 @@ export function RecycleView({
         });
     }, [entries]);
 
-    const rows = useMemo(() => {
+    const allRows = useMemo(() => {
         const known = new Set(entries.map((entry) => entry.id));
         const merged = [
             ...entries,
@@ -305,6 +311,24 @@ export function RecycleView({
             return sort.descending ? -order : order;
         });
     }, [entries, adminEntries, sort]);
+
+    /** Hidden rows still take part in emptying/purging; only the shown list follows the switch. */
+    const rows = useMemo(() => {
+        if (showHidden)
+            return allRows;
+
+        return allRows.filter((entry) =>
+            !entry.isHidden && !(dotfilesHidden && entry.name.startsWith(".")));
+    }, [allRows, dotfilesHidden, showHidden]);
+
+    // Hiding a row also drops it from the selection, so actions never touch something unseen.
+    useEffect(() => {
+        setSelected((current) => {
+            const known = new Set(rows.map((entry) => entry.id));
+            const next = new Set([...current].filter((id) => known.has(id)));
+            return next.size === current.size ? current : next;
+        });
+    }, [rows]);
 
     const visibleRows = useMemo(() => {
         if (!find?.open || find.query.trim().length === 0)
@@ -386,8 +410,8 @@ export function RecycleView({
     const includeAdminOrphans = showOrphans && isWindows && adminLoaded
         && adminEntries.some((entry) => entry.isOrphan && !entry.removable);
     const emptyTargets = useMemo(
-        () => rows.filter((entry) => entry.removable || (includeAdminOrphans && entry.isOrphan)),
-        [includeAdminOrphans, rows]);
+        () => allRows.filter((entry) => entry.removable || (includeAdminOrphans && entry.isOrphan)),
+        [includeAdminOrphans, allRows]);
     const removable = selectedEntries.filter((entry) => entry.removable && !entry.isOrphan);
     const deletable = selectedEntries.filter((entry) => entry.removable);
 
@@ -553,7 +577,7 @@ export function RecycleView({
     const purgeAll = async () => {
         if (!isWindows) return;
 
-        const orphanIds = rows.filter((entry) => entry.isOrphan).map((entry) => entry.id);
+        const orphanIds = allRows.filter((entry) => entry.isOrphan).map((entry) => entry.id);
         activeOperation.current = "purge";
         setOperation("purge");
         setDeletingIds(new Set(orphanIds));

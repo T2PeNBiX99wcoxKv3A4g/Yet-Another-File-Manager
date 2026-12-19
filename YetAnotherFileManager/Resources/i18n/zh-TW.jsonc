@@ -503,6 +503,7 @@
   "version": "版本",
   "video_previews_play_muted_by_default_turn_this_on_to_hear_their_audio_while_the_details_panel_is_open": "影片預覽預設靜音播放。開啟後，詳細資料面板開啟時即可聽到音訊。",
   "view": "檢視",
+  "display": "顯示",
   "working": "處理中…",
   "write_the_selected_tray_entries_to_the_system_clipboard": "將選取的托盤項目寫入系統剪貼簿",
   "built_in_source": "內建：{source}",

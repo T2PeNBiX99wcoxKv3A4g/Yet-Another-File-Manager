@@ -50,10 +50,26 @@ internal partial class Gallery
         if (entries is null)
             return ([], 0);
 
-        var start = Math.Clamp(offset, 0, entries.Count);
-        var take = Math.Clamp(count, 0, entries.Count - start);
+        var visible = VisibleEntries(entries, FileVisibility.ShowHidden, DotfileRules.TreatedAsHidden);
+        var start = Math.Clamp(offset, 0, visible.Count);
+        var take = Math.Clamp(count, 0, visible.Count - start);
 
-        return (entries.GetRange(start, take), entries.Count);
+        return (visible.GetRange(start, take), visible.Count);
+    }
+
+    /// <summary>
+    ///     The pictures the Show hidden files switch lets through. A file hidden by its attributes
+    ///     stays hidden until the switch is on; a dot-path follows the platform's dotfile rule, so
+    ///     Linux always hides it and Windows hides it when the setting asks for that.
+    /// </summary>
+    internal static List<GalleryEntry> VisibleEntries(IReadOnlyList<GalleryEntry> entries,
+        bool showHidden, bool dotfilesHidden)
+    {
+        if (showHidden)
+            return [.. entries];
+
+        return [.. entries.Where(entry =>
+            !entry.IsHidden && !(entry.IsDotHidden && dotfilesHidden))];
     }
 
     /// <summary>Walks the configured folders once; null when the walk failed.</summary>
@@ -121,6 +137,34 @@ internal partial class Gallery
         ];
     }
 
-    private static List<GalleryEntry> Read(string root) =>
-        Directory.Exists(root) ? RustNative.ScanImages(root, Depth, ExtensionList) : [];
+    private static List<GalleryEntry> Read(string root)
+    {
+        if (!Directory.Exists(root))
+            return [];
+
+        return [.. RustNative.ScanImages(root, Depth, ExtensionList).Select(entry => entry with
+        {
+            IsHidden = HasHiddenAttribute(entry.Path),
+            IsDotHidden = HasDotSegment(root, entry.Path),
+        })];
+    }
+
+    private static bool HasHiddenAttribute(string path) =>
+        Try.Run(() => File.GetAttributes(path).HasFlag(FileAttributes.Hidden)).GetOrElse(_ => false);
+
+    private static bool HasDotSegment(string root, string path)
+    {
+        try
+        {
+            var relative = Path.GetRelativePath(root, path);
+            return relative
+                .Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+                    StringSplitOptions.RemoveEmptyEntries)
+                .Any(segment => DotfileRules.IsHidden(segment, true));
+        }
+        catch
+        {
+            return false;
+        }
+    }
 }
