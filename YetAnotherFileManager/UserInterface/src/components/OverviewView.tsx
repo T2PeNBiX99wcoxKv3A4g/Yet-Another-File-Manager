@@ -21,7 +21,7 @@ import {toolbarSurface} from "../ui/panel";
 import {Notice} from "../ui/atoms";
 import {requestFile, requestFolder} from "../folder-picker";
 import {useMediaUrl} from "../api/icons";
-import {type LocalizationKey, Native, type ResolvedTheme, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
+import {Native, type ResolvedTheme, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {CheckIcon, CrossIcon, MenuIcon, PencilIcon, PlusIcon, RefreshIcon, VideoIcon} from "./Icons";
 import {BuiltinBanners, builtInUrl, BuiltInVideos, isBuiltInVideo} from "../backgrounds/concepts";
 import {setSelectionMenu, useSelectionMenuGroup} from "../ui/selectionMenu";
@@ -32,17 +32,10 @@ import {type ArchiveExtractOptions, FileMenu, type FileMenuTarget} from "./FileM
 import type {ContextMenuItem} from "./ContextMenu";
 import {isRemoteUrl, plural, samePath} from "../utils/format";
 import {isLocalStorage} from "./StorageGlyph";
-import {
-    buildPanels,
-    DefaultPanels,
-    defaultPanelSizes,
-    type Panel,
-    type PanelKind,
-    type PanelSizes,
-    readPanelSizes,
-    type ViewMode,
-    writePanelSizes,
-} from "../panels";
+import type {Panel, PanelSizes, ViewMode} from "../panels/types";
+import {buildPanels} from "../panels/layout";
+import {AddablePanels, DefaultPanels, KnownPanels, type PanelKind} from "../panels/registry";
+import {defaultPanelSizes, readPanelSizes, writePanelSizes} from "../panels/sizes";
 import {
     OverviewPanelContext,
     type OverviewPanelContextValue,
@@ -52,32 +45,6 @@ import {
 } from "./overview/context";
 import {PanelFrame} from "./overview/PanelFrame";
 import {AddMenu, Ghost, IconButton, PanelMenu, PanelMenuItem, Panels} from "./overview/styles";
-
-const AddPanelKinds: PanelKind[] = [
-    "quick",
-    "recent",
-    "frequent",
-    "drives",
-    "share",
-    "favorites",
-    "folder",
-    "network",
-    "cloud",
-    "wsl",
-];
-
-const AddPanelLabels: Record<PanelKind, LocalizationKey> = {
-    quick: "quick_access",
-    recent: "recent",
-    frequent: "frequent",
-    drives: "this_pc",
-    share: "shared",
-    favorites: "favorites",
-    folder: "folder_2",
-    network: "network",
-    cloud: "cloud",
-    wsl: "wsl",
-};
 
 interface OverviewViewProps {
     places: Place[];
@@ -1041,8 +1008,15 @@ export function OverviewView({
         if (!settings) return;
 
         // The panel list is the whole truth now: one delete removes a panel for good. Writing it on
-        // every change also migrates ids that older versions only hid.
-        const next = {...settings, ...patch, overviewPanels: patch.overviewPanels ?? ids, overviewHidden: []};
+        // every change also migrates ids that older versions only hid and records the catalog this
+        // build knows, so a later upgrade can tell new default panels from ones the user deleted.
+        const next = {
+            ...settings,
+            ...patch,
+            overviewPanels: patch.overviewPanels ?? ids,
+            overviewHidden: [],
+            overviewPanelCatalog: [...KnownPanels],
+        };
         setSettings(await saveSettings(next));
         onLayoutChanged?.();
     };
@@ -1375,16 +1349,16 @@ export function OverviewView({
                             </Ghost>
                             {addOpen && (
                                 <PanelMenu onPointerDown={(event) => event.stopPropagation()}>
-                                    {AddPanelKinds.map((kind) => (
+                                    {AddablePanels.map((definition) => (
                                         <PanelMenuItem
-                                            key={kind}
+                                            key={definition.kind}
                                             onClick={() => {
                                                 setAddOpen(false);
-                                                void addBlock(kind);
+                                                void addBlock(definition.kind);
                                             }}
                                             type="button"
                                         >
-                                            {t(AddPanelLabels[kind])}
+                                            {t(definition.addLabel ?? definition.title)}
                                         </PanelMenuItem>
                                     ))}
                                 </PanelMenu>

@@ -1,6 +1,6 @@
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {openFile} from "../../../api/files";
-import type {Panel} from "../../../panels";
+import type {Panel} from "../../../panels/types";
 import {quickPlace, useQuickAccess} from "../../../quick";
 import {wantsNewTab} from "../../../shortcuts";
 import {PathIcon} from "../../PathIcon";

@@ -2,7 +2,7 @@ import type {MouseEvent} from "react";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {openFile} from "../../../api/files";
 import {requestFile, requestFolder} from "../../../folder-picker";
-import type {Panel} from "../../../panels";
+import type {Panel} from "../../../panels/types";
 import {quickPlace, useQuickAccess} from "../../../quick";
 import {wantsNewTab} from "../../../shortcuts";
 import {baseName, samePath} from "../../../utils/format";

@@ -677,6 +677,16 @@
         "null"
       ],
       "description": "Free the archive's space while extracting."
+    },
+    "overviewPanelCatalog": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "description": "Panel kinds known to the version that last saved the overview layout."
     }
   },
   "additionalProperties": false

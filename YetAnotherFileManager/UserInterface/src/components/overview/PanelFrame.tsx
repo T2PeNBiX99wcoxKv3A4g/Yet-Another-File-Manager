@@ -1,15 +1,11 @@
 import {type LocalizationKey, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
-import {
-    defaultPanelSizes,
-    type Panel,
-    PanelGlyph,
-    type PanelSizes,
-    type ViewMode,
-} from "../../panels";
+import type {Panel, PanelSizes, ViewMode} from "../../panels";
+import {defaultPanelSizes} from "../../panels/sizes";
+import {PanelGlyph} from "../../panels/glyph";
+import {getPanelDefinition} from "../../panels/registry";
 import {IconPicker} from "../IconPicker";
 import {ArrowUpIcon, CrossIcon, GridIcon, ListIcon, PinIcon} from "../Icons";
 import {PanelSizeMenu} from "./PanelSizeMenu";
-import {PanelRegistry} from "./registry";
 import {useOverviewPanel} from "./context";
 import {
     Head,
@@ -52,9 +48,9 @@ export function PanelFrame({
                           }: PanelFrameProps) {
     const t = useTranslation();
     const {editing, panelSizes, iconEditor, setIconEditor} = useOverviewPanel();
-    const definition = PanelRegistry[panel.kind] ?? PanelRegistry.folder;
-    const Body = definition.body;
-    const Actions = definition.actions;
+    const definition = getPanelDefinition(panel.kind);
+    const Body = definition.overviewBody;
+    const Actions = definition.overviewActions;
     const sizes = panelSizes[panel.id] ?? defaultPanelSizes();
     const iconOpen = iconEditor?.kind === "panel" && iconEditor.id === panel.id;
 

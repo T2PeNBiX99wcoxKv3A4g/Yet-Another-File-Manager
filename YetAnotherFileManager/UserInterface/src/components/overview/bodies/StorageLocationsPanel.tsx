@@ -1,5 +1,5 @@
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
-import type {Panel} from "../../../panels";
+import type {Panel} from "../../../panels/types";
 import {wantsNewTab} from "../../../shortcuts";
 import {driveName} from "../../../utils/format";
 import {StorageGlyph, storageProviderLabel} from "../../StorageGlyph";

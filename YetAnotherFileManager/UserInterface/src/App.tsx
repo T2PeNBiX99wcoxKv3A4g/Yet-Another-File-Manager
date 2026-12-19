@@ -150,7 +150,7 @@ import {Sidebar} from "./components/Sidebar";
 import {TitleBar, type TitleBarPanel} from "./components/TitleBar";
 import {TooltipLayer} from "./components/TooltipLayer";
 import {type TabKind, viewTitles} from "./tabs";
-import {buildPanels} from "./panels";
+import {buildPanels} from "./panels/layout";
 import {
     type LocalizationKey,
     Native,

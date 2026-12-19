@@ -10,7 +10,8 @@ import {
 } from "../../../api/files";
 import {onPing} from "../../../api/notifications";
 import {configDefaults} from "../../../api/settings";
-import {defaultPanelSizes, type Panel} from "../../../panels";
+import {defaultPanelSizes} from "../../../panels/sizes";
+import type {Panel} from "../../../panels/types";
 import {quickPlace, useQuickAccess} from "../../../quick";
 import {wantsNewTab} from "../../../shortcuts";
 import {formatBytes, samePath} from "../../../utils/format";

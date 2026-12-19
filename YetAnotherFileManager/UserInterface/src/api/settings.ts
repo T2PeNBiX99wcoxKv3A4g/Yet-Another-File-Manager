@@ -48,6 +48,8 @@ export interface AppSettings {
     galleryRoots: string[] | null;
     /** Order of the overview panels, or null for the default order. */
     overviewPanels: string[] | null;
+    /** Panel kinds the saved overview layout knew about, so upgrades add only new default panels. */
+    overviewPanelCatalog: string[] | null;
     /** Overview panels the user turned off in older versions; dropped when the layout is next saved. */
     overviewHidden: string[] | null;
     /** How many columns the overview lays its panels out in. */

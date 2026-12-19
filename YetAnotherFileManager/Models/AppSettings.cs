@@ -180,7 +180,9 @@ public sealed record AppSettings(
     [property: Setting(Comment = "Delete an inner archive once it has been extracted.")]
     bool? DeleteNestedArchives = null,
     [property: Setting(Comment = "Free the archive's space while extracting.")]
-    bool? ExtractInPlace = null)
+    bool? ExtractInPlace = null,
+    [property: Setting(Comment = "Panel kinds known to the version that last saved the overview layout.")]
+    List<string>? OverviewPanelCatalog = null)
 {
     /// <summary>
     ///     The banner a fresh install starts with. It uses the ridgeline concept in the default blue
@@ -242,7 +244,7 @@ public sealed record AppSettings(
 
     public static AppSettings Default { get; } =
         new AppSettings(false, false, true, ["**/.git/**", "**/uv/cache/**", "**/scoop/buckets/**"], [], null, 10, null,
-            ["quick", "frequent", "recent", "home", "drives", "share", "favorites"], null, 1, null,
+            ["quick", "frequent", "recent", "home", "drives", "network", "cloud", "wsl", "share", "favorites"], null, 1, null,
             null, null, null, null, null, ["quick", "frequent", "recent", "drives"], null, null, true, null, 0, null,
             true, false, false, false, true, false, true, null, null, null, null, false, null, null, null, null, null, null, null, 5,
             "24", null, null, false, 1200, 800, "relative", null, 220, [], 0.3, null, null, null, null, null, null, null,
@@ -271,6 +273,11 @@ public sealed record AppSettings(
             ExtractNestedArchives = false,
             DeleteNestedArchives = false,
             ExtractInPlace = false,
+            OverviewPanelCatalog =
+            [
+                "quick", "recent", "frequent", "drives", "folder", "share", "favorites",
+                "network", "cloud", "wsl"
+            ],
             OverviewBanner = DefaultOverviewBanner
         };
 

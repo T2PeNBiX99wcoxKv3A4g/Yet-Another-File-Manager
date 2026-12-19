@@ -1,7 +1,7 @@
 import {useEffect, useState} from "react";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {type FrequentEntry, listFrequent} from "../../../api/files";
-import type {Panel} from "../../../panels";
+import type {Panel} from "../../../panels/types";
 import {quickPlace, useQuickAccess} from "../../../quick";
 import {wantsNewTab} from "../../../shortcuts";
 import {plural} from "../../../utils/format";

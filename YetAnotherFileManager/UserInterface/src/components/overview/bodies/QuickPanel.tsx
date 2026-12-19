@@ -1,7 +1,7 @@
 import type {MouseEvent} from "react";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
-import type {Panel} from "../../../panels";
-import {quickItems} from "../../../panels";
+import type {Panel} from "../../../panels/types";
+import {quickItems} from "../../../panels/helpers";
 import {wantsNewTab} from "../../../shortcuts";
 import {canOpenCardMenu} from "../../EntryMenu";
 import {CrossIcon, PencilIcon, PlusIcon} from "../../Icons";

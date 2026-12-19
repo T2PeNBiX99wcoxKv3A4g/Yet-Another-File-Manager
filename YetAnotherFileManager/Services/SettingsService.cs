@@ -25,6 +25,7 @@ internal sealed class SettingsService : SettingsServiceBase<SettingsService, App
     }.FirstOrDefault(File.Exists);
 
     private readonly SemaphoreSlim _writeGate = new(1, 1);
+    private bool _overviewPanelLayoutChanged;
 
     /// <summary>Serializes every store write, including the shared base's settings.save path.</summary>
     private sealed class SerializedSettingsStore(ISettingsStore<AppSettings> inner) : ISettingsStore<AppSettings>
@@ -125,13 +126,30 @@ internal sealed class SettingsService : SettingsServiceBase<SettingsService, App
             ? settings with { MemoryAutoTrim = false, MemoryTrimThresholdMb = 1024, MemoryTrimIntervalSeconds = 300 }
             : settings;
 
+    protected override AppSettings Normalize(AppSettings settings)
+    {
+        var (migrated, changed) = OverviewPanelLayout.Migrate(settings);
+        if (changed)
+            _overviewPanelLayoutChanged = true;
+
+        return migrated;
+    }
+
     protected override void OnLoaded(AppSettings settings)
     {
         var migrated = MigrateLegacyMemoryDefaults(settings);
-        if (ReferenceEquals(migrated, settings))
+        var memoryChanged = !ReferenceEquals(migrated, settings);
+        var overviewChanged = _overviewPanelLayoutChanged;
+        _overviewPanelLayoutChanged = false;
+
+        if (!memoryChanged && !overviewChanged)
             return;
 
-        Log.Information("Migrated legacy memory auto-trim defaults");
+        if (memoryChanged)
+            Log.Information("Migrated legacy memory auto-trim defaults");
+        if (overviewChanged)
+            Log.Information("Migrated overview panel layout");
+
         _ = PersistMigratedAsync(migrated);
     }
 
@@ -147,7 +165,7 @@ internal sealed class SettingsService : SettingsServiceBase<SettingsService, App
             try
             {
                 if (!await SaveSilentlyAsync(migrated))
-                    Log.Warning("Could not persist migrated memory auto-trim defaults");
+                    Log.Warning("Could not persist migrated settings");
             }
             finally
             {
@@ -156,7 +174,7 @@ internal sealed class SettingsService : SettingsServiceBase<SettingsService, App
         }
         catch (Exception ex)
         {
-            Log.Warning(ex, "Could not persist migrated memory auto-trim defaults");
+            Log.Warning(ex, "Could not persist migrated settings");
         }
     }
 
@@ -180,6 +198,7 @@ internal sealed class SettingsService : SettingsServiceBase<SettingsService, App
     {
         OpenTabs = Current.OpenTabs,
         ActiveTab = Current.ActiveTab,
+        OverviewPanelCatalog = Current.OverviewPanelCatalog,
         DirectoryIndexBlacklist = incoming.DirectoryIndexBlacklist
                                   ?? Current.DirectoryIndexBlacklist
                                   ?? DirectoryIndexBlacklist.Defaults(),
@@ -191,6 +210,8 @@ internal sealed class SettingsService : SettingsServiceBase<SettingsService, App
 
     protected override void OnSaved(AppSettings settings)
     {
+        _overviewPanelLayoutChanged = false;
+
         if (ProfileMode.IsIsolated)
             return;
 

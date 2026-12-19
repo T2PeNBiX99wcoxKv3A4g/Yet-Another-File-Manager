@@ -1,6 +1,6 @@
 import type {MouseEvent} from "react";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
-import type {Panel} from "../../../panels";
+import type {Panel} from "../../../panels/types";
 import {wantsNewTab} from "../../../shortcuts";
 import {
     driveLetter,

@@ -174,4 +174,6 @@ export interface AppSettingsGenerated {
     deleteNestedArchives: boolean | null;
     /** Free the archive's space while extracting. */
     extractInPlace: boolean | null;
+    /** Panel kinds known to the version that last saved the overview layout. */
+    overviewPanelCatalog: string[] | null;
 }

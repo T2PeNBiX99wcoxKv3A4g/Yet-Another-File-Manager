@@ -2,7 +2,7 @@ import {createContext, useContext} from "react";
 import type {DragEvent, MouseEvent} from "react";
 import type {Drive, Place, RecentEntry} from "../../api/files";
 import type {AppSettings} from "../../api/settings";
-import type {Panel, PanelSizes} from "../../panels";
+import type {Panel, PanelSizes} from "../../panels/types";
 import type {ContextMenuItem} from "../ContextMenu";
 
 export interface IconEditorState {

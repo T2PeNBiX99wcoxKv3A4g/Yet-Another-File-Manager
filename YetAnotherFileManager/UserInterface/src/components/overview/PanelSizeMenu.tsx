@@ -5,7 +5,8 @@ import {cardSurface} from "../../ui/panel";
 import {PanelBody, PanelClose, PanelHead, PanelSurface, PanelTitle, PanelTrigger} from "../../ui/panelChrome";
 import {useDismissable} from "../../ui/dismiss";
 import {Range, rangeFill} from "../../ui/inputs";
-import {defaultPanelSizes, type PanelSizes} from "../../panels";
+import {defaultPanelSizes} from "../../panels/sizes";
+import type {PanelSizes} from "../../panels/types";
 import {GridIcon, ListIcon, PanelIcon, RefreshIcon, SplitIcon, CrossIcon} from "../Icons";
 
 /**
