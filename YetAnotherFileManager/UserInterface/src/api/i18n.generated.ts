@@ -87,6 +87,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "auto_extract_and_delete_archive": true;
         "auto_extract_to_the_current_folder": true;
         "auto_name": true;
+        "auto_view_note": true;
         "a_browser_was_allowed_to_use_a_web_share": true;
         "a_browser_was_refused_a_web_share": true;
         "a_custom_glyph_for_one_file_extension": true;
@@ -135,6 +136,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "case_sensitive_folder": true;
         "case_sensitive_folders_are_a_windows_feature": true;
         "case_sensitive_names": true;
+        "categories": true;
         "central_european_cp1250": true;
         "change": true;
         "changelog": true;
@@ -975,6 +977,10 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "shows_the_pictures_videos_and_documents_the_shell_can_preview_as_grid_tiles_below_the_list_the_tiles_follow_the_grid_size_and_the_panel_only_appears_in_list_mode": true;
         "show_all_admin": true;
         "show_a_checkbox_before_every_name_the_way_explorer_does_checked_entries_can_be_copied_cut_or_deleted_together": true;
+        "show_categories_in_grid_view": true;
+        "show_categories_in_grid_view_note": true;
+        "show_categories_in_list_view": true;
+        "show_categories_in_list_view_note": true;
         "show_details_panel": true;
         "show_file_tray": true;
         "show_hidden_files": true;
@@ -1100,6 +1106,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "the_inner_archive_needs_a_password": true;
         "the_installer_downloads_installs_itself_and_closes_the_app": true;
         "the_language_the_interface_uses_english_is_the_default_the_system_option_follows_the_operating_system": true;
+        "the_mode_every_folder_starts_with_auto_list_or_grid_a_folder_can_still_remember_its_own_from_the_title_bar": true;
         "the_mode_every_folder_starts_with_a_folder_can_still_remember_its_own_list_or_grid_mode_from_the_title_bar": true;
         "the_next_conflict_dialog_starts_with_the_answer_you_used_last_time": true;
         "the_next_folder_in_this_tab_the_mouse_forward_button_and_the_browser_forward_key_always_work": true;

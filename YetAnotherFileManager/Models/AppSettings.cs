@@ -256,7 +256,8 @@ public sealed record AppSettings(
             "24", null, null, false, 1200, 800, "relative", null, 220, [], 0.3, null, null, null, null, null, null, null,
             RelativeTime: true, RelativeTimeWindowMinutes: 60) with
         {
-            DefaultView = new ViewDefaults(Columns: ["type", "size", "modified"]),
+            DefaultView = new ViewDefaults(Columns: ["type", "size", "modified"],
+                ShowListCategories: false, ShowGridCategories: true),
             Shortcuts = new Dictionary<string, string>(ShortcutDefaults),
             LinksEnabled = false,
             SharePort = 8080,

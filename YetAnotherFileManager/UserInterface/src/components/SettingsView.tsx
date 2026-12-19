@@ -2959,11 +2959,21 @@ export function SettingsView({
                             <RowText>
                                 <Label>{t("default_view")}</Label>
                                 <Note>
-                                    {t("the_mode_every_folder_starts_with_a_folder_can_still_remember_its_own_list_or_grid_mode_from_the_title_bar")}
+                                    {t("the_mode_every_folder_starts_with_auto_list_or_grid_a_folder_can_still_remember_its_own_from_the_title_bar")}
                                 </Note>
+                                {defaultView.mode === "auto" && <Note>{t("auto_view_note")}</Note>}
                             </RowText>
                             <RowEnd>
                                 <Segmented>
+                                    <Segment
+                                        $on={defaultView.mode === "auto"}
+                                        onClick={() => void update({
+                                            defaultView: {...defaultView, mode: "auto"},
+                                        })}
+                                        type="button"
+                                    >
+                                        {t("auto")}
+                                    </Segment>
                                     <Segment
                                         $on={defaultView.mode === "list"}
                                         onClick={() => void update({
@@ -2984,6 +2994,48 @@ export function SettingsView({
                                     </Segment>
                                 </Segmented>
                             </RowEnd>
+                        </Row>
+                        <Row>
+                            <RowText>
+                                <LabelRow>
+                                    <Label>{t("show_categories_in_list_view")}</Label>
+                                    <GlobalTag/>
+                                </LabelRow>
+                                <Note>{t("show_categories_in_list_view_note")}</Note>
+                            </RowText>
+                            <Toggle
+                                $on={defaultView.showListCategories ?? false}
+                                onClick={() => void update({
+                                    defaultView: {
+                                        ...defaultView,
+                                        showListCategories: !(defaultView.showListCategories ?? false),
+                                    },
+                                })}
+                                type="button"
+                            >
+                                <Knob/>
+                            </Toggle>
+                        </Row>
+                        <Row>
+                            <RowText>
+                                <LabelRow>
+                                    <Label>{t("show_categories_in_grid_view")}</Label>
+                                    <GlobalTag/>
+                                </LabelRow>
+                                <Note>{t("show_categories_in_grid_view_note")}</Note>
+                            </RowText>
+                            <Toggle
+                                $on={defaultView.showGridCategories ?? true}
+                                onClick={() => void update({
+                                    defaultView: {
+                                        ...defaultView,
+                                        showGridCategories: !(defaultView.showGridCategories ?? true),
+                                    },
+                                })}
+                                type="button"
+                            >
+                                <Knob/>
+                            </Toggle>
                         </Row>
                         <Row>
                             <RowText>

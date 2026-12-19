@@ -800,7 +800,13 @@ export function ShareWeb() {
                                                 columns={view.columns}
                                                 defaults={{gridSize: DefaultView.gridSize, iconSize: DefaultView.iconSize}}
                                                 global={false}
-                                                onChange={changeView}
+                                                onChange={(change) => changeView({
+                                                    ...(change.mode
+                                                        ? {mode: change.mode === "grid" ? "grid" as const : "list" as const}
+                                                        : {}),
+                                                    ...(change.gridSize !== undefined ? {gridSize: change.gridSize} : {}),
+                                                    ...(change.iconSize !== undefined ? {iconSize: change.iconSize} : {}),
+                                                })}
                                                 onColumns={(columns) => changeView({columns})}
                                                 onShowImages={(showImages) => changeView({showImages})}
                                                 resetWidths={false}

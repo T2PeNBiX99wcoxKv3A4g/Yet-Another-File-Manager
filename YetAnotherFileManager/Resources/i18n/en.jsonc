@@ -1226,5 +1226,12 @@
   "elevation_was_declined_nothing_was_removed": "Elevation was declined; nothing was removed.",
   "elevation_was_declined_protected_items_were_not_read": "Elevation was declined; protected items were not read.",
   "the_elevated_helper_could_not_produce_a_report_try_again": "The elevated helper could not produce a report. Try again.",
-  "restored_to_a_different_location": "Restored to a different location:\n{paths}"
+  "restored_to_a_different_location": "Restored to a different location:\n{paths}",
+  "categories": "Categories",
+  "show_categories_in_list_view": "Show categories in list view",
+  "show_categories_in_grid_view": "Show categories in grid view",
+  "auto_view_note": "Auto uses the grid when at least 80% of files are pictures or videos; otherwise it uses the list.",
+  "show_categories_in_list_view_note": "Show type sections such as folders, images and videos in list view.",
+  "show_categories_in_grid_view_note": "Show type sections such as folders, images and videos in grid view.",
+  "the_mode_every_folder_starts_with_auto_list_or_grid_a_folder_can_still_remember_its_own_from_the_title_bar": "The mode every folder starts with. A folder can still remember its own auto, list or grid mode from the title bar."
 }

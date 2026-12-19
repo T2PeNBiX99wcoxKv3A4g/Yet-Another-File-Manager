@@ -1226,5 +1226,12 @@
   "elevation_was_declined_nothing_was_removed": "已取消管理员权限提升，未移除任何项目。",
   "elevation_was_declined_protected_items_were_not_read": "已取消管理员权限提升，未读取受保护的项目。",
   "the_elevated_helper_could_not_produce_a_report_try_again": "提升权限的辅助程序无法生成报告，请重试。",
-  "restored_to_a_different_location": "已还原到其他位置：\n{paths}"
+  "restored_to_a_different_location": "已还原到其他位置：\n{paths}",
+  "categories": "分类",
+  "show_categories_in_list_view": "在列表视图显示分类",
+  "show_categories_in_grid_view": "在网格视图显示分类",
+  "auto_view_note": "自动视图会在图片或视频文件达到至少 80% 时使用网格，否则使用列表。",
+  "show_categories_in_list_view_note": "在列表视图显示文件夹、图片、视频等类型分类。",
+  "show_categories_in_grid_view_note": "在网格视图显示文件夹、图片、视频等类型分类。",
+  "the_mode_every_folder_starts_with_auto_list_or_grid_a_folder_can_still_remember_its_own_from_the_title_bar": "每个文件夹起始时的模式。文件夹仍可从标题栏记住自己的自动、列表或网格模式。"
 }

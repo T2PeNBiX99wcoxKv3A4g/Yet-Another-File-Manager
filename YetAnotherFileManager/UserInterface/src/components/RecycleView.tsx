@@ -11,6 +11,7 @@ import {
     type RecycleEntry,
     type RecycleProgress,
     type RecycleViewMode,
+    type ViewMode,
     recycleWatching,
     restoreRecycleEntries,
     showRecycleProperties,
@@ -48,7 +49,8 @@ import {matchesName} from "../find";
 import {type PageFind, useTextSearch} from "../ui/textSearch";
 import {formatBytes, formatDate, errorText, plural, samePath} from "../utils/format";
 import {copyText} from "../utils/clipboard";
-import {groupEntries, GridRules, PreviewKindRules} from "../ui/grouping";
+import {type EntryGroup, groupEntries, GridRules, PreviewKindRules} from "../ui/grouping";
+import {resolveViewLayout} from "../ui/viewMode";
 import {useImageStrip, useStripPresence} from "../ui/imageStrip";
 import {readStoredJson, writeStoredJson} from "../storage";
 import {
@@ -73,8 +75,15 @@ import {type LocalizationKey, Native, useTranslation} from "@t2penbix99wcoxkv3a4
 
 type SortColumn = "name" | "original" | "deleted" | "size" | "type";
 
+type ListItem =
+    | {kind: "header"; group: EntryGroup<RecycleEntry>}
+    | {kind: "row"; entry: RecycleEntry};
+
 /** Every row is this tall, so the windowed list can place the slice without measuring it. */
 const RowHeight = 38;
+
+/** Every category heading in a grouped list is this tall, for the same reason. */
+const GroupHeaderHeight = 32;
 
 /** Shared collators, so a comparison never allocates an options object again. */
 const NameCollator = new Intl.Collator(undefined, {numeric: true, sensitivity: "base"});
@@ -85,8 +94,8 @@ interface RecycleViewProps {
     onOpenLocation: (path: string) => void;
     /** The columns drawn beside the name; the bin's own, kept by the window. */
     columns: string[];
-    /** List or grid, and how tall a grid tile is; the folder list's own two values, kept apart. */
-    mode: "list" | "grid";
+    /** Auto, list or grid, and how tall a grid tile is; the folder list's own values, kept apart. */
+    mode: ViewMode;
     gridSize: number;
     /** The glyph a list row draws; the rows grow with it, the way a folder's do. */
     iconSize: number;
@@ -115,6 +124,10 @@ interface RecycleViewProps {
     showHidden?: boolean;
     /** Whether dot-names count as hidden here (Linux, or the Windows setting). */
     dotfilesHidden?: boolean;
+    /** Whether the list groups rows under category headings. */
+    showListCategories?: boolean;
+    /** Whether the grid groups tiles under category headings. */
+    showGridCategories?: boolean;
 }
 
 /**
@@ -141,6 +154,8 @@ export function RecycleView({
                                 onStatusChange,
                                 showHidden = false,
                                 dotfilesHidden = false,
+                                showListCategories = false,
+                                showGridCategories = true,
                             }: RecycleViewProps) {
     const t = useTranslation();
     const selectionMenu = useSelectionMenu("recycle");
@@ -335,6 +350,9 @@ export function RecycleView({
             !entry.isHidden && !(dotfilesHidden && entry.name.startsWith(".")));
     }, [allRows, dotfilesHidden, showHidden]);
 
+    /** Auto picks the grid for picture-heavy entries; explicit modes pass straight through. */
+    const layout = resolveViewLayout(mode, rows);
+
     // Hiding a row also drops it from the selection, so actions never touch something unseen.
     useEffect(() => {
         setSelected((current) => {
@@ -382,7 +400,7 @@ export function RecycleView({
         () => rows.some((entry) => !entry.isDirectory && entry.hasContent && canPreview(entry.name)),
         [rows],
     );
-    const stripPresence = useStripPresence(showPreview && mode === "list" && hasPreviewable);
+    const stripPresence = useStripPresence(showPreview && layout === "list" && hasPreviewable);
     const previewable = useMemo(
         () => showPreview || stripPresence.mounted
             ? rows.filter((entry) => !entry.isDirectory && entry.hasContent && canPreview(entry.name))
@@ -402,7 +420,8 @@ export function RecycleView({
     const listRef = useRef<HTMLDivElement | null>(null);
 
     // The shared page search highlights matches and dims or hides rows without any.
-    useTextSearch(listRef, find ?? null, "[data-search-block]", onSearchMatches ?? (() => undefined), [rows]);
+    useTextSearch(listRef, find ?? null, "[data-search-block]", onSearchMatches ?? (() => undefined),
+        [rows, layout, showListCategories]);
 
     // A new filter must not keep rows selected that are no longer visible.
     useEffect(() => {
@@ -845,13 +864,83 @@ export function RecycleView({
     // Only the rows near the viewport exist; a search needs every row in the DOM to highlight it.
     const searching = Boolean(find?.open && find.query.trim().length > 0);
     const windowed = !searching && rows.length > 80;
+    const groupedList = layout === "list" && showListCategories;
+
+    // A grouped list flattens its headings and rows into one run of fixed-height items so the
+    // windowed list can still find the visible slice from the scroll offset alone.
+    const listItems = useMemo<ListItem[]>(() => {
+        if (!groupedList)
+            return rows.map((entry) => ({kind: "row", entry}));
+
+        const items: ListItem[] = [];
+
+        for (const group of gridGroups) {
+            items.push({kind: "header", group});
+
+            for (const entry of group.items)
+                items.push({kind: "row", entry});
+        }
+
+        return items;
+    }, [groupedList, gridGroups, rows]);
+
+    const listOffsets = useMemo(() => {
+        if (!groupedList)
+            return null;
+
+        const offsets = new Array<number>(listItems.length + 1);
+        offsets[0] = 0;
+
+        for (let index = 0; index < listItems.length; index++)
+            offsets[index + 1] = offsets[index]
+                + (listItems[index].kind === "header" ? GroupHeaderHeight : rowHeight);
+
+        return offsets;
+    }, [groupedList, listItems, rowHeight]);
+
     const visibleCount = Math.max(1, Math.ceil(Math.max(viewHeight, rowHeight * 8) / rowHeight));
-    const start = windowed
-        ? Math.min(Math.max(0, Math.floor(scrollTop / rowHeight) - 4), Math.max(0, rows.length - visibleCount))
-        : 0;
-    const shownRows = windowed
-        ? rows.slice(start, Math.min(rows.length, start + visibleCount + 8))
-        : rows;
+    let shownItems: ListItem[];
+    let sliceOffset: number;
+    let virtualHeight: number;
+
+    if (groupedList && listOffsets) {
+        virtualHeight = listOffsets[listItems.length];
+        let start = 0;
+        let end = listItems.length;
+
+        if (windowed) {
+            // First item whose lower edge is still below the scroll position.
+            let low = 0;
+            let high = listItems.length;
+
+            while (low < high) {
+                const middle = Math.floor((low + high) / 2);
+
+                if (listOffsets[middle + 1] <= scrollTop) low = middle + 1;
+                else high = middle;
+            }
+
+            start = Math.max(0, low - 4);
+            end = start;
+
+            while (end < listItems.length && listOffsets[end] < scrollTop + viewHeight + rowHeight * 4)
+                end++;
+        }
+
+        shownItems = listItems.slice(start, end);
+        sliceOffset = listOffsets[start];
+    } else {
+        const start = windowed
+            ? Math.min(Math.max(0, Math.floor(scrollTop / rowHeight) - 4), Math.max(0, rows.length - visibleCount))
+            : 0;
+        const shownRows = windowed
+            ? rows.slice(start, Math.min(rows.length, start + visibleCount + 8))
+            : rows;
+
+        virtualHeight = rows.length * rowHeight;
+        shownItems = shownRows.map((entry) => ({kind: "row", entry}));
+        sliceOffset = start * rowHeight;
+    }
 
     const activeId = progress?.id ?? null;
 
@@ -946,6 +1035,30 @@ export function RecycleView({
                     )}
                 </RowActions>
             </Row>
+        );
+    };
+
+    /** A category heading in the grouped list, drawn like the grid's own headings. */
+    const renderGroupHeader = (group: EntryGroup<RecycleEntry>) => {
+        const ids = group.items.map((entry) => entry.id);
+        const box = boxOf(ids);
+
+        return (
+            <ListGroupHeader key={`group:${group.id}`}>
+                <SelectAll
+                    $checked={box.checked}
+                    $partial={box.partial}
+                    aria-label={box.checked ? t("select_none") : t("select_all")}
+                    onClick={() => toggleIds(ids)}
+                    title={box.checked ? t("select_none") : t("select_all")}
+                    type="button"
+                >
+                    {box.checked ? <CheckIcon size={10}/> : box.partial ? <Dash/> : null}
+                </SelectAll>
+                {t(group.label)}
+                <GridCount>{group.items.length}</GridCount>
+                <GridRule/>
+            </ListGroupHeader>
         );
     };
 
@@ -1102,7 +1215,7 @@ export function RecycleView({
             {!error && (
                 <>
                     <SplitPane ref={listRef}>
-                        {mode === "grid" ? (
+                        {layout === "grid" ? (
                             <GridBody
                                 onClick={(event) => {
                                     if (event.target === event.currentTarget)
@@ -1137,7 +1250,7 @@ export function RecycleView({
                                             : t("the_recycle_bin_is_empty")}
                                     </Message>
                                 )}
-                                {gridGroups.map((group) => {
+                                {showGridCategories ? gridGroups.map((group) => {
                                     const ids = group.items.map((entry) => entry.id);
                                     const box = boxOf(ids);
 
@@ -1163,7 +1276,11 @@ export function RecycleView({
                                             </Tiles>
                                         </GridSection>
                                     );
-                                })}
+                                }) : rows.length > 0 && (
+                                    <Tiles $size={gridSize}>
+                                        {rows.map(renderTile)}
+                                    </Tiles>
+                                )}
                             </GridBody>
                         ) : (
                         <Table>
@@ -1223,13 +1340,17 @@ export function RecycleView({
                                             if (event.target === event.currentTarget)
                                                 setSelected(new Set());
                                         }}
-                                        style={{height: rows.length * rowHeight}}
+                                        style={{height: virtualHeight}}
                                     >
-                                        <VirtualSlice style={{transform: `translateY(${start * rowHeight}px)`}}>
-                                            {shownRows.map(renderRow)}
+                                        <VirtualSlice style={{transform: `translateY(${sliceOffset}px)`}}>
+                                            {shownItems.map((item) => item.kind === "header"
+                                                ? renderGroupHeader(item.group)
+                                                : renderRow(item.entry))}
                                         </VirtualSlice>
                                     </VirtualSpace>
-                                ) : shownRows.map(renderRow)}
+                                ) : shownItems.map((item) => item.kind === "header"
+                                    ? renderGroupHeader(item.group)
+                                    : renderRow(item.entry))}
                             </Body>
                         </Table>
                         )}
@@ -1627,6 +1748,15 @@ const Row = styled.div<{
     &:hover button {
         opacity: 1;
     }
+`;
+
+/** A category heading in the grouped list: the grid's heading, pinned to a fixed height. */
+const ListGroupHeader = styled(GridHeader)`
+    flex: 0 0 ${GroupHeaderHeight}px;
+    height: ${GroupHeaderHeight}px;
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0 12px;
 `;
 
 const Cell = styled.span`

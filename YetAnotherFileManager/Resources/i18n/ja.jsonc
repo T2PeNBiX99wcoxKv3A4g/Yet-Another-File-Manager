@@ -1226,5 +1226,12 @@
   "elevation_was_declined_nothing_was_removed": "昇格が拒否されたため、何も削除されませんでした。",
   "elevation_was_declined_protected_items_were_not_read": "昇格が拒否されたため、保護された項目は読み取られませんでした。",
   "the_elevated_helper_could_not_produce_a_report_try_again": "昇格したヘルパーはレポートを作成できませんでした。もう一度お試しください。",
-  "restored_to_a_different_location": "別の場所に復元しました:\n{paths}"
+  "restored_to_a_different_location": "別の場所に復元しました:\n{paths}",
+  "categories": "分類",
+  "show_categories_in_list_view": "リスト表示で分類を表示",
+  "show_categories_in_grid_view": "グリッド表示で分類を表示",
+  "auto_view_note": "自動表示は画像または動画がファイルの 80% 以上の場合にグリッド、それ以外はリストを使用します。",
+  "show_categories_in_list_view_note": "リスト表示でフォルダー、画像、動画などの種類ごとの分類を表示します。",
+  "show_categories_in_grid_view_note": "グリッド表示でフォルダー、画像、動画などの種類ごとの分類を表示します。",
+  "the_mode_every_folder_starts_with_auto_list_or_grid_a_folder_can_still_remember_its_own_from_the_title_bar": "各フォルダーの開始時のモードです。フォルダーはタイトルバーから自動、リスト、グリッドの各モードを個別に記憶できます。"
 }

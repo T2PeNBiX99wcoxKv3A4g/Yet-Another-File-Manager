@@ -196,9 +196,12 @@ export interface EntryStat {
     isSystem: boolean;
 }
 
+/** How a view chooses its layout. "auto" resolves from the folder's contents. */
+export type ViewMode = "auto" | "list" | "grid";
+
 /** How a directory is shown. Stored with the directory, or as the app's default. */
 export interface DirectoryView {
-    mode: "list" | "grid";
+    mode: ViewMode;
     /** The icon size of the list rows. */
     iconSize: number;
     /** The height of a grid tile; its icon scales with it. */
@@ -209,7 +212,7 @@ export interface DirectoryView {
 
 /** The window-wide view a directory falls back to. Columns are always global. */
 export interface ViewDefaults {
-    mode: "list" | "grid";
+    mode: ViewMode;
     iconSize: number;
     gridSize: number;
     columns: string[] | null;
@@ -219,6 +222,10 @@ export interface ViewDefaults {
     imageStripHeight: number;
     sort: string;
     sortDescending: boolean;
+    /** Whether list view draws the type sections. */
+    showListCategories: boolean;
+    /** Whether grid view draws the type sections. */
+    showGridCategories: boolean;
 }
 
 /**
@@ -245,6 +252,10 @@ export function defaultDirectoryView(): DirectoryView {
 /** The effective view: the directory's own settings over the window-wide defaults. */
 export interface ResolvedView extends DirectoryView {
     columns: string[];
+    /** Whether the list draws type sections, when the page can group them. */
+    showListCategories?: boolean;
+    /** Whether the grid draws type sections, when the page can group them. */
+    showGridCategories?: boolean;
 }
 
 export interface DirectoryListing extends DirectoryMeta {

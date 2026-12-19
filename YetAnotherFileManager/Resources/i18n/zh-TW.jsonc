@@ -1226,5 +1226,12 @@
   "elevation_was_declined_nothing_was_removed": "已取消系統管理員權限提升，未移除任何項目。",
   "elevation_was_declined_protected_items_were_not_read": "已取消系統管理員權限提升，未讀取受保護的項目。",
   "the_elevated_helper_could_not_produce_a_report_try_again": "提高權限的輔助程式無法產生報告，請再試一次。",
-  "restored_to_a_different_location": "已還原到其他位置：\n{paths}"
+  "restored_to_a_different_location": "已還原到其他位置：\n{paths}",
+  "categories": "分類",
+  "show_categories_in_list_view": "在清單檢視顯示分類",
+  "show_categories_in_grid_view": "在格狀檢視顯示分類",
+  "auto_view_note": "自動檢視會在圖片或影片檔案達到至少 80% 時使用格狀，否則使用清單。",
+  "show_categories_in_list_view_note": "在清單檢視顯示資料夾、圖片、影片等類型分類。",
+  "show_categories_in_grid_view_note": "在格狀檢視顯示資料夾、圖片、影片等類型分類。",
+  "the_mode_every_folder_starts_with_auto_list_or_grid_a_folder_can_still_remember_its_own_from_the_title_bar": "每個資料夾起始時的模式。資料夾仍可從標題列記住自己的自動、清單或格狀模式。"
 }

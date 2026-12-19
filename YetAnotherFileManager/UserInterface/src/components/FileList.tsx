@@ -85,6 +85,7 @@ import {downloadSshFile} from "../api/ssh";
 import {isSshLocation} from "../sshLocation";
 import {setSelectionMenu} from "../ui/selectionMenu";
 import {Pill, Spinner} from "../ui/atoms";
+import {resolveViewLayout} from "../ui/viewMode";
 import {type LocalizationKey, type Translate, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {type EntryGroup, groupEntries, GridRules, PreviewKindRules} from "../ui/grouping";
 import {smoothScrollTo} from "../ui/smoothScroll";
@@ -275,6 +276,9 @@ const MinNameWidth = 160;
 /** The scrolling list body adds 8px above and 22px below its rows. */
 const ListBodyPadding = 8 + 22;
 
+/** The fixed height of a category heading in the grouped list, so the virtual window can place it. */
+const ListSectionHeaderHeight = 32;
+
 /** Key for one row of a listing; the source index keeps duplicate archive paths distinct. */
 export function listingRowKey(path: string, index: number): string {
     return `${path}\u0000${index}`;
@@ -325,6 +329,50 @@ export function listWindowSlice(top: number, height: number, rowHeight: number, 
 
     return {top: clamped, start, end, loadedEnd, pending};
 }
+
+/** Clamped scroll slice of a list whose sections have mixed fixed heights. */
+export function offsetListWindowSlice(top: number, height: number, offsets: readonly number[],
+                                      loadedHeight: number, virtualItems: number, rowHeight: number,
+                                      paddingY = 0): { top: number; start: number; end: number } {
+    const fallback = Math.max(1, Number.isFinite(rowHeight) ? rowHeight : 0);
+    const items = Number.isFinite(virtualItems) ? Math.max(0, Math.floor(virtualItems)) : 0;
+    const offsetAt = (index: number) => {
+        if (index <= 0)
+            return 0;
+        if (index < offsets.length)
+            return offsets[index];
+        return loadedHeight + (index - offsets.length) * fallback;
+    };
+    const total = offsetAt(items);
+    const view = Math.max(1, Number.isFinite(height) ? height : 0);
+    const clamped = Math.min(Math.max(0, Number.isFinite(top) ? top : 0),
+        Math.max(0, total + Math.max(0, paddingY) - view));
+
+    const lowerBound = (target: number) => {
+        let low = 0;
+        let high = items;
+        while (low < high) {
+            const mid = (low + high) >> 1;
+            if (offsetAt(mid) < target)
+                low = mid + 1;
+            else
+                high = mid;
+        }
+        return low;
+    };
+
+    const start = items === 0 ? 0 : Math.max(0, lowerBound(clamped) - 4);
+    const end = items === 0
+        ? 0
+        : Math.min(items, Math.max(start, lowerBound(clamped + view + fallback * 4)));
+
+    return {top: clamped, start, end};
+}
+
+/** One row of a grouped list, either a category heading or one entry of the folder. */
+type ListDisplayItem =
+    | {kind: "header"; key: string; label: EntryGroup<RowModel, string>["label"]; items: RowModel[]}
+    | {kind: "row"; key: string; row: RowModel};
 
 /** The scroll state of the list body, tagged with the listing it belongs to. */
 interface ListWindowState {
@@ -1003,6 +1051,9 @@ export function FileList({
     const workerListingPending = rowsPending.current;
     const loadingRows = (loading && !listing) || workerListingPending;
     rowsRef.current = rows;
+    const layout = useMemo(() => resolveViewLayout(view.mode, listing?.entries),
+        [view.mode, listing?.entries]);
+    const gridMode = layout === "grid";
 
     // Startup/folder-open timing: records the first frame after the live listing's rows commit.
     // The hook itself is a no-op unless `yafmPerf=1` was requested.
@@ -1040,6 +1091,32 @@ export function FileList({
     // first reply, so the bar covers the whole folder instead of the pages that happen to be here:
     // the thumb keeps its size while more pages arrive, and a drag lands on the row it points at.
     const rowHeight = Math.max(40, view.iconSize + 20);
+    const listGrouped = layout === "list" && view.showListCategories === true;
+    const listDisplay = useMemo(() => {
+        if (!listGrouped)
+            return null;
+
+        const groups = groupEntries(rows, GridRules, (row) => row.entry);
+        const items: ListDisplayItem[] = [];
+        const offsets: number[] = [];
+        const rowTops = new Map<RowModel, number>();
+        let top = 0;
+
+        for (const group of groups) {
+            offsets.push(top);
+            items.push({kind: "header", key: `header:${group.id}`, label: group.label, items: group.items});
+            top += ListSectionHeaderHeight;
+
+            for (const row of group.items) {
+                offsets.push(top);
+                items.push({kind: "row", key: `row:${row.key}`, row});
+                rowTops.set(row, top);
+                top += rowHeight;
+            }
+        }
+
+        return {items, offsets, rowTops, totalHeight: top};
+    }, [listGrouped, rows, rowHeight]);
     const paged = (onLoadMore !== undefined || onLoadRest !== undefined) && !searching;
     const reportedTotal = listing?.total;
     const totalRows = typeof reportedTotal === "number" && Number.isFinite(reportedTotal)
@@ -1050,42 +1127,59 @@ export function FileList({
     // A stale offset from the previous listing is ignored in the very render the path changes, so
     // the new folder's rows are painted while the effect below moves the DOM scroller to the top.
     const stateTop = listWindow.path === currentPath ? listWindow.top : 0;
-    const maxListTop = Math.max(0, virtualRows * rowHeight + ListBodyPadding
-        - Math.max(1, listWindow.height));
-    const listSlice = listWindowSlice(stateTop, listWindow.height, rowHeight, virtualRows,
-        rows.length, ListBodyPadding);
+    const pendingRowSlots = listDisplay ? Math.max(0, virtualRows - rows.length) : 0;
+    const virtualListItems = listDisplay ? listDisplay.items.length + pendingRowSlots : virtualRows;
+    const maxListTop = Math.max(0, (listDisplay
+        ? listDisplay.totalHeight + pendingRowSlots * rowHeight
+        : virtualRows * rowHeight) + ListBodyPadding - Math.max(1, listWindow.height));
+    const listSlice = listDisplay
+        ? offsetListWindowSlice(stateTop, listWindow.height, listDisplay.offsets, listDisplay.totalHeight,
+            virtualListItems, rowHeight, ListBodyPadding)
+        : listWindowSlice(stateTop, listWindow.height, rowHeight, virtualRows, rows.length, ListBodyPadding);
     const windowStart = listSlice.start;
     const windowEnd = listSlice.end;
-    const loadedEnd = listSlice.loadedEnd;
+    const loadedEnd = listDisplay
+        ? Math.min(windowEnd, listDisplay.items.length)
+        : (listSlice as ReturnType<typeof listWindowSlice>).loadedEnd;
     const windowRows = useMemo(
-        () => rows.slice(Math.min(windowStart, rows.length), loadedEnd),
-        [rows, windowStart, loadedEnd],
+        () => listDisplay ? [] : rows.slice(Math.min(windowStart, rows.length), loadedEnd),
+        [listDisplay, rows, windowStart, loadedEnd],
     );
+    const listOffsetAt = useCallback((index: number) => {
+        if (!listDisplay)
+            return index * rowHeight;
+
+        return index < listDisplay.items.length
+            ? listDisplay.offsets[index]
+            : listDisplay.totalHeight + (index - listDisplay.items.length) * rowHeight;
+    }, [listDisplay, rowHeight]);
 
     // Unloaded rows inside the window stand in at their real height, so the bar stays where it is
     // and the list never jumps when a page arrives.
-    const pendingRows = listSlice.pending;
+    const pendingRows = listDisplay ? 0 : (listSlice as ReturnType<typeof listWindowSlice>).pending;
+    const loadedItemCount = listDisplay ? listDisplay.items.length : rows.length;
 
     // The end of what is loaded has come into view: ask the owner for the next page. A drag past
     // the loaded rows asks for everything at once, since scrolling page by page to that row would
     // leave the viewport empty for far too long.
     useEffect(() => {
-        if (workerOrderPending || rows.length === 0 || virtualRows <= rows.length) return;
+        if (workerOrderPending || rows.length === 0 || virtualListItems <= loadedItemCount) return;
 
-        if (windowStart >= rows.length) {
+        if (windowStart >= loadedItemCount) {
             if (onLoadRest) onLoadRest();
             else onLoadMore?.();
             return;
         }
 
-        if (windowEnd >= rows.length)
+        if (windowEnd >= loadedItemCount)
             onLoadMore?.();
-    }, [onLoadMore, onLoadRest, rows.length, virtualRows, windowStart, windowEnd, workerOrderPending]);
+    }, [onLoadMore, onLoadRest, rows.length, virtualListItems, loadedItemCount, windowStart, windowEnd,
+        workerOrderPending]);
 
     useEffect(() => {
         cancelListScrollFrame();
         const node = body.current;
-        if (!node || view.mode !== "list") return;
+        if (!node || layout !== "list") return;
 
         // The grid draws its own scroll element, so the one the window last measured is gone when
         // the list comes back. Starting the window over at the top keeps the rendered rows and the
@@ -1101,7 +1195,7 @@ export function FileList({
         const observer = new ResizeObserver(measure);
         observer.observe(node);
         return () => observer.disconnect();
-    }, [view.mode, cancelListScrollFrame]);
+    }, [layout, cancelListScrollFrame]);
 
     // A new folder starts at the top; the same folder that shrank (a reload, a filter, or fewer
     // pages) keeps its offset clamped so the viewport cannot end up in the empty spacer below it.
@@ -1138,19 +1232,19 @@ export function FileList({
     useEffect(() => {
         if (!find.currentPath) return;
 
-        if (view.mode === "list") {
-            const index = rows.findIndex((row) => row.entry.fullPath === find.currentPath);
+        if (layout === "list") {
+            const row = rows.find((item) => item.entry.fullPath === find.currentPath);
             const node = body.current;
-            if (index < 0 || !node) return;
+            if (!row || !node) return;
 
-            const top = index * rowHeight;
+            const top = listDisplay?.rowTops.get(row) ?? rows.indexOf(row) * rowHeight;
             if (top < node.scrollTop || top + rowHeight > node.scrollTop + node.clientHeight)
                 smoothScrollTo(node, Math.max(0, top - node.clientHeight / 2));
             return;
         }
 
         currentRow.current?.scrollIntoView({block: "nearest"});
-    }, [find.currentPath, view.mode, rows, rowHeight]);
+    }, [find.currentPath, layout, listDisplay, rows, rowHeight]);
 
     // The grid mounts only the rows around the viewport, but its scrollbar covers every row the
     // folder has loaded: a section's height follows from the tile size, the column count and its
@@ -1162,15 +1256,18 @@ export function FileList({
     const [gridMetrics, setGridMetrics] = useState({columns: 0, header: 44, gap: 10, margin: 22});
     const gridContent = useRef<HTMLDivElement | null>(null);
 
-    const gridMode = view.mode === "grid";
-
-    // Grouping only feeds the grid; a list view would pay for the rule matching and never use it.
+    // Grouping only feeds the grid when categories are on; a list view would pay for the rule
+    // matching and never use it.
     const gridSections = useMemo<RowGroup[]>(() => {
         if (!gridMode)
             return [];
 
-        if (!groupOf)
+        if (!groupOf) {
+            if (view.showGridCategories === false)
+                return rows.length > 0 ? [{id: "all", label: "", items: rows, headerShown: false}] : [];
+
             return groupEntries(rows, GridRules, (row) => row.entry);
+        }
 
         // A day, a kind, a tag: a new label starts a section, and the same label arriving again
         // later starts another one, so the tiles keep the order the folder was sorted in.
@@ -1189,7 +1286,7 @@ export function FileList({
         }
 
         return built;
-    }, [rows, gridMode, groupOf]);
+    }, [rows, gridMode, groupOf, view.showGridCategories]);
 
     // The column count and the header height decide where every row sits. Both are read from the
     // rendered sections, so a theme or a font change cannot make the spacers drift.
@@ -1225,13 +1322,13 @@ export function FileList({
 
     useEffect(() => {
         const node = gridPane.current;
-        if (!node || view.mode !== "grid")
+        if (!node || layout !== "grid")
             return;
 
         const observer = new ResizeObserver(() => setGridResize((count) => count + 1));
         observer.observe(node);
         return () => observer.disconnect();
-    }, [view.mode]);
+    }, [layout]);
 
     /** Every section's offset and height, so a row can be found without mounting the whole grid. */
     const gridLayout = useMemo(() => {
@@ -1243,7 +1340,8 @@ export function FileList({
         const items = gridSections.map((section, index) => {
             const lines = Math.ceil(section.items.length / columns);
             const body = lines === 0 ? 0 : lines * tile + (lines - 1) * gap;
-            const item = {section, start: top, height: header + body};
+            const sectionHeader = section.headerShown === false ? 0 : header;
+            const item = {section, start: top, height: sectionHeader + body};
 
             top = item.start + item.height + (index === gridSections.length - 1 ? 0 : margin);
             return item;
@@ -1263,7 +1361,8 @@ export function FileList({
         const item = items[index];
         const lines = Math.max(1, Math.ceil(item.section.items.length / columns));
         const startLine = Math.min(Math.max(gridStart.line, 0), lines - 1);
-        const top = item.start + (startLine > 0 ? header + startLine * (tile + gap) : 0);
+        const firstHeader = item.section.headerShown === false ? 0 : header;
+        const top = item.start + (startLine > 0 ? firstHeader + startLine * (tile + gap) : 0);
 
         const parts: RowGroup[] = [];
         let remaining = GridRows;
@@ -1277,7 +1376,7 @@ export function FileList({
             if (take <= 0)
                 continue;
 
-            const headerShown = !(at === index && startLine > 0);
+            const headerShown = current.section.headerShown !== false && !(at === index && startLine > 0);
             const partLines = Math.ceil(take / columns);
 
             parts.push({
@@ -1406,21 +1505,25 @@ export function FileList({
             return false;
 
         const first = present[0];
-        const index = rows.findIndex((row) => samePath(row.entry.fullPath, first));
+        const firstRow = rows.find((row) => samePath(row.entry.fullPath, first));
+        const index = firstRow ? rows.indexOf(firstRow) : -1;
+        const top = firstRow && listDisplay?.rowTops.get(firstRow) !== undefined
+            ? listDisplay.rowTops.get(firstRow)!
+            : index * rowHeight;
 
         setSelected(new Set(present));
         anchor.current = first;
 
-        if (view.mode === "list" && body.current && index >= 0)
+        if (layout === "list" && body.current && index >= 0)
             body.current.scrollTo({
-                top: Math.max(0, index * rowHeight - body.current.clientHeight / 2),
+                top: Math.max(0, top - body.current.clientHeight / 2),
                 behavior: "instant"
             });
         else
             scrollGridToPath(first);
 
         return true;
-    }, [rows, rowHeight, view.mode, scrollGridToPath]);
+    }, [listDisplay, rows, rowHeight, layout, scrollGridToPath]);
 
     // A paste selects the entries it created, so a mistake is one click from undo and the eye
     // finds the result right away.
@@ -1467,10 +1570,10 @@ export function FileList({
 
     // A search hit can be anywhere in the folder; the grid scrolls to it and mounts its section.
     useEffect(() => {
-        if (!find.currentPath || view.mode !== "grid") return;
+        if (!find.currentPath || layout !== "grid") return;
 
         scrollGridToPath(find.currentPath);
-    }, [find.currentPath, scrollGridToPath, view.mode]);
+    }, [find.currentPath, scrollGridToPath, layout]);
 
     const remoteListing = isSshLocation(listing?.path ?? "");
 
@@ -1480,7 +1583,7 @@ export function FileList({
         () => !remoteListing && rows.some((row) => !row.entry.isDirectory && canPreview(row.entry.name)),
         [remoteListing, rows],
     );
-    const stripPresence = useStripPresence(showImages && view.mode === "list" && hasPreviewable);
+    const stripPresence = useStripPresence(showImages && layout === "list" && hasPreviewable);
     const previews = useMemo(
         () => !remoteListing && (showImages || stripPresence.mounted)
             ? rows.filter((row) => !row.entry.isDirectory && canPreview(row.entry.name))
@@ -1514,9 +1617,9 @@ export function FileList({
 
     // A strip that is not drawn never sends the pointer-leave that hands Ctrl+A back to the list.
     useEffect(() => {
-        if (!showImages || view.mode !== "list")
+        if (!showImages || layout !== "list")
             stripHover.current = false;
-    }, [showImages, view.mode]);
+    }, [showImages, layout]);
 
     const allPaths = useMemo(() => rows.map((row) => row.entry.fullPath), [rows]);
 
@@ -1524,10 +1627,16 @@ export function FileList({
      * The paths in the order the view draws them. A grid sorts its files into sections, so the tab
      * order of the folder is not the order of the tiles; the list draws the rows as they are sorted.
      */
-    const visualPaths = useMemo(
-        () => gridMode ? gridSections.flatMap((group) => group.items.map((row) => row.entry.fullPath)) : allPaths,
-        [allPaths, gridMode, gridSections]
-    );
+    const visualPaths = useMemo(() => {
+        if (gridMode)
+            return gridSections.flatMap((group) => group.items.map((row) => row.entry.fullPath));
+
+        if (listDisplay)
+            return listDisplay.items.flatMap((item) =>
+                item.kind === "row" ? [item.row.entry.fullPath] : []);
+
+        return allPaths;
+    }, [allPaths, gridMode, gridSections, listDisplay]);
     // Duplicate archive member paths collapse in the selection set, so compare unique paths
     // instead of row count; otherwise selecting all could never show as checked.
     const uniqueAllPaths = useMemo(() => [...new Set(allPaths)], [allPaths]);
@@ -1715,8 +1824,8 @@ export function FileList({
         if (index < 0 || !node)
             return;
 
-        if (view.mode === "list") {
-            const top = index * rowHeight;
+        if (layout === "list") {
+            const top = listDisplay?.rowTops.get(rows[index]) ?? index * rowHeight;
             node.scrollTop = Math.max(0, top - node.clientHeight / 2);
             return;
         }
@@ -1726,7 +1835,7 @@ export function FileList({
                 .querySelector<HTMLElement>(`[data-path="${CSS.escape(pendingRename)}"]`)
                 ?.scrollIntoView({block: "nearest"});
         });
-    }, [body, listing, pendingRename, pendingRenameToken, rowHeight, rows, view.mode]);
+    }, [body, layout, listDisplay, listing, pendingRename, pendingRenameToken, rowHeight, rows]);
 
     // A new folder/file sets the rename state before the refreshed listing arrives; once its row is
     // in the list, bring it into view so the inline editor is visible.
@@ -1739,8 +1848,8 @@ export function FileList({
         if (index < 0 || !node)
             return;
 
-        if (view.mode === "list") {
-            const top = index * rowHeight;
+        if (layout === "list") {
+            const top = listDisplay?.rowTops.get(rows[index]) ?? index * rowHeight;
             node.scrollTop = Math.max(0, top - node.clientHeight / 2);
             return;
         }
@@ -1750,7 +1859,7 @@ export function FileList({
                 .querySelector<HTMLElement>(`[data-path="${CSS.escape(renaming.path)}"]`)
                 ?.scrollIntoView({block: "nearest"});
         });
-    }, [body, renaming, rowHeight, rows, view.mode]);
+    }, [body, layout, listDisplay, renaming, rowHeight, rows]);
 
     const closeMenu = useCallback(() => setMenu(null), []);
 
@@ -2117,13 +2226,13 @@ export function FileList({
      */
     const stepSelection = useCallback((direction: NavDirection) => {
         const strip = stripActive();
-        const pane = strip ? stripPane.current : view.mode === "grid" ? gridPane.current : body.current;
+        const pane = strip ? stripPane.current : layout === "grid" ? gridPane.current : body.current;
 
         if (!pane)
             return;
 
         // A single column has nothing beside its rows.
-        if (!strip && view.mode === "list" && (direction === "left" || direction === "right"))
+        if (!strip && layout === "list" && (direction === "left" || direction === "right"))
             return;
 
         const order = panePaths();
@@ -2161,7 +2270,7 @@ export function FileList({
         window.requestAnimationFrame(() => {
             pane.querySelector<HTMLElement>(`[data-path="${CSS.escape(next)}"]`)?.scrollIntoView({block: "nearest"});
         });
-    }, [panePaths, selected, stripActive, view.mode]);
+    }, [panePaths, selected, stripActive, layout]);
 
     // File-manager shortcuts. Every action may answer to several combinations, and none at all.
     useEffect(() => {
@@ -2473,13 +2582,48 @@ export function FileList({
         />
     );
 
+    const renderListRow = (row: RowModel) => {
+        const path = row.entry.fullPath;
+
+        return (
+            <ListRow
+                busy={busyKindOf(busyPaths, path)}
+                current={searching && path === find.currentPath}
+                dim={searching && row.ranges === null}
+                height={rowHeight}
+                iconSize={view.iconSize}
+                innerRef={currentRow}
+                key={`row:${row.key}`}
+                folderSizes={listing!.folderSizes}
+                counts={listing!.counts}
+                tagColors={listing!.tagColors}
+                onContextMenu={openMenu}
+                onOpen={openRow}
+                onRenameCancel={cancelRename}
+                onRenameChange={changeRename}
+                onRenameCommit={commitRename}
+                onSelect={selectFromList}
+                onTagEdit={editTags}
+                onToggle={toggleRow}
+                openOnSingleClick={openOnSingleClick}
+                renaming={renaming?.path === path ? {value: renaming.value} : null}
+                row={row}
+                selected={selected.has(path)}
+                showCheckboxes={showCheckboxes}
+                showTarget={showTarget}
+                template={template}
+                visible={visible}
+            />
+        );
+    };
+
     if (error && !listing)
         return <ErrorStage><ErrorPrompt error={error} t={t}/></ErrorStage>;
 
     if (!listing && !loading)
         return <Center><Muted>{t("nothing_selected")}</Muted></Center>;
 
-    if (view.mode === "grid")
+    if (layout === "grid")
         return (
             <SplitPane onPointerDown={onActivate}>
                 <Wrapper>
@@ -2723,46 +2867,40 @@ export function FileList({
                         ? <PlaceholderRows template={template} columns={visible.length}/>
                         : (
                             <>
-                                {windowStart > 0 && <div style={{height: windowStart * rowHeight}}/>}
-                                {windowRows.map((row) => {
-                                    const path = row.entry.fullPath;
+                                {windowStart > 0 && (
+                                    <div style={{height: listDisplay ? listOffsetAt(windowStart) : windowStart * rowHeight}}/>
+                                )}
+                                {listDisplay
+                                    ? Array.from({length: Math.max(0, windowEnd - windowStart)}, (_, offset) => {
+                                        const index = windowStart + offset;
+                                        const item = listDisplay.items[index];
 
-                                    return (
-                                        <ListRow
-                                            busy={busyKindOf(busyPaths, path)}
-                                            current={searching && path === find.currentPath}
-                                            dim={searching && row.ranges === null}
-                                            height={rowHeight}
-                                            iconSize={view.iconSize}
-                                            innerRef={currentRow}
-                                            key={`row:${row.key}`}
-                                            folderSizes={listing!.folderSizes}
-                                            counts={listing!.counts}
-                                            tagColors={listing!.tagColors}
-                                            onContextMenu={openMenu}
-                                            onOpen={openRow}
-                                            onRenameCancel={cancelRename}
-                                            onRenameChange={changeRename}
-                                            onRenameCommit={commitRename}
-                                            onSelect={selectFromList}
-                                            onTagEdit={editTags}
-                                            onToggle={toggleRow}
-                                            openOnSingleClick={openOnSingleClick}
-                                            renaming={renaming?.path === path ? {value: renaming.value} : null}
-                                            row={row}
-                                            selected={selected.has(path)}
-                                            showCheckboxes={showCheckboxes}
-                                            showTarget={showTarget}
-                                            template={template}
-                                            visible={visible}
-                                        />
-                                    );
-                                })}
+                                        if (!item)
+                                            return <PendingRow height={rowHeight} key={`pending:${index}`}/>;
+
+                                        if (item.kind === "header") {
+                                            return (
+                                                <ListGroupHeaderRow
+                                                    items={item.items}
+                                                    key={item.key}
+                                                    label={item.label}
+                                                    onTogglePaths={singleSelect ? undefined : togglePaths}
+                                                    selected={selected}
+                                                    showCheckboxes={showCheckboxes}
+                                                />
+                                            );
+                                        }
+
+                                        return renderListRow(item.row);
+                                    })
+                                    : windowRows.map(renderListRow)}
                                 {pendingRows > 0 && Array.from({length: pendingRows}, (_, index) => (
                                     <PendingRow height={rowHeight} key={`pending:${index}`}/>
                                 ))}
-                                {windowEnd < virtualRows &&
-                                    <div style={{height: (virtualRows - windowEnd) * rowHeight}}/>}
+                                {windowEnd < virtualListItems &&
+                                    <div style={{height: listDisplay
+                                        ? listOffsetAt(virtualListItems) - listOffsetAt(windowEnd)
+                                        : (virtualRows - windowEnd) * rowHeight}}/>}
                             </>
                         )}
 
@@ -3609,6 +3747,48 @@ const GridTile = memo(function GridTile({
 });
 
 /** The sections of tiles, shared by the full grid and the preview panel under the list. */
+function ListGroupHeaderRow({
+                               label,
+                               items,
+                               selected,
+                               showCheckboxes,
+                               onTogglePaths,
+                           }: {
+    label: string;
+    items: RowModel[];
+    selected: Set<string>;
+    showCheckboxes: boolean;
+    onTogglePaths?: (paths: string[], select: boolean) => void;
+}) {
+    const t = useTranslation();
+    const paths = items.map((row) => row.entry.fullPath);
+    const all = paths.length > 0 && paths.every((path) => selected.has(path));
+    const some = !all && paths.some((path) => selected.has(path));
+
+    return (
+        <ListGroupHeader>
+            {showCheckboxes && onTogglePaths && paths.length > 0 && (
+                <SelectAll
+                    $checked={all}
+                    $partial={some}
+                    aria-label={all ? t("select_none") : t("select_all")}
+                    onClick={(event) => {
+                        event.stopPropagation();
+                        onTogglePaths(paths, !all);
+                    }}
+                    title={all ? t("select_none") : t("select_all")}
+                    type="button"
+                >
+                    {all ? <CheckIcon size={10}/> : some ? <Dash/> : null}
+                </SelectAll>
+            )}
+            {t(label as LocalizationKey)}
+            <GridCount>{paths.length}</GridCount>
+            <GridRule/>
+        </ListGroupHeader>
+    );
+}
+
 function GridContent({
                          busyPaths,
                          groups,
@@ -4175,6 +4355,14 @@ const Bone = styled.span`
             opacity: 0.7;
         }
     }
+`;
+
+const ListGroupHeader = styled(GridHeader)`
+    height: ${ListSectionHeaderHeight}px;
+    margin: 0;
+    padding: 0 12px;
+    box-sizing: border-box;
+    flex-shrink: 0;
 `;
 
 const Row = styled.div<{ $height: number; $hidden: boolean; $dim: boolean; $current: boolean; $selected: boolean; $busy: boolean }>`

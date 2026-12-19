@@ -54,6 +54,7 @@ import {Sidebar} from "./Sidebar";
 import {baseName, errorText, isValidFileName, normalizePath, parentPath, pathSeparator} from "../utils/format";
 import {patchEntries} from "../patching";
 import {useSelectionMenu} from "../ui/selectionMenu";
+import {resolveViewLayout} from "../ui/viewMode";
 
 interface FolderPickerProps {
     initial?: string;
@@ -595,9 +596,12 @@ export function FolderPicker({
         sort: "name",
         sortDescending: false,
         columns: viewDefaults.columns ?? ["type", "size", "modified"],
+        showListCategories: viewDefaults.showListCategories ?? false,
+        showGridCategories: viewDefaults.showGridCategories ?? true,
     };
     // The strip belongs to the list; a grid already shows the pictures themselves.
-    const stripVisible = (showImages ?? viewDefaults.showImages) && pickerView.mode === "list";
+    const stripVisible = (showImages ?? viewDefaults.showImages)
+        && resolveViewLayout(pickerView.mode, listing?.entries) === "list";
 
     // A file dialog that offers every file is the "open something" kind - Rider's Open, and others -
     // where a folder is an answer as well; a dialog filtered to certain files asks for a file.

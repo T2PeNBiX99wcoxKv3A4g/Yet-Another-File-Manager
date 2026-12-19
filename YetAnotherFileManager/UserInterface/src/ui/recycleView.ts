@@ -1,5 +1,6 @@
 import type {LocalizationKey} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {readStoredJson, readStoredNumber, writeStoredJson, writeStoredNumber} from "../storage";
+import type {ViewMode} from "../api/files";
 
 /**
  * The columns the recycle bin can show besides the name, which is always drawn. The bin is a single
@@ -18,8 +19,8 @@ const ModeKey = "yafm.recycle.mode";
 const GridSizeKey = "yafm.recycle.gridSize";
 const IconSizeKey = "yafm.recycle.iconSize";
 
-/** The bin draws a list or a grid, the same two the folder list offers. */
-export type RecycleViewMode = "list" | "grid";
+/** The bin draws a list, a grid, or Auto, the same choices the folder list offers. */
+export type RecycleViewMode = ViewMode;
 
 /** The columns the user last left visible, in the menu's order; anything unknown is dropped. */
 export function readRecycleColumns(): string[] {
@@ -42,9 +43,10 @@ export function writeRecyclePreview(value: boolean) {
     writeStoredJson(PreviewKey, value);
 }
 
-/** The list or the grid, and how tall a grid tile is: the bin's own, like its columns. */
+/** Auto, the list, or the grid: the bin's own, like its columns. */
 export function readRecycleMode(): RecycleViewMode {
-    return readStoredJson<RecycleViewMode>(ModeKey) === "grid" ? "grid" : "list";
+    const stored = readStoredJson<RecycleViewMode>(ModeKey);
+    return stored === "list" || stored === "grid" || stored === "auto" ? stored : "auto";
 }
 
 export function writeRecycleMode(mode: RecycleViewMode) {

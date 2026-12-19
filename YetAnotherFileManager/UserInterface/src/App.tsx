@@ -51,6 +51,7 @@ import {fetchEncrypted, fetchMeasurements} from "./api/listing";
 import {bootstrapped} from "./api/bootstrap";
 import {perfBeginFolderOpen, perfMarkFolderMeta, perfMarkFolderPage} from "./api/perf";
 import {placeOf, sortEntries} from "./sorting";
+import {resolveViewLayout} from "./ui/viewMode";
 import {onPing} from "./api/notifications";
 import {
     type AppSettings,
@@ -452,6 +453,8 @@ function resolveView(tab: Tab, defaults: ViewDefaults): ResolvedView {
         sort: tab.view?.sort ?? defaultViewSettings().sort,
         sortDescending: tab.view?.sortDescending ?? defaultViewSettings().sortDescending,
         columns: defaults.columns ?? defaultViewSettings().columns ?? [],
+        showListCategories: defaults.showListCategories ?? false,
+        showGridCategories: defaults.showGridCategories ?? true,
     };
 }
 
@@ -1089,6 +1092,8 @@ export default function App() {
     /** The preview panel under the list is a window-wide setting. */
     const showImages = settings?.defaultView?.showImages ?? defaultViewSettings().showImages;
     const imageStripHeight = settings?.defaultView?.imageStripHeight ?? defaultViewSettings().imageStripHeight;
+    const showListCategories = settings?.defaultView?.showListCategories ?? defaultViewSettings().showListCategories;
+    const showGridCategories = settings?.defaultView?.showGridCategories ?? defaultViewSettings().showGridCategories;
 
     const viewIcon = kind === "home" ? <OverviewIcon size={13}/>
         : kind === "settings" ? <GearIcon size={13}/>
@@ -1916,14 +1921,15 @@ export default function App() {
     // gallery wall does, makes the bar cover the folder and a drag land where it points. The list
     // does not need this: it draws the whole folder's height from the total it already knows.
     useEffect(() => {
-        if (view.mode !== "grid") return;
+        if (resolveViewLayout(view.mode, focusedTab.listing?.entries) !== "grid") return;
         if (findTabKind !== "files" || findTabLoaded >= findTabTotal) return;
         if (findTabTotal > GridEagerLimit || isShareLocation(focusedTab.listing?.path ?? "")
             || isSshLocation(focusedTab.listing?.path ?? "")) return;
 
         const timer = window.setTimeout(() => void loadAll(findTabId), 300);
         return () => window.clearTimeout(timer);
-    }, [view.mode, findTabId, findTabKind, findTabLoaded, findTabTotal, loadAll, focusedTab.listing?.path]);
+    }, [view.mode, focusedTab.listing?.entries, findTabId, findTabKind, findTabLoaded, findTabTotal, loadAll,
+        focusedTab.listing?.path]);
 
     /** Goes to a location: a folder is listed, a yafm:// page is simply shown. */
     const openLocation = useCallback((id: string, target: string) => {
@@ -3480,6 +3486,39 @@ export default function App() {
         const next = {
             ...current,
             defaultView: {...(current.defaultView ?? defaultViewSettings()), showImages: value},
+        };
+
+        setSettings(next);
+        void saveSettings(next);
+    }, []);
+
+    /** The categories headings are window-wide, like the preview panel. */
+    const setShowListCategories = useCallback((value: boolean) => {
+        const current = settingsRef.current;
+        if (!current) return;
+
+        const next = {
+            ...current,
+            defaultView: {
+                ...(current.defaultView ?? defaultViewSettings()),
+                showListCategories: value,
+            },
+        };
+
+        setSettings(next);
+        void saveSettings(next);
+    }, []);
+
+    const setShowGridCategories = useCallback((value: boolean) => {
+        const current = settingsRef.current;
+        if (!current) return;
+
+        const next = {
+            ...current,
+            defaultView: {
+                ...(current.defaultView ?? defaultViewSettings()),
+                showGridCategories: value,
+            },
         };
 
         setSettings(next);
@@ -5214,16 +5253,21 @@ export default function App() {
     }], [showHidden, changeShowHidden, t]);
     const viewMenu = useMemo(() => kind === "recycle"
         ? {
+            autoMode: true,
             columnList: RecycleColumns,
             columns: recycleColumns,
             defaults: defaultViewSettings(),
             global: false,
             onChange: changeRecycleView,
             onColumns: changeRecycleColumns,
+            onShowGridCategories: setShowGridCategories,
             onShowImages: changeRecyclePreview,
+            onShowListCategories: setShowListCategories,
             resetSizes: {iconSize: RecycleIconSize},
             resetWidths: false,
+            showGridCategories,
             showImages: recyclePreview,
+            showListCategories,
             toggles: hiddenToggles,
             togglesTitle: "display" as const,
             view: recycleView,
@@ -5240,17 +5284,23 @@ export default function App() {
                 view: galleryView,
             }
             : {
+                autoMode: true,
                 defaults: defaultViewSettings(),
                 onChange: changeView,
                 onColumns: setColumns,
+                onShowGridCategories: setShowGridCategories,
                 onShowImages: setShowImages,
+                onShowListCategories: setShowListCategories,
+                showGridCategories,
                 showImages,
+                showListCategories,
                 toggles: hiddenToggles,
                 togglesTitle: "display" as const,
                 view,
             }, [kind, recycleColumns, recyclePreview, recycleView, changeRecycleColumns,
         changeRecyclePreview, changeRecycleView, galleryView, changeGalleryView,
-        view, changeView, setColumns, showImages, setShowImages, hiddenToggles]);
+        view, changeView, setColumns, showImages, showListCategories, showGridCategories,
+        setShowImages, setShowListCategories, setShowGridCategories, hiddenToggles]);
 
     return (
         <QuickAccessProvider value={quickAccess}>
@@ -5707,6 +5757,8 @@ export default function App() {
                                     onPreviewChange={reportRecyclePreview}
                                     showHidden={showHidden}
                                     dotfilesHidden={dotfilesHidden}
+                                    showListCategories={showListCategories}
+                                    showGridCategories={showGridCategories}
                                 />
                             )}
                             </Suspense>

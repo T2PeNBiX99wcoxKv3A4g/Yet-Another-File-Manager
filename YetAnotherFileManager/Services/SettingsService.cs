@@ -26,6 +26,7 @@ internal sealed class SettingsService : SettingsServiceBase<SettingsService, App
 
     private readonly SemaphoreSlim _writeGate = new(1, 1);
     private bool _overviewPanelLayoutChanged;
+    private bool _viewDefaultsChanged;
 
     /// <summary>Serializes every store write, including the shared base's settings.save path.</summary>
     private sealed class SerializedSettingsStore(ISettingsStore<AppSettings> inner) : ISettingsStore<AppSettings>
@@ -126,9 +127,38 @@ internal sealed class SettingsService : SettingsServiceBase<SettingsService, App
             ? settings with { MemoryAutoTrim = false, MemoryTrimThresholdMb = 1024, MemoryTrimIntervalSeconds = 300 }
             : settings;
 
+    /// <summary>
+    ///     Fills the category flags that older settings did not have. A default left at the old
+    ///     "list" value with those missing flags becomes the new "auto" default; a deliberate list
+    ///     choice saved after the flags existed is kept.
+    /// </summary>
+    internal static AppSettings MigrateViewDefaults(AppSettings settings)
+    {
+        if (settings.DefaultView is not { } view)
+            return settings;
+
+        var legacy = view.ShowListCategories is null || view.ShowGridCategories is null;
+        var mode = view.Mode is "auto" or "grid" or "list" ? view.Mode : "auto";
+        if (legacy && mode == "list")
+            mode = "auto";
+
+        var migrated = view with
+        {
+            Mode = mode,
+            ShowListCategories = view.ShowListCategories ?? false,
+            ShowGridCategories = view.ShowGridCategories ?? true,
+        };
+
+        return migrated == view ? settings : settings with { DefaultView = migrated };
+    }
+
     protected override AppSettings Normalize(AppSettings settings)
     {
-        var (migrated, changed) = OverviewPanelLayout.Migrate(settings);
+        var viewMigrated = MigrateViewDefaults(settings);
+        if (!ReferenceEquals(viewMigrated, settings))
+            _viewDefaultsChanged = true;
+
+        var (migrated, changed) = OverviewPanelLayout.Migrate(viewMigrated);
         if (changed)
             _overviewPanelLayoutChanged = true;
 
@@ -140,15 +170,19 @@ internal sealed class SettingsService : SettingsServiceBase<SettingsService, App
         var migrated = MigrateLegacyMemoryDefaults(settings);
         var memoryChanged = !ReferenceEquals(migrated, settings);
         var overviewChanged = _overviewPanelLayoutChanged;
+        var viewChanged = _viewDefaultsChanged;
         _overviewPanelLayoutChanged = false;
+        _viewDefaultsChanged = false;
 
-        if (!memoryChanged && !overviewChanged)
+        if (!memoryChanged && !overviewChanged && !viewChanged)
             return;
 
         if (memoryChanged)
             Log.Information("Migrated legacy memory auto-trim defaults");
         if (overviewChanged)
             Log.Information("Migrated overview panel layout");
+        if (viewChanged)
+            Log.Information("Migrated default view mode and category flags");
 
         _ = PersistMigratedAsync(migrated);
     }

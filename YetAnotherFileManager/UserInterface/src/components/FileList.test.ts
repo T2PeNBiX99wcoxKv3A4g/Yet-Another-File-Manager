@@ -17,7 +17,7 @@ vi.mock("@t2penbix99wcoxkv3a4g/photino-net-utils", () => ({
     LocalizationProvider: ({children}: { children?: unknown }) => children,
 }));
 
-import {clampListScrollTop, listingRowKey, listWindowSlice} from "./FileList";
+import {clampListScrollTop, listingRowKey, listWindowSlice, offsetListWindowSlice} from "./FileList";
 
 /** Whether the spacers, mounted rows and placeholders add up to every virtual row slot. */
 function coversEverySlot(top: number, height: number, rowHeight: number, virtualRows: number,
@@ -96,5 +96,21 @@ describe("file list virtual window", () => {
         expect(clampListScrollTop(-50, 640, 60, 33, 30)).toBe(0);
         expect(clampListScrollTop(Number.NaN, 640, 60, 33, 30)).toBe(0);
         expect(clampListScrollTop(200_000, 640, 60, 33, 30)).toBe(33 * 60 + 30 - 640);
+    });
+
+    it("slices mixed-height grouped list sections from their offsets", () => {
+        // Three category headers (32px) with rows of 60px between them.
+        const offsets = [0, 32, 92, 152, 184, 244, 304];
+        const loadedHeight = 336;
+        const slice = offsetListWindowSlice(170, 120, offsets, loadedHeight, offsets.length, 60, 30);
+
+        expect(slice.start).toBeLessThanOrEqual(3);
+        expect(slice.end).toBeGreaterThan(3);
+        expect(slice.end).toBeLessThanOrEqual(offsets.length);
+        expect(slice.top).toBe(170);
+
+        const clamped = offsetListWindowSlice(99_999, 120, offsets, loadedHeight, offsets.length, 60, 30);
+        expect(clamped.top).toBe(loadedHeight + 30 - 120);
+        expect(clamped.start).toBeLessThan(clamped.end);
     });
 });

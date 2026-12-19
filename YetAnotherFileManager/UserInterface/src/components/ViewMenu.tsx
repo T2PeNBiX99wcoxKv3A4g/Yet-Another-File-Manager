@@ -8,7 +8,7 @@ import {useDismissable} from "../ui/dismiss";
 import {PanelBody, PanelClose, PanelHead, PanelSurface, PanelTitle, PanelTrigger} from "../ui/panelChrome";
 import {LayoutPreview} from "../ui/layoutPreview";
 import {ResetColumnWidthsEvent, ViewColumns} from "../ui/viewColumns";
-import {CrossIcon, EyeIcon, GridIcon, ListIcon, PanelIcon, RefreshIcon, SplitIcon} from "./Icons";
+import {AutoIcon, CrossIcon, EyeIcon, GridIcon, ListIcon, PanelIcon, RefreshIcon, SplitIcon} from "./Icons";
 import {type LocalizationKey, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 /** One column the menu can tick; the label is a translation key like every other one. */
@@ -30,6 +30,14 @@ export interface ViewMenuProps {
     toggles?: { id: string; label: ReactNode; checked: boolean; onChange: (checked: boolean) => void }[];
     /** The heading over {@link toggles}, drawn like the columns one; without it the rows go bare. */
     togglesTitle?: LocalizationKey;
+    /** Whether the mode switch offers Auto beside list and grid. */
+    autoMode?: boolean;
+    /** Whether list view draws its type sections; absent on pages that cannot group. */
+    showListCategories?: boolean;
+    onShowListCategories?: (value: boolean) => void;
+    /** Whether grid view draws its type sections; absent on pages that cannot group. */
+    showGridCategories?: boolean;
+    onShowGridCategories?: (value: boolean) => void;
     /** The preview strip under the list; a page without one leaves it out. */
     showImages?: boolean;
     onShowImages?: (value: boolean) => void;
@@ -73,6 +81,11 @@ export function ViewMenu({
                              onColumns,
                              toggles,
                              togglesTitle,
+                             autoMode = false,
+                             showListCategories,
+                             onShowListCategories,
+                             showGridCategories,
+                             onShowGridCategories,
                              showImages,
                              onShowImages,
                              global = true,
@@ -128,7 +141,9 @@ export function ViewMenu({
                 title={t("view")}
                 type="button"
             >
-                {view?.mode === "grid" ? <GridIcon size={14}/> : <ListIcon size={14}/>}
+                {view?.mode === "auto"
+                    ? <AutoIcon size={14}/>
+                    : view?.mode === "grid" ? <GridIcon size={14}/> : <ListIcon size={14}/>}
             </PanelTrigger>
 
             {open && (
@@ -145,6 +160,13 @@ export function ViewMenu({
                             <>
                                 {modeSwitch && (
                                     <Segmented>
+                                        {autoMode && (
+                                            <Choice $on={view.mode === "auto"} onClick={() => onChange!({mode: "auto"})}
+                                                    type="button">
+                                                <LayoutPreview active={view.mode === "auto"} mode="auto"/>
+                                                {t("auto")}
+                                            </Choice>
+                                        )}
                                         <Choice $on={view.mode === "list"} onClick={() => onChange!({mode: "list"})} type="button">
                                             <LayoutPreview active={view.mode === "list"} mode="list"/>
                                             {t("list")}
@@ -265,6 +287,38 @@ export function ViewMenu({
                                             <span>{toggle.label}</span>
                                         </Check>
                                     ))}
+                                </Checks>
+                            </Group>
+                        )}
+
+                        {((showListCategories !== undefined && onShowListCategories !== undefined)
+                            || (showGridCategories !== undefined && onShowGridCategories !== undefined)) && (
+                            <Group>
+                                <GroupHead>
+                                    <GroupTitle><GridIcon size={11}/>{t("categories")}</GroupTitle>
+                                    {global && <GlobalTag/>}
+                                </GroupHead>
+                                <Checks>
+                                    {showListCategories !== undefined && onShowListCategories !== undefined && (
+                                        <Check>
+                                            <input
+                                                checked={showListCategories}
+                                                onChange={(event) => onShowListCategories(event.currentTarget.checked)}
+                                                type="checkbox"
+                                            />
+                                            <span>{t("show_categories_in_list_view")}</span>
+                                        </Check>
+                                    )}
+                                    {showGridCategories !== undefined && onShowGridCategories !== undefined && (
+                                        <Check>
+                                            <input
+                                                checked={showGridCategories}
+                                                onChange={(event) => onShowGridCategories(event.currentTarget.checked)}
+                                                type="checkbox"
+                                            />
+                                            <span>{t("show_categories_in_grid_view")}</span>
+                                        </Check>
+                                    )}
                                 </Checks>
                             </Group>
                         )}

@@ -1,4 +1,5 @@
 import styled from "styled-components";
+import {AutoIcon} from "../components/Icons";
 
 /** The name bars of the list mock: a list's names never stop at the same place, so neither do they. */
 const ListNameWidths = [13, 10, 12];
@@ -7,8 +8,8 @@ const ListNameWidths = [13, 10, 12];
 const GridTileCount = 6;
 
 export interface LayoutPreviewProps {
-    /** The layout to draw: rows for the list, a tile block for the grid. */
-    mode: "list" | "grid";
+    /** The layout to draw: rows for the list, a tile block for the grid, or Auto's sparkle. */
+    mode: "auto" | "list" | "grid";
     /** Whether this is the choice in force, which moves the ink from the muted text to the accent. */
     active: boolean;
 }
@@ -25,19 +26,27 @@ export interface LayoutPreviewProps {
 export function LayoutPreview({mode, active}: LayoutPreviewProps) {
     return (
         <Card $on={active}>
-            {mode === "list"
-                ? <Rows>
-                    {ListNameWidths.map((width, row) => (
-                        <Row key={row}>
-                            <Name style={{width}}/>
-                            <Value/>
-                        </Row>
-                    ))}
-                </Rows>
-                : <Tiles>{Array.from({length: GridTileCount}, (_, tile) => <Tile key={tile}/>)}</Tiles>}
+            {mode === "auto"
+                ? <AutoGlyph><AutoIcon size={14}/></AutoGlyph>
+                : mode === "list"
+                    ? <Rows>
+                        {ListNameWidths.map((width, row) => (
+                            <Row key={row}>
+                                <Name style={{width}}/>
+                                <Value/>
+                            </Row>
+                        ))}
+                    </Rows>
+                    : <Tiles>{Array.from({length: GridTileCount}, (_, tile) => <Tile key={tile}/>)}</Tiles>}
         </Card>
     );
 }
+
+const AutoGlyph = styled.span`
+    display: grid;
+    place-items: center;
+    color: currentColor;
+`;
 
 /** The card the mock sits in: a tiny rounded pane, tinted by the ink it is drawn with. */
 const Card = styled.span<{ $on: boolean }>`
