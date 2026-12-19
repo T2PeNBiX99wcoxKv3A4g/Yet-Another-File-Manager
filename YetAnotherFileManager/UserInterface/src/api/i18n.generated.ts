@@ -165,6 +165,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "close_split_view": true;
         "close_tab": true;
         "close_tabs": true;
+        "cloud": true;
         "collapse_group": true;
         "collapse_sidebar": true;
         "collects_the_heap_once_the_window_is_hidden_to_the_tray": true;
@@ -550,6 +551,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "name": true;
         "native_and_runtime": true;
         "nested_extraction_stopped_at_the_size_limit": true;
+        "network": true;
         "new": true;
         "new_file": true;
         "new_folder": true;
@@ -586,6 +588,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "no_action_selected": true;
         "no_banner": true;
         "no_closed_groups": true;
+        "no_cloud_locations_are_available": true;
         "no_commits_yet": true;
         "no_drives_are_available": true;
         "no_entries_match_the_search": true;
@@ -599,6 +602,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "no_link_was_given": true;
         "no_matching_font": true;
         "no_matching_items": true;
+        "no_network_locations_are_available": true;
         "no_operations_yet": true;
         "no_pictures_found": true;
         "no_recently_closed_tabs": true;
@@ -607,6 +611,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "no_tags_yet_add_one_below_it_is_available_in_every_folder": true;
         "no_tags_yet_add_one_from_an_entry_s_tags_cell_every_tag_you_use_will_appear_here": true;
         "no_url_was_given": true;
+        "no_wsl_distributions_are_available": true;
         "off": true;
         "offline": true;
         "off_by_default_turn_this_on_to_start_a_video_as_soon_as_its_details_panel_opens_the_play_button_still_works_when_it_is_off": true;
@@ -1149,6 +1154,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "write_anyway": true;
         "write_anyway_seconds_s": true;
         "write_the_selected_tray_entries_to_the_system_clipboard": true;
+        "wsl": true;
         "xml_file": true;
         "yaml_file": true;
         "years": true;

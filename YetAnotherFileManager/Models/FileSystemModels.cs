@@ -23,8 +23,20 @@ public sealed record FileEntry(
 /// <summary>A shortcut to a well-known folder, shown in the sidebar.</summary>
 public sealed record PlaceEntry(string Name, string Path, string Kind, string? Icon = null);
 
-/// <summary>A mounted volume, shown in the sidebar.</summary>
-public sealed record DriveEntry(string Name, string Label, string? Format, long TotalSize, long FreeSpace);
+/// <summary>
+///     A mounted volume or storage location, shown in the sidebar. <paramref name="Kind" /> is
+///     <c>volume</c> for a local disk, or <c>network</c>, <c>cloud</c> or <c>wsl</c> for a location
+///     discovered by <c>StorageLocationService</c>; <paramref name="Provider" />
+///     names the service (for example <c>smb</c>, <c>onedrive</c>, <c>google-drive</c> or <c>wsl</c>).
+/// </summary>
+public sealed record DriveEntry(
+    string Name,
+    string Label,
+    string? Format,
+    long TotalSize,
+    long FreeSpace,
+    string Kind = "volume",
+    string? Provider = null);
 
 /// <summary>One picture in the gallery.</summary>
 public sealed record GalleryEntry(string Path, string Name, long Modified, long Size);

@@ -3680,6 +3680,16 @@ export default function App() {
         void listDrives().then(setDrives, () => setDrives([]));
     }, []);
 
+    // Network discovery finishes after the first paint; refresh the storage list when it changes.
+    useEffect(() => {
+        if (!Native.available) return;
+
+        return Native.on((event) => {
+            if ((event as {type?: string}).type === "fs.drives.changed")
+                reloadDrives();
+        });
+    }, [reloadDrives]);
+
     // The host keeps the tab locations, so the next launch can put the same tabs back. Pinned tabs
     // and their groups are kept even when restoring tabs is off; that is the setting they ignore.
     const visibleTabs = tabs.filter((tab) => !tab.hidden);

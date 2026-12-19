@@ -17,8 +17,9 @@ import {onPing} from "../api/notifications";
 import {getSharePeers, shareLocation, type SharePeerInfo} from "../api/share";
 import type {TabKind} from "../tabs";
 import {buildPanels, type Panel, PanelGlyph, type PanelKind, quickItems} from "../panels";
-import {ClockIcon, DriveIcon, GearIcon, ImageIcon, OverviewIcon, ServerIcon, TrashIcon} from "./Icons";
+import {ClockIcon, GearIcon, ImageIcon, OverviewIcon, ServerIcon, TrashIcon} from "./Icons";
 import {PathIcon} from "./PathIcon";
+import {isLocalStorage, StorageGlyph, storageProviderLabel} from "./StorageGlyph";
 import {PlaceIcon} from "./PlaceIcon";
 import {quickPlace, useQuickAccess} from "../quick";
 import {driveName, formatBytes, normalizePath, plural, samePath, usageInk, usageTone} from "../utils/format";
@@ -387,7 +388,8 @@ export function Sidebar({
                             )}
 
                             {panel.kind === "drives" && drives.map((drive) => {
-                                const used = drive.totalSize > 0 ? 1 - drive.freeSpace / drive.totalSize : 0;
+                                const local = isLocalStorage(drive);
+                                const used = local && drive.totalSize > 0 ? 1 - drive.freeSpace / drive.totalSize : 0;
                                 const percent = Math.round(Math.min(Math.max(used, 0), 1) * 100);
                                 const tone = usageTone(used);
 
@@ -404,22 +406,54 @@ export function Sidebar({
                                         title={drive.name}
                                         type="button"
                                     >
-                                        <DriveFillClip aria-hidden="true">
-                                            <DriveFill style={{width: `${percent}%`, background: tone}}/>
-                                        </DriveFillClip>
+                                        {local && (
+                                            <DriveFillClip aria-hidden="true">
+                                                <DriveFill style={{width: `${percent}%`, background: tone}}/>
+                                            </DriveFillClip>
+                                        )}
                                         <DriveContent>
-                                            <DriveIcon/>
+                                            <StorageGlyph drive={drive}/>
                                             <DriveLabel>
                                                 <DriveHead>
                                                     <DriveName>{driveName(drive)}</DriveName>
-                                                    <DrivePercent $ink={usageInk(used)}>{percent}%</DrivePercent>
+                                                    {local && <DrivePercent $ink={usageInk(used)}>{percent}%</DrivePercent>}
                                                 </DriveHead>
-                                                <DriveHint>{formatBytes(drive.freeSpace)} free</DriveHint>
+                                                <DriveHint>{local
+                                                    ? `${formatBytes(drive.freeSpace)} free`
+                                                    : storageProviderLabel(drive)}</DriveHint>
                                             </DriveLabel>
                                         </DriveContent>
                                     </Item>
                                 );
                             })}
+
+                            {storagePanelKinds.includes(panel.kind) && drives
+                                .filter((drive) => drive.kind === panel.kind)
+                                .map((drive) => (
+                                    <Item
+                                        key={drive.name}
+                                        $active={showFiles && samePath(currentPath, drive.name)}
+                                        data-sidebar-active={showFiles && samePath(currentPath, drive.name) ? "true" : undefined}
+                                        onClick={(event) => onNavigate(drive.name, wantsNewTab(event))}
+                                        {...menuTrigger((event) => openPathMenu(event, drive.name, true, {
+                                            favorite: false,
+                                            onOpen: () => onNavigate(drive.name, false),
+                                            onOpenInNewTab: () => onNavigate(drive.name, true),
+                                        }))}
+                                        title={drive.name}
+                                        type="button"
+                                    >
+                                        <DriveContent>
+                                            <StorageGlyph drive={drive}/>
+                                            <DriveLabel>
+                                                <DriveHead>
+                                                    <DriveName>{driveName(drive)}</DriveName>
+                                                </DriveHead>
+                                                <DriveHint>{storageProviderLabel(drive)}</DriveHint>
+                                            </DriveLabel>
+                                        </DriveContent>
+                                    </Item>
+                                ))}
 
                             {panel.kind === "favorites" && (
                                 <FavoriteItems
@@ -461,6 +495,9 @@ export function Sidebar({
         </>
     );
 }
+
+/** Overview panel kinds that show discovered storage drives of the matching kind. */
+const storagePanelKinds: readonly string[] = ["network", "cloud", "wsl"];
 
 /** A flyout shows a sample: long folders keep the files reachable instead of pushing them past a cap. */
 const FolderListLimit = 10;

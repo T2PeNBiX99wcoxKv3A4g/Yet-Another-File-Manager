@@ -403,6 +403,10 @@ export interface Drive {
     format: string | null;
     totalSize: number;
     freeSpace: number;
+    /** "volume" for a local disk, or "network", "cloud" or "wsl" for a discovered location. */
+    kind?: string;
+    /** The service behind a discovered location, for example "smb", "onedrive" or "wsl". */
+    provider?: string | null;
 }
 
 export interface RecycleEntry {

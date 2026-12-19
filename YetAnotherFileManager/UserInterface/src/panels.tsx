@@ -48,7 +48,17 @@ import {
     VideosIcon,
 } from "./components/Icons";
 
-export type PanelKind = "quick" | "recent" | "frequent" | "drives" | "folder" | "share" | "favorites";
+export type PanelKind =
+    | "quick"
+    | "recent"
+    | "frequent"
+    | "drives"
+    | "folder"
+    | "share"
+    | "favorites"
+    | "network"
+    | "cloud"
+    | "wsl";
 export type ViewMode = "list" | "grid";
 
 /** One block on the overview; several blocks of the same kind are allowed. */
@@ -116,7 +126,7 @@ function sizeOr(value: number | undefined, fallback: number): number {
 export const DefaultPanels = ["quick", "frequent", "recent", "drives", "share", "favorites"];
 
 /** Panel kinds that can be stored in the layout. */
-export const KnownPanels = [...DefaultPanels];
+export const KnownPanels = [...DefaultPanels, "network", "cloud", "wsl"];
 
 /**
  * The home kind an older build saved is a folder panel now, because a folder panel can already
@@ -132,6 +142,9 @@ export const DefaultTitles: Record<string, string> = {
     drives: "drives",
     share: "shared",
     favorites: "favorites",
+    network: "network",
+    cloud: "cloud",
+    wsl: "wsl",
 };
 
 /** Built-in icons a panel or a Quick access folder can be given. */
@@ -179,6 +192,8 @@ export const PanelIcons: Record<string, (size: number) => ReactNode> = {
     heart: (size) => <HeartIcon size={size}/>,
     share: (size) => <ServerIcon size={size}/>,
     favorites: (size) => <HeartIcon size={size}/>,
+    network: (size) => <GlobeIcon size={size}/>,
+    wsl: (size) => <TerminalIcon size={size}/>,
 };
 
 /** True for an id an older build saved as a home panel; it is a folder panel on the user's home now. */
@@ -286,6 +301,12 @@ export function PanelGlyph({panel, size = 16}: { panel: Pick<Panel, "icon" | "ki
             return <ServerIcon size={size}/>;
         case "favorites":
             return <HeartIcon size={size}/>;
+        case "network":
+            return <GlobeIcon size={size}/>;
+        case "cloud":
+            return <CloudIcon size={size}/>;
+        case "wsl":
+            return <TerminalIcon size={size}/>;
         default:
             return <FolderIcon size={size}/>;
     }
