@@ -1,5 +1,44 @@
 # Changelog
 
+## [0.96.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.95.0..v0.96.0) - 2026-12-19
+
+### ⛰️  Features
+
+- *(archive)* Add Chromium DataPack .pak reader - ([4efabd0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/4efabd034336bc4fc5cdbe107ab66f19d55ebbad))
+- *(recycle)* Report where restored entries landed - ([8592e92](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/8592e923581abddab954b2c93ec8685e24eb372b))
+- *(recycle,ssh)* Add layered recycle views and Windows-remote hidden rules - ([152b75b](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/152b75b4f53fe8f52aa6f78158b619e0ea57c5b0))
+- *(tray)* Blur the floating tray background on Windows - ([17bb08c](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/17bb08ce6a8ed5d0faf34155382687423f69e4d1))
+- *(tray)* Move file tray into its own window - ([80963bc](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/80963bc68de3abf4d931f65819a26086861b192f))
+- *(view)* Add grid sort controls and scope orphan purge - ([6ae4093](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/6ae4093994e0a19cfa0a973fa6103562daa3a084))
+- *(view)* Add auto mode and category toggles - ([551568c](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/551568c0d0900f3978ad361f226030735f56453d))
+
+### 🐛 Bug Fixes
+
+- *(clipboard)* Keep tray mirror updated while tray has focus - ([a4d2666](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/a4d26661ef870bde90711861f816f4a4168b16df))
+- *(files,ssh)* Apply hidden toggle to SSH, gallery, recycle and view menus - ([695d44a](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/695d44aab9cf06d3d336f91a8e13c6c17822a729))
+- *(media)* Decode CUR cursor thumbnails - ([05c3aa8](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/05c3aa83840f44e000a3528c795010f4bda62421))
+- *(recycle)* Empty only the listed all-accounts entries - ([603c388](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/603c388782671ee0752220010e0cc92808bd8141))
+- *(recycle)* Move selection menu beside search with separator - ([a8a81ff](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/a8a81ff8beefce14789f93f7d8d12ab2f589872c))
+- *(recycle)* Restore foreign entries outside profiles to their original path - ([476b0cc](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/476b0cc3f8b2874cfb30c1354bd935fc9d9ec68d))
+- *(recycle)* Serialize the elevated report from a mutable list - ([539f130](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/539f1303fbb8b2bdbcf70eb30c9dda7bb6b7b701))
+- *(recycle)* Dismiss cancelled admin scan and localize notices - ([aaca3ee](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/aaca3ee31791dc3c9b8d2e3b46c3b9ff78250082))
+- *(recycle)* Restore toolbar order view, admin, restore, delete, empty - ([f0fd7e9](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/f0fd7e9a040cc8a93267620e96dfbf45014bb9f5))
+- *(recycle)* Move orphan cleanup to the empty slot and reuse its icon - ([08ca227](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/08ca227cc3306128e3424b12bca6fc58c04deed4))
+- *(recycle)* List only own entries and real orphans in the cleanup view - ([4b3ef6c](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/4b3ef6c02bb9401f4ba9f4a9d749dc87f8ea4149))
+- *(recycle,ssh)* Harden elevated restore, empty-all and remote detection - ([917726f](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/917726f08d71d42763b14c88a1a41f0809ac9879))
+- *(startup)* Create hidden main window without showing it first - ([a90167f](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/a90167f88aae61c183497b8e179c86cb2b0a22cb))
+- *(tray)* Hide the native border around the rounded tray - ([61924ad](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/61924adfa63319949618f07e8fbc9f764d79e1d3))
+- *(ui)* Round acrylic tray edges and apply sorting in one click - ([a000af0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/a000af0172d059bee9772bb8424709ce3b175e12))
+
+### ⚙️ Miscellaneous Tasks
+
+- *(ui)* Rebuild embedded assets after recycle view fixes - ([133388e](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/133388e28078a52ed9a390c8a53b51cea93c0837))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([b4e0e0c](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/b4e0e0c78e5e1052cdc2f133e09572876e3f98a3))
+
+
 ## [0.95.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.94.2..v0.95.0) - 2026-12-19
 
 ### ⛰️  Features
