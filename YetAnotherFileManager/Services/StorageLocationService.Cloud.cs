@@ -42,6 +42,8 @@ internal static partial class StorageLocationService
                 null, 0, 0, "cloud", provider));
         }
 
+        void AddSync(string? path, string fallbackLabel, string provider) => Add(path, fallbackLabel, provider);
+
         // OneDrive's desktop client points at its sync roots through these variables. A personal
         // root is also commonly the default folder, which covers setups without the variable.
         foreach (var variable in new[] {"OneDrive", "OneDriveConsumer", "OneDriveCommercial"})
@@ -53,6 +55,10 @@ internal static partial class StorageLocationService
         {
             AddDropboxInfo(Path.Combine(appData, "Dropbox", "info.json"), readText,
                 (path, fallback, provider) => Add(path, fallback, provider));
+            AddSyncClientConfig(Path.Combine(appData, "Nextcloud", "nextcloud.cfg"),
+                "nextcloud", "Nextcloud", readText, AddSync);
+            AddSyncClientConfig(Path.Combine(appData, "ownCloud", "owncloud.cfg"),
+                "owncloud", "ownCloud", readText, AddSync);
             Add(Path.Combine(home, "Google Drive"), "Google Drive", "google-drive");
             Add(Path.Combine(home, "iCloudDrive"), "iCloud Drive", "icloud");
             Add(Path.Combine(home, "iCloud Drive"), "iCloud Drive", "icloud");
@@ -61,10 +67,16 @@ internal static partial class StorageLocationService
         {
             Add(Path.Combine(home, "Library", "Mobile Documents", "com~apple~CloudDocs"),
                 "iCloud Drive", "icloud", "iCloud Drive");
+            AddSyncClientConfig(Path.Combine(home, "Library", "Preferences", "Nextcloud", "nextcloud.cfg"),
+                "nextcloud", "Nextcloud", readText, AddSync);
             Add(Path.Combine(home, "Google Drive"), "Google Drive", "google-drive");
         }
         else
         {
+            AddSyncClientConfig(Path.Combine(home, ".config", "Nextcloud", "nextcloud.cfg"),
+                "nextcloud", "Nextcloud", readText, AddSync);
+            AddSyncClientConfig(Path.Combine(home, ".config", "ownCloud", "owncloud.cfg"),
+                "owncloud", "ownCloud", readText, AddSync);
             Add(Path.Combine(home, "Google Drive"), "Google Drive", "google-drive");
             Add(Path.Combine(home, "GoogleDrive"), "Google Drive", "google-drive");
         }
@@ -74,10 +86,42 @@ internal static partial class StorageLocationService
         Add(Path.Combine(home, "ownCloud"), "ownCloud", "owncloud");
         Add(Path.Combine(home, "pCloudDrive"), "pCloud", "pcloud");
         Add(Path.Combine(home, "MEGA"), "MEGA", "mega");
+        Add(Path.Combine(home, "Seafile"), "Seafile", "seafile");
+        Add(Path.Combine(home, "SeafileDrive"), "Seafile", "seafile");
+        Add(Path.Combine(home, "SynologyDrive"), "Synology Drive", "synology-drive");
+        Add(Path.Combine(home, "ProtonDrive"), "Proton Drive", "proton-drive");
+        Add(Path.Combine(home, "Filen"), "Filen", "filen");
+        Add(Path.Combine(home, "kDrive"), "kDrive", "kdrive");
+        Add(Path.Combine(home, "Jottacloud"), "Jottacloud", "jottacloud");
+        Add(Path.Combine(home, "YandexDisk"), "Yandex Disk", "yandex-disk");
+        Add(Path.Combine(home, "Koofr"), "Koofr", "koofr");
         Add(Path.Combine(home, "Box"), "Box", "box");
         Add(Path.Combine(home, "Box Sync"), "Box", "box", "Box Sync");
 
         return entries;
+    }
+
+    private static void AddSyncClientConfig(
+        string configPath,
+        string provider,
+        string fallbackLabel,
+        Func<string, string?> readText,
+        Action<string?, string, string> add)
+    {
+        var text = Try.Run(() => readText(configPath)).GetOrNull();
+        if (string.IsNullOrWhiteSpace(text))
+            return;
+
+        foreach (var line in text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var key = line.IndexOf("localpath=", StringComparison.OrdinalIgnoreCase);
+            if (key < 0)
+                continue;
+
+            var value = line[(key + "localpath=".Length)..].Trim().Trim('"');
+            if (value.Length > 0)
+                add(value, fallbackLabel, provider);
+        }
     }
 
     private static void AddDropboxInfo(
@@ -131,6 +175,22 @@ internal static partial class StorageLocationService
             return "pcloud";
         if (Contains(value, "MEGA"))
             return "mega";
+        if (Contains(value, "Seafile"))
+            return "seafile";
+        if (Contains(value, "Synology Drive") || Contains(value, "SynologyDrive"))
+            return "synology-drive";
+        if (Contains(value, "Proton Drive") || Contains(value, "ProtonDrive"))
+            return "proton-drive";
+        if (Contains(value, "Filen"))
+            return "filen";
+        if (Contains(value, "kDrive"))
+            return "kdrive";
+        if (Contains(value, "Jottacloud"))
+            return "jottacloud";
+        if (Contains(value, "Yandex Disk") || Contains(value, "YandexDisk"))
+            return "yandex-disk";
+        if (Contains(value, "Koofr"))
+            return "koofr";
         if (value.Equals("Box", StringComparison.OrdinalIgnoreCase)
             || value.StartsWith("Box ", StringComparison.OrdinalIgnoreCase)
             || value.StartsWith("Box-", StringComparison.OrdinalIgnoreCase))

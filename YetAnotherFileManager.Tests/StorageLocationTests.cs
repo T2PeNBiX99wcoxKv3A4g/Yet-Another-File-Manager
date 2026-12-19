@@ -20,6 +20,14 @@ public sealed class StorageLocationTests
     [InlineData("MEGA", "mega")]
     [InlineData("Box", "box")]
     [InlineData("Box Sync", "box")]
+    [InlineData("Seafile", "seafile")]
+    [InlineData("Synology Drive", "synology-drive")]
+    [InlineData("Proton Drive", "proton-drive")]
+    [InlineData("Filen", "filen")]
+    [InlineData("kDrive", "kdrive")]
+    [InlineData("Jottacloud", "jottacloud")]
+    [InlineData("Yandex Disk", "yandex-disk")]
+    [InlineData("Koofr", "koofr")]
     [InlineData("Local Disk", null)]
     [InlineData("", null)]
     public void Cloud_provider_is_recognized_from_a_volume_label(string label, string? provider)
@@ -36,13 +44,19 @@ public sealed class StorageLocationTests
         var oneDrive = Path.Combine(home, "OneDrive - Contoso");
         var google = Path.Combine(home, "Google Drive");
         var nextcloud = Path.Combine(home, "Nextcloud");
+        var nextcloudConfigured = Path.Combine(root, "custom-nextcloud");
         var dropboxPersonal = Path.Combine(home, "Dropbox");
         var dropboxBusiness = Path.Combine(home, "Dropbox (Business)");
 
         try
         {
-            foreach (var path in new[] { oneDrive, google, nextcloud, dropboxPersonal, dropboxBusiness })
+            foreach (var path in new[] { oneDrive, google, nextcloud, nextcloudConfigured, dropboxPersonal, dropboxBusiness })
                 Directory.CreateDirectory(path);
+
+            var nextcloudConfig = Path.Combine(appData, "Nextcloud", "nextcloud.cfg");
+            Directory.CreateDirectory(Path.GetDirectoryName(nextcloudConfig)!);
+            File.WriteAllText(nextcloudConfig,
+                $"[Accounts]\n0\\Folders\\1\\localPath={nextcloudConfigured.Replace('\\', '/')}\n");
 
             var dropboxInfo = Path.Combine(appData, "Dropbox", "info.json");
             Directory.CreateDirectory(Path.GetDirectoryName(dropboxInfo)!);
@@ -74,6 +88,9 @@ public sealed class StorageLocationTests
                 entry.Name == google && entry.Label == "Google Drive" && entry.Provider == "google-drive");
             Assert.Contains(entries, entry =>
                 entry.Name == nextcloud && entry.Label == "Nextcloud" && entry.Provider == "nextcloud");
+            Assert.Contains(entries, entry =>
+                entry.Name == nextcloudConfigured.Replace('\\', '/') && entry.Label == "custom-nextcloud"
+                && entry.Provider == "nextcloud");
             Assert.Contains(entries, entry =>
                 entry.Name == dropboxPersonal && entry.Provider == "dropbox");
             Assert.Contains(entries, entry =>
@@ -171,6 +188,24 @@ public sealed class StorageLocationTests
                 Assert.Equal("/run/user/1000/gvfs/sshfs:host=nas", entry.Name);
                 Assert.Equal("ssh", entry.Provider);
             });
+    }
+
+    [Theory]
+    [InlineData("/run/user/1000/gvfs/smb-share:server=nas.local,share=media", "network", "smb", "media")]
+    [InlineData("/run/user/1000/gvfs/sftp:host=nas.local,user=me", "network", "ssh", "nas.local")]
+    [InlineData("/run/user/1000/gvfs/davs:host=cloud.example.com,user=me", "network", "webdav", "cloud.example.com")]
+    [InlineData("/run/user/1000/gvfs/dav:host=cloud.example.com", "network", "webdav", "cloud.example.com")]
+    [InlineData("/run/user/1000/gvfs/afp-volume:host=nas.local,volume=backup", "network", "afp", "backup")]
+    [InlineData("/run/user/1000/gvfs/google-drive:host=gmail.com,user=me", "cloud", "google-drive", "Google Drive")]
+    public void Linux_gvfs_mounts_become_locations(string path, string kind, string provider, string label)
+    {
+        var entry = StorageLocationService.ParseGvfsLocation(path);
+
+        Assert.NotNull(entry);
+        Assert.Equal(path, entry.Name);
+        Assert.Equal(kind, entry.Kind);
+        Assert.Equal(provider, entry.Provider);
+        Assert.Equal(label, entry.Label);
     }
 
     [Fact]

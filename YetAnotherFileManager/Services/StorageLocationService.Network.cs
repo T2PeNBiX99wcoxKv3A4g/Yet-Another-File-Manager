@@ -28,7 +28,7 @@ internal static partial class StorageLocationService
             return DiscoverWindowsNetworkShares();
 
         if (OperatingSystem.IsLinux())
-            return DiscoverLinuxNetworkMounts();
+            return [.. DiscoverLinuxNetworkMounts(), .. DiscoverLinuxGvfsLocations()];
 
         return [];
     }
@@ -222,6 +222,87 @@ internal static partial class StorageLocationService
     {
         var text = Try.Run(() => File.ReadAllText("/proc/self/mountinfo")).GetOrNull();
         return text is null ? [] : ParseLinuxNetworkMounts(text);
+    }
+
+    private static List<DriveEntry> DiscoverLinuxGvfsLocations()
+    {
+        var roots = new List<string>();
+        var runtime = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
+        if (!string.IsNullOrWhiteSpace(runtime))
+            roots.Add(Path.Combine(runtime, "gvfs"));
+
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrWhiteSpace(home))
+            roots.Add(Path.Combine(home, ".gvfs"));
+
+        var result = new List<DriveEntry>();
+
+        foreach (var root in roots.Distinct(StringComparer.Ordinal))
+        {
+            var directories = Try.Run(() => Directory.GetDirectories(root)).GetOrNull();
+            if (directories is null)
+                continue;
+
+            foreach (var directory in directories)
+            {
+                if (ParseGvfsLocation(directory) is { } entry)
+                    result.Add(entry);
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    ///     Turns one GVfs mount directory name into the location it exposes. The names carry their
+    ///     connection details as key=value fields (for example
+    ///     <c>smb-share:server=nas,share=media</c>); those fields make a readable label without
+    ///     talking to a server.
+    /// </summary>
+    internal static DriveEntry? ParseGvfsLocation(string path)
+    {
+        var trimmed = path.TrimEnd('/', '\\');
+        var slash = trimmed.LastIndexOfAny(['/', '\\']);
+        var name = slash >= 0 ? trimmed[(slash + 1)..] : trimmed;
+        var colon = name.IndexOf(':');
+        if (colon <= 0)
+            return null;
+
+        var scheme = name[..colon].ToLowerInvariant();
+        var args = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var part in name[(colon + 1)..].Split(',', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var equals = part.IndexOf('=');
+            if (equals > 0)
+                args[part[..equals].Trim()] = UnescapeGvfs(part[(equals + 1)..].Trim());
+        }
+
+        string? Arg(string key) => args.GetValueOrDefault(key);
+        var label = Arg("host") ?? name;
+
+        return scheme switch
+        {
+            "smb-share" or "smb" => new DriveEntry(path,
+                Arg("share") is { Length: > 0 } share ? share : Arg("server") ?? label,
+                null, 0, 0, "network", "smb"),
+            "sftp" => new DriveEntry(path, label, null, 0, 0, "network", "ssh"),
+            "dav" or "davs" => new DriveEntry(path, label, null, 0, 0, "network", "webdav"),
+            "afp-volume" => new DriveEntry(path, Arg("volume") ?? label, null, 0, 0, "network", "afp"),
+            "google-drive" => new DriveEntry(path, "Google Drive", null, 0, 0, "cloud", "google-drive"),
+            _ => null
+        };
+    }
+
+    private static string UnescapeGvfs(string value)
+    {
+        try
+        {
+            return Uri.UnescapeDataString(value);
+        }
+        catch (UriFormatException)
+        {
+            return value;
+        }
     }
 
     private static string UnescapeMountInfo(string value)

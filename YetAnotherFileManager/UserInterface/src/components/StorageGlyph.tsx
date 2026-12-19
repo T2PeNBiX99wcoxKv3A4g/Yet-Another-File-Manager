@@ -22,6 +22,15 @@ const ProviderLabels: Record<string, string> = {
     nfs: "NFS",
     ssh: "SSH",
     webdav: "WebDAV",
+    afp: "AFP",
+    seafile: "Seafile",
+    "synology-drive": "Synology Drive",
+    "proton-drive": "Proton Drive",
+    filen: "Filen",
+    kdrive: "kDrive",
+    jottacloud: "Jottacloud",
+    "yandex-disk": "Yandex Disk",
+    koofr: "Koofr",
 };
 
 /** A real local volume has capacity and usage; discovered network/cloud/WSL roots have a type. */
