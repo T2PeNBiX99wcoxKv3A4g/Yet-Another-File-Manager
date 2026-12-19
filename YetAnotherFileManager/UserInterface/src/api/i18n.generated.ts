@@ -734,6 +734,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "permanently_delete_count_items_this_cannot_be_undone": true;
         "permanently_delete_count_selected_items_this_cannot_be_undone": true;
         "permanently_delete_every_leftover_record_including_the_ones_owned_by_other_profiles_this_cannot_be_undone": true;
+        "permanently_delete_every_recycle_bin_item_from_all_accounts_this_cannot_be_undone": true;
         "permanently_delete_n_items": true;
         "permanently_delete_target_this_cannot_be_undone": true;
         "permissions": true;

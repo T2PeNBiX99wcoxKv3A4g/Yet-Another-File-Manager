@@ -159,7 +159,7 @@ internal partial class SshService
                 var remote = SshLocation.Resolve(request.Path, session.HomePath);
                 var entries = BuildBrowseEntries(profile.Id, remote, session.HomePath,
                     await transport.ListDirectoryAsync(remote, token), FileVisibility.ShowHidden,
-                    DotfileRules.SettingEnabled);
+                    DotfileRules.SettingEnabled, transport.ServerVersion);
 
                 var signature = DirectoryIndex.SignatureOf(entries);
                 var unchanged = ShareService.StillHolds(request.Since, signature);
@@ -231,8 +231,12 @@ internal partial class SshService
     ///     A drive-letter home path (for example <c>C:/Users/me</c>, sometimes spelled
     ///     <c>/C:/Users/me</c> by an SFTP server) identifies a Windows remote.
     /// </summary>
-    internal static bool RemoteLooksWindows(string? homePath)
+    internal static bool RemoteLooksWindows(string? homePath, string? serverVersion = null)
     {
+        if (serverVersion is { Length: > 0 }
+            && serverVersion.Contains("Windows", StringComparison.OrdinalIgnoreCase))
+            return true;
+
         if (string.IsNullOrWhiteSpace(homePath))
             return false;
 
@@ -247,15 +251,13 @@ internal partial class SshService
     ///     A POSIX home path identifies a Unix-like remote, where dot-names are always hidden.
     ///     A Windows remote follows the app's own "treat dotfiles as hidden" setting instead.
     /// </summary>
-    internal static bool RemoteHidesDotfiles(string? homePath, bool hideDotfilesSetting)
+    internal static bool RemoteHidesDotfiles(string? homePath, bool hideDotfilesSetting,
+        string? serverVersion = null)
     {
-        if (string.IsNullOrWhiteSpace(homePath))
-            return false;
-
-        if (RemoteLooksWindows(homePath))
+        if (RemoteLooksWindows(homePath, serverVersion))
             return hideDotfilesSetting;
 
-        return homePath.StartsWith('/');
+        return !string.IsNullOrWhiteSpace(homePath) && homePath.StartsWith('/');
     }
 
     /// <summary>
@@ -264,9 +266,10 @@ internal partial class SshService
     ///     any hidden flag the transport could read. Hidden rows appear when Show hidden files is on.
     /// </summary>
     internal static List<FileEntry> BuildBrowseEntries(string connectionId, string remote, string homePath,
-        IEnumerable<SshRemoteItem> files, bool showHidden, bool hideDotfilesSetting)
+        IEnumerable<SshRemoteItem> files, bool showHidden, bool hideDotfilesSetting,
+        string? serverVersion = null)
     {
-        var dotfilesHidden = RemoteHidesDotfiles(homePath, hideDotfilesSetting);
+        var dotfilesHidden = RemoteHidesDotfiles(homePath, hideDotfilesSetting, serverVersion);
         var entries = new List<FileEntry>();
 
         foreach (var file in files)

@@ -302,6 +302,27 @@ internal static class FileTransfer
         }
     }
 
+    /// <summary>Copies one entry to an exact destination path, including across volumes.</summary>
+    public static async Task<bool> CopyToAsync(string source, string destination,
+        CancellationToken cancellationToken = default)
+    {
+        var isDirectory = Directory.Exists(source);
+        if (!isDirectory && !File.Exists(source))
+            return false;
+
+        try
+        {
+            await CopyTreeAsync(new Job(source, destination, isDirectory, 0, 0, false), () => { }, _ => { },
+                false, cancellationToken);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Could not copy {Source} to {Target}", source, destination);
+            return false;
+        }
+    }
+
     /// <summary>The conflicts a copy or move would run into, with both sides' figures.</summary>
     public static List<TransferConflict> Conflicts(IReadOnlyList<string> sources, string target, bool move)
     {

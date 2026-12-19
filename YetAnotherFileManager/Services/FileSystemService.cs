@@ -285,7 +285,8 @@ internal partial class FileSystemService : INativeMessageHandler
                 var id = context.Payload<RecycleRequest>()?.Id ?? "";
                 var restored = await RecycleBin.RestoreAsync(id);
 
-                if (!restored && OperatingSystem.IsWindows() && !ElevatedOperation.IsHelper)
+                if (!restored && OperatingSystem.IsWindows() && !ElevatedOperation.IsHelper
+                    && RecycleBin.ShouldRetryRestoreElevated(id))
                     restored = (await ElevatedOperation.RestoreRecycleAsync([id])).Ok;
 
                 if (restored)
@@ -492,11 +493,17 @@ internal partial class FileSystemService : INativeMessageHandler
                     var done = await RecycleBin.RestoreManyAsync(ids,
                         (count, _) => TaskCenter.Instance.Progress(taskId, count, 0), token, failedIds);
 
-                    if (failedIds.Count > 0 && OperatingSystem.IsWindows() && !ElevatedOperation.IsHelper)
+                    var elevatedIds = failedIds.Where(RecycleBin.ShouldRetryRestoreElevated).ToList();
+                    if (elevatedIds.Count > 0 && OperatingSystem.IsWindows() && !ElevatedOperation.IsHelper)
                     {
-                        var elevated = await ElevatedOperation.RestoreRecycleAsync([.. failedIds]);
+                        var elevated = await ElevatedOperation.RestoreRecycleAsync([.. elevatedIds]);
                         if (elevated.Ok)
-                            done = ids.Count;
+                            done += elevatedIds.Count;
+                        else if (elevated.Failed is { } stillFailed)
+                            done += elevatedIds.Count - stillFailed.Length;
+
+                        done = Math.Min(done, ids.Count);
+                        RecycleBin.Invalidate();
                     }
 
                     if (done > 0)
@@ -564,11 +571,11 @@ internal partial class FileSystemService : INativeMessageHandler
                             TaskCenter.Instance.Progress(taskId, progress.Done, progress.BytesDone);
                         }, token);
 
+                        RecycleBin.Invalidate();
                         if (elevated.Ok)
-                        {
                             done = ids.Count;
-                            RecycleBin.Invalidate();
-                        }
+                        else if (elevated.Failed is { } stillFailed)
+                            done = ids.Count - stillFailed.Length;
                         else
                         {
                             var remaining = await RecycleBin.ListAsync(true, CancellationToken.None);
@@ -610,6 +617,12 @@ internal partial class FileSystemService : INativeMessageHandler
                 return OperatingSystem.IsWindows()
                     ? await PurgeOrphansAsAdmin(context)
                     : context.Reply("fs.recycle.admin.purge.result", new OkPayload(false));
+
+            case "fs.recycle.admin.emptyAll":
+                return OperatingSystem.IsWindows()
+                    ? await EmptyAllAccountsAsAdmin(context)
+                    : context.Reply("fs.recycle.admin.emptyAll.result",
+                        new AdminPurgePayload(false, Cancelled: true, Failed: false, []));
 
             case "app.tabs.set":
                 return context.Reply("app.tabs.set.result",
@@ -1949,6 +1962,9 @@ internal partial class FileSystemService : INativeMessageHandler
             Localization.Get("purging_orphaned_recycle_bin_records"));
         var (started, remaining) = await RunElevatedPurgeAsync();
 
+        if (started)
+            RecycleBin.Invalidate();
+
         if (!started)
         {
             TaskCenter.Instance.Dismiss(taskId);
@@ -1971,6 +1987,51 @@ internal partial class FileSystemService : INativeMessageHandler
             TaskCenter.Instance.Fail(taskId, Localization.Get("some_items_could_not_be_deleted"));
 
         return context.Reply("fs.recycle.admin.purge.result",
+            new AdminPurgePayload(remaining.Count == 0, Cancelled: false, Failed: false, remaining));
+    }
+
+    /// <summary>Empties every profile's normal recycle bin entries with one elevated helper run.</summary>
+    [SupportedOSPlatform("windows")]
+    private static async Task<NativeResponse?> EmptyAllAccountsAsAdmin(NativeContext context)
+    {
+        var taskId = TaskCenter.Instance.Start("delete", Localization.Get("emptying_the_recycle_bin"));
+        var report = TempReportPath();
+        var started = await RunElevatedAsync(Constants.OrphansReportArgument, report,
+            Constants.AllAccountsArgument, Constants.OrphansDeleteArgument);
+
+        if (!started)
+        {
+            await RemoveFileAsync(report);
+            TaskCenter.Instance.Dismiss(taskId);
+            return context.Reply("fs.recycle.admin.emptyAll.result",
+                new AdminPurgePayload(false, Cancelled: true, Failed: false, []));
+        }
+
+        var json = (await Try.Run(() => File.ReadAllTextAsync(report))).GetOrNull();
+        var entries = json is null
+            ? null
+            : Try.Run(() => JsonSerializer.Deserialize(json, AppJsonContext.Default.ListRecycleEntry))
+                .OnFailure(ex => Instance.Log.Warning(ex, "Could not read the elevated recycle report"))
+                .GetOrNull();
+
+        await RemoveFileAsync(report);
+        RecycleBin.Invalidate();
+
+        if (entries is null)
+        {
+            TaskCenter.Instance.Fail(taskId, Localization.Get("the_recycle_bin_could_not_be_read"));
+            return context.Reply("fs.recycle.admin.emptyAll.result",
+                new AdminPurgePayload(false, Cancelled: false, Failed: true, []));
+        }
+
+        var remaining = entries;
+        _lastAdminEntries = remaining;
+        if (remaining.Count == 0)
+            TaskCenter.Instance.Complete(taskId);
+        else
+            TaskCenter.Instance.Fail(taskId, Localization.Get("some_items_could_not_be_deleted"));
+
+        return context.Reply("fs.recycle.admin.emptyAll.result",
             new AdminPurgePayload(remaining.Count == 0, Cancelled: false, Failed: false, remaining));
     }
 

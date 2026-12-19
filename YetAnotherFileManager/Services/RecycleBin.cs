@@ -327,15 +327,50 @@ internal static class RecycleBin
     /// </summary>
     public static bool Restore(string id)
     {
-        var restored = OperatingSystem.IsWindows()
-            ? RestoreWindows(id)
-            : OperatingSystem.IsLinux() && RestoreUnix(id);
+        var restored = false;
+        try
+        {
+            restored = OperatingSystem.IsWindows()
+                ? RestoreWindows(id)
+                : OperatingSystem.IsLinux() && RestoreUnix(id);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            RestoreElevationCandidates[id] = 0;
+            Log.Debug(exception, "Could not restore recycle bin entry {Id}", id);
+        }
 
         if (restored)
+        {
+            RestoreElevationCandidates.TryRemove(id, out _);
             Invalidate();
+        }
 
         return restored;
     }
+
+    private static readonly ConcurrentDictionary<string, byte> RestoreElevationCandidates =
+        new(StringComparer.Ordinal);
+
+    /// <summary>Whether a failed restore might succeed in the elevated helper instead of failing again.</summary>
+    internal static bool ShouldRetryRestoreElevated(string id)
+    {
+        if (!OperatingSystem.IsWindows() || !Path.GetFileName(id).StartsWith("$I", StringComparison.Ordinal))
+            return false;
+
+        if (RestoreElevationCandidates.ContainsKey(id) || IsOtherProfile(id))
+            return true;
+
+        var original = ReadWindowsOriginalPath(id);
+        if (string.IsNullOrWhiteSpace(original) || Path.GetDirectoryName(original) is not { } folder
+            || !Directory.Exists(folder))
+            return false;
+
+        return !Access.CanWriteTo(folder);
+    }
+
+    /// <summary>The profile and account the requesting window wants a foreign restore placed under.</summary>
+    internal static (string? Home, string? Sid)? RestoreContext { get; set; }
 
     public static Task<bool> RestoreAsync(string id, CancellationToken cancellationToken = default) =>
         Task.Run(() => Restore(id), cancellationToken);
@@ -1311,33 +1346,58 @@ internal static class RecycleBin
     private static bool IsOtherProfile(string infoPath)
     {
         var owner = Path.GetFileName(Path.GetDirectoryName(infoPath));
+        var current = RestoreContext?.Sid ?? CurrentSid;
         return owner is { Length: > 0 }
-               && !string.Equals(owner, CurrentSid, StringComparison.OrdinalIgnoreCase);
+               && !string.Equals(owner, current, StringComparison.OrdinalIgnoreCase);
     }
+
+    /// <summary>Whether one of the shared Users folders is not an individual profile.</summary>
+    private static bool IsSharedUsersFolder(string name) =>
+        name.Equals("Public", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("Default", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("Default User", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("All Users", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsSafeRelativeSegment(string segment) =>
+        segment.Length > 0
+        && segment is not "." and not ".."
+        && segment.IndexOfAny(Path.GetInvalidFileNameChars()) < 0
+        && segment.IndexOf(':') < 0
+        && segment.IndexOf('/') < 0
+        && segment.IndexOf('\\') < 0;
 
     /// <summary>
     ///     A folder outside another account's profile keeps its original location; a file from that
-    ///     profile's own tree is remapped into the current user's profile, falling back to Downloads.
+    ///     profile's own tree is remapped into the requesting user's profile, falling back to Downloads.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal static string OtherProfileRestoreTarget(string original, string currentHome)
     {
+        var home = Path.GetFullPath(currentHome).TrimEnd('\\');
         var normalized = original.Replace('/', '\\');
         var parts = normalized.Split('\\', StringSplitOptions.RemoveEmptyEntries);
 
         if (parts.Length >= 4 && parts[0].EndsWith(':') && parts[0].Length == 2
             && parts[1].Equals("Users", StringComparison.OrdinalIgnoreCase))
         {
-            var relative = string.Join('\\', parts.Skip(3));
-            if (relative.Length > 0)
-                return Path.Combine(currentHome, relative);
+            if (IsSharedUsersFolder(parts[2]))
+                return original;
+
+            var relative = parts.Skip(3).ToArray();
+            if (relative.Length > 0 && relative.All(IsSafeRelativeSegment))
+            {
+                var candidate = Path.GetFullPath(Path.Combine(home, string.Join('\\', relative)));
+                var prefix = home + "\\";
+                if (candidate.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    return candidate;
+            }
         }
 
         var name = Path.GetFileName(normalized.TrimEnd('\\'));
-        if (name.Length == 0)
+        if (!IsSafeRelativeSegment(name))
             name = "item";
 
-        return Path.Combine(currentHome, "Downloads", name);
+        return Path.Combine(home, "Downloads", name);
     }
 
     [SupportedOSPlatform("windows")]
@@ -1360,17 +1420,28 @@ internal static class RecycleBin
         if (!Directory.Exists(content) && !File.Exists(content))
             return false;
 
+        var currentHome = RestoreContext?.Home is { Length: > 0 } requestedHome
+            ? requestedHome
+            : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var target = otherProfile
-            ? OtherProfileRestoreTarget(original,
-                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))
+            ? OtherProfileRestoreTarget(original, currentHome)
             : UniqueTarget(original);
         if (Path.GetDirectoryName(target) is not { } folder)
             return false;
 
         if (otherProfile)
-            Directory.CreateDirectory(folder);
+        {
+            var sharedLocation = string.Equals(Path.GetFullPath(target), Path.GetFullPath(original),
+                StringComparison.OrdinalIgnoreCase);
+            if (sharedLocation && !Directory.Exists(folder))
+                return false;
+            if (!sharedLocation)
+                Directory.CreateDirectory(folder);
+        }
         else if (!Directory.Exists(folder))
+        {
             return false;
+        }
 
         target = UniqueTarget(target);
         var directory = Directory.Exists(content);
@@ -1381,30 +1452,27 @@ internal static class RecycleBin
             else
                 File.Move(content, target);
         }
-        else if (directory)
-        {
-            // A recycle bin on another volume cannot rename a directory to the current profile.
-            var copied = FileTransfer.CopyQuietAsync(content, folder).GetAwaiter().GetResult();
-            if (copied is null || !Directory.Exists(copied))
-                return false;
-
-            if (!TreeRemoval.Run(content, CancellationToken.None, -1))
-            {
-                Try.Run(() => Directory.Delete(copied, true));
-                return false;
-            }
-        }
         else
         {
-            File.Copy(content, target, false);
-            if (!TreeRemoval.Run(content, CancellationToken.None, 1))
+            if (!FileTransfer.CopyToAsync(content, target, CancellationToken.None).GetAwaiter().GetResult())
+                return false;
+
+            if (!TreeRemoval.Run(content, CancellationToken.None, directory ? -1 : 1))
             {
-                Try.Run(() => File.Delete(target));
+                Try.Run(() =>
+                {
+                    if (directory)
+                        Directory.Delete(target, true);
+                    else
+                        File.Delete(target);
+                });
                 return false;
             }
         }
 
-        File.Delete(infoPath);
+        if (!TreeRemoval.Run(infoPath, CancellationToken.None, 1))
+            throw new IOException($"{Path.GetFileName(infoPath)} could not be removed after restoring");
+
         return true;
     }
 

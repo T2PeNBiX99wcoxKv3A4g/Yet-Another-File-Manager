@@ -22,10 +22,13 @@ internal sealed record ElevatedOperationRequest(
     int? CodePage = null,
     string? Password = null,
     string? ProgressPath = null,
-    string? CancelPath = null);
+    string? CancelPath = null,
+    string? UserProfile = null,
+    string? UserSid = null);
 
 /// <summary>What the elevated copy managed to do, as the waiting window sees it.</summary>
-internal sealed record ElevatedOperationResult(bool Ok, string? Error, string[] Created, string? Path);
+internal sealed record ElevatedOperationResult(bool Ok, string? Error, string[] Created, string? Path,
+    string[]? Failed = null);
 
 /// <summary>The running task the elevated copy is on, so the window's status row can follow it.</summary>
 internal sealed record ElevatedOperationProgress(int Done, int Total, long BytesDone, long BytesTotal, string? Label);

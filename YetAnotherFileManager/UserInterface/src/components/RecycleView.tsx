@@ -3,6 +3,7 @@ import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {
     deleteRecycleEntries,
+    emptyAllRecycleAsAdmin,
     emptyRecycleBin,
     listRecycle,
     listRecycleAsAdmin,
@@ -171,6 +172,9 @@ export function RecycleView({
     const [confirm, setConfirm] = useState<"delete" | "empty" | "purge" | null>(null);
     const [scrollTop, setScrollTop] = useState(0);
     const [viewHeight, setViewHeight] = useState(600);
+    const viewRef = useRef(view);
+    viewRef.current = view;
+    const loadToken = useRef(0);
     const strip = useImageStrip(imageStripHeight, onImageStripHeight);
     const root = useRef<HTMLDivElement | null>(null);
     const bodyRef = useRef<HTMLDivElement | null>(null);
@@ -187,22 +191,32 @@ export function RecycleView({
     ].join(" "), [columns]);
 
     const reload = useCallback(async () => {
+        const targetView = view;
+        const token = ++loadToken.current;
         setLoading(true);
         setError(null);
 
         try {
-            setEntries(await listRecycle(view));
+            const next = await listRecycle(targetView);
+            if (token === loadToken.current && viewRef.current === targetView)
+                setEntries(next);
         } catch (cause) {
-            setError(errorText(cause));
+            if (token === loadToken.current && viewRef.current === targetView)
+                setError(errorText(cause));
         } finally {
-            setLoading(false);
+            if (token === loadToken.current && viewRef.current === targetView)
+                setLoading(false);
         }
     }, [view]);
 
     /** Recycle bin changes come from the shell, not a watched folder, so poll quietly while open. */
     const refreshQuietly = useCallback(async () => {
+        const targetView = view;
+
         try {
-            setEntries(await listRecycle(view));
+            const next = await listRecycle(targetView);
+            if (viewRef.current === targetView)
+                setEntries(next);
         } catch {
             // Keep the entries already on screen; the next poll tries again.
         }
@@ -472,11 +486,16 @@ export function RecycleView({
             setSelected(new Set());
             if (result.ok)
                 setAdminEntries((current) => current.filter((entry) => !ids.includes(entry.id)));
+            else if (!result.cancelled && view !== "current")
+            {
+                setAdminEntries([]);
+                setAdminLoaded(false);
+            }
             await reload();
         } finally {
             setBusy(false);
         }
-    }, [reload, t]);
+    }, [reload, t, view]);
 
     const restoreSelected = useCallback(async () => {
         await restoreEntries(removable.map((entry) => entry.id));
@@ -502,6 +521,11 @@ export function RecycleView({
             setSelected(new Set());
             if (result.ok)
                 setAdminEntries((current) => current.filter((entry) => !ids.includes(entry.id)));
+            else if (!result.cancelled && view !== "current")
+            {
+                setAdminEntries([]);
+                setAdminLoaded(false);
+            }
             await reload();
         } catch (cause) {
             await showMessage(errorText(cause));
@@ -512,7 +536,7 @@ export function RecycleView({
             setOperation(null);
             setBusy(false);
         }
-    }, [deletable, reload, t]);
+    }, [deletable, reload, t, view]);
 
     const empty = async () => {
         setConfirm(null);
@@ -528,17 +552,22 @@ export function RecycleView({
 
         try {
             if (view === "all") {
-                // Every account's normal records; elevation finishes the other profiles' ones.
-                const result = await deleteRecycleEntries(targets);
-                if (!result.ok && !result.cancelled)
-                    await showMessage(plural(t, targets.length, "deleted_done_of_1_item",
-                        "deleted_done_of_total_items", {done: result.done, total: targets.length}));
-                if (result.ok) {
+                // One elevated run reaches profiles that are not visible to this window.
+                const result = await emptyAllRecycleAsAdmin();
+                if (result.cancelled) {
+                    setAdminNotice("Elevation was declined - nothing was removed.");
+                } else if (result.failed) {
+                    setAdminNotice("The elevated helper could not produce a report. Try again.");
+                } else if (!result.ok) {
+                    setAdminEntries(result.remaining);
+                    setAdminLoaded(result.remaining.length > 0);
+                    setAdminNotice(result.remaining.length > 0
+                        ? `${t("some_items_could_not_be_deleted")}\n${result.remaining.map((entry) => entry.id || entry.originalPath).join("\n")}`
+                        : t("some_items_could_not_be_deleted"));
+                } else {
                     setAdminEntries([]);
                     setAdminLoaded(false);
                     setAdminNotice(null);
-                } else if (!result.cancelled) {
-                    setAdminNotice(t("some_items_could_not_be_deleted"));
                 }
             } else {
                 const result = await emptyRecycleBin(false, false);
@@ -573,12 +602,14 @@ export function RecycleView({
     const loadAdmin = async () => {
         // The elevated all-profiles scan is a Windows helper; the button is hidden elsewhere.
         if (!isWindows || view === "current") return;
+        const targetView = view;
 
         setBusy(true);
         setAdminNotice(null);
 
         try {
-            const result = await listRecycleAsAdmin(view === "all" ? "all" : "orphans");
+            const result = await listRecycleAsAdmin(targetView === "all" ? "all" : "orphans");
+            if (viewRef.current !== targetView) return;
 
             if (result.cancelled) {
                 setAdminNotice("Elevation was declined - nothing was read.");
@@ -598,6 +629,7 @@ export function RecycleView({
     };
 
     const purgeAll = async () => {
+        setConfirm(null);
         if (!isWindows) return;
 
         const orphanIds = allRows.filter((entry) => entry.isOrphan).map((entry) => entry.id);
@@ -606,7 +638,6 @@ export function RecycleView({
         setDeletingIds(new Set(orphanIds));
         setProgress(null);
         setBusy(true);
-        setConfirm(null);
 
         try {
             const result = await purgeOrphansAsAdmin();
@@ -971,7 +1002,7 @@ export function RecycleView({
                         </ToolbarButton>
                     )}
 
-                    {view === "orphans" && (
+                    {isWindows && view === "orphans" && (
                         <DangerButton
                             disabled={busy}
                             onClick={() => setConfirm("purge")}
@@ -1004,7 +1035,7 @@ export function RecycleView({
 
                     {view !== "orphans" && (
                         <DangerButton
-                            disabled={busy || emptyTargets.length === 0}
+                            disabled={busy || (view !== "all" && emptyTargets.length === 0)}
                             onClick={() => setConfirm("empty")}
                             title={view === "all" ? t("empty_all_recycle_bins") : t("empty")}
                             type="button"
@@ -1276,7 +1307,10 @@ export function RecycleView({
                     : confirm === "purge" ? t("delete_every_orphan") : t("delete")}
                 danger
                 message={confirm === "empty"
-                    ? plural(t, emptyTargets.length, "permanently_delete_1_item_this_cannot_be_undone", "permanently_delete_count_items_this_cannot_be_undone")
+                    ? view === "all"
+                        ? t("permanently_delete_every_recycle_bin_item_from_all_accounts_this_cannot_be_undone")
+                        : plural(t, emptyTargets.length, "permanently_delete_1_item_this_cannot_be_undone",
+                            "permanently_delete_count_items_this_cannot_be_undone")
                     : confirm === "purge"
                         ? t("permanently_delete_every_leftover_record_including_the_ones_owned_by_other_profiles_this_cannot_be_undone")
                         : plural(t, deletable.length, "permanently_delete_1_selected_item_this_cannot_be_undone", "permanently_delete_count_selected_items_this_cannot_be_undone")}

@@ -65,8 +65,12 @@ internal static class ElevatedOperation
         RunAsync(new ElevatedOperationRequest("newFileAt", [], path));
 
     [SupportedOSPlatform("windows")]
-    public static Task<ElevatedOperationResult> RestoreRecycleAsync(string[] ids) =>
-        RunAsync(new ElevatedOperationRequest("restoreRecycle", ids));
+    public static Task<ElevatedOperationResult> RestoreRecycleAsync(string[] ids)
+    {
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var sid = Try.Run(() => System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value).GetOrNull();
+        return RunAsync(new ElevatedOperationRequest("restoreRecycle", ids, UserProfile: home, UserSid: sid));
+    }
 
     [SupportedOSPlatform("windows")]
     public static Task<ElevatedOperationResult> NewFolderAsync(string directory, bool caseSensitive) =>
@@ -297,7 +301,7 @@ internal static class ElevatedOperation
                     ? new(true, null, [], null)
                     : new(false,
                         $"{Localization.Get("some_items_could_not_be_deleted")} {string.Join("; ", failed)}",
-                        [.. failed], null);
+                        [.. failed], null, [.. failed]);
             }
 
             case "rename":
@@ -367,10 +371,27 @@ internal static class ElevatedOperation
 
             case "restoreRecycle":
             {
-                var restored = request.Paths.Count(id => RecycleBin.RestoreAsync(id).GetAwaiter().GetResult());
-                return restored == request.Paths.Length
-                    ? new(true, null, [], null)
-                    : new(false, "Windows could not restore the deleted items.", [], null);
+                RecycleBin.RestoreContext = (request.UserProfile, request.UserSid);
+                try
+                {
+                    var failed = new List<string>();
+
+                    foreach (var id in request.Paths)
+                    {
+                        token.ThrowIfCancellationRequested();
+
+                        if (!RecycleBin.Restore(id))
+                            failed.Add(id);
+                    }
+
+                    return failed.Count == 0
+                        ? new(true, null, [], null)
+                        : new(false, "Windows could not restore the deleted items.", [], null, [.. failed]);
+                }
+                finally
+                {
+                    RecycleBin.RestoreContext = null;
+                }
             }
 
             case "extractArchive":

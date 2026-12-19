@@ -1105,6 +1105,33 @@ export async function purgeOrphansAsAdmin(): Promise<{
     };
 }
 
+/**
+ * Empties every account's normal recycle bin records with one elevated helper run, including
+ * profiles the current window cannot read itself.
+ */
+export async function emptyAllRecycleAsAdmin(): Promise<{
+    ok: boolean;
+    cancelled: boolean;
+    failed: boolean;
+    remaining: RecycleEntry[];
+}> {
+    if (!Native.available) return {ok: false, cancelled: true, failed: false, remaining: []};
+
+    const data = await Native.request<{
+        ok: boolean;
+        cancelled: boolean;
+        failed: boolean;
+        remaining?: RecycleEntry[];
+    }>("fs.recycle.admin.emptyAll");
+
+    return {
+        ok: data.ok === true,
+        cancelled: data.cancelled === true,
+        failed: data.failed === true,
+        remaining: data.remaining ?? [],
+    };
+}
+
 /** One progress event of a recycle-bin empty or batch delete. */
 export interface RecycleProgress {
     done: number;

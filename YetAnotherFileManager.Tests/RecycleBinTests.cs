@@ -369,6 +369,10 @@ public sealed class RecycleBinTests : IDisposable
             RecycleBin.OtherProfileRestoreTarget(@"D:\steam\steamapps\plugins", home));
         Assert.Equal(@"C:\Users\Current\Downloads\XBGHOST",
             RecycleBin.OtherProfileRestoreTarget(@"E:\XBGHOST", home));
+        Assert.Equal(@"C:\Users\Public\Documents\shared.txt",
+            RecycleBin.OtherProfileRestoreTarget(@"C:\Users\Public\Documents\shared.txt", home));
+        Assert.Equal(@"C:\Users\Current\Downloads\cmd.exe",
+            RecycleBin.OtherProfileRestoreTarget(@"C:\Users\Old\..\..\Windows\System32\cmd.exe", home));
     }
 
     [Fact]

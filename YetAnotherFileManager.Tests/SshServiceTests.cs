@@ -81,7 +81,9 @@ public sealed class SshServiceTests : IDisposable
         Assert.False(SshService.RemoteHidesDotfiles(null, true));
         Assert.True(SshService.RemoteLooksWindows("C:/Users/me"));
         Assert.True(SshService.RemoteLooksWindows("/C:/Users/me"));
+        Assert.True(SshService.RemoteLooksWindows("/", "SSH-2.0-OpenSSH_for_Windows_9.5"));
         Assert.False(SshService.RemoteLooksWindows("/home/me"));
+        Assert.False(SshService.RemoteLooksWindows("/"));
 
         SshRemoteItem[] files =
         [

@@ -9,6 +9,8 @@ internal sealed record SshRemoteItem(string Name, bool IsDirectory, long Size, D
 internal interface ISshTransport : IDisposable
 {
     bool IsConnected { get; }
+    /// <summary>The server's SSH banner when the transport read it; used to identify Windows servers.</summary>
+    string? ServerVersion => null;
     Task<IReadOnlyList<SshRemoteItem>> ListDirectoryAsync(string path, CancellationToken token);
     Task DownloadFileAsync(string path, Stream destination, CancellationToken token);
     Task<bool> ExistsAsync(string path, CancellationToken token);
@@ -18,6 +20,21 @@ internal interface ISshTransport : IDisposable
 internal sealed class SshNetTransport(SftpClient client) : ISshTransport
 {
     public bool IsConnected => client.IsConnected;
+
+    public string? ServerVersion
+    {
+        get
+        {
+            try
+            {
+                return client.ConnectionInfo.ServerVersion;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+    }
 
     public async Task<IReadOnlyList<SshRemoteItem>> ListDirectoryAsync(string path, CancellationToken token)
     {
