@@ -1393,6 +1393,12 @@ internal static class RecycleBin
             }
         }
 
+        // Anything outside a user profile (game folders, tools, other drives) goes back to where
+        // it came from; only malformed or traversing paths fall back to the current Downloads.
+        if (parts.Length > 1 && parts[0].EndsWith(':') && parts[0].Length == 2
+            && parts.Skip(1).All(IsSafeRelativeSegment))
+            return original;
+
         var name = Path.GetFileName(normalized.TrimEnd('\\'));
         if (!IsSafeRelativeSegment(name))
             name = "item";

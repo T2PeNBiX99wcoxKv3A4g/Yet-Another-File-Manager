@@ -367,9 +367,11 @@ public sealed class RecycleBinTests : IDisposable
             RecycleBin.OtherProfileRestoreTarget(@"C:\Users\Old\Desktop\report.txt", home));
         Assert.Equal(@"C:\Users\Current\Documents\notes",
             RecycleBin.OtherProfileRestoreTarget(@"D:\Users\Old\Documents\notes", home));
-        Assert.Equal(@"C:\Users\Current\Downloads\plugins",
+        Assert.Equal(@"D:\steam\steamapps\plugins",
             RecycleBin.OtherProfileRestoreTarget(@"D:\steam\steamapps\plugins", home));
-        Assert.Equal(@"C:\Users\Current\Downloads\XBGHOST",
+        Assert.Equal(@"F:\vpk tools\materials\vgui\common",
+            RecycleBin.OtherProfileRestoreTarget(@"F:\vpk tools\materials\vgui\common", home));
+        Assert.Equal(@"E:\XBGHOST",
             RecycleBin.OtherProfileRestoreTarget(@"E:\XBGHOST", home));
         Assert.Equal(@"C:\Users\Public\Documents\shared.txt",
             RecycleBin.OtherProfileRestoreTarget(@"C:\Users\Public\Documents\shared.txt", home));
