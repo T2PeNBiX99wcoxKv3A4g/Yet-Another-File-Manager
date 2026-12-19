@@ -334,7 +334,6 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "empties_the_archive_as_it_unpacks_it_so_an_extraction_that_would_not_fit_beside_it_still_comes_out_only_for_zip_and_plain_tar_on_the_same_drive_and_off_by_default": true;
         "empty": true;
         "emptying_the_recycle_bin": true;
-        "empty_all_recycle_bins": true;
         "empty_the_bin": true;
         "empty_the_recycle_bin": true;
         "encrypted": true;
@@ -738,7 +737,6 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "permanently_delete_count_items_this_cannot_be_undone": true;
         "permanently_delete_count_selected_items_this_cannot_be_undone": true;
         "permanently_delete_every_leftover_record_including_the_ones_owned_by_other_profiles_this_cannot_be_undone": true;
-        "permanently_delete_every_recycle_bin_item_from_all_accounts_this_cannot_be_undone": true;
         "permanently_delete_n_items": true;
         "permanently_delete_target_this_cannot_be_undone": true;
         "permissions": true;

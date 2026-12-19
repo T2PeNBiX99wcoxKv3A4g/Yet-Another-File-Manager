@@ -1037,11 +1037,12 @@ async function confirmRecycle<T extends GuardedChange>(
 /**
  * Permanently removes every removable listed entry, including this user's leftovers when orphans
  * are shown. `includeAdminOrphans` also runs the elevated all-profile orphan cleanup after the
- * normal pass; it never elevates for the current user's own orphans alone.
+ * normal pass; it never elevates for the current user's own orphans alone. When `ids` is given,
+ * only those listed entries are removed and elevation is asked only for their own ids.
  */
-export async function emptyRecycleBin(includeOrphans = false, includeAdminOrphans = false):
+export async function emptyRecycleBin(includeOrphans = false, includeAdminOrphans = false, ids?: string[]):
     Promise<GuardedChange & { remaining?: RecycleEntry[] | null }> {
-    const payload = {includeOrphans, includeAdminOrphans};
+    const payload = ids ? {ids} : {includeOrphans, includeAdminOrphans};
     const result = await Native.request<GuardedChange & { remaining?: RecycleEntry[] | null }>(
         "fs.recycle.empty", payload);
     return await confirmRecycle("fs.recycle.empty", payload, result);
@@ -1117,33 +1118,6 @@ export async function purgeOrphansAsAdmin(): Promise<{
         failed: boolean;
         remaining?: RecycleEntry[];
     }>("fs.recycle.admin.purge");
-
-    return {
-        ok: data.ok === true,
-        cancelled: data.cancelled === true,
-        failed: data.failed === true,
-        remaining: data.remaining ?? [],
-    };
-}
-
-/**
- * Empties every account's normal recycle bin records with one elevated helper run, including
- * profiles the current window cannot read itself.
- */
-export async function emptyAllRecycleAsAdmin(): Promise<{
-    ok: boolean;
-    cancelled: boolean;
-    failed: boolean;
-    remaining: RecycleEntry[];
-}> {
-    if (!Native.available) return {ok: false, cancelled: true, failed: false, remaining: []};
-
-    const data = await Native.request<{
-        ok: boolean;
-        cancelled: boolean;
-        failed: boolean;
-        remaining?: RecycleEntry[];
-    }>("fs.recycle.admin.emptyAll");
 
     return {
         ok: data.ok === true,

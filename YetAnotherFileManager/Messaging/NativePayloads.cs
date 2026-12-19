@@ -217,7 +217,7 @@ internal sealed record RecycleWatchPayload(bool Watching);
 
 /// <summary>Payload for <c>fs.recycle</c>: whether leftover metadata records are listed too.</summary>
 internal sealed record RecycleListRequest(bool IncludeOrphans = false, string? Confirm = null,
-    bool IncludeAdminOrphans = false, string? Mode = null);
+    bool IncludeAdminOrphans = false, string? Mode = null, IReadOnlyList<string>? Ids = null);
 
 /// <summary>Payload for <c>fs.icon.set</c>: the icon recorded for one entry of a folder.</summary>
 internal sealed record IconOverrideRequest(string Directory, string Name, string? Source);

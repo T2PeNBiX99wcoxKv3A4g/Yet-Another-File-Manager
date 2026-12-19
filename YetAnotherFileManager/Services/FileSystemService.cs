@@ -310,6 +310,9 @@ internal partial class FileSystemService : INativeMessageHandler
             case "fs.recycle.empty":
             {
                 var request = context.Payload<RecycleListRequest>();
+                if (request?.Ids is { } listedIds)
+                    return await EmptyListedRecycleAsync(context, request, listedIds);
+
                 var includeOrphans = request?.IncludeOrphans ?? false;
                 var includeAdminOrphans = request?.IncludeAdminOrphans ?? false;
                 var taskId = TaskCenter.Instance.Start("delete", Localization.Get("emptying_the_recycle_bin"),
@@ -625,12 +628,6 @@ internal partial class FileSystemService : INativeMessageHandler
                 return OperatingSystem.IsWindows()
                     ? await PurgeOrphansAsAdmin(context)
                     : context.Reply("fs.recycle.admin.purge.result", new OkPayload(false));
-
-            case "fs.recycle.admin.emptyAll":
-                return OperatingSystem.IsWindows()
-                    ? await EmptyAllAccountsAsAdmin(context)
-                    : context.Reply("fs.recycle.admin.emptyAll.result",
-                        new AdminPurgePayload(false, Cancelled: true, Failed: false, []));
 
             case "app.tabs.set":
                 return context.Reply("app.tabs.set.result",
@@ -2011,56 +2008,108 @@ internal partial class FileSystemService : INativeMessageHandler
             new AdminPurgePayload(remaining.Count == 0, Cancelled: false, Failed: false, remaining));
     }
 
-    /// <summary>Empties every profile's normal recycle bin entries with one elevated helper run.</summary>
-    [SupportedOSPlatform("windows")]
-    private static async Task<NativeResponse?> EmptyAllAccountsAsAdmin(NativeContext context)
+    /// <summary>
+    ///     Empties only the entries the window currently lists: the caller supplies their ids and
+    ///     the scope never widens to profiles an elevated scan could discover. Elevation asks only
+    ///     for the listed ids that refused the current token.
+    /// </summary>
+    private static async Task<NativeResponse?> EmptyListedRecycleAsync(NativeContext context,
+        RecycleListRequest request, IReadOnlyList<string> ids)
     {
-        var taskId = TaskCenter.Instance.Start("delete", Localization.Get("emptying_the_recycle_bin"));
-        var report = TempReportPath();
-        var started = await RunElevatedAsync(Constants.OrphansReportArgument, report,
-            Constants.AllAccountsArgument, Constants.OrphansDeleteArgument);
+        var targetIds = ids.Where(id => id.Length > 0).Distinct(StringComparer.Ordinal).ToList();
+        if (targetIds.Count == 0)
+            return context.Reply("fs.recycle.empty.result", new DeletePayload(true));
 
-        if (started != ElevatedStart.Started)
+        var known = new Dictionary<string, RecycleEntry>(StringComparer.Ordinal);
+        foreach (var entry in await RecycleBin.ListAsync(true))
+            known.TryAdd(entry.Id, entry);
+        if (_lastAdminEntries is { } adminEntries)
+            foreach (var entry in adminEntries)
+                known.TryAdd(entry.Id, entry);
+
+        RecycleEntry EntryOf(string id) => known.TryGetValue(id, out var entry)
+            ? entry
+            : new RecycleEntry(id, "", "", 0, 0, false, false, null, false, "", false);
+
+        var targets = targetIds.Select(EntryOf).ToList();
+        var originalPaths = targets.Select(entry => entry.OriginalPath)
+            .Where(path => path.Length > 0)
+            .ToList();
+        var guardKey = DeleteGuard.KeyForRecycle(targetIds);
+        var taskId = TaskCenter.Instance.Start("delete", Localization.Get("emptying_the_recycle_bin"),
+            targetIds.Count, cancellable: true);
+        var token = TaskCenter.Instance.TokenFor(taskId);
+
+        try
         {
-            await RemoveFileAsync(report);
-            if (started == ElevatedStart.Cancelled)
+            TaskCenter.Instance.UpdateTotal(taskId, targetIds.Count, 0);
+
+            if (GuardDelete(request.Confirm, guardKey, originalPaths) is { } blocked)
             {
-                TaskCenter.Instance.Dismiss(taskId);
-                return context.Reply("fs.recycle.admin.emptyAll.result",
-                    new AdminPurgePayload(false, Cancelled: true, Failed: false, []));
+                TaskCenter.Instance.Complete(taskId);
+                return context.Reply("fs.recycle.empty.result", blocked);
             }
 
-            TaskCenter.Instance.Fail(taskId, Localization.Get("the_recycle_bin_could_not_be_read"));
-            return context.Reply("fs.recycle.admin.emptyAll.result",
-                new AdminPurgePayload(false, Cancelled: false, Failed: true, []));
+            var reporter = RecycleProgressReporter();
+            var names = targets.Where(entry => entry.Name.Length > 0)
+                .ToDictionary(entry => entry.Id, entry => entry.Name, StringComparer.Ordinal);
+            var failedIds = new List<string>();
+
+            await RecycleBin.DeleteManyAsync(targetIds,
+                (count, _) => TaskCenter.Instance.Progress(taskId, count, 0), token, failedIds,
+                progress => reporter(progress with
+                {
+                    Name = progress.Name ?? (progress.Id is not null
+                        && names.TryGetValue(progress.Id, out var entryName)
+                            ? entryName
+                            : null)
+                }));
+
+            if (failedIds.Count > 0 && OperatingSystem.IsWindows() && !ElevatedOperation.IsHelper)
+            {
+                var elevated = await ElevatedOperation.DeleteRecycleAsync([.. failedIds], progress =>
+                {
+                    TaskCenter.Instance.UpdateTotal(taskId, progress.Total, progress.BytesTotal);
+                    TaskCenter.Instance.Progress(taskId, progress.Done, progress.BytesDone);
+                }, token);
+
+                failedIds = elevated.Ok
+                    ? []
+                    : elevated.Failed is { Length: > 0 } stillFailed
+                        ? [.. stillFailed]
+                        : failedIds;
+            }
+
+            RecycleBin.Invalidate();
+            var remaining = failedIds.Select(EntryOf).ToList();
+
+            if (_lastAdminEntries is not null)
+                _lastAdminEntries = remaining;
+
+            reporter(new RecycleProgress(targetIds.Count - remaining.Count, targetIds.Count, null, null));
+
+            if (remaining.Count == 0)
+                TaskCenter.Instance.Complete(taskId);
+            else
+                TaskCenter.Instance.Fail(taskId, Localization.Get("some_items_could_not_be_deleted"));
+
+            return context.Reply("fs.recycle.empty.result", new DeletePayload(remaining.Count == 0,
+                Error: remaining.Count == 0 ? null : Localization.Get("some_items_could_not_be_deleted"),
+                Failed: remaining.Count,
+                Remaining: remaining.Count == 0 ? null : remaining));
         }
-
-        var json = (await Try.Run(() => File.ReadAllTextAsync(report))).GetOrNull();
-        var entries = json is null
-            ? null
-            : Try.Run(() => JsonSerializer.Deserialize(json, AppJsonContext.Default.ListRecycleEntry))
-                .OnFailure(ex => Instance.Log.Warning(ex, "Could not read the elevated recycle report"))
-                .GetOrNull();
-
-        await RemoveFileAsync(report);
-        RecycleBin.Invalidate();
-
-        if (entries is null)
+        catch (OperationCanceledException)
         {
-            TaskCenter.Instance.Fail(taskId, Localization.Get("the_recycle_bin_could_not_be_read"));
-            return context.Reply("fs.recycle.admin.emptyAll.result",
-                new AdminPurgePayload(false, Cancelled: false, Failed: true, []));
+            TaskCenter.Instance.Dismiss(taskId);
+            return context.Reply("fs.recycle.empty.result",
+                new DeletePayload(false, Error: Localization.Get("cancelled"), Cancelled: true));
         }
-
-        var remaining = entries;
-        _lastAdminEntries = remaining;
-        if (remaining.Count == 0)
-            TaskCenter.Instance.Complete(taskId);
-        else
-            TaskCenter.Instance.Fail(taskId, Localization.Get("some_items_could_not_be_deleted"));
-
-        return context.Reply("fs.recycle.admin.emptyAll.result",
-            new AdminPurgePayload(remaining.Count == 0, Cancelled: false, Failed: false, remaining));
+        catch (Exception exception)
+        {
+            TaskCenter.Instance.Fail(taskId, exception.Message);
+            return context.Reply("fs.recycle.empty.result",
+                new DeletePayload(false, Error: exception.Message, Failed: 0));
+        }
     }
 
     private static Task RemoveFileAsync(string path) =>

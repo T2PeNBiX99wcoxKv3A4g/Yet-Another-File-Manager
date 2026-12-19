@@ -823,9 +823,7 @@ internal static partial class Program
 
             if (args.Contains(Constants.OrphansDeleteArgument))
             {
-                var removed = allAccounts
-                    ? entries.Count(entry => RecycleBin.Delete(entry.Id))
-                    : await RecycleBin.PurgeOrphanMetadataAsync(entries);
+                var removed = await RecycleBin.PurgeOrphanMetadataAsync(entries);
                 Log.Information("Removed {Count} leftover recycle bin entries", removed);
 
                 // Report what is still there after the pass, so the window can name the exact paths

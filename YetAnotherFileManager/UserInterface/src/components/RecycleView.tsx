@@ -3,7 +3,6 @@ import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {
     deleteRecycleEntries,
-    emptyAllRecycleAsAdmin,
     emptyRecycleBin,
     listRecycle,
     listRecycleAsAdmin,
@@ -51,6 +50,7 @@ import {formatBytes, formatDate, errorText, plural, samePath} from "../utils/for
 import {copyText} from "../utils/clipboard";
 import {type EntryGroup, groupEntries, GridRules, PreviewKindRules} from "../ui/grouping";
 import {resolveViewLayout} from "../ui/viewMode";
+import {recycleEmptyTargets} from "../ui/recycleView";
 import {useImageStrip, useStripPresence} from "../ui/imageStrip";
 import {readStoredJson, writeStoredJson} from "../storage";
 import {
@@ -341,7 +341,7 @@ export function RecycleView({
         });
     }, [entries, adminEntries, sort]);
 
-    /** Hidden rows still take part in emptying/purging; only the shown list follows the switch. */
+    /** Hidden rows stay out of the shown list; only the current-account Empty still reaches them. */
     const rows = useMemo(() => {
         if (showHidden)
             return allRows;
@@ -441,11 +441,8 @@ export function RecycleView({
         [rows, selected]
     );
     const emptyTargets = useMemo(
-        () => view === "orphans"
-            ? []
-            : allRows.filter((entry) => !entry.isOrphan
-                && (view === "all" || entry.removable)),
-        [allRows, view]);
+        () => recycleEmptyTargets(view, rows, allRows),
+        [allRows, rows, view]);
     /** Restore is hidden in the orphan view and available for normal entries in the other two. */
     const removable = selectedEntries.filter((entry) =>
         view !== "orphans" && !entry.isOrphan && entry.hasContent
@@ -582,17 +579,18 @@ export function RecycleView({
 
         try {
             if (view === "all") {
-                // One elevated run reaches profiles that are not visible to this window.
-                const result = await emptyAllRecycleAsAdmin();
+                // Only the rows currently listed are removed; the helper receives their ids
+                // instead of discovering entries the window has not loaded.
+                const result = await emptyRecycleBin(false, false, targets);
+                const remaining = result.remaining ?? [];
                 if (result.cancelled) {
-                    setAdminNotice(t("elevation_was_declined_nothing_was_removed"));
-                } else if (result.failed) {
-                    setAdminNotice(t("the_elevated_helper_could_not_produce_a_report_try_again"));
+                    setAdminNotice(t("cancelled"));
                 } else if (!result.ok) {
-                    setAdminEntries(result.remaining);
-                    setAdminLoaded(result.remaining.length > 0);
-                    setAdminNotice(result.remaining.length > 0
-                        ? `${t("some_items_could_not_be_deleted")}\n${result.remaining.map((entry) => entry.id || entry.originalPath).join("\n")}`
+                    const remainingIds = new Set(remaining.map((entry) => entry.id));
+                    setAdminEntries((current) => current.filter((entry) => remainingIds.has(entry.id)));
+                    setAdminLoaded((current) => current && adminEntries.some((entry) => remainingIds.has(entry.id)));
+                    setAdminNotice(remaining.length > 0
+                        ? `${t("some_items_could_not_be_deleted")}\n${remaining.map((entry) => entry.originalPath || entry.id).join("\n")}`
                         : t("some_items_could_not_be_deleted"));
                 } else {
                     setAdminEntries([]);
@@ -1169,9 +1167,9 @@ export function RecycleView({
                         )
                         : (
                             <DangerButton
-                                disabled={busy || (view !== "all" && emptyTargets.length === 0)}
+                                disabled={busy || emptyTargets.length === 0}
                                 onClick={() => setConfirm("empty")}
-                                title={view === "all" ? t("empty_all_recycle_bins") : t("empty")}
+                                title={t("empty")}
                                 type="button"
                             >
                                 <TrashXIcon size={16}/>
@@ -1439,10 +1437,8 @@ export function RecycleView({
                     : confirm === "purge" ? t("delete_every_orphan") : t("delete")}
                 danger
                 message={confirm === "empty"
-                    ? view === "all"
-                        ? t("permanently_delete_every_recycle_bin_item_from_all_accounts_this_cannot_be_undone")
-                        : plural(t, emptyTargets.length, "permanently_delete_1_item_this_cannot_be_undone",
-                            "permanently_delete_count_items_this_cannot_be_undone")
+                    ? plural(t, emptyTargets.length, "permanently_delete_1_item_this_cannot_be_undone",
+                        "permanently_delete_count_items_this_cannot_be_undone")
                     : confirm === "purge"
                         ? t("permanently_delete_every_leftover_record_including_the_ones_owned_by_other_profiles_this_cannot_be_undone")
                         : plural(t, deletable.length, "permanently_delete_1_selected_item_this_cannot_be_undone", "permanently_delete_count_selected_items_this_cannot_be_undone")}

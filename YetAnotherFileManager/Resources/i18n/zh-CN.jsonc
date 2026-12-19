@@ -485,8 +485,6 @@
   "recycle_view_current": "此账户的回收站",
   "recycle_view_all": "所有账户的回收站",
   "recycle_view_orphans": "孤立残留项",
-  "empty_all_recycle_bins": "清空所有账户的回收站",
-  "permanently_delete_every_recycle_bin_item_from_all_accounts_this_cannot_be_undone": "永久删除所有账户回收站中的所有项目？此操作无法撤销。",
   "the_7_zip_command_line_tool_was_not_found_install_p7zip_or_the_7zip_package": "找不到 7-Zip 命令行工具。请安装 p7zip 或 7zip 包后再打开这个压缩包。",
   "the_runtime_loaded_libraries_and_the_rust_helper_share_this_part_rust_runs_inside_the_process_so_it_has_no_separate_figure": "运行时、已加载的库和 Rust 辅助程序共用这部分。Rust 在进程内运行，因此没有单独的数字。",
   "this_pc": "此电脑",

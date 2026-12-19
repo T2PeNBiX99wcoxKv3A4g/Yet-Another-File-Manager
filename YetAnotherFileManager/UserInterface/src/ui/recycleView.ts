@@ -1,6 +1,6 @@
 import type {LocalizationKey} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {readStoredJson, readStoredNumber, writeStoredJson, writeStoredNumber} from "../storage";
-import type {ViewMode} from "../api/files";
+import type {RecycleEntry, ViewMode} from "../api/files";
 
 /**
  * The columns the recycle bin can show besides the name, which is always drawn. The bin is a single
@@ -70,4 +70,18 @@ export function readRecycleIconSize(): number {
 
 export function writeRecycleIconSize(size: number) {
     writeStoredNumber(IconSizeKey, size);
+}
+
+/**
+ * The rows an Empty removes. All accounts empties only the rows currently listed, never entries
+ * an elevated scan could find on its own; the orphan view uses the purge instead.
+ */
+export function recycleEmptyTargets(view: "current" | "all" | "orphans",
+                                     rows: readonly RecycleEntry[], allRows: readonly RecycleEntry[] = rows) {
+    if (view === "orphans")
+        return [];
+    if (view === "all")
+        return rows.filter((entry) => !entry.isOrphan);
+
+    return allRows.filter((entry) => !entry.isOrphan && entry.removable);
 }

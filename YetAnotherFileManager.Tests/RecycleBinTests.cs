@@ -413,6 +413,30 @@ public sealed class RecycleBinTests : IDisposable
     }
 
     [Fact]
+    public async Task Delete_many_removes_only_the_listed_entries()
+    {
+        var keep = Recycle(CreateFile("delete-many-keep.txt"));
+        var remove = Recycle(CreateFile("delete-many-remove.txt"));
+
+        Assert.NotNull(keep);
+        Assert.NotNull(remove);
+
+        try
+        {
+            var removed = await RecycleBin.DeleteManyAsync([remove.Id]);
+
+            Assert.Equal(1, removed);
+            var remaining = RecycleBin.List().Select(entry => entry.Id).ToHashSet(StringComparer.Ordinal);
+            Assert.DoesNotContain(remove.Id, remaining);
+            Assert.Contains(keep.Id, remaining);
+        }
+        finally
+        {
+            Cleanup(IdOf(keep), IdOf(remove));
+        }
+    }
+
+    [Fact]
     public void Combined_empty_only_adds_other_profiles_orphans_when_requested()
     {
         var own = new RecycleEntry("own", "own.txt", "C:\\own.txt", 1, 0, false, true, null, true, "own-r", false);
