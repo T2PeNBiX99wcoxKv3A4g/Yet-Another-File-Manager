@@ -1860,7 +1860,7 @@ internal partial class FileSystemService : INativeMessageHandler
 
         return entries is null
             ? (true, null)
-            : (true, entries.Where(entry => entry.IsOrphan).ToList());
+            : (true, RecycleBin.OrphanEntries(entries));
     }
 
     /// <summary>Runs the same elevated helper with deletion enabled.</summary>

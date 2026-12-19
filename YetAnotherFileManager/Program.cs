@@ -815,7 +815,7 @@ internal static partial class Program
 
         try
         {
-            var entries = await RecycleBin.ListAsync(true);
+            var entries = RecycleBin.OrphanEntries(await RecycleBin.ListAsync(true));
             var index = Array.IndexOf(args, Constants.OrphansReportArgument);
 
             if (args.Contains(Constants.OrphansDeleteArgument))
@@ -825,14 +825,13 @@ internal static partial class Program
 
                 // Report what is still there after the pass, so the window can name the exact paths
                 // that refused deletion instead of assuming success.
-                entries = await RecycleBin.ListAsync(true);
-                Log.Information("Remaining {Count} leftover recycle bin entries",
-                    entries.Count(entry => entry.IsOrphan));
+                entries = RecycleBin.OrphanEntries(await RecycleBin.ListAsync(true));
+                Log.Information("Remaining {Count} leftover recycle bin entries", entries.Count);
             }
 
             if (index >= 0 && index + 1 < args.Length)
                 await File.WriteAllTextAsync(args[index + 1],
-                    JsonSerializer.Serialize([.. entries], AppJsonContext.Default.ListRecycleEntry));
+                    JsonSerializer.Serialize(entries, AppJsonContext.Default.ListRecycleEntry));
         }
         finally
         {

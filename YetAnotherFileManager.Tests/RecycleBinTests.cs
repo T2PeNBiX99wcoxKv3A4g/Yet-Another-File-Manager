@@ -343,6 +343,26 @@ public sealed class RecycleBinTests : IDisposable
     }
 
     [Fact]
+    public void Other_profiles_normal_entries_are_hidden_from_the_orphan_view()
+    {
+        var own = new RecycleEntry("own", "own.txt", "C:\\own.txt", 1, 4, false, false, null, true, "own-r", true);
+        var ownOrphan = new RecycleEntry("own-orphan", "own-left.txt", "C:\\own-left.txt", 1, 3, false, true,
+            null, true, "own-r2", false);
+        var otherOrphan = new RecycleEntry("other-orphan", "left.txt", "C:\\left.txt", 1, 2, false, true,
+            "S-1-5-21-other", false, "other-r", false);
+        var otherNormal = new RecycleEntry("other-normal", "keep.txt", "C:\\keep.txt", 1, 1, false, false,
+            "S-1-5-21-other", false, "other-normal-r", true);
+
+        var visible = RecycleBin.VisibleEntries([own, ownOrphan, otherOrphan, otherNormal]);
+
+        Assert.Equal(["own", "own-orphan", "other-orphan"], visible.Select(entry => entry.Id));
+        Assert.Equal(["own-orphan", "other-orphan"],
+            RecycleBin.OrphanEntries([ownOrphan, otherOrphan,
+                new RecycleEntry("own-normal", "n.txt", "C:\\n.txt", 1, 0, false, false, null, true, "n-r", true)])
+                .Select(entry => entry.Id));
+    }
+
+    [Fact]
     public void Combined_empty_only_adds_other_profiles_orphans_when_requested()
     {
         var own = new RecycleEntry("own", "own.txt", "C:\\own.txt", 1, 0, false, true, null, true, "own-r", false);

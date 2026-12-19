@@ -62,8 +62,20 @@ internal static class RecycleBin
                 ? ListUnix(includeOrphans, cancellationToken)
                 : [];
 
-        return [.. entries.OrderByDescending(entry => entry.Deleted)];
+        return [.. VisibleEntries(entries).OrderByDescending(entry => entry.Deleted)];
     }
+
+    /// <summary>
+    ///     The rows the app lists: this account's entries and every orphan. Another profile's normal
+    ///     recycle record is neither restorable nor deletable here and is not an orphan, so it is
+    ///     not shown in the orphan cleanup view (otherwise clearing orphans can never empty it).
+    /// </summary>
+    internal static List<RecycleEntry> VisibleEntries(IEnumerable<RecycleEntry> entries) =>
+        entries.Where(entry => entry.Removable || entry.IsOrphan).ToList();
+
+    /// <summary>Only leftover rows; this is the exact scope of the elevated orphan report and purge.</summary>
+    internal static List<RecycleEntry> OrphanEntries(IEnumerable<RecycleEntry> entries) =>
+        entries.Where(entry => entry.IsOrphan).ToList();
 
     private static readonly Lock ListingGate = new();
     private static readonly Dictionary<bool, (long Version, IReadOnlyList<RecycleEntry> Entries)> ListingCache = [];
