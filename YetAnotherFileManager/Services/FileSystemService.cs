@@ -2409,7 +2409,8 @@ internal partial class FileSystemService : INativeMessageHandler
             await FolderIndex.DeleteFilesAsync(directory.FullName);
 
         // Explorer's own switches, so the listing matches what the user's file manager shows.
-        var (showHidden, showSystem) = await Task.Run(() => (FileVisibility.ShowHidden, FileVisibility.ShowSystem));
+        var (showHidden, showSystem, dotfilesHidden) = await Task.Run(() =>
+            (FileVisibility.ShowHidden, FileVisibility.ShowSystem, DotfileRules.TreatedAsHidden));
 
         // The index is best effort: reading it must never be able to fail a listing. It is read
         // while the disk is enumerated, so a busy index cannot delay opening a folder.
@@ -2462,7 +2463,19 @@ internal partial class FileSystemService : INativeMessageHandler
         // coalesced and skipped while the folder still holds what the index already has.
         DirectoryIndex.QueueListing(directory.FullName, all);
 
-        var entries = showHidden && showSystem || !scanned.HasHiddenOrSystem
+        // The Windows dotfile setting is applied after the raw attributes are stored, so a folder
+        // cached while the setting was on still lists correctly after it is turned off.
+        var hasHiddenOrSystem = scanned.HasHiddenOrSystem
+                                || dotfilesHidden && all.Any(entry => DotfileRules.IsHidden(entry.Name, true));
+        if (dotfilesHidden && hasHiddenOrSystem)
+        {
+            all = all.Select(entry => !entry.IsHidden && DotfileRules.IsHidden(entry.Name, true)
+                    ? entry with { IsHidden = true }
+                    : entry)
+                .ToList();
+        }
+
+        var entries = showHidden && showSystem || !hasHiddenOrSystem
             ? all
             : all.Where(entry => (showSystem || !entry.IsSystem) && (showHidden || !entry.IsHidden)).ToList();
 
@@ -2539,7 +2552,8 @@ internal partial class FileSystemService : INativeMessageHandler
         if (!directory.Exists)
             return new(false, null);
 
-        var (showHidden, showSystem) = await Task.Run(() => (FileVisibility.ShowHidden, FileVisibility.ShowSystem));
+        var (showHidden, showSystem, dotfilesHidden) = await Task.Run(() =>
+            (FileVisibility.ShowHidden, FileVisibility.ShowSystem, DotfileRules.TreatedAsHidden));
 
         // The saved rows and the icon table may be newer than each other; one connection reads both.
         // Only the first page is sent: a huge folder's prefill must not turn into megabytes of JSON
@@ -2558,6 +2572,9 @@ internal partial class FileSystemService : INativeMessageHandler
         var (resolvedTags, tagColors, allTags) = ResolveTags(directory.FullName, tags, metadata.TagColors);
 
         var visible = entries
+            .Select(entry => dotfilesHidden && !entry.IsHidden && DotfileRules.IsHidden(entry.Name, true)
+                ? entry with { IsHidden = true }
+                : entry)
             .Where(entry => (showSystem || !entry.IsSystem) && (showHidden || !entry.IsHidden))
             .Select(entry => entry with
             {

@@ -549,7 +549,7 @@ internal partial class DirectoryWatcher
             info is FileInfo file ? file.Length : 0,
             new DateTimeOffset(info.LastWriteTimeUtc).ToUnixTimeMilliseconds(),
             new DateTimeOffset(info.CreationTimeUtc).ToUnixTimeMilliseconds(),
-            info.Attributes.HasFlag(FileAttributes.Hidden),
+            info.Attributes.HasFlag(FileAttributes.Hidden) || DotfileRules.IsHidden(info.Name, DotfileRules.TreatedAsHidden),
             info.Attributes.HasFlag(FileAttributes.System))).GetOrNull();
     }
 

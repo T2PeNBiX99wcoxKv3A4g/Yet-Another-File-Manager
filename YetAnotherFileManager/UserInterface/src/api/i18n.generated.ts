@@ -23,6 +23,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "add_file": true;
         "add_folder": true;
         "add_folder_2": true;
+        "add_key": true;
         "add_panel": true;
         "add_preset": true;
         "add_the_rule": true;
@@ -456,6 +457,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "hidden_items_follow_this_app_s_switch_protected_operating_system_files_still_follow_windows": true;
         "hide": true;
         "hide_details_panel": true;
+        "hide_files_and_folders_whose_names_start_with_a_dot": true;
         "hide_file_tray": true;
         "hide_the_tray": true;
         "history": true;
@@ -535,6 +537,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "lzma": true;
         "makes_a_copy_of_the_selection_in_this_folder_with_a_new_name": true;
         "managed_heap": true;
+        "manage_ssh_keys": true;
         "markdown_file": true;
         "match_case": true;
         "maximize": true;
@@ -631,6 +634,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "no_recently_closed_tabs": true;
         "no_sharing_devices_on_this_network_yet_pair_one_by_address_or_share_a_folder_from_the_title_bar": true;
         "no_ssh_connections_yet": true;
+        "no_ssh_keys_yet": true;
         "no_tags_yet": true;
         "no_tags_yet_add_one_below_it_is_available_in_every_folder": true;
         "no_tags_yet_add_one_from_an_entry_s_tags_cell_every_tag_you_use_will_appear_here": true;
@@ -994,7 +998,10 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "ssh_client_system": true;
         "ssh_connection_failed": true;
         "ssh_connection_not_found": true;
+        "ssh_existing_key_path": true;
         "ssh_invalid_connection": true;
+        "ssh_keys_note": true;
+        "ssh_key_automatic": true;
         "ssh_key_error": true;
         "ssh_public_key_selected": true;
         "ssh_system_failed": true;
@@ -1141,6 +1148,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "to_clipboard": true;
         "traditional_chinese_cp950": true;
         "tray": true;
+        "treat_dotfiles_as_hidden": true;
         "trim_now": true;
         "trim_when_hidden_to_the_tray": true;
         "trust_and_connect": true;

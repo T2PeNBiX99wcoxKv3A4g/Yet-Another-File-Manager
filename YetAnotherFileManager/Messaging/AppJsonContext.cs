@@ -313,6 +313,8 @@ namespace YetAnotherFileManager.Messaging;
 [JsonSerializable(typeof(ElevatedOperationProgress))]
 [JsonSerializable(typeof(SshConnection))]
 [JsonSerializable(typeof(List<SshConnection>))]
+[JsonSerializable(typeof(SshKey))]
+[JsonSerializable(typeof(List<SshKey>))]
 [JsonSerializable(typeof(SshConnectionStatus))]
 [JsonSerializable(typeof(List<SshConnectionStatus>))]
 [JsonSerializable(typeof(SshKnownHost))]

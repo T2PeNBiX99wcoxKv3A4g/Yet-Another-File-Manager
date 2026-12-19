@@ -695,6 +695,21 @@
       ],
       "items": {},
       "description": "Saved SSH/SFTP connections; passwords and passphrases are never stored."
+    },
+    "sshKeys": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {},
+      "description": "Managed private key files for the built-in SSH client; paths only, no secrets."
+    },
+    "hideDotfiles": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "Treat files and folders whose names start with '.' as hidden (Windows only)."
     }
   },
   "additionalProperties": false

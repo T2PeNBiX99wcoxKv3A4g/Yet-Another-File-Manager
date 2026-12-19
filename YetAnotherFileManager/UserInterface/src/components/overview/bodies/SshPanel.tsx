@@ -6,7 +6,7 @@ import type {Panel} from "../../../panels/types";
 import {wantsNewTab} from "../../../shortcuts";
 import {connectSavedSsh, sshConnectionName, sshConnectionTarget} from "../../../sshPrompt";
 import {disconnectSsh, forgetSshHostKey, getSshStatus, type SshConnectionStatus} from "../../../api/ssh";
-import type {SshConnection} from "../../../api/settings";
+import type {SshConnection, SshKey} from "../../../api/settings";
 import {MetaTag} from "../../../ui/atoms";
 import {ConfirmDialog} from "../../ConfirmDialog";
 import {ContextMenu, type ContextMenuItem} from "../../ContextMenu";
@@ -106,6 +106,10 @@ export function SshPanel({panel}: {panel: Panel}) {
 
         await save({sshConnections: next});
         setConnectionDialog(null);
+    };
+
+    const saveKeys = async (keys: SshKey[]) => {
+        await save({sshKeys: keys});
     };
 
     const confirmDelete = async () => {
@@ -238,6 +242,8 @@ export function SshPanel({panel}: {panel: Panel}) {
                 <SshConnectionDialog
                     connection={connectionDialog.connection}
                     key={connectionDialog.connection?.id ?? "new"}
+                    keys={settings?.sshKeys ?? []}
+                    onSaveKeys={saveKeys}
                     onCancel={() => setConnectionDialog(null)}
                     onSave={saveConnection}
                 />

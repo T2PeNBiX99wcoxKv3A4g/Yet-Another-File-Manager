@@ -1,9 +1,10 @@
 import {useState} from "react";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {clearFrequent, clearRecent} from "../../api/files";
-import type {SshConnection} from "../../api/settings";
+import type {SshConnection, SshKey} from "../../api/settings";
 import type {Panel} from "../../panels/types";
 import {SshConnectionDialog} from "../SshConnectionDialog";
+import {SshKeysDialog} from "../SshKeysDialog";
 import {useOverviewPanel} from "./context";
 import {Ghost} from "./styles";
 
@@ -50,6 +51,7 @@ export function SshActions() {
     const t = useTranslation();
     const {settings, save} = useOverviewPanel();
     const [open, setOpen] = useState(false);
+    const [keysOpen, setKeysOpen] = useState(false);
 
     const add = async (connection: SshConnection) => {
         if (!settings)
@@ -58,16 +60,37 @@ export function SshActions() {
         setOpen(false);
     };
 
+    const saveKeys = async (keys: SshKey[]) => {
+        if (!settings)
+            return;
+        await save({sshKeys: keys});
+    };
+
     return (
         <>
+            <Ghost onClick={() => setKeysOpen(true)} title={t("manage_ssh_keys")} type="button">
+                {t("manage_ssh_keys")}
+            </Ghost>
             <Ghost onClick={() => setOpen(true)} title={t("add_connection")} type="button">
                 {t("add_connection")}
             </Ghost>
             {open && (
                 <SshConnectionDialog
                     connection={null}
+                    keys={settings?.sshKeys ?? []}
+                    onSaveKeys={saveKeys}
                     onCancel={() => setOpen(false)}
                     onSave={add}
+                />
+            )}
+            {keysOpen && (
+                <SshKeysDialog
+                    keys={settings?.sshKeys ?? []}
+                    onCancel={() => setKeysOpen(false)}
+                    onSave={async (keys) => {
+                        await saveKeys(keys);
+                        setKeysOpen(false);
+                    }}
                 />
             )}
         </>

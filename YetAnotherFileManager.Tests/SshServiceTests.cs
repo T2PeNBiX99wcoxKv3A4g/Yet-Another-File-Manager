@@ -71,6 +71,31 @@ public sealed class SshServiceTests : IDisposable
     }
 
     [Fact]
+    public void Managed_key_ids_resolve_to_their_stored_path_and_fall_back_to_saved_paths()
+    {
+        SshKey[] keys = [new("work", "Work key", "/home/me/.ssh/id_work")];
+        var profile = new SshConnection("prod", "Production", "example.com", 22, "deploy",
+            Auth: "key", KeyId: "work");
+
+        Assert.Equal("/home/me/.ssh/id_work", SshService.KeyPathFor(profile, keys, out var error));
+        Assert.Null(error);
+
+        // A managed key is authoritative even if the profile still carries an older path.
+        Assert.Equal("/home/me/.ssh/id_work",
+            SshService.KeyPathFor(profile with { KeyPath = "~/.ssh/old" }, keys, out _));
+
+        // A removed managed key is reported instead of silently using an unrelated key.
+        Assert.Null(SshService.KeyPathFor(profile with { KeyId = "gone" }, keys, out var missing));
+        Assert.Contains("no longer exists", missing);
+
+        // Profiles saved before the key manager keep using their stored private key path.
+        Assert.Equal("~/.ssh/old",
+            SshService.KeyPathFor(profile with { KeyId = null, KeyPath = "~/.ssh/old" }, keys, out var legacy));
+        Assert.Null(legacy);
+        Assert.Null(SshService.KeyPathFor(profile with { KeyId = null, KeyPath = null }, keys, out _));
+    }
+
+    [Fact]
     public async Task Trusted_host_keys_survive_a_reload_and_can_be_forgotten()
     {
         var path = Path.Combine(_directory, "known-hosts.json");

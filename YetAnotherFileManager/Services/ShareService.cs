@@ -755,7 +755,8 @@ internal partial class ShareService
                 return new FileEntry(entry.Name, child, isDirectory,
                     isDirectory ? 0 : ((FileInfo)entry).Length,
                     new DateTimeOffset(entry.LastWriteTimeUtc).ToUnixTimeMilliseconds(),
-                    entry.Attributes.HasFlag(FileAttributes.Hidden),
+                    entry.Attributes.HasFlag(FileAttributes.Hidden)
+                    || DotfileRules.IsHidden(entry.Name, DotfileRules.TreatedAsHidden),
                     entry.Attributes.HasFlag(FileAttributes.System),
                     null);
             })

@@ -815,6 +815,8 @@ export default function App() {
     const [settingsVersion, setSettingsVersion] = useState(0);
     const [locationFocus, setLocationFocus] = useState(0);
     const [visibilityVersion, setVisibilityVersion] = useState(0);
+    /** Last hidden-item switches seen in settings, so a change made on the settings page refreshes listings. */
+    const lastVisibilityKey = useRef<string | null>(null);
     /** Repaints after a one-time forced archive mark is dropped, so previews and menus see the change. */
     const [, setArchiveRevision] = useState(0);
     const [detailsVisible, setDetailsVisible] = useState(true);
@@ -3673,6 +3675,13 @@ export default function App() {
             setSettings(settings);
             setRecentLimit(settings.recentLimit);
 
+            const visibilityKey = `${settings.showHidden ?? ""}|${settings.hideDotfiles ?? ""}`;
+            if (lastVisibilityKey.current !== null && lastVisibilityKey.current !== visibilityKey) {
+                setVisibilityVersion((version) => version + 1);
+                refreshAll();
+            }
+            lastVisibilityKey.current = visibilityKey;
+
             const keys = resolveShortcuts(settings.shortcuts);
             setShortcuts(keys);
             setClickModifier(firstShortcut(keys, "openInNewTab"));
@@ -3691,7 +3700,7 @@ export default function App() {
             restored.current = true;
             flushStartup(false);
         });
-    }, [flushStartup, restoreOpenTabs]);
+    }, [flushStartup, refreshAll, restoreOpenTabs]);
 
     const reloadRecent = useCallback(() => {
         void listRecent().then(setRecent, () => setRecent([]));

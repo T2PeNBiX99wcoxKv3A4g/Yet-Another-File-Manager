@@ -204,9 +204,20 @@ export interface AppSettings {
     extractInPlace: boolean;
     /** Saved SSH/SFTP connections; passwords and passphrases are never stored. */
     sshConnections: SshConnection[] | null;
+    /** Managed private key files for the built-in SSH client; paths only, no secrets. */
+    sshKeys: SshKey[] | null;
+    /** Windows only: treat files and folders whose names start with '.' as hidden. */
+    hideDotfiles: boolean;
 }
 
 export type SshClientKind = "builtin" | "system";
+
+/** One managed private key file for the built-in SSH client; only its path is stored. */
+export interface SshKey {
+    id: string;
+    name: string;
+    path: string;
+}
 
 /** One saved SSH/SFTP connection shown in the Overview and sidebar. Secrets are never stored here. */
 export interface SshConnection {
@@ -219,6 +230,7 @@ export interface SshConnection {
     keyPath: string | null;
     defaultPath: string | null;
     client?: SshClientKind | null;
+    keyId?: string | null;
 }
 
 /** A file or folder pinned to the overview's Favorites panel. */

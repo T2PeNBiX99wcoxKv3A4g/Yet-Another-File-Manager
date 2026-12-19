@@ -28,6 +28,7 @@ internal partial class SshService
 
     private readonly ConcurrentDictionary<string, SshSession> _sessions = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, SshSecret> _secrets = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, string> _unlockedKeys = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _connectGate = new(1, 1);
 
     private sealed record SshSecret(string? Password, string? Passphrase);
@@ -308,10 +309,15 @@ internal partial class SshService
         PrivateKeyFile? keyFile = null;
         if (auth == "key")
         {
+            var keyId = profile.KeyId?.Trim() ?? "";
+            var configuredPath = KeyPathFor(profile, SettingsService.Instance.Current.SshKeys, out var keyError);
+            if (keyError is not null)
+                return Fail("key_error", keyError);
+
             string? keyPath;
             try
             {
-                keyPath = ResolveKeyPath(profile.KeyPath);
+                keyPath = ResolveKeyPath(configuredPath);
             }
             catch (Exception ex)
             {
@@ -326,19 +332,34 @@ internal partial class SshService
                     "The selected file is a public key (.pub). Choose the private key without the .pub extension; "
                     + "the public key belongs in the server's ~/.ssh/authorized_keys.");
 
+            // Like ssh-agent, a passphrase unlocked once stays in memory for the rest of the app
+            // session, shared by every connection that uses the same managed key (or key file).
+            var unlockKey = keyId.Length > 0 ? $"id:{keyId}:{keyPath}" : $"path:{keyPath}";
+            var passphrase = request.Passphrase;
+            string? cached = null;
+            var fromCache = string.IsNullOrEmpty(passphrase)
+                            && _unlockedKeys.TryGetValue(unlockKey, out cached);
+            if (fromCache)
+                passphrase = cached;
+
             try
             {
-                keyFile = string.IsNullOrEmpty(request.Passphrase)
+                keyFile = string.IsNullOrEmpty(passphrase)
                     ? new PrivateKeyFile(keyPath)
-                    : new PrivateKeyFile(keyPath, request.Passphrase);
+                    : new PrivateKeyFile(keyPath, passphrase);
+                _unlockedKeys[unlockKey] = passphrase ?? "";
             }
             catch (SshPassPhraseNullOrEmptyException ex)
             {
+                if (fromCache)
+                    _unlockedKeys.TryRemove(unlockKey, out _);
                 return Fail("passphrase_required", ex.Message);
             }
             catch (Exception ex)
             {
-                var code = KeyFailureCode(ex, request.Passphrase);
+                if (fromCache)
+                    _unlockedKeys.TryRemove(unlockKey, out _);
+                var code = KeyFailureCode(ex, passphrase);
                 return Fail(code, ex.Message);
             }
         }
@@ -503,6 +524,29 @@ internal partial class SshService
     /// </summary>
     internal static bool IsPublicKeyPath(string? path) =>
         path is not null && path.Trim().EndsWith(".pub", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    ///     The private key file a built-in key connection names: a managed key's path when the
+    ///     profile refers to one, otherwise its saved path (or automatic discovery when empty).
+    ///     <paramref name="error" /> is set when the referenced managed key no longer exists.
+    /// </summary>
+    internal static string? KeyPathFor(SshConnection profile, IReadOnlyList<SshKey>? managedKeys,
+        out string? error)
+    {
+        error = null;
+        var keyId = profile.KeyId?.Trim() ?? "";
+        if (keyId.Length == 0)
+            return profile.KeyPath;
+
+        var managed = managedKeys?.FirstOrDefault(key => string.Equals(key.Id, keyId, StringComparison.Ordinal));
+        if (managed is null || string.IsNullOrWhiteSpace(managed.Path))
+        {
+            error = "The managed SSH key no longer exists.";
+            return null;
+        }
+
+        return managed.Path;
+    }
 
     private static string KeyFailureCode(Exception exception, string? passphrase)
     {

@@ -426,8 +426,9 @@ internal partial class WebShareServer
     {
         var attributes = entry.Attributes;
 
-        if (!showHidden && (attributes.HasFlag(FileAttributes.Hidden) ||
-                            OperatingSystem.IsLinux() && entry.Name.StartsWith('.')))
+        if (!showHidden && (attributes.HasFlag(FileAttributes.Hidden)
+                            || OperatingSystem.IsLinux() && entry.Name.StartsWith('.')
+                            || DotfileRules.IsHidden(entry.Name, DotfileRules.TreatedAsHidden)))
             return false;
 
         return showSystem || !attributes.HasFlag(FileAttributes.System);

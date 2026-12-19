@@ -178,4 +178,8 @@ export interface AppSettingsGenerated {
     overviewPanelCatalog: string[] | null;
     /** Saved SSH/SFTP connections; passwords and passphrases are never stored. */
     sshConnections: unknown[] | null;
+    /** Managed private key files for the built-in SSH client; paths only, no secrets. */
+    sshKeys: unknown[] | null;
+    /** Treat files and folders whose names start with '.' as hidden (Windows only). */
+    hideDotfiles: boolean | null;
 }

@@ -13,7 +13,11 @@ public sealed record SshConnection(
     string Auth = "password",
     string? KeyPath = null,
     string? DefaultPath = null,
-    string? Client = null);
+    string? Client = null,
+    string? KeyId = null);
+
+/// <summary>One private key file managed for the built-in SSH client; only its path is stored.</summary>
+public sealed record SshKey(string Id, string Name, string Path);
 
 /// <summary>What one saved SSH connection is doing right now.</summary>
 internal sealed record SshConnectionStatus(string Id, bool Connected, string? WorkingDirectory = null);

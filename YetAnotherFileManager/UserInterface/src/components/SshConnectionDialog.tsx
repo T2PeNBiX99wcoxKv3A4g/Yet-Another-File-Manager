@@ -1,9 +1,11 @@
-import {type KeyboardEvent, useRef, useState} from "react";
+import {type KeyboardEvent, useEffect, useRef, useState} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {type LocalizationKey, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
-import type {SshClientKind, SshConnection} from "../api/settings";
+import {showMessage} from "../api/dialogs";
+import type {SshClientKind, SshConnection, SshKey} from "../api/settings";
 import {requestFile} from "../folder-picker";
+import {isPublicKeyPath, newSshId, sshKeyName} from "../sshKeys";
 import {PrimaryButton, TextButton} from "../ui/buttons";
 import {DialogActions, DialogCard, DialogOverlay, DialogTitle} from "../ui/dialog";
 import {InlineInput} from "../ui/inputs";
@@ -13,6 +15,10 @@ import {SelectMenu} from "./SelectMenu";
 export interface SshConnectionDialogProps {
     /** The profile being edited, or null to add a new one. */
     connection: SshConnection | null;
+    /** Managed keys available to the built-in client. */
+    keys: readonly SshKey[];
+    /** Adds or removes managed keys, persisted in settings. */
+    onSaveKeys: (keys: SshKey[]) => Promise<void> | void;
     onCancel: () => void;
     onSave: (connection: SshConnection) => Promise<void> | void;
 }
@@ -27,32 +33,28 @@ const ClientOptions: {value: SshClientKind; label: LocalizationKey}[] = [
     {value: "system", label: "ssh_client_system"},
 ];
 
-function newConnectionId(): string {
-    try {
-        const uuid = (globalThis.crypto as {randomUUID?: () => string} | undefined)?.randomUUID?.();
-        if (uuid)
-            return uuid;
-    } catch {
-        // Fall through to the timestamp id below.
-    }
-
-    return `ssh-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
 /** Adds or edits one saved SSH/SFTP connection; secrets are asked for when it connects. */
-export function SshConnectionDialog({connection, onCancel, onSave}: SshConnectionDialogProps) {
+export function SshConnectionDialog({connection, keys, onSaveKeys, onCancel, onSave}: SshConnectionDialogProps) {
     const t = useTranslation();
     const hostInput = useRef<HTMLInputElement | null>(null);
-    const id = useRef(connection?.id ?? newConnectionId());
+    const id = useRef(connection?.id ?? newSshId("ssh"));
+    const legacyKeyId = "__legacy__";
     const [name, setName] = useState(connection?.name ?? "");
     const [host, setHost] = useState(connection?.host ?? "");
     const [port, setPort] = useState(String(connection?.port ?? 22));
     const [username, setUsername] = useState(connection?.username ?? "");
     const [client, setClient] = useState<SshClientKind>(connection?.client === "system" ? "system" : "builtin");
     const [auth, setAuth] = useState<SshConnection["auth"]>(connection?.auth === "key" ? "key" : "password");
-    const [keyPath, setKeyPath] = useState(connection?.keyPath ?? "");
+    const [keyId, setKeyId] = useState(() => connection?.keyId
+        ?? (connection?.keyPath ? legacyKeyId : ""));
+    const [managedKeys, setManagedKeys] = useState<readonly SshKey[]>(() => [...keys]);
     const [defaultPath, setDefaultPath] = useState(connection?.defaultPath ?? "");
     const [busy, setBusy] = useState(false);
+    const [keyBusy, setKeyBusy] = useState(false);
+
+    useEffect(() => {
+        setManagedKeys([...keys]);
+    }, [keys]);
 
     useDialogKeys({
         onCancel: () => {
@@ -69,15 +71,17 @@ export function SshConnectionDialog({connection, onCancel, onSave}: SshConnectio
     const portNumber = /^\d+$/.test(trimmedPort) ? Number(trimmedPort) : Number.NaN;
     const portValid = Number.isInteger(portNumber) && portNumber >= 1 && portNumber <= 65535;
     const isSystem = client === "system";
-    const keyIsPublic = !isSystem && auth === "key" && /\.pub$/i.test(keyPath.trim());
+    const selectedKey = managedKeys.find((key) => key.id === keyId);
+    const usingLegacy = keyId === legacyKeyId && Boolean(connection?.keyPath);
+    const activeKeyPath = selectedKey?.path ?? (usingLegacy ? connection?.keyPath ?? "" : "");
+    const keyIsPublic = !isSystem && auth === "key" && isPublicKeyPath(activeKeyPath);
     const canSave = trimmedHost.length > 0 && (isSystem || trimmedUsername.length > 0)
-        && portValid && !keyIsPublic && !busy;
+        && portValid && !keyIsPublic && !keyBusy && !busy;
 
     const submit = async () => {
         if (!canSave)
             return;
 
-        const trimmedKey = keyPath.trim();
         const trimmedDefault = defaultPath.trim();
         const next: SshConnection = {
             id: id.current,
@@ -86,7 +90,8 @@ export function SshConnectionDialog({connection, onCancel, onSave}: SshConnectio
             port: portNumber,
             username: trimmedUsername,
             auth,
-            keyPath: auth === "key" ? (trimmedKey || null) : null,
+            keyPath: auth === "key" && usingLegacy ? connection?.keyPath?.trim() || null : null,
+            keyId: auth === "key" && selectedKey ? selectedKey.id : null,
             defaultPath: trimmedDefault || null,
             client,
         };
@@ -108,12 +113,48 @@ export function SshConnectionDialog({connection, onCancel, onSave}: SshConnectio
         }
     };
 
-    const chooseKey = () => {
-        void requestFile().then((value) => {
-            if (value)
-                setKeyPath(value);
-        });
+    const addKey = async () => {
+        const path = await requestFile();
+        if (!path)
+            return;
+        if (isPublicKeyPath(path)) {
+            await showMessage(t("ssh_public_key_selected"));
+            return;
+        }
+
+        const clean = path.trim();
+        const existing = managedKeys.find((key) => key.path === clean);
+        if (existing) {
+            setKeyId(existing.id);
+            return;
+        }
+
+        const created: SshKey = {id: newSshId("key"), name: sshKeyName(clean), path: clean};
+        const next = [...managedKeys, created];
+        setManagedKeys(next);
+        setKeyId(created.id);
+        setKeyBusy(true);
+        try {
+            await onSaveKeys(next);
+        } catch {
+            setManagedKeys([...keys]);
+            setKeyId(connection?.keyId ?? (connection?.keyPath ? legacyKeyId : ""));
+        } finally {
+            setKeyBusy(false);
+        }
     };
+
+    const keyOptions = [
+        {value: "", label: t("ssh_key_automatic")},
+        ...(connection?.keyPath && !connection.keyId
+            ? [{value: legacyKeyId, label: sshKeyName(connection.keyPath), title: connection.keyPath}]
+            : []),
+        ...managedKeys.map((key) => ({
+            value: key.id,
+            label: key.name || sshKeyName(key.path),
+            title: key.path,
+        })),
+    ];
 
     return createPortal(
         <DialogOverlay $zIndex={3600} onPointerDown={(event) => {
@@ -186,21 +227,25 @@ export function SshConnectionDialog({connection, onCancel, onSave}: SshConnectio
                         <FieldRow>
                             <Label>{t("private_key_path")}</Label>
                             <KeyRow>
-                                <Input
-                                    onChange={(event) => setKeyPath(event.target.value)}
-                                    onKeyDown={onEnter}
-                                    placeholder={t("private_key_hint")}
-                                    spellCheck={false}
-                                    value={keyPath}
+                                <SelectMenu
+                                    onChange={(value) => setKeyId(value)}
+                                    options={keyOptions}
+                                    value={keyId}
+                                    width={236}
+                                    zIndex={3700}
                                 />
-                                <BrowseButton onClick={chooseKey} type="button">
-                                    {t("choose_a_file")}
+                                <BrowseButton disabled={keyBusy} onClick={() => void addKey()} type="button">
+                                    {t("add_key")}
                                 </BrowseButton>
                             </KeyRow>
                         </FieldRow>
                         {keyIsPublic
                             ? <ErrorLine>{t("ssh_public_key_selected")}</ErrorLine>
-                            : <KeyHelp>{t("private_key_help")}</KeyHelp>}
+                            : selectedKey
+                                ? <KeyHelp>{selectedKey.path}</KeyHelp>
+                                : usingLegacy
+                                    ? <KeyHelp>{t("ssh_existing_key_path", {path: connection?.keyPath ?? ""})}</KeyHelp>
+                                    : <KeyHelp>{t("private_key_help")}</KeyHelp>}
                     </>
                 )}
                 <FieldRow>

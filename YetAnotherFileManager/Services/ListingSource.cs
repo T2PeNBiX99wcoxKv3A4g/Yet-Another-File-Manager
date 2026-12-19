@@ -64,7 +64,7 @@ internal sealed class ListingSource : IListingSource
     ///     and what it costs the budget.
     /// </summary>
     private sealed record CachedListing(FsListPayload Payload, long At, long Version,
-        (bool Hidden, bool System) Visibility, int Entries);
+        (bool Hidden, bool System, bool Dotfiles) Visibility, int Entries);
 
     /// <summary>
     ///     How long a folder is left alone after a walk, on top of the time that walk took: a folder
@@ -250,8 +250,8 @@ internal sealed class ListingSource : IListingSource
         && cached.Visibility == Visibility();
 
     /// <summary>The settings a walk's rows are filtered by, read from the one place that owns them.</summary>
-    private static (bool Hidden, bool System) Visibility() =>
-        (FileVisibility.ShowHidden, FileVisibility.ShowSystem);
+    private static (bool Hidden, bool System, bool Dotfiles) Visibility() =>
+        (FileVisibility.ShowHidden, FileVisibility.ShowSystem, DotfileRules.TreatedAsHidden);
 
     private Task<FsListPayload> WalkAsync(string path, bool measure)
     {
@@ -368,7 +368,7 @@ internal sealed class ListingSource : IListingSource
     }
 
     private void Store(string path, FsListPayload payload, int entries, long version,
-        (bool Hidden, bool System) visibility)
+        (bool Hidden, bool System, bool Dotfiles) visibility)
     {
         if (path.Length == 0 || IsVirtual(path) || !BelongsTo(path, payload.Path))
             return;

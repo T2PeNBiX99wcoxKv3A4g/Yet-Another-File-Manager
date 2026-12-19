@@ -51,15 +51,16 @@ describe("SSH locations", () => {
 });
 
 describe("sshTitle", () => {
-    it("uses the saved connection name at the root and keeps the path below it", () => {
+    it("uses the saved connection name and only the current folder, not the whole path", () => {
         expect(sshTitle("yafm://ssh/conn-1", connections)).toBe("Build Server");
         expect(sshTitle("yafm://ssh/conn-1/home/user/notes", connections))
-            .toBe("Build Server/home/user/notes");
+            .toBe("Build Server/notes");
+        expect(sshTitle("yafm://ssh/conn-1/opt", connections)).toBe("Build Server/opt");
     });
 
     it("decodes the path and accepts a trailing separator", () => {
         expect(sshTitle("yafm://ssh/conn-1/home/my%20docs/", connections))
-            .toBe("Build Server/home/my docs");
+            .toBe("Build Server/my docs");
         expect(sshTitle("yafm://ssh/my%20id/", connections)).toBe("My Server");
     });
 

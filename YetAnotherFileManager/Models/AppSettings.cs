@@ -184,7 +184,11 @@ public sealed record AppSettings(
     [property: Setting(Comment = "Panel kinds known to the version that last saved the overview layout.")]
     List<string>? OverviewPanelCatalog = null,
     [property: Setting(Comment = "Saved SSH/SFTP connections; passwords and passphrases are never stored.")]
-    List<SshConnection>? SshConnections = null)
+    List<SshConnection>? SshConnections = null,
+    [property: Setting(Comment = "Managed private key files for the built-in SSH client; paths only, no secrets.")]
+    List<SshKey>? SshKeys = null,
+    [property: Setting(Comment = "Treat files and folders whose names start with '.' as hidden (Windows only).")]
+    bool? HideDotfiles = null)
 {
     /// <summary>
     ///     The banner a fresh install starts with. It uses the ridgeline concept in the default blue
@@ -281,6 +285,8 @@ public sealed record AppSettings(
                 "network", "cloud", "wsl", "ssh"
             ],
             SshConnections = [],
+            SshKeys = [],
+            HideDotfiles = false,
             OverviewBanner = DefaultOverviewBanner
         };
 
