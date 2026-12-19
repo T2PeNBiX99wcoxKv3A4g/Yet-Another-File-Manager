@@ -54,7 +54,6 @@ import {readStoredJson, writeStoredJson} from "../storage";
 import {
     CheckIcon,
     CopyIcon,
-    EraserIcon,
     EyeIcon,
     FileIcon,
     FolderIcon,
@@ -1002,16 +1001,27 @@ export function RecycleView({
                         </ToolbarButton>
                     )}
 
-                    {isWindows && view === "orphans" && (
-                        <DangerButton
-                            disabled={busy}
-                            onClick={() => setConfirm("purge")}
-                            title={t("delete_every_orphan")}
-                            type="button"
-                        >
-                            <EraserIcon size={16}/>
-                        </DangerButton>
-                    )}
+                    {view === "orphans"
+                        ? isWindows && (
+                            <DangerButton
+                                disabled={busy}
+                                onClick={() => setConfirm("purge")}
+                                title={t("delete_every_orphan")}
+                                type="button"
+                            >
+                                <TrashXIcon size={16}/>
+                            </DangerButton>
+                        )
+                        : (
+                            <DangerButton
+                                disabled={busy || (view !== "all" && emptyTargets.length === 0)}
+                                onClick={() => setConfirm("empty")}
+                                title={view === "all" ? t("empty_all_recycle_bins") : t("empty")}
+                                type="button"
+                            >
+                                <TrashXIcon size={16}/>
+                            </DangerButton>
+                        )}
 
                     {view !== "orphans" && (
                         <ToolbarButton
@@ -1032,17 +1042,6 @@ export function RecycleView({
                     >
                         <TrashIcon size={16}/>
                     </DangerButton>
-
-                    {view !== "orphans" && (
-                        <DangerButton
-                            disabled={busy || (view !== "all" && emptyTargets.length === 0)}
-                            onClick={() => setConfirm("empty")}
-                            title={view === "all" ? t("empty_all_recycle_bins") : t("empty")}
-                            type="button"
-                        >
-                            <TrashXIcon size={16}/>
-                        </DangerButton>
-                    )}
 
                     {selectionMenu.available && (
                         <ToolbarButton
