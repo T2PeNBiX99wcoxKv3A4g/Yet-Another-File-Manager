@@ -27,21 +27,28 @@ internal static class OverviewPanelLayout
     private static readonly Dictionary<string, int> DefaultOrder =
         DefaultKinds.Select((kind, index) => (kind, index)).ToDictionary(item => item.kind, item => item.index);
 
-    internal static (AppSettings Settings, bool Changed) Migrate(AppSettings settings)
+    internal static (AppSettings Settings, bool Changed) Migrate(AppSettings settings) =>
+        Migrate(settings, OperatingSystem.IsWindows());
+
+    internal static (AppSettings Settings, bool Changed) Migrate(AppSettings settings, bool windows)
     {
+        var defaults = windows ? DefaultKinds : DefaultKinds.Where(kind => kind != "wsl").ToList();
+        var knownKinds = windows ? KnownKinds : KnownKinds.Where(kind => kind != "wsl").ToList();
         var previousKnown = new HashSet<string>(
             (settings.OverviewPanelCatalog is { Count: > 0 } stored ? stored : LegacyKnownKinds).Select(KindOf),
             StringComparer.Ordinal);
-        var newDefaults = DefaultKinds.Where(kind => !previousKnown.Contains(kind)).ToList();
-        var currentCatalog = KnownKinds.ToList();
+        var newDefaults = defaults.Where(kind => !previousKnown.Contains(kind)).ToList();
         var storedIds = settings.OverviewPanels;
+        if (!windows && storedIds is not null)
+            storedIds = storedIds.Where(id => KindOf(id) != "wsl").ToList();
+
         List<string>? nextPanels = storedIds;
 
         if (newDefaults.Count > 0)
         {
             if (storedIds is null)
             {
-                nextPanels = [.. DefaultKinds];
+                nextPanels = [.. defaults];
             }
             else
             {
@@ -60,11 +67,11 @@ internal static class OverviewPanelLayout
         }
 
         var catalogChanged = settings.OverviewPanelCatalog is null
-            || !settings.OverviewPanelCatalog.SequenceEqual(currentCatalog, StringComparer.Ordinal);
-        if (!catalogChanged && ReferenceEquals(nextPanels, storedIds))
+            || !settings.OverviewPanelCatalog.SequenceEqual(knownKinds, StringComparer.Ordinal);
+        if (!catalogChanged && ReferenceEquals(nextPanels, settings.OverviewPanels))
             return (settings, false);
 
-        return (settings with { OverviewPanels = nextPanels, OverviewPanelCatalog = currentCatalog }, true);
+        return (settings with { OverviewPanels = nextPanels, OverviewPanelCatalog = knownKinds.ToList() }, true);
     }
 
     /// <summary>The panel kind an id names; a legacy home id is a folder panel.</summary>

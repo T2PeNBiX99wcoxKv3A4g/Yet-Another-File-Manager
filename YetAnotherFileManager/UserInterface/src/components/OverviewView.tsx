@@ -34,7 +34,13 @@ import {isRemoteUrl, plural, samePath} from "../utils/format";
 import {isLocalStorage} from "./StorageGlyph";
 import type {Panel, PanelSizes, ViewMode} from "../panels/types";
 import {buildPanels} from "../panels/layout";
-import {AddablePanels, DefaultPanels, KnownPanels, type PanelKind} from "../panels/registry";
+import {
+    AddablePanelsFor,
+    DefaultPanelsFor,
+    KnownPanelsFor,
+    panelAvailableOn,
+    type PanelKind,
+} from "../panels/registry";
 import {defaultPanelSizes, readPanelSizes, writePanelSizes} from "../panels/sizes";
 import {
     OverviewPanelContext,
@@ -925,7 +931,7 @@ export function OverviewView({
         };
     }, [addOpen]);
 
-    const panels = buildPanels(settings, homePath);
+    const panels = buildPanels(settings, homePath, platform);
     const ids = panels.map((panel) => panel.id);
     const panelsRef = useRef<HTMLDivElement | null>(null);
     const isPlaceIconOpen = (path: string) => iconEditor?.kind === "place" && iconEditor.id === path;
@@ -1015,7 +1021,7 @@ export function OverviewView({
             ...patch,
             overviewPanels: patch.overviewPanels ?? ids,
             overviewHidden: [],
-            overviewPanelCatalog: [...KnownPanels],
+            overviewPanelCatalog: [...KnownPanelsFor(platform)],
         };
         setSettings(await saveSettings(next));
         onLayoutChanged?.();
@@ -1026,7 +1032,7 @@ export function OverviewView({
         // Layout settings alone would leave the panels looking restored while still holding the
         // user's own Quick access folders, renamed entries and favourites.
         await save({
-            overviewPanels: [...DefaultPanels],
+            overviewPanels: [...DefaultPanelsFor(platform)],
             overviewTitles: null,
             overviewViews: null,
             overviewIcons: null,
@@ -1170,7 +1176,7 @@ export function OverviewView({
 
     /** Adds another block of a kind; "quick", "quick:2", … so each block is independent. */
     const addBlock = async (kind: PanelKind) => {
-        if (!settings) return;
+        if (!settings || !panelAvailableOn(kind, platform)) return;
 
         if (kind === "folder") {
             // A new folder panel starts in the user's home folder rather than at an empty path, so
@@ -1349,7 +1355,7 @@ export function OverviewView({
                             </Ghost>
                             {addOpen && (
                                 <PanelMenu onPointerDown={(event) => event.stopPropagation()}>
-                                    {AddablePanels.map((definition) => (
+                                    {AddablePanelsFor(platform).map((definition) => (
                                         <PanelMenuItem
                                             key={definition.kind}
                                             onClick={() => {

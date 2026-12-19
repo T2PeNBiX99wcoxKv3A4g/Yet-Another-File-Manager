@@ -89,7 +89,7 @@ export function Sidebar({
             if (!active || settingsRevision.current !== revision) return;
             settingsRef.current = loaded;
             setSettings(loaded);
-            setPinned(buildPanels(loaded, homePath).filter((panel) => panel.pinned));
+            setPinned(buildPanels(loaded, homePath, platform).filter((panel) => panel.pinned));
         }, () => {
             if (!active || settingsRevision.current !== revision) return;
             settingsRef.current = null;
@@ -100,7 +100,7 @@ export function Sidebar({
         return () => {
             active = false;
         };
-    }, [version, homePath]);
+    }, [version, homePath, platform]);
 
     // Pinned folder panels are always on screen, whether the active tab is a folder, the overview,
     // or settings. Report their folders separately so they keep refreshing behind every page.
@@ -158,7 +158,7 @@ export function Sidebar({
         settingsRevision.current += 1;
         settingsRef.current = next;
         setSettings(next);
-        setPinned(buildPanels(next, homePath).filter((panel) => panel.pinned));
+        setPinned(buildPanels(next, homePath, platform).filter((panel) => panel.pinned));
     };
 
     /** Reads the host's settings again after a failed save instead of keeping a stale row. */

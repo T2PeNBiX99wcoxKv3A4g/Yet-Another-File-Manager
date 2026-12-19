@@ -325,4 +325,5 @@ namespace YetAnotherFileManager.Messaging;
 [JsonSerializable(typeof(SshBrowsePayload))]
 [JsonSerializable(typeof(SshDownloadRequest))]
 [JsonSerializable(typeof(SshDownloadPayload))]
+[JsonSerializable(typeof(WslDistrosPayload))]
 internal sealed partial class AppJsonContext : JsonSerializerContext;

@@ -31,11 +31,16 @@ import {StorageLocationsSidebarPanel} from "../components/sidebar/bodies/Storage
 import {SshSidebarPanel} from "../components/sidebar/bodies/SshSidebarPanel";
 import {
     AddablePanelKinds,
+    AddablePanelKindsFor,
     DefaultPanels,
+    DefaultPanelsFor,
     DefaultPinnedPanels,
+    DefaultPinnedPanelsFor,
     DefaultTitles,
     KnownPanels,
+    KnownPanelsFor,
     PanelCatalog,
+    panelAvailableOn,
     type PanelKind,
     type PanelMetadata,
 } from "./catalog";
@@ -43,11 +48,16 @@ import type {Panel} from "./types";
 
 export {
     AddablePanelKinds,
+    AddablePanelKindsFor,
     DefaultPanels,
+    DefaultPanelsFor,
     DefaultPinnedPanels,
+    DefaultPinnedPanelsFor,
     DefaultTitles,
     KnownPanels,
+    KnownPanelsFor,
     PanelCatalog,
+    panelAvailableOn,
     type PanelKind,
     type PanelMetadata,
 };
@@ -144,3 +154,8 @@ export function getPanelDefinition(kind: string): PanelDefinition {
 
 /** Panel definitions offered in the overview's Add Panel menu. */
 export const AddablePanels: PanelDefinition[] = AddablePanelKinds.map((kind) => PanelRegistry[kind]);
+
+/** Add Panel menu entries allowed on one platform. */
+export function AddablePanelsFor(platform?: string): PanelDefinition[] {
+    return AddablePanelKindsFor(platform).map((kind) => PanelRegistry[kind]);
+}

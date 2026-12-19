@@ -110,7 +110,9 @@ internal partial class DirectoryWatcher
     {
         var key = string.IsNullOrWhiteSpace(owner) ? "main" : owner;
         var wanted = paths
-            .Where(path => !string.IsNullOrWhiteSpace(path) && Directory.Exists(path))
+            .Where(path => !string.IsNullOrWhiteSpace(path)
+                           && !StorageLocationService.IsUnavailableWslPath(path)
+                           && Directory.Exists(path))
             .Distinct(PathComparer)
             .ToList();
 

@@ -1,10 +1,11 @@
 import type {AppSettings} from "../api/settings";
 import {baseName} from "../utils/format";
 import {
-    DefaultPanels,
-    DefaultPinnedPanels,
+    DefaultPanelsFor,
+    DefaultPinnedPanelsFor,
     getPanelMetadata,
     KnownPanels,
+    panelAvailableOn,
     type PanelKind,
 } from "./catalog";
 import {isLegacyHome, kindOfPanel, panelIdSuffix} from "./helpers";
@@ -39,21 +40,23 @@ function catalogKinds(catalog: readonly string[] | null | undefined): Set<PanelK
 export function migratePanelIds(
     stored: readonly string[],
     catalog: readonly string[] | null | undefined,
+    platform?: string,
 ): string[] {
+    const defaults = DefaultPanelsFor(platform);
     const knownKinds = catalogKinds(catalog);
-    const newDefaults = DefaultPanels.filter((kind) => !knownKinds.has(kind));
+    const newDefaults = defaults.filter((kind) => !knownKinds.has(kind));
     if (newDefaults.length === 0)
         return [...stored];
 
     const result = [...stored];
     const presentKinds = new Set(result.map((id) => kindOfPanel(id)));
-    const order = new Map<PanelKind, number>(DefaultPanels.map((kind, index) => [kind, index]));
+    const order = new Map<PanelKind, number>(defaults.map((kind, index) => [kind, index]));
 
     for (const kind of newDefaults) {
         if (presentKinds.has(kind))
             continue;
 
-        const position = order.get(kind) ?? DefaultPanels.length;
+        const position = order.get(kind) ?? defaults.length;
         const index = result.findIndex((id) => {
             const existing = order.get(kindOfPanel(id));
             return existing !== undefined && existing > position;
@@ -73,19 +76,21 @@ function isKnownPanelId(id: string): boolean {
 }
 
 /** Every panel, in order, with its title, view, icon and pin state filled in. */
-export function buildPanels(settings: AppSettings | null, homePath = ""): Panel[] {
+export function buildPanels(settings: AppSettings | null, homePath = "", platform?: string): Panel[] {
     const stored = settings?.overviewPanels;
     const hidden = settings?.overviewHidden ?? [];
     const source = stored == null
-        ? DefaultPanels
-        : migratePanelIds(stored, settings?.overviewPanelCatalog);
-    // A stored list is the whole truth: deleting a default panel has to keep it deleted.
-    const ids = [...new Set(source)].filter((id) => !hidden.includes(id) && isKnownPanelId(id));
+        ? DefaultPanelsFor(platform)
+        : migratePanelIds(stored, settings?.overviewPanelCatalog, platform);
+    // A stored list is the whole truth: deleting a default panel has to keep it deleted, while
+    // panels the host platform cannot show never enter the model.
+    const ids = [...new Set(source)].filter((id) => !hidden.includes(id) && isKnownPanelId(id)
+        && panelAvailableOn(kindOfPanel(id), platform));
     const titles = settings?.overviewTitles ?? {};
     const views = settings?.overviewViews ?? {};
     const icons = settings?.overviewIcons ?? {};
     // Quick access, frequent folders, recent folders and the drives are in the sidebar by default.
-    const pinned: string[] = settings?.overviewPinned ?? DefaultPinnedPanels;
+    const pinned: string[] = settings?.overviewPinned ?? DefaultPinnedPanelsFor(platform);
 
     return ids.map((id) => {
         const kind = kindOfPanel(id);

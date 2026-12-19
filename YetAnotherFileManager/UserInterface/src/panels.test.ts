@@ -1,7 +1,14 @@
 import {describe, expect, it} from "vitest";
 import type {AppSettings} from "./api/settings";
 import {buildPanels, migratePanelIds} from "./panels/layout";
-import {DefaultPanels, KnownPanels} from "./panels/catalog";
+import {
+    AddablePanelKindsFor,
+    DefaultPanels,
+    DefaultPanelsFor,
+    KnownPanels,
+    KnownPanelsFor,
+    panelAvailableOn,
+} from "./panels/catalog";
 
 const settings = (patch: Partial<AppSettings> = {}) => ({
     overviewPanels: null,
@@ -142,6 +149,35 @@ describe("overview panel migration", () => {
             "cloud",
             "wsl",
             "ssh",
+            "favorites",
+        ]);
+    });
+
+    it("keeps WSL panels to Windows and removes them from other platforms", () => {
+        expect(panelAvailableOn("wsl", "windows")).toBe(true);
+        expect(panelAvailableOn("wsl", "linux")).toBe(false);
+        expect(panelAvailableOn("wsl", "macos")).toBe(false);
+        expect(AddablePanelKindsFor("windows")).toContain("wsl");
+        expect(AddablePanelKindsFor("linux")).not.toContain("wsl");
+        expect(DefaultPanelsFor("windows")).toContain("wsl");
+        expect(DefaultPanelsFor("linux")).not.toContain("wsl");
+        expect(KnownPanelsFor("linux")).not.toContain("wsl");
+        expect(KnownPanelsFor("windows")).toContain("wsl");
+
+        const stored = ["quick", "wsl", "ssh", "share"];
+        const panels = buildPanels(settings({overviewPanels: stored, overviewPanelCatalog: [...KnownPanels]}), "", "linux");
+        expect(panels.map((panel) => panel.id)).toEqual(["quick", "ssh", "share"]);
+
+        const migrated = migratePanelIds(LegacyLayout, null, "linux");
+        expect(migrated).toEqual([
+            "quick",
+            "frequent",
+            "recent",
+            "drives",
+            "network",
+            "cloud",
+            "ssh",
+            "share",
             "favorites",
         ]);
     });

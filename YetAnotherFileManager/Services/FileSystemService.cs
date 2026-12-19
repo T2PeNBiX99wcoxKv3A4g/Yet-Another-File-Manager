@@ -222,6 +222,8 @@ internal partial class FileSystemService : INativeMessageHandler
             case "fs.focus":
             {
                 var focus = context.Payload<FsListRequest>()?.Path;
+                if (StorageLocationService.IsUnavailableWslPath(focus))
+                    return context.Reply("fs.focus.result", new OkPayload());
 
                 await Task.Run(() =>
                 {
@@ -680,6 +682,10 @@ internal partial class FileSystemService : INativeMessageHandler
                 return context.Reply("fs.list.names.result",
                     new FsNamesPayload(await Task.Run(() => ChildNames(path))));
             }
+
+            case "fs.wsl.distros":
+                return context.Reply("fs.wsl.distros.result",
+                    new WslDistrosPayload(StorageLocationService.WslDistributionNames().ToList()));
 
             case "git.stage":
                 return context.Reply("git.stage.result",
@@ -1743,7 +1749,8 @@ internal partial class FileSystemService : INativeMessageHandler
     /// <summary>Points the folder watcher at the surface that is on screen.</summary>
     private static bool Watch(IReadOnlyList<string> paths, string? owner)
     {
-        DirectoryWatcher.Instance.Watch(paths, owner);
+        DirectoryWatcher.Instance.Watch(
+            paths.Where(path => !StorageLocationService.IsUnavailableWslPath(path)).ToList(), owner);
         return true;
     }
 
@@ -1990,6 +1997,9 @@ internal partial class FileSystemService : INativeMessageHandler
     {
         var request = context.Payload<FsListRequest>();
         var perfStarted = Perf.Now();
+        var requested = request?.Path ?? "";
+        if (StorageLocationService.IsUnavailableWslPath(requested))
+            throw FolderFailure(new DirectoryNotFoundException(), requested);
 
         // The window asks for metadata before it paints a folder, and that call is the one that
         // decides whether the saved listing is still current. A watched folder answers from the walk
@@ -2235,6 +2245,9 @@ internal partial class FileSystemService : INativeMessageHandler
         if (Archives.TrySplit(path ?? "", out _, out _))
             return [];
 
+        if (StorageLocationService.IsUnavailableWslPath(path))
+            return [];
+
         // A path the shell cannot spell is nothing to complete, not a failed request.
         var directory = Try.Run(() => new DirectoryInfo(ResolvePath(path))).GetOrNull();
 
@@ -2335,6 +2348,8 @@ internal partial class FileSystemService : INativeMessageHandler
         int codePage = 0, string? password = null, CancellationToken cancellationToken = default)
     {
         var requested = path ?? "";
+        if (StorageLocationService.IsUnavailableWslPath(requested))
+            throw FolderFailure(new DirectoryNotFoundException(), requested);
 
         try
         {

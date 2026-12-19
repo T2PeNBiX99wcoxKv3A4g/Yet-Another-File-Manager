@@ -14,6 +14,8 @@ export interface PanelMetadata {
     addOrder?: number;
     /** Position in the default overview layout; undefined keeps a kind out of the default layout. */
     defaultOrder?: number;
+    /** Platforms that may show and add this kind; undefined means every platform. */
+    platforms?: readonly PanelPlatform[];
     /** Whether the kind can be added from the overview's Add Panel menu. */
     addable: boolean;
     /** Whether the panel is pinned to the sidebar by default. */
@@ -25,6 +27,8 @@ export interface PanelMetadata {
     /** View mode a new panel of this kind starts with; list when omitted. */
     defaultView?: ViewMode;
 }
+
+export type PanelPlatform = "windows" | "linux" | "macos";
 
 /** One entry per panel kind; its key is the kind stored in the layout. */
 const metadata = {
@@ -98,6 +102,7 @@ const metadata = {
         title: "wsl",
         addOrder: 9,
         defaultOrder: 6,
+        platforms: ["windows"],
         addable: true,
         defaultPinned: false,
     },
@@ -143,3 +148,33 @@ export const AddablePanelKinds: PanelKind[] = KnownPanels
     .sort((left, right) =>
         (PanelCatalog[left].addOrder ?? Number.MAX_SAFE_INTEGER)
         - (PanelCatalog[right].addOrder ?? Number.MAX_SAFE_INTEGER));
+
+/** Whether a panel kind is allowed on the host platform; undefined keeps every kind for tests. */
+export function panelAvailableOn(kind: PanelKind, platform?: string): boolean {
+    const platforms = PanelCatalog[kind].platforms;
+    if (!platforms || platform === undefined)
+        return true;
+
+    const wanted = platform.toLowerCase();
+    return platforms.some((item) => item === wanted);
+}
+
+/** Panel kinds that exist on a platform, in catalog order. */
+export function KnownPanelsFor(platform?: string): PanelKind[] {
+    return KnownPanels.filter((kind) => panelAvailableOn(kind, platform));
+}
+
+/** Default overview layout for a platform, in its default order. */
+export function DefaultPanelsFor(platform?: string): PanelKind[] {
+    return DefaultPanels.filter((kind) => panelAvailableOn(kind, platform));
+}
+
+/** Panel kinds pinned to the sidebar out of the box on a platform. */
+export function DefaultPinnedPanelsFor(platform?: string): PanelKind[] {
+    return DefaultPinnedPanels.filter((kind) => panelAvailableOn(kind, platform));
+}
+
+/** Add Panel menu entries for a platform, in menu order. */
+export function AddablePanelKindsFor(platform?: string): PanelKind[] {
+    return AddablePanelKinds.filter((kind) => panelAvailableOn(kind, platform));
+}

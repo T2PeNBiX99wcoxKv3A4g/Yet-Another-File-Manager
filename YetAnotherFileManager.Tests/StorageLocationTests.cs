@@ -153,6 +153,36 @@ public sealed class StorageLocationTests
     }
 
     [Fact]
+    public void Wsl_unc_paths_are_only_available_when_their_distribution_is_installed()
+    {
+        Assert.Equal("Debian", StorageLocationService.WslDistroOf(@"\\wsl.localhost\Debian\home\me"));
+        Assert.Equal("Ubuntu", StorageLocationService.WslDistroOf(@"\\wsl$\Ubuntu"));
+        Assert.Equal("Debian", StorageLocationService.WslDistroOf("//wsl.localhost/Debian/"));
+        Assert.Equal("", StorageLocationService.WslDistroOf(@"\\wsl.localhost"));
+        Assert.Null(StorageLocationService.WslDistroOf(@"C:\Temp"));
+        Assert.Null(StorageLocationService.WslDistroOf(@"\\server\share"));
+
+        Assert.True(StorageLocationService.IsWslPathAvailable(@"C:\Temp", [], windows: true));
+        Assert.True(StorageLocationService.IsWslPathAvailable(@"\\wsl.localhost\Debian\home", ["debian"], true));
+        Assert.False(StorageLocationService.IsWslPathAvailable(@"\\wsl.localhost\Debian", [], true));
+        Assert.False(StorageLocationService.IsWslPathAvailable(@"\\wsl.localhost\Debian", ["Ubuntu"], true));
+        Assert.False(StorageLocationService.IsWslPathAvailable(@"\\wsl.localhost\Debian", ["Debian"], false));
+        Assert.False(StorageLocationService.IsWslPathAvailable(@"\\wsl$\Debian", [], true));
+        Assert.False(StorageLocationService.IsWslPathAvailable(@"\\wsl.localhost", [], true));
+        Assert.True(StorageLocationService.IsWslPathAvailable(@"\\wsl.localhost", ["Ubuntu"], true));
+    }
+
+    [Fact]
+    public async Task Listing_an_uninstalled_wsl_path_fails_before_touching_the_redirector()
+    {
+        const string path = @"\\wsl.localhost\YafmDefinitelyMissingDistribution\home";
+
+        var error = await Assert.ThrowsAsync<IOException>(() => FileSystemService.List(path));
+
+        Assert.Contains(path, error.Message);
+    }
+
+    [Fact]
     public void Linux_network_mounts_are_parsed_and_escaped_mount_paths_are_decoded()
     {
         const string mountInfo = """

@@ -205,6 +205,8 @@ import {
 } from "./api/share";
 import {SharePairDialog} from "./components/SharePairDialog";
 import {listSshDirectory, openSshFile} from "./api/ssh";
+import {getWslDistros} from "./api/wsl";
+import {isWslLocation, isWslLocationAvailable} from "./wslLocation";
 import {
     pageInStyle,
     reducedMotion,
@@ -1037,7 +1039,7 @@ export default function App() {
      */
     const quickPlaces = useMemo(() => {
         const entries: Record<string, Place> = {};
-        const panels = buildPanels(settings);
+        const panels = buildPanels(settings, "", appInfo?.platform);
         const overrides: Record<string, string> = {};
 
         for (const [path, name] of Object.entries(settings?.placeNames ?? {}))
@@ -1064,7 +1066,7 @@ export default function App() {
         }
 
         return entries;
-    }, [places, settings]);
+    }, [places, settings, appInfo?.platform]);
 
     /** The names of the folders other devices share, so a share tab shows one instead of its id. */
     const shareNames = useShareNames();
@@ -3556,24 +3558,32 @@ export default function App() {
     }, []);
 
     /** Puts back the tabs that were open when the window was closed, the first time settings arrive. */
-    const restoreOpenTabs = useCallback((saved: AppSettings): boolean => {
+    const restoreOpenTabs = useCallback(async (saved: AppSettings): Promise<boolean> => {
         setSavedGroups(saved.savedTabGroups ?? []);
 
-        const all = (saved.openTabs ?? [])
-            .map(parseLocation)
-            .filter((location): location is string => location !== null);
+        const parsed = (saved.openTabs ?? []).map(parseLocation);
+        const hasWslPath = parsed.some((location) => location !== null && isWslLocation(location));
+        const wslDistros = hasWslPath ? await getWslDistros().catch(() => []) : [];
+        // A WSL tab whose distribution is gone (or a build without WSL) is not restored: asking the
+        // WSL redirector for it makes Windows offer to install WSL. Null keeps the original indexes
+        // for pinned tabs, groups and the active tab.
+        const all = parsed.map((location) =>
+            location !== null && (!isWslLocation(location) || isWslLocationAvailable(location, wslDistros))
+                ? location
+                : null);
 
-        if (all.length === 0) return false;
+        if (!all.some((location) => location !== null)) return false;
 
         // A pinned tab always comes back; the rest only when restoring tabs is on. These stand for
         // the last session, so a path from the host must not take one of them over.
         const pinned = new Set(saved.pinnedTabs ?? []);
-        const kept = all.map((_, index) => saved.restoreTabs || pinned.has(index));
+        const kept = all.map((location, index) =>
+            location !== null && (saved.restoreTabs || pinned.has(index)));
         if (!kept.some(Boolean)) return false;
 
         const sources = all.map((_, index) => index).filter((index) => kept[index]);
         const opened = sources.map((source) => ({
-            ...createTab(all[source]),
+            ...createTab(all[source]!),
             fresh: false,
             pinned: pinned.has(source),
         }));
@@ -3670,7 +3680,10 @@ export default function App() {
 
             if (!restored.current) {
                 restored.current = true;
-                flushStartup(restoreOpenTabs(settings));
+                void restoreOpenTabs(settings).then(
+                    (afterRestored) => flushStartup(afterRestored),
+                    () => flushStartup(false),
+                );
             }
         }, () => {
             // Without settings the tabs are unknown, but a startup path must not be lost.

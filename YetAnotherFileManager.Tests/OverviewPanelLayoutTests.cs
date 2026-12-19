@@ -78,6 +78,35 @@ public sealed class OverviewPanelLayoutTests
     }
 
     [Fact]
+    public void Non_windows_layouts_never_add_or_keep_wsl_panels()
+    {
+        var legacy = new AppSettings
+        {
+            OverviewPanels = ["quick", "frequent", "recent", "home", "drives", "share", "favorites"]
+        };
+
+        var (migrated, changed) = OverviewPanelLayout.Migrate(legacy, windows: false);
+
+        Assert.True(changed);
+        Assert.Equal(
+            ["quick", "frequent", "recent", "home", "drives", "network", "cloud", "ssh", "share", "favorites"],
+            migrated.OverviewPanels);
+        Assert.DoesNotContain("wsl", migrated.OverviewPanelCatalog!);
+
+        var withWsl = new AppSettings
+        {
+            OverviewPanels = ["quick", "wsl", "ssh"],
+            OverviewPanelCatalog = [.. OverviewPanelLayout.KnownKinds]
+        };
+
+        var (stripped, strippedChanged) = OverviewPanelLayout.Migrate(withWsl, windows: false);
+
+        Assert.True(strippedChanged);
+        Assert.Equal(["quick", "ssh"], stripped.OverviewPanels);
+        Assert.DoesNotContain("wsl", stripped.OverviewPanelCatalog!);
+    }
+
+    [Fact]
     public void Fresh_default_settings_use_the_current_default_layout_and_catalog()
     {
         var settings = AppSettings.Default;

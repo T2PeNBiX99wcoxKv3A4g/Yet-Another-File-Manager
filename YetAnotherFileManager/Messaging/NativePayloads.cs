@@ -49,6 +49,9 @@ internal sealed record FsListRequest(
     // A folder being read again rather than entered: only this may wait for a folder's own pace.
     bool? Refresh = false);
 
+/// <summary>Body for <c>fs.wsl.distros</c>: the WSL distributions registered for this user.</summary>
+internal sealed record WslDistrosPayload(IReadOnlyList<string> Distros);
+
 /// <summary>Payload for <c>fs.list.names</c>: the folder the address bar wants the child names of.</summary>
 internal sealed record FsNamesRequest(string? Path = null);
 
