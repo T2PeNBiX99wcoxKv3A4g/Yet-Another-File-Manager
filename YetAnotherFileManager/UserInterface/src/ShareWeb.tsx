@@ -1641,12 +1641,7 @@ const Logo = styled.span`
     place-items: center;
     width: 46px;
     height: 46px;
-    overflow: hidden;
-    border: 1px solid var(--border-color);
-    border-radius: 13px;
-    background: rgba(var(--accent-rgb), 0.10);
-    color: var(--accent-primary);
-    box-shadow: 0 0 28px rgba(var(--accent-rgb), 0.14);
+    flex-shrink: 0;
 
     img {
         width: 100%;
