@@ -14,6 +14,9 @@ describe("preview kinds", () => {
 
     it("keeps non-model files unchanged", () => {
         expect(previewKindOf("photo.png")).toBe("image");
+        expect(previewKindOf("pointer.cur")).toBe("image");
+        expect(previewKindOf("pointer.CUR")).toBe("image");
+        expect(canPreview("pointer.cur")).toBe(true);
         expect(previewKindOf("clip.mp4")).toBe("video");
         expect(previewKindOf("notes.txt")).toBeNull();
         expect(canPreview("notes.txt")).toBe(false);

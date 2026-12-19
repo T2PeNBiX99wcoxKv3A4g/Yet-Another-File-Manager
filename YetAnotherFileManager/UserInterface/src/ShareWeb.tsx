@@ -1297,7 +1297,7 @@ function FolderGlyph({size}: { size: number }) {
 /** By extension, so a picture, a film, a song, an archive and a text file read apart at a glance. */
 const GlyphByExtension: Record<string, "image" | "video" | "audio" | "archive" | "text"> = {
     png: "image", jpg: "image", jpeg: "image", gif: "image", webp: "image", avif: "image", bmp: "image",
-    svg: "image", tif: "image", tiff: "image", ico: "image", heic: "image",
+    svg: "image", tif: "image", tiff: "image", ico: "image", cur: "image", heic: "image",
     mp4: "video", mkv: "video", webm: "video", mov: "video", avi: "video", wmv: "video",
     mp3: "audio", flac: "audio", wav: "audio", ogg: "audio", m4a: "audio", aac: "audio", opus: "audio",
     zip: "archive", "7z": "archive", rar: "archive", tar: "archive", gz: "archive", xz: "archive",

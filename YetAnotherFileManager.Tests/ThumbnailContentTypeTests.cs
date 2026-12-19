@@ -33,6 +33,7 @@ public class ThumbnailContentTypeTests
 
     [Theory]
     [InlineData("photo.png")]
+    [InlineData("pointer.cur")]
     [InlineData("canvas.psd")]
     [InlineData("song.mp3")]
     [InlineData("document.pdf")]

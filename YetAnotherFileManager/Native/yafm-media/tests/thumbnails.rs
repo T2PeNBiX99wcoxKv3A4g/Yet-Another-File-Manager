@@ -293,10 +293,43 @@ fn decodes_avif_through_the_pure_rust_heif_decoder() {
 }
 
 #[test]
+fn cur_cursor_thumbnail_decodes_a_png_cursor_with_large_hotspots() {
+    let dir = temp_dir();
+    let path = dir.path().join("pointer.cur");
+
+    let image = RgbaImage::from_pixel(32, 16, Rgba([255, 0, 0, 255]));
+    let mut png = Vec::new();
+    DynamicImage::ImageRgba8(image)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .expect("encode cursor png");
+
+    let mut cur = Vec::new();
+    cur.extend_from_slice(&0u16.to_le_bytes());
+    cur.extend_from_slice(&2u16.to_le_bytes());
+    cur.extend_from_slice(&1u16.to_le_bytes());
+    cur.extend_from_slice(&[32, 16, 0, 0]);
+    cur.extend_from_slice(&300u16.to_le_bytes());
+    cur.extend_from_slice(&400u16.to_le_bytes());
+    cur.extend_from_slice(&(png.len() as u32).to_le_bytes());
+    cur.extend_from_slice(&22u32.to_le_bytes());
+    cur.extend_from_slice(&png);
+    std::fs::write(&path, cur).expect("write cursor");
+
+    let bytes = thumbnail_webp(&path, 16).expect("cur thumbnail");
+    let info = webp_info(&bytes);
+    assert!(!info.has_animation);
+    assert_eq!((info.width, info.height), (16, 8));
+
+    let (width, height, pixels) = decode_rgba(&bytes);
+    assert_eq!((width, height), (16, 8));
+    assert!(pixels.chunks_exact(4).all(|pixel| pixel == [255, 0, 0, 255]));
+}
+
+#[test]
 fn corrupt_and_missing_inputs_return_none() {
     let dir = temp_dir();
     for extension in [
-        "png", "jpg", "gif", "webp", "svg", "svgz", "avif", "heic", "psd", "pcx",
+        "png", "jpg", "gif", "webp", "svg", "svgz", "avif", "heic", "psd", "pcx", "ico", "cur",
     ] {
         let path = dir.path().join(format!("broken.{extension}"));
         std::fs::write(&path, b"not an image").expect("write broken fixture");

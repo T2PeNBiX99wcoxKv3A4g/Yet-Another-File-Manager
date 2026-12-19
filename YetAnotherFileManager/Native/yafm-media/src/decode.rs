@@ -223,7 +223,23 @@ fn normalize_cur(bytes: &[u8]) -> Option<Vec<u8>> {
     if bytes.len() < 6 {
         return None;
     }
+    let reserved = u16::from_le_bytes([bytes[0], bytes[1]]);
+    let kind = u16::from_le_bytes([bytes[2], bytes[3]]);
+    if reserved != 0 {
+        return None;
+    }
+    if kind == 1 {
+        // An icon under a `.cur` name is already an ICO; the reader handles it as it is.
+        return Some(bytes.to_vec());
+    }
+    if kind != 2 {
+        return None;
+    }
+
     let count = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
+    if count == 0 {
+        return None;
+    }
     let directory_end = 6usize.checked_add(count.checked_mul(16)?)?;
     if bytes.len() < directory_end {
         return None;
@@ -234,7 +250,8 @@ fn normalize_cur(bytes: &[u8]) -> Option<Vec<u8>> {
     out[3] = 0;
     for index in 0..count {
         let base = 6 + index * 16;
-        out[base + 10..base + 14].fill(0);
+        // The hotspot pair occupies the ICO entry's planes and bit-count fields.
+        out[base + 4..base + 8].fill(0);
     }
     Some(out)
 }
