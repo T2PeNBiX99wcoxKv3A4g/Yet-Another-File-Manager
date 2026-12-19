@@ -3,6 +3,7 @@ import {Native} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {extractArchiveEntry} from "./files";
 import {getArchivePassword} from "./archivePassword";
 import {extensionOf, isArchiveLocation} from "../utils/format";
+import {isSshLocation} from "../sshLocation";
 
 const iconCache = new Map<string, string | null>();
 const fileCache = new Map<string, string | null>();
@@ -176,7 +177,7 @@ export function useIcon(path: string | null, isDirectory: boolean, large = false
     const [icon, setIcon] = useState<string | null>(() => iconCache.get(id) ?? null);
 
     useEffect(() => {
-        if (path === null) {
+        if (path === null || isSshLocation(path)) {
             setIcon(null);
             return;
         }
@@ -248,7 +249,7 @@ export function useIcon(path: string | null, isDirectory: boolean, large = false
         };
     }, [id, path, isDirectory, large, revision]);
 
-    return icon;
+    return path !== null && isSshLocation(path) ? null : icon;
 }
 
 /** A physical path for previewing a file that lives inside an archive. */
@@ -256,7 +257,7 @@ export function useArchiveEntryPath(path: string | null): string | null {
     const [resolved, setResolved] = useState<string | null>(path);
 
     useEffect(() => {
-        if (!path) {
+        if (!path || isSshLocation(path)) {
             setResolved(null);
             return;
         }
@@ -281,7 +282,7 @@ export function useArchiveEntryPath(path: string | null): string | null {
         };
     }, [path]);
 
-    return resolved;
+    return path !== null && isSshLocation(path) ? null : resolved;
 }
 
 /** An image file the user picked as an icon, as a data URL. */
@@ -542,7 +543,7 @@ export function useThumbnail(path: string | null, size = 128, version = 0, prior
     const [base, setBase] = useState<string | null>(thumbnailBase);
 
     useEffect(() => {
-        if (!path || base !== null) return;
+        if (!path || isSshLocation(path) || base !== null) return;
 
         let alive = true;
         void dataBase().then((value) => {
@@ -554,7 +555,7 @@ export function useThumbnail(path: string | null, size = 128, version = 0, prior
         };
     }, [path, base]);
 
-    const url = !path || !base ? null : thumbnailUrl(base, path, size, version);
+    const url = !path || isSshLocation(path) || !base ? null : thumbnailUrl(base, path, size, version);
     const [ready, setReady] = useState<string | null>(null);
 
     useEffect(() => {
@@ -579,7 +580,7 @@ export function useMediaUrl(path: string | null, version = 0, extension = ""): s
     const [base, setBase] = useState<string | null>(thumbnailBase);
 
     useEffect(() => {
-        if (!path || base !== null) return;
+        if (!path || isSshLocation(path) || base !== null) return;
 
         let alive = true;
         void dataBase().then((value) => {
@@ -591,7 +592,7 @@ export function useMediaUrl(path: string | null, version = 0, extension = ""): s
         };
     }, [path, base]);
 
-    if (!path || !base) return null;
+    if (!path || isSshLocation(path) || !base) return null;
 
     const ext = extension ? `&ext=${encodeURIComponent(extension)}` : "";
     return `${base}/media?path=${encodeURIComponent(path)}&v=${version}${ext}`;
@@ -602,7 +603,7 @@ export function usePdfPreview(path: string | null, version = 0): string | null {
     const [base, setBase] = useState<string | null>(thumbnailBase);
 
     useEffect(() => {
-        if (!path || base !== null) return;
+        if (!path || isSshLocation(path) || base !== null) return;
 
         let alive = true;
         void dataBase().then((value) => {
@@ -614,7 +615,7 @@ export function usePdfPreview(path: string | null, version = 0): string | null {
         };
     }, [path, base]);
 
-    if (!path || !base) return null;
+    if (!path || isSshLocation(path) || !base) return null;
 
     return `${base}/pdf?path=${encodeURIComponent(path)}&v=${version}`;
 }

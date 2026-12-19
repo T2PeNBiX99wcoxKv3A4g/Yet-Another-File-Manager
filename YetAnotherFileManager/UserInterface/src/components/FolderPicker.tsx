@@ -951,7 +951,7 @@ export function FolderPicker({
                     activeKind={view === "overview" ? "home" : view === "gallery" ? "gallery" : "files"}
                     currentPath={currentFolder}
                     drives={drives}
-                    hiddenPanels={["share"]}
+                    hiddenPanels={["share", "ssh"]}
                     hiddenViews={isFileMode ? ["recycle", "history", "settings"] : ["recycle", "gallery", "history", "settings"]}
                     homePath={places.find((place) => place.kind === "home")?.path ?? ""}
                     onNavigate={(target) => navigate(target)}

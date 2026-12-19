@@ -94,6 +94,7 @@ import {TransferConflictDialog} from "./components/TransferConflictDialog";
 import {usePropertiesRequest} from "./api/properties";
 import {ElevationDialog} from "./components/ElevationDialog";
 import {PasswordDialog} from "./components/PasswordDialog";
+import {SshPromptDialog} from "./components/SshPromptDialog";
 import {type ProtectedPrompt, setProtectedAsker} from "./api/safety";
 import {type ConflictPrompt, setConflictHandler} from "./api/conflicts";
 import {requestArchivePassword, showMessage} from "./api/dialogs";
@@ -120,6 +121,8 @@ import {
 import {type QuickAccess, QuickAccessProvider, quickName, quickPlace} from "./quick";
 import {shareTitle} from "./shareLocation";
 import {useShareNames} from "./shareNames";
+import {isSshLocation, sshTitle} from "./sshLocation";
+import {useSshNames} from "./sshNames";
 import {useWindowCorners} from "./ui/windowCorners";
 import {
     ArchiveIcon,
@@ -201,6 +204,7 @@ import {
     respondSharePair
 } from "./api/share";
 import {SharePairDialog} from "./components/SharePairDialog";
+import {listSshDirectory, openSshFile} from "./api/ssh";
 import {
     pageInStyle,
     reducedMotion,
@@ -1064,6 +1068,8 @@ export default function App() {
 
     /** The names of the folders other devices share, so a share tab shows one instead of its id. */
     const shareNames = useShareNames();
+    /** The saved SSH connections, so an SSH tab shows the connection's name instead of its id. */
+    const sshNames = useSshNames();
 
     /** Quick access only lends its names and icons while the file types use the app's own glyphs. */
     const quickAccess: QuickAccess = useMemo(() => ({
@@ -1451,7 +1457,8 @@ export default function App() {
      * so its index is read first and its own listing is written only once the user moves on.
      */
     const reportFocus = useCallback((id: string, path?: string) => {
-        if (!Native.available || !path || id !== focusedTabIdOf(stateRef.current)) return;
+        if (!Native.available || !path || isShareLocation(path) || isSshLocation(path)
+            || id !== focusedTabIdOf(stateRef.current)) return;
 
         Native.send({type: "fs.focus", payload: {path}});
     }, []);
@@ -1461,7 +1468,7 @@ export default function App() {
      * visit, and the host announces the change so the recent and frequent panels follow it.
      */
     const rememberVisit = useCallback((folder: string) => {
-        if (!folder || isShareLocation(folder)) return;
+        if (!folder || isShareLocation(folder) || isSshLocation(folder)) return;
 
         void recordVisit(folder).catch(() => undefined);
     }, []);
@@ -1471,7 +1478,7 @@ export default function App() {
      * disk to show something. The live listing takes over right after.
      */
     const showCached = useCallback(async (id: string, path: string | undefined, current: () => boolean) => {
-        if (path && (isShareLocation(path) || isArchiveLocation(path))) return;
+        if (path && (isShareLocation(path) || isSshLocation(path) || isArchiveLocation(path))) return;
 
         try {
             const cached = await listDirectoryCached(path, includeLinksRef.current);
@@ -1554,13 +1561,17 @@ export default function App() {
                 void showCached(id, path, current);
 
             const listing = path && isShareLocation(path)
-                // A share is polled, so it is asked with the signature of the listing on screen: a
-                // folder that has not changed is answered without its rows.
+                // A share or SSH folder is polled, so it is asked with the signature of the listing
+                // on screen: a folder that has not changed is answered without its rows.
                 ? await listSharedDirectory(path, keepFresh
                     ? stateRef.current.tabs.find((tab) => tab.id === id)?.listing?.signature ?? 0
                     : 0)
-                : await listDirectory(path, true, includeLinksRef.current, archiveEncodingRef.current,
-                    path ? archivePasswordFor(path) : undefined, id, keepFresh, trace);
+                : path && isSshLocation(path)
+                    ? await listSshDirectory(path, keepFresh
+                        ? stateRef.current.tabs.find((tab) => tab.id === id)?.listing?.signature ?? 0
+                        : 0)
+                    : await listDirectory(path, true, includeLinksRef.current, archiveEncodingRef.current,
+                        path ? archivePasswordFor(path) : undefined, id, keepFresh, trace);
             if (!current()) return;
 
             // The share still holds what the tab already shows.
@@ -1608,7 +1619,8 @@ export default function App() {
             const parent = parentLocation(requested);
             const failure = errorText(cause);
 
-            if (requested && isArchivePasswordError(failure)) {
+            if (requested && !isShareLocation(requested) && !isSshLocation(requested)
+                && isArchivePasswordError(failure)) {
                 const archive = archiveFile(requested);
                 const typed = await requestArchivePassword(archive, !!getArchivePassword(archive));
 
@@ -1897,7 +1909,8 @@ export default function App() {
     useEffect(() => {
         if (view.mode !== "grid") return;
         if (findTabKind !== "files" || findTabLoaded >= findTabTotal) return;
-        if (findTabTotal > GridEagerLimit || isShareLocation(focusedTab.listing?.path ?? "")) return;
+        if (findTabTotal > GridEagerLimit || isShareLocation(focusedTab.listing?.path ?? "")
+            || isSshLocation(focusedTab.listing?.path ?? "")) return;
 
         const timer = window.setTimeout(() => void loadAll(findTabId), 300);
         return () => window.clearTimeout(timer);
@@ -1947,13 +1960,15 @@ export default function App() {
         try {
             // The saved listing and the disk walk run side by side; waiting for the cache first
             // made every step back wait for the index before the folder could even be walked.
-            if (!isShareLocation(target))
+            if (!isShareLocation(target) && !isSshLocation(target))
                 void showCached(id, target, current);
 
             const listing = isShareLocation(target)
                 ? await listSharedDirectory(target)
-                : await listDirectory(target, true, includeLinksRef.current, archiveEncodingRef.current,
-                    archivePasswordFor(target), id, false, trace);
+                : isSshLocation(target)
+                    ? await listSshDirectory(target)
+                    : await listDirectory(target, true, includeLinksRef.current, archiveEncodingRef.current,
+                        archivePasswordFor(target), id, false, trace);
             if (!current()) return;
 
             // Walking Back/Forward is a real visit just like opening the folder from a list.
@@ -1983,7 +1998,7 @@ export default function App() {
 
             const failure = errorText(cause);
 
-            if (isArchivePasswordError(failure)) {
+            if (!isShareLocation(target) && !isSshLocation(target) && isArchivePasswordError(failure)) {
                 const archive = archiveFile(target);
                 const typed = await requestArchivePassword(archive, !!getArchivePassword(archive));
 
@@ -2091,7 +2106,7 @@ export default function App() {
 
         for (const tab of tabs) {
             const location = tab.listing?.path ?? tab.history[tab.index] ?? "";
-            if (location && isArchiveLocation(location)) {
+            if (location && !isSshLocation(location) && isArchiveLocation(location)) {
                 const archive = archiveFile(location);
                 next.set(normalizePath(archive), archive);
             }
@@ -4252,7 +4267,7 @@ export default function App() {
             if (kindOf(tab) !== "files") continue;
 
             const folder = folderOf(tab);
-            if (!folder || isShareLocation(folder)) continue;
+            if (!folder || isShareLocation(folder) || isSshLocation(folder)) continue;
 
             if (isArchiveLocation(folder)) {
                 const parent = parentLocation(archiveFile(folder));
@@ -4283,7 +4298,8 @@ export default function App() {
 
     // The index follows the tab on screen: the folder the user is looking at has its index read
     // before any other work, and its own listing is only written once they have moved on.
-    const focusPath = kindOf(focusedTab) === "files" ? folderOf(focusedTab) : "";
+    const focusFolder = kindOf(focusedTab) === "files" ? folderOf(focusedTab) : "";
+    const focusPath = isShareLocation(focusFolder) || isSshLocation(focusFolder) ? "" : focusFolder;
 
     useEffect(() => {
         if (!Native.available) return;
@@ -4339,13 +4355,13 @@ export default function App() {
         return () => document.removeEventListener("visibilitychange", revalidate);
     }, [refreshActiveTab]);
 
-    // A share has no watcher: nothing tells the window that the folder changed, so it is read again
-    // on a timer instead. The tab on screen is followed closely; the ones behind it are only kept
-    // from going stale, since every read of a share costs the network.
+    // A share or SSH folder has no local watcher: nothing tells the window that the folder changed,
+    // so it is read again on a timer instead. The tab on screen is followed closely; the ones behind
+    // it are only kept from going stale, since every read costs the network.
     useEffect(() => {
         if (!Native.available) return;
 
-        const refreshShares = (activeOnly: boolean) => {
+        const refreshRemote = (activeOnly: boolean) => {
             if (document.hidden) return;
 
             const {tabs: current, activeId: currentActive} = stateRef.current;
@@ -4356,13 +4372,13 @@ export default function App() {
 
                 const folder = folderOf(tab);
 
-                if (folder && isShareLocation(folder))
+                if (folder && (isShareLocation(folder) || isSshLocation(folder)))
                     void load(tab.id, folder, true);
             }
         };
 
-        const onScreen = window.setInterval(() => refreshShares(true), 5000);
-        const behind = window.setInterval(() => refreshShares(false), 30000);
+        const onScreen = window.setInterval(() => refreshRemote(true), 5000);
+        const behind = window.setInterval(() => refreshRemote(false), 30000);
 
         return () => {
             window.clearInterval(onScreen);
@@ -4563,7 +4579,8 @@ export default function App() {
                 listing={tab.listing}
                 loading={tab.loading}
                 onImageStripHeight={setImageStripHeight}
-                readOnly={(archive && !archiveWritable) || isShareLocation(tab.listing?.path ?? "")}
+                readOnly={(archive && !archiveWritable) || isShareLocation(tab.listing?.path ?? "")
+                    || isSshLocation(tab.listing?.path ?? "")}
                 onOpen={(path, newTab) => {
                     if (newTab) openFiles(path);
                     else void load(tab.id, path);
@@ -4571,6 +4588,11 @@ export default function App() {
                 onOpenFile={(file, newTab) => {
                     if (isShareLocation(file)) {
                         void openSharedFile(file).catch((error) => void showMessage(errorText(error)));
+                        return;
+                    }
+
+                    if (isSshLocation(file)) {
+                        void openSshFile(file).catch((error) => void showMessage(errorText(error)));
                         return;
                     }
 
@@ -5107,6 +5129,7 @@ export default function App() {
         if (kind) return t(viewTitles[kind]);
 
         return shareTitle(location, shareNames)
+            ?? sshTitle(location, sshNames)
             ?? quickName(quickAccess, location, folderName(location) || t("files"));
     };
 
@@ -5215,7 +5238,8 @@ export default function App() {
                     details={detailsVisible}
                     canDetails={kind === "files" || kind === "recycle" || kind === "gallery"}
                     onToggleDetails={() => setDetailsVisible((visible) => !visible)}
-                    currentFolder={kind === "files" && !isShareLocation(activeFolder) ? activeFolder : ""}
+                    currentFolder={kind === "files" && !isShareLocation(activeFolder) && !isSshLocation(activeFolder)
+                        ? activeFolder : ""}
                     shortcuts={shortcuts}
                     tabs={tabs.filter((tab) => !tab.hidden).map((tab) => {
                         const tabKind = kindOf(tab);
@@ -5236,11 +5260,13 @@ export default function App() {
                             groupId: tab.group,
                             title: tabKind === "files"
                                 ? shareTitle(folder, shareNames)
-                                  ?? quickName(quickAccess, folder, baseName(folder) || t("files"))
+                                    ?? sshTitle(folder, sshNames)
+                                    ?? quickName(quickAccess, folder, baseName(folder) || t("files"))
                                 : t(viewTitles[tabKind]),
                             partner: partner
                                 ? {
                                     title: shareTitle(partnerFolder, shareNames)
+                                        ?? sshTitle(partnerFolder, sshNames)
                                         ?? quickName(quickAccess, partnerFolder,
                                             baseName(partnerFolder) || t("files")),
                                     place: quickPlace(quickAccess, partnerFolder),
@@ -5919,6 +5945,7 @@ export default function App() {
 
                 <MessageDialog/>
                 <PasswordDialog/>
+                <SshPromptDialog/>
                 <ElevationDialog/>
                 {propertiesRequest && <PropertiesDialog request={propertiesRequest}/>}
                 {conflictPrompt && (

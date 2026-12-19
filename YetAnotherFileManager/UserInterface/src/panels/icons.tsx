@@ -90,4 +90,5 @@ export const PanelIcons: Record<string, (size: number) => ReactNode> = {
     favorites: (size) => <HeartIcon size={size}/>,
     network: (size) => <GlobeIcon size={size}/>,
     wsl: (size) => <TerminalIcon size={size}/>,
+    ssh: (size) => <TerminalIcon size={size}/>,
 };

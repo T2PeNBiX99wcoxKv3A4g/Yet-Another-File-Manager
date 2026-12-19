@@ -3,9 +3,11 @@ import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {listNames, type Place} from "../api/files";
 import {isShareLocation, parseShareLocation, shareLocation} from "../api/share";
+import {isSshLocation, parseSshLocation, sshLocation} from "../sshLocation";
 import {showProperties} from "../api/operations";
 import {useQuickAccess} from "../quick";
 import {useShareNames} from "../shareNames";
+import {useSshNames} from "../sshNames";
 import {
     ArrowRightIcon,
     CheckIcon,
@@ -14,7 +16,8 @@ import {
     CrossIcon,
     GearIcon,
     PlusIcon,
-    ServerIcon
+    ServerIcon,
+    TerminalIcon
 } from "./Icons";
 import {PathIcon} from "./PathIcon";
 import {PlaceIcon} from "./PlaceIcon";
@@ -63,6 +66,7 @@ export function PathBar({path, label, icon, focusToken, onNavigate, onContextMen
     const [anchor, setAnchor] = useState<{ left: number; top: number; width: number } | null>(null);
     const [crumbMenu, setCrumbMenu] = useState<{ x: number; y: number; path: string } | null>(null);
     const shareNames = useShareNames();
+    const sshNames = useSshNames();
     const input = useRef<HTMLInputElement | null>(null);
     const wrap = useRef<HTMLDivElement | null>(null);
     const lastFocus = useRef(0);
@@ -71,6 +75,11 @@ export function PathBar({path, label, icon, focusToken, onNavigate, onContextMen
     const parsedShare = parseShareLocation(path);
     const namedShare = parsedShare
         ? shareNames[`${parsedShare.deviceId}/${parsedShare.shareId}`] ?? null
+        : null;
+    // An SSH folder shows its saved connection name instead of the connection id.
+    const parsedSsh = parseSshLocation(path);
+    const namedSsh = parsedSsh
+        ? sshNames.find((connection) => connection.id === parsedSsh.connectionId)?.name ?? null
         : null;
 
     useEffect(() => {
@@ -273,7 +282,7 @@ export function PathBar({path, label, icon, focusToken, onNavigate, onContextMen
 
     const crumbs: Crumb[] = label
         ? [{label, path, icon}]
-        : shareTrail(path, namedShare) ?? crumbsFor(path, quick.places);
+        : shareTrail(path, namedShare) ?? sshTrail(path, namedSsh) ?? crumbsFor(path, quick.places);
 
     return (
         <>
@@ -290,7 +299,10 @@ export function PathBar({path, label, icon, focusToken, onNavigate, onContextMen
                             onContextMenu={(event) => {
                                 event.preventDefault();
                                 event.stopPropagation();
-                                if (onContextMenu) onContextMenu(crumb.path, event.clientX, event.clientY);
+                                // Local folder menus act on disk paths, so an SSH crumb keeps the
+                                // small local menu and never hands the virtual path to the host.
+                                if (onContextMenu && !isSshLocation(crumb.path))
+                                    onContextMenu(crumb.path, event.clientX, event.clientY);
                                 else setCrumbMenu({x: event.clientX, y: event.clientY, path: crumb.path});
                             }}
                             type="button"
@@ -323,8 +335,9 @@ export function PathBar({path, label, icon, focusToken, onNavigate, onContextMen
                             onSelect: () => void copyText(crumbMenu.path),
                         },
                         // A crumb is a folder, so "Open with" (a file-only action) does not apply;
-                        // yafm:// pages are not file system objects either, so Properties stays out.
-                        ...(!isViewLocation(crumbMenu.path)
+                        // yafm:// pages and remote SSH folders are not local objects either, so
+                        // Properties stays out.
+                        ...(!isViewLocation(crumbMenu.path) && !isSshLocation(crumbMenu.path)
                             ? [{
                                 label: t("properties"),
                                 icon: <GearIcon size={14}/>,
@@ -361,6 +374,29 @@ function shareTrail(path: string, names: { device: string; share: string } | nul
     for (const segment of parsed.path.split("/").filter(Boolean)) {
         current = `${current}/${encodeURIComponent(segment)}`;
         crumbs.push({label: segment, path: current});
+    }
+
+    return crumbs;
+}
+
+/**
+ * The breadcrumbs of an SSH folder: the saved connection, then the remote folders inside it.
+ * The connection id stands in until the settings carry its name.
+ */
+function sshTrail(path: string, connectionName: string | null): Crumb[] | null {
+    const parsed = parseSshLocation(path);
+    if (!parsed)
+        return null;
+
+    const root = sshLocation(parsed.connectionId);
+    const crumbs: Crumb[] = [
+        {label: connectionName ?? parsed.connectionId, path: root, icon: <TerminalIcon size={13}/>},
+    ];
+    const segments = parsed.path.split("/").filter(Boolean);
+
+    for (let index = 0; index < segments.length; index++) {
+        const remote = `/${segments.slice(0, index + 1).join("/")}`;
+        crumbs.push({label: segments[index], path: sshLocation(parsed.connectionId, remote)});
     }
 
     return crumbs;
@@ -433,7 +469,7 @@ function crumbsFor(path: string, quick: Record<string, Place>): Crumb[] {
  * without a separator is not a path yet, so it gets no suggestions.
  */
 function completionQuery(value: string): { parent: string; prefix: string } | null {
-    if (isViewLocation(value) || isShareLocation(value)) return null;
+    if (isViewLocation(value) || isShareLocation(value) || isSshLocation(value)) return null;
 
     const cut = pathSeparator(value) === "/"
         ? value.lastIndexOf("/")

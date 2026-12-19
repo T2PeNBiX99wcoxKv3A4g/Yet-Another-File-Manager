@@ -1,0 +1,598 @@
+using System.Collections.Concurrent;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using PhotinoNetUtils.Extensions;
+using PhotinoNetUtils.Messaging;
+using PhotinoNetUtils.Utils;
+using Renci.SshNet;
+using Renci.SshNet.Common;
+using YetAnotherFileManager.Messaging;
+using YetAnotherFileManager.Models;
+
+namespace YetAnotherFileManager.Services;
+
+/// <summary>
+///     Direct SSH/SFTP connections: saved profiles live in settings, secrets stay in memory for the
+///     running app, and trusted host keys live in their own small file beside the settings. Remote
+///     folders are exposed as <c>yafm://ssh/&lt;connection&gt;/...</c> virtual locations.
+/// </summary>
+[Singleton]
+internal partial class SshService
+{
+    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan OperationTimeout = TimeSpan.FromMinutes(2);
+
+    private readonly ConcurrentDictionary<string, SshSession> _sessions = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, SshSecret> _secrets = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _connectGate = new(1, 1);
+
+    private sealed record SshSecret(string? Password, string? Passphrase);
+
+    private sealed class SshSession(SftpClient client, string homePath, string startPath) : IDisposable
+    {
+        public SftpClient Client { get; } = client;
+        public string HomePath { get; } = homePath;
+        public string StartPath { get; } = startPath;
+        public SemaphoreSlim Gate { get; } = new(1, 1);
+
+        public void Dispose()
+        {
+            Try.Run(() => Client.Dispose());
+            Gate.Dispose();
+        }
+    }
+
+    [NativeMessage("ssh.status")]
+    private NativeResponse Status(NativeContext context) =>
+        context.Reply("ssh.status.result", StatusPayload());
+
+    [NativeMessage("ssh.connect")]
+    private async Task<NativeResponse?> ConnectAsync(NativeContext context)
+    {
+        var request = context.Payload<SshConnectRequest>();
+        if (request is not { ConnectionId.Length: > 0 })
+            return context.Reply("ssh.connect.result",
+                new SshConnectPayload(false, ErrorCode: "invalid", Error: "An SSH connection is required."));
+
+        var profile = FindProfile(request.ConnectionId);
+        if (profile is null)
+            return context.Reply("ssh.connect.result",
+                new SshConnectPayload(false, ErrorCode: "not_found", Error: "That SSH connection no longer exists."));
+
+        await _connectGate.WaitAsync();
+        try
+        {
+            // Clicking an already-open connection just returns to its landing folder. An explicit
+            // secret means a deliberate reconnect, even when the old session still exists.
+            if (string.IsNullOrEmpty(request.Password) && string.IsNullOrEmpty(request.Passphrase)
+                && _sessions.TryGetValue(profile.Id, out var existing) && existing.Client.IsConnected)
+                return context.Reply("ssh.connect.result",
+                    new SshConnectPayload(true, profile.Id, SshLocation.Build(profile.Id, existing.StartPath)));
+
+            var result = await ConnectCoreAsync(profile, request);
+            return context.Reply("ssh.connect.result", result);
+        }
+        finally
+        {
+            _connectGate.Release();
+        }
+    }
+
+    [NativeMessage("ssh.disconnect")]
+    private async Task<NativeResponse?> DisconnectAsync(NativeContext context)
+    {
+        var id = context.Payload<SshConnectionIdRequest>()?.ConnectionId ?? "";
+        await _connectGate.WaitAsync();
+        try
+        {
+            _secrets.TryRemove(id, out _);
+            if (_sessions.TryRemove(id, out var session))
+                session.Dispose();
+            NotifyChanged();
+            return context.Reply("ssh.disconnect.result", StatusPayload());
+        }
+        finally
+        {
+            _connectGate.Release();
+        }
+    }
+
+    [NativeMessage("ssh.hostkey.forget")]
+    private async Task<NativeResponse?> ForgetHostKeyAsync(NativeContext context)
+    {
+        var profile = FindProfile(context.Payload<SshConnectionIdRequest>()?.ConnectionId ?? "");
+        if (profile is null)
+            return context.Reply("ssh.hostkey.forget.result", StatusPayload());
+
+        await SshHostKeyStore.Instance.ForgetAsync(profile.Host, profile.Port);
+
+        await _connectGate.WaitAsync();
+        try
+        {
+            _secrets.TryRemove(profile.Id, out _);
+            if (_sessions.TryRemove(profile.Id, out var session))
+                session.Dispose();
+            NotifyChanged();
+            return context.Reply("ssh.hostkey.forget.result", StatusPayload());
+        }
+        finally
+        {
+            _connectGate.Release();
+        }
+    }
+
+    [NativeMessage("ssh.browse")]
+    private async Task<NativeResponse?> BrowseAsync(NativeContext context)
+    {
+        var request = context.Payload<SshBrowseRequest>();
+        if (request is not { ConnectionId.Length: > 0 })
+            return context.Reply("ssh.browse.result",
+                new SshBrowsePayload(false, Error: "An SSH connection is required."));
+
+        var profile = FindProfile(request.ConnectionId);
+        if (profile is null)
+            return context.Reply("ssh.browse.result",
+                new SshBrowsePayload(false, Error: "That SSH connection no longer exists."));
+
+        var session = await EnsureSessionAsync(profile);
+        if (session is null)
+            return context.Reply("ssh.browse.result",
+                new SshBrowsePayload(false, Error: "The SSH connection is not open. Connect again from the SSH panel."));
+
+        try
+        {
+            var payload = await WithSessionAsync(session, async (client, token) =>
+            {
+                var remote = SshLocation.Resolve(request.Path, session.HomePath);
+                var entries = new List<FileEntry>();
+
+                await foreach (var file in client.ListDirectoryAsync(remote, token))
+                {
+                    if (file.Name is "." or "..")
+                        continue;
+
+                    var child = SshLocation.Join(remote, file.Name);
+                    var directory = file.IsDirectory;
+                    var modified = ToUnixMilliseconds(file.LastWriteTimeUtc);
+                    entries.Add(new FileEntry(
+                        file.Name,
+                        SshLocation.Build(profile.Id, child),
+                        directory,
+                        directory ? 0 : Math.Max(0, file.Length),
+                        modified,
+                        file.Name.StartsWith('.'),
+                        false,
+                        null,
+                        Created: modified));
+                }
+
+                entries.Sort((left, right) =>
+                {
+                    var byKind = right.IsDirectory.CompareTo(left.IsDirectory);
+                    return byKind != 0 ? byKind : StringComparer.OrdinalIgnoreCase.Compare(left.Name, right.Name);
+                });
+
+                var signature = DirectoryIndex.SignatureOf(entries);
+                var unchanged = ShareService.StillHolds(request.Since, signature);
+                var parent = SshLocation.ParentOf(remote);
+
+                return new SshBrowsePayload(
+                    true,
+                    SshLocation.Build(profile.Id, remote),
+                    parent is null ? null : SshLocation.Build(profile.Id, parent),
+                    unchanged ? [] : entries,
+                    signature,
+                    unchanged);
+            }, CancellationToken.None);
+
+            return context.Reply("ssh.browse.result", payload);
+        }
+        catch (Exception ex)
+        {
+            InvalidateIfDisconnected(profile.Id, session);
+            return context.Reply("ssh.browse.result", new SshBrowsePayload(false, Error: ex.Message));
+        }
+    }
+
+    [NativeMessage("ssh.download")]
+    private async Task<NativeResponse?> DownloadAsync(NativeContext context)
+    {
+        var request = context.Payload<SshDownloadRequest>();
+        if (request is not { ConnectionId.Length: > 0, Path.Length: > 0 })
+            return context.Reply("ssh.download.result",
+                new SshDownloadPayload(false, Error: "An SSH connection and file are required."));
+
+        var profile = FindProfile(request.ConnectionId);
+        if (profile is null)
+            return context.Reply("ssh.download.result",
+                new SshDownloadPayload(false, Error: "That SSH connection no longer exists."));
+
+        var session = await EnsureSessionAsync(profile);
+        if (session is null)
+            return context.Reply("ssh.download.result",
+                new SshDownloadPayload(false, Error: "The SSH connection is not open. Connect again from the SSH panel."));
+
+        var remote = SshLocation.Resolve(request.Path, session.HomePath);
+        if (remote == "/")
+            return context.Reply("ssh.download.result",
+                new SshDownloadPayload(false, Error: "A file is required."));
+
+        var destination = LocalCachePath(profile.Id, remote);
+        try
+        {
+            await WithSessionAsync(session, async (client, token) =>
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                await using var stream = new FileStream(destination, FileMode.Create, FileAccess.Write, FileShare.None,
+                    81920, useAsync: true);
+                await client.DownloadFileAsync(remote, stream, token);
+            }, CancellationToken.None);
+
+            return context.Reply("ssh.download.result", new SshDownloadPayload(true, destination));
+        }
+        catch (Exception ex)
+        {
+            Try.Run(() => File.Delete(destination));
+            InvalidateIfDisconnected(profile.Id, session);
+            return context.Reply("ssh.download.result", new SshDownloadPayload(false, Error: ex.Message));
+        }
+    }
+
+    private static SshConnection? FindProfile(string? id)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+            return null;
+
+        return SettingsService.Instance.Current.SshConnections?.FirstOrDefault(connection =>
+            string.Equals(connection.Id, id, StringComparison.Ordinal));
+    }
+
+    private async Task<SshSession?> EnsureSessionAsync(SshConnection profile)
+    {
+        if (_sessions.TryGetValue(profile.Id, out var current) && current.Client.IsConnected)
+            return current;
+
+        var hasSecret = _secrets.TryGetValue(profile.Id, out var secret);
+        // A key connection without a cached passphrase can reopen by itself (for example a tab
+        // restored at launch). Encrypted keys simply fail here with passphrase_required and the
+        // user reconnects from the SSH panel, which can ask for the passphrase.
+        if (!hasSecret && !string.Equals(profile.Auth?.Trim(), "key", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        await _connectGate.WaitAsync();
+        try
+        {
+            if (_sessions.TryGetValue(profile.Id, out current) && current.Client.IsConnected)
+                return current;
+
+            if (_sessions.TryRemove(profile.Id, out var dead))
+                dead.Dispose();
+
+            var result = await ConnectCoreAsync(profile,
+                secret is null
+                    ? new SshConnectRequest(profile.Id)
+                    : new SshConnectRequest(profile.Id, secret.Password, secret.Passphrase));
+            return result.Ok && _sessions.TryGetValue(profile.Id, out current) ? current : null;
+        }
+        finally
+        {
+            _connectGate.Release();
+        }
+    }
+
+    private async Task<SshConnectPayload> ConnectCoreAsync(SshConnection profile, SshConnectRequest request)
+    {
+        var host = profile.Host?.Trim() ?? "";
+        var username = profile.Username?.Trim() ?? "";
+        var auth = (profile.Auth ?? "password").Trim().ToLowerInvariant();
+        if (host.Length == 0 || username.Length == 0 || profile.Port is < 1 or > 65535 || auth is not ("password" or "key"))
+            return Fail("invalid", "The SSH connection has an invalid host, user, port or authentication method.");
+
+        PrivateKeyFile? keyFile = null;
+        if (auth == "key")
+        {
+            string? keyPath;
+            try
+            {
+                keyPath = ResolveKeyPath(profile.KeyPath);
+            }
+            catch (Exception ex)
+            {
+                return Fail("key_error", ex.Message);
+            }
+
+            if (keyPath is null || !File.Exists(keyPath))
+                return Fail("key_error", "The private key file does not exist.");
+
+            try
+            {
+                keyFile = string.IsNullOrEmpty(request.Passphrase)
+                    ? new PrivateKeyFile(keyPath)
+                    : new PrivateKeyFile(keyPath, request.Passphrase);
+            }
+            catch (SshPassPhraseNullOrEmptyException ex)
+            {
+                return Fail("passphrase_required", ex.Message);
+            }
+            catch (Exception ex)
+            {
+                var code = KeyFailureCode(ex, request.Passphrase);
+                return Fail(code, ex.Message);
+            }
+        }
+        else if (string.IsNullOrEmpty(request.Password))
+        {
+            return Fail("password_required", "A password is required.");
+        }
+
+        var methods = new List<AuthenticationMethod>();
+        if (keyFile is not null)
+        {
+            methods.Add(new PrivateKeyAuthenticationMethod(username, keyFile));
+        }
+        else
+        {
+            var password = request.Password!;
+            methods.Add(new PasswordAuthenticationMethod(username, password));
+            var interactive = new KeyboardInteractiveAuthenticationMethod(username);
+            interactive.AuthenticationPrompt += (_, e) =>
+            {
+                foreach (var prompt in e.Prompts)
+                    prompt.Response = password;
+            };
+            methods.Add(interactive);
+        }
+
+        var connectionInfo = new ConnectionInfo(host, profile.Port, username, methods.ToArray())
+        {
+            Timeout = ConnectTimeout
+        };
+        var client = new SftpClient(connectionInfo)
+        {
+            OperationTimeout = OperationTimeout,
+            KeepAliveInterval = TimeSpan.FromSeconds(30)
+        };
+
+        var known = SshHostKeyStore.Instance.Find(host, profile.Port);
+        string presentedAlgorithm = "";
+        string presentedFingerprint = "";
+        string? hostKeyBlock = null;
+        SshKnownHost? newlyTrusted = null;
+
+        client.HostKeyReceived += (_, e) =>
+        {
+            presentedAlgorithm = e.HostKeyName ?? "";
+            presentedFingerprint = $"SHA256:{e.FingerPrintSHA256}";
+
+            if (known.Any(item => item.Algorithm == presentedAlgorithm && item.Fingerprint == presentedFingerprint))
+            {
+                e.CanTrust = true;
+                return;
+            }
+
+            if (known.Count == 0 && request.TrustHostKey
+                && string.Equals(request.HostKeyFingerprint, presentedFingerprint, StringComparison.Ordinal))
+            {
+                e.CanTrust = true;
+                newlyTrusted = new SshKnownHost(host, profile.Port, presentedAlgorithm, presentedFingerprint);
+                return;
+            }
+
+            e.CanTrust = false;
+            hostKeyBlock = known.Count == 0 ? "host_key_unknown" : "host_key_changed";
+        };
+
+        try
+        {
+            await client.ConnectAsync(CancellationToken.None);
+
+            if (hostKeyBlock is not null)
+            {
+                client.Dispose();
+                return HostKeyFailure(hostKeyBlock, known, presentedAlgorithm, presentedFingerprint);
+            }
+
+            if (newlyTrusted is not null)
+                await SshHostKeyStore.Instance.TrustAsync(newlyTrusted);
+
+            var home = SshLocation.NormalizeAbsolute(
+                Try.Run(() => client.WorkingDirectory).GetOrNull() ?? "/", "/");
+            var start = SshLocation.Resolve(profile.DefaultPath, home);
+            if (start != home && !await SafeExistsAsync(client, start))
+                start = home;
+
+            if (_sessions.TryRemove(profile.Id, out var previous))
+                previous.Dispose();
+
+            var session = new SshSession(client, home, start);
+            _sessions[profile.Id] = session;
+            _secrets[profile.Id] = new SshSecret(request.Password, request.Passphrase);
+            NotifyChanged();
+            return new SshConnectPayload(true, profile.Id, SshLocation.Build(profile.Id, start));
+        }
+        catch (Exception) when (hostKeyBlock is not null)
+        {
+            client.Dispose();
+            return HostKeyFailure(hostKeyBlock, known, presentedAlgorithm, presentedFingerprint);
+        }
+        catch (SshAuthenticationException ex)
+        {
+            client.Dispose();
+            return Fail("auth_failed", ex.Message);
+        }
+        catch (Exception ex) when (ex is SshConnectionException or SshOperationTimeoutException or SocketException
+                                       or IOException or TimeoutException or OperationCanceledException)
+        {
+            client.Dispose();
+            return Fail("connection_failed", ex.Message);
+        }
+        catch (Exception ex)
+        {
+            client.Dispose();
+            return Fail("connection_failed", ex.Message);
+        }
+    }
+
+    private static string KeyFailureCode(Exception exception, string? passphrase)
+    {
+        if (exception is SshPassPhraseNullOrEmptyException)
+            return "passphrase_required";
+
+        // SSH.NET reports a wrong passphrase as a generic SshException (the OpenSSH random-check
+        // bytes did not match), without mentioning passphrases, so a supplied passphrase that still
+        // fails to open the key is treated as the wrong one.
+        if (!string.IsNullOrEmpty(passphrase))
+            return "invalid_passphrase";
+
+        var detail = $"{exception.Message} {exception.InnerException?.Message}";
+        var mentionsPassphrase = detail.Contains("passphrase", StringComparison.OrdinalIgnoreCase)
+                                 || detail.Contains("encrypted", StringComparison.OrdinalIgnoreCase)
+                                 || detail.Contains("password", StringComparison.OrdinalIgnoreCase);
+
+        return mentionsPassphrase ? "passphrase_required" : "key_error";
+    }
+
+    private static SshConnectPayload HostKeyFailure(string code, IReadOnlyList<SshKnownHost> known,
+        string algorithm, string fingerprint) =>
+        new(false,
+            ErrorCode: code,
+            Error: code == "host_key_unknown"
+                ? "The server's host key has not been trusted yet."
+                : "The server's host key differs from the one previously trusted for this host.",
+            HostKeyAlgorithm: algorithm,
+            HostKeyFingerprint: fingerprint,
+            ExpectedHostKeyFingerprint: known.FirstOrDefault()?.Fingerprint);
+
+    private static SshConnectPayload Fail(string code, string? error) =>
+        new(false, ErrorCode: code, Error: error);
+
+    private static async Task<bool> SafeExistsAsync(SftpClient client, string path)
+    {
+        try
+        {
+            return await client.ExistsAsync(path, CancellationToken.None);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static async Task<T> WithSessionAsync<T>(SshSession session,
+        Func<SftpClient, CancellationToken, Task<T>> action, CancellationToken token)
+    {
+        await session.Gate.WaitAsync(token);
+        try
+        {
+            return await action(session.Client, token);
+        }
+        finally
+        {
+            session.Gate.Release();
+        }
+    }
+
+    private static async Task WithSessionAsync(SshSession session,
+        Func<SftpClient, CancellationToken, Task> action, CancellationToken token)
+    {
+        await session.Gate.WaitAsync(token);
+        try
+        {
+            await action(session.Client, token);
+        }
+        finally
+        {
+            session.Gate.Release();
+        }
+    }
+
+    private void InvalidateIfDisconnected(string connectionId, SshSession session)
+    {
+        if (session.Client.IsConnected)
+            return;
+
+        if (_sessions.TryGetValue(connectionId, out var current) && ReferenceEquals(current, session))
+        {
+            _sessions.TryRemove(connectionId, out _);
+            session.Dispose();
+            NotifyChanged();
+        }
+    }
+
+    private static string? ResolveKeyPath(string? configured)
+    {
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var value = configured?.Trim() ?? "";
+        if (value.Length == 0)
+        {
+            var candidates = new[]
+            {
+                Path.Combine(home, ".ssh", "id_ed25519"),
+                Path.Combine(home, ".ssh", "id_ecdsa"),
+                Path.Combine(home, ".ssh", "id_rsa")
+            };
+            return candidates.FirstOrDefault(File.Exists);
+        }
+
+        if (value == "~")
+            value = home;
+        else if (value.StartsWith("~/", StringComparison.Ordinal) || value.StartsWith("~\\", StringComparison.Ordinal))
+            value = Path.Combine(home, value[2..]);
+
+        return Path.GetFullPath(value);
+    }
+
+    private static long ToUnixMilliseconds(DateTime value)
+    {
+        if (value == default)
+            return 0;
+
+        var utc = value.Kind == DateTimeKind.Utc ? value : DateTime.SpecifyKind(value, DateTimeKind.Utc);
+        return new DateTimeOffset(utc).ToUnixTimeMilliseconds();
+    }
+
+    private static string LocalCachePath(string connectionId, string remotePath)
+    {
+        var normalized = SshLocation.NormalizeAbsolute(remotePath, "/");
+        var segments = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var name = segments.Length > 0 ? SafeFileName(segments[^1]) : "file";
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalized)))[..12];
+        return Path.Combine(Constants.TempDirectory, "yafm-ssh", SafeFileName(connectionId), hash, name);
+    }
+
+    private static string SafeFileName(string value)
+    {
+        var invalid = Path.GetInvalidFileNameChars();
+        var builder = new StringBuilder(value.Length);
+        foreach (var character in value)
+            builder.Append(invalid.Contains(character) || character == ':' || char.IsControl(character)
+                ? '_'
+                : character);
+
+        var clean = builder.ToString().Trim();
+        if (clean.Length == 0 || clean is "." or "..")
+            clean = "item";
+
+        return clean.Length > 120 ? clean[..120] : clean;
+    }
+
+    private SshStatusPayload StatusPayload() =>
+        new(_sessions
+            .Where(pair => pair.Value.Client.IsConnected)
+            .Select(pair => new SshConnectionStatus(pair.Key, true, pair.Value.StartPath))
+            .ToList());
+
+    private static void NotifyChanged()
+    {
+        Try.Run(() =>
+            {
+                if (!WindowManager.Instance.IsWebViewReady)
+                    return;
+
+                WindowManager.Instance.RunOnMainWindow(() =>
+                    WindowManager.Instance.Notify("ssh.changed", new OkPayload()));
+            })
+            .OnFailure(ex => Constants.Logger.Debug(ex, "Failed to push ssh.changed"));
+    }
+}

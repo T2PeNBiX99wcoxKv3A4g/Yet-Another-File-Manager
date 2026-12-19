@@ -202,6 +202,20 @@ export interface AppSettings {
     deleteNestedArchives: boolean;
     /** Free the archive's space while extracting. Off by default. */
     extractInPlace: boolean;
+    /** Saved SSH/SFTP connections; passwords and passphrases are never stored. */
+    sshConnections: SshConnection[] | null;
+}
+
+/** One saved SSH/SFTP connection shown in the Overview and sidebar. Secrets are never stored here. */
+export interface SshConnection {
+    id: string;
+    name: string;
+    host: string;
+    port: number;
+    username: string;
+    auth: "password" | "key";
+    keyPath: string | null;
+    defaultPath: string | null;
 }
 
 /** A file or folder pinned to the overview's Favorites panel. */

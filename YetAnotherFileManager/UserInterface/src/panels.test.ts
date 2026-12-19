@@ -29,6 +29,7 @@ describe("overview panel migration", () => {
             "network",
             "cloud",
             "wsl",
+            "ssh",
             "share",
             "favorites",
         ]);
@@ -48,6 +49,7 @@ describe("overview panel migration", () => {
             "network",
             "cloud",
             "wsl",
+            "ssh",
             "share",
             "favorites",
         ]);
@@ -66,6 +68,7 @@ describe("overview panel migration", () => {
             "network",
             "cloud",
             "wsl",
+            "ssh",
             "share",
             "favorites",
         ];
@@ -87,6 +90,7 @@ describe("overview panel migration", () => {
             "network",
             "cloud",
             "wsl",
+            "ssh",
             "share",
         ]);
 
@@ -126,6 +130,7 @@ describe("overview panel migration", () => {
             "network",
             "cloud",
             "wsl",
+            "ssh",
             "share",
         ]);
     });
@@ -136,6 +141,7 @@ describe("overview panel migration", () => {
             "network:2",
             "cloud",
             "wsl",
+            "ssh",
             "favorites",
         ]);
     });

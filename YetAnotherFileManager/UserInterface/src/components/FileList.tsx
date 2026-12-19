@@ -81,6 +81,8 @@ import {BuiltinIcon, iconForName} from "../icons/fileTypes";
 import {isPathDrag, readDraggedPaths, writeDraggedPaths} from "./FileTray";
 import {showMessage} from "../api/dialogs";
 import {downloadSharedFile, isShareLocation} from "../api/share";
+import {downloadSshFile} from "../api/ssh";
+import {isSshLocation} from "../sshLocation";
 import {setSelectionMenu} from "../ui/selectionMenu";
 import {Pill, Spinner} from "../ui/atoms";
 import {type LocalizationKey, type Translate, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
@@ -1470,18 +1472,20 @@ export function FileList({
         scrollGridToPath(find.currentPath);
     }, [find.currentPath, scrollGridToPath, view.mode]);
 
+    const remoteListing = isSshLocation(listing?.path ?? "");
+
     // The panel repeats what the rows already show; only types the shell can preview belong in it.
-    // While the panel is closing its rows stay available for the move, then the filter lets go.
+    // An SSH folder is remote, so its rows keep their plain icons and no preview is requested.
     const hasPreviewable = useMemo(
-        () => rows.some((row) => !row.entry.isDirectory && canPreview(row.entry.name)),
-        [rows],
+        () => !remoteListing && rows.some((row) => !row.entry.isDirectory && canPreview(row.entry.name)),
+        [remoteListing, rows],
     );
     const stripPresence = useStripPresence(showImages && view.mode === "list" && hasPreviewable);
     const previews = useMemo(
-        () => showImages || stripPresence.mounted
+        () => !remoteListing && (showImages || stripPresence.mounted)
             ? rows.filter((row) => !row.entry.isDirectory && canPreview(row.entry.name))
             : [],
-        [rows, showImages, stripPresence.mounted]
+        [remoteListing, rows, showImages, stripPresence.mounted]
     );
     const previewTotal = previews.length;
     /** Every previewable file, drawn or not: the strip's checkbox and Ctrl+A take this whole set. */
@@ -1906,25 +1910,30 @@ export function FileList({
 
         let allowCut = cut;
 
-        // A shared file has no local path to put on the system clipboard, so it is downloaded to
-        // the app's cache first; pasting then copies a real file, here or in another program.
-        if (paths.some(isShareLocation)) {
+        // A shared or SSH file has no local path to put on the system clipboard, so it is downloaded
+        // to the app's cache first; pasting then copies a real file, here or in another program.
+        if (paths.some((path) => isShareLocation(path) || isSshLocation(path))) {
             const local: string[] = [];
 
             for (const path of paths) {
-                if (!isShareLocation(path)) {
+                const share = isShareLocation(path);
+                const ssh = isSshLocation(path);
+
+                if (!share && !ssh) {
                     local.push(path);
                     continue;
                 }
 
                 const entry = rowsRef.current.find((row) => row.entry.fullPath === path)?.entry;
                 if (entry?.isDirectory) {
-                    void showMessage(t("folders_on_a_shared_device_cannot_be_copied_yet"));
+                    void showMessage(ssh
+                        ? t("the_file_could_not_be_copied")
+                        : t("folders_on_a_shared_device_cannot_be_copied_yet"));
                     return;
                 }
 
                 try {
-                    local.push(await downloadSharedFile(path));
+                    local.push(share ? await downloadSharedFile(path) : await downloadSshFile(path));
                 } catch (error) {
                     void showMessage(error instanceof Error ? error.message : t("the_file_could_not_be_copied"));
                     return;
@@ -2540,7 +2549,7 @@ export function FileList({
                                         selected={selected}
                                         showCheckboxes={showCheckboxes}
                                         showTarget={showTarget}
-                                        textTiles={!groupOf}
+                                        textTiles={!groupOf && !remoteListing}
                                     />
                                     <GridSpacer aria-hidden="true"
                                                 style={{height: Math.max(0, gridWindow.total - gridWindow.top - gridWindow.height)}}/>
@@ -3405,7 +3414,8 @@ const GridTile = memo(function GridTile({
 }) {
     const t = useTranslation();
     const quick = useQuickAccess();
-    const previewable = !row.entry.isDirectory && canPreview(row.entry.name);
+    const remote = isSshLocation(row.entry.fullPath);
+    const previewable = !remote && !row.entry.isDirectory && canPreview(row.entry.name);
     const textCandidate = textTiles && !row.entry.isDirectory && !previewable
         && !busy && !renaming && isTextCandidate(row.entry.name);
     const observed = previewable || textCandidate;

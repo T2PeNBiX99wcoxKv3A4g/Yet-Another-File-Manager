@@ -18,7 +18,7 @@ public sealed class OverviewPanelLayoutTests
 
         Assert.True(changed);
         Assert.Equal(
-            ["quick", "frequent", "recent", "home", "drives", "network", "cloud", "wsl", "share", "favorites"],
+            ["quick", "frequent", "recent", "home", "drives", "network", "cloud", "wsl", "ssh", "share", "favorites"],
             migrated.OverviewPanels);
         Assert.Equal(OverviewPanelLayout.KnownKinds, migrated.OverviewPanelCatalog);
     }
@@ -83,7 +83,7 @@ public sealed class OverviewPanelLayoutTests
         var settings = AppSettings.Default;
 
         Assert.Equal(
-            ["quick", "frequent", "recent", "home", "drives", "network", "cloud", "wsl", "share", "favorites"],
+            ["quick", "frequent", "recent", "home", "drives", "network", "cloud", "wsl", "ssh", "share", "favorites"],
             settings.OverviewPanels);
         Assert.Equal(OverviewPanelLayout.KnownKinds, settings.OverviewPanelCatalog);
         Assert.False(OverviewPanelLayout.Migrate(settings).Changed);

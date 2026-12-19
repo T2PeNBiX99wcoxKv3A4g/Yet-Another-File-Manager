@@ -19,6 +19,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "add_a_rule": true;
         "add_a_tag_here_it_is_available_in_every_folder": true;
         "add_banner": true;
+        "add_connection": true;
         "add_file": true;
         "add_folder": true;
         "add_folder_2": true;
@@ -72,6 +73,10 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "audio": true;
         "audio_previews_stay_paused_by_default_turn_this_on_to_start_one_when_its_details_panel_opens_the_play_button_still_works_when_it_is_off": true;
         "aurora": true;
+        "authentication": true;
+        "authentication_failed": true;
+        "authentication_password": true;
+        "authentication_private_key": true;
         "auto": true;
         "automatic": true;
         "automatic_rename_suffix": true;
@@ -189,6 +194,9 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "configuration": true;
         "confirmation_delay": true;
         "confirm_before_deleting": true;
+        "connect": true;
+        "connected": true;
+        "connecting": true;
         "context_menu": true;
         "copies_or_moves_the_clipboard_s_files_into_the_current_folder": true;
         "copies_the_selection_so_it_can_be_pasted_elsewhere": true;
@@ -258,6 +266,8 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "default_2": true;
         "default_apps": true;
         "default_conflict_handling": true;
+        "default_remote_folder": true;
+        "default_remote_folder_hint": true;
         "default_view": true;
         "deflate": true;
         "deflate64": true;
@@ -269,6 +279,8 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "delete_1_item": true;
         "delete_anyway": true;
         "delete_anyway_seconds_s": true;
+        "delete_connection": true;
+        "delete_connection_question": true;
         "delete_count_items": true;
         "delete_every_orphan": true;
         "delete_group": true;
@@ -291,6 +303,8 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "directory_index_blacklist": true;
         "directory_index_blacklist_rule": true;
         "directory_junction": true;
+        "disconnect": true;
+        "disconnected": true;
         "document": true;
         "documents": true;
         "done": true;
@@ -307,6 +321,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "duplicate": true;
         "duplicate_group": true;
         "edit": true;
+        "edit_connection": true;
         "edit_location": true;
         "edit_tags": true;
         "ember": true;
@@ -376,6 +391,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "follow_the_system_force_24_hour_or_12_hour_time_or_define_your_own_pattern": true;
         "font": true;
         "fonts": true;
+        "forget_host_key": true;
         "format": true;
         "forward": true;
         "free_free_of_total": true;
@@ -448,6 +464,12 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "hold_this_while_clicking_a_folder": true;
         "home": true;
         "home_folder": true;
+        "host": true;
+        "host_key_algorithm": true;
+        "host_key_changed_message": true;
+        "host_key_fingerprint": true;
+        "host_key_message": true;
+        "host_key_title": true;
         "hours": true;
         "how_many_recently_opened_folders_the_overview_lists_0_hides_the_section": true;
         "how_the_app_joins_your_login_session_and_whether_it_opens_quietly_in_the_tray": true;
@@ -468,6 +490,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "install_update": true;
         "interface": true;
         "internet_shortcut": true;
+        "invalid_passphrase": true;
         "invert_selection": true;
         "in_this_app": true;
         "items": true;
@@ -607,6 +630,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "no_pictures_found": true;
         "no_recently_closed_tabs": true;
         "no_sharing_devices_on_this_network_yet_pair_one_by_address_or_share_a_folder_from_the_title_bar": true;
+        "no_ssh_connections_yet": true;
         "no_tags_yet": true;
         "no_tags_yet_add_one_below_it_is_available_in_every_folder": true;
         "no_tags_yet_add_one_from_an_entry_s_tags_cell_every_tag_you_use_will_appear_here": true;
@@ -679,7 +703,11 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "pairing_failed": true;
         "pair_by_address": true;
         "pair_for_sharing": true;
+        "passphrase_prompt": true;
+        "passphrase_prompt_message": true;
         "password": true;
+        "password_prompt": true;
+        "password_prompt_message": true;
         "password_required": true;
         "paste": true;
         "pasted_image": true;
@@ -718,6 +746,8 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "platform": true;
         "play": true;
         "play_audio_in_video_previews": true;
+        "port": true;
+        "port_invalid": true;
         "power_shell_file": true;
         "pp_md": true;
         "preparing_the_update": true;
@@ -734,6 +764,8 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "previous_colour_colour": true;
         "previous_match_shift_enter": true;
         "previous_tab": true;
+        "private_key_hint": true;
+        "private_key_path": true;
         "process_id_n": true;
         "process_memory": true;
         "programs_are_using_target_close_them_and_try_again": true;
@@ -955,6 +987,12 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "split_view": true;
         "split_volumes": true;
         "spreadsheet": true;
+        "ssh": true;
+        "ssh_connection_failed": true;
+        "ssh_connection_not_found": true;
+        "ssh_invalid_connection": true;
+        "ssh_key_error": true;
+        "ssh_unavailable": true;
         "startup": true;
         "start_hidden_in_the_tray": true;
         "start_with_the_computer": true;
@@ -1098,6 +1136,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "tray": true;
         "trim_now": true;
         "trim_when_hidden_to_the_tray": true;
+        "trust_and_connect": true;
         "turkish_cp1254": true;
         "turns_the_breadcrumbs_into_an_editable_path": true;
         "type": true;
@@ -1119,6 +1158,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "up_one_level": true;
         "used_in_1_folder_renaming_or_removing_it_updates_that_folder_s_index": true;
         "used_in_count_folders_renaming_or_removing_it_updates_those_folders_indexes": true;
+        "username": true;
         "use_as_the_default_file_manager": true;
         "use_colour": true;
         "use_custom_folder_icons": true;

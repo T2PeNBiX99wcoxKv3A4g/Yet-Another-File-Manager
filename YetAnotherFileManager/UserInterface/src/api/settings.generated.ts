@@ -176,4 +176,6 @@ export interface AppSettingsGenerated {
     extractInPlace: boolean | null;
     /** Panel kinds known to the version that last saved the overview layout. */
     overviewPanelCatalog: string[] | null;
+    /** Saved SSH/SFTP connections; passwords and passphrases are never stored. */
+    sshConnections: unknown[] | null;
 }

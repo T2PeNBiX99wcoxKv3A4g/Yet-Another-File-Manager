@@ -18,7 +18,9 @@ const ViewNames: Record<string, ViewKind> = {
 /** Whether a value is one of the app's own yafm:// locations. */
 export function isViewLocation(value: string): boolean {
     const lower = value.toLowerCase();
-    return lower.startsWith(ViewScheme) && !lower.startsWith(`${ViewScheme}share/`);
+    return lower.startsWith(ViewScheme)
+        && !lower.startsWith(`${ViewScheme}share/`)
+        && !lower.startsWith(`${ViewScheme}ssh/`);
 }
 
 /** The address of one of the built-in pages. */

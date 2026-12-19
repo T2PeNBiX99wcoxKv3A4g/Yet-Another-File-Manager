@@ -1,5 +1,6 @@
 import type {Translate} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {parseShareLocation, shareLocation} from "../shareLocation";
+import {parseSshLocation, sshLocation} from "../sshLocation";
 
 /**
  * Picks the singular or plural English key, so a sentence reads naturally in English instead of
@@ -369,6 +370,16 @@ export function parentPath(path: string): string {
  * open instead of a bare letter.
  */
 export function parentLocation(path: string): string | null {
+    const ssh = parseSshLocation(path);
+
+    if (ssh) {
+        if (ssh.path === "/")
+            return null;
+
+        const parent = ssh.path.split("/").filter(Boolean).slice(0, -1).join("/");
+        return sshLocation(ssh.connectionId, parent.length > 0 ? `/${parent}` : "/");
+    }
+
     const share = parseShareLocation(path);
 
     if (share) {

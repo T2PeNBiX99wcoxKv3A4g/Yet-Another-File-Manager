@@ -5,6 +5,7 @@ import {useArchiveEntryPath, useIcon, useMediaUrl, usePdfPreview, useThumbnail} 
 import {latestSettings, subscribeSettings} from "../api/settings";
 import {readStoredNumber, writeStoredNumber} from "../storage";
 import {isArchiveLocation} from "../utils/format";
+import {isSshLocation} from "../sshLocation";
 import {previewKindOf} from "../preview";
 import {paneSurface} from "../ui/panel";
 import {Range, rangeFill} from "../ui/inputs";
@@ -126,12 +127,14 @@ export function PreviewPane({
     }, []);
 
     // A collapsed pane asks for nothing: holding an arrow key through a folder used to request a
-    // thumbnail, a media URL and a text preview for every entry it passed.
+    // thumbnail, a media URL and a text preview for every entry it passed. An SSH file is a remote
+    // virtual path the local preview endpoints cannot read, so it only shows its metadata and icon.
     const path = open ? info?.path ?? null : null;
-    const archivePath = useArchiveEntryPath(path);
+    const localPath = path && !isSshLocation(path) ? path : null;
+    const archivePath = useArchiveEntryPath(localPath);
     // A normal path is usable at once; the archive copy lags the selection by one render, which
     // used to start a video on the previous entry's URL.
-    const previewPath = !path ? null : isArchiveLocation(path) ? archivePath : path;
+    const previewPath = !localPath ? null : isArchiveLocation(localPath) ? archivePath : localPath;
     const extension = info ? extensionOf(info.name) : "";
     const video = !!info && !info.isDirectory && VideoExtensions.has(extension);
     const audio = !!info && !info.isDirectory && AudioExtensions.has(extension);

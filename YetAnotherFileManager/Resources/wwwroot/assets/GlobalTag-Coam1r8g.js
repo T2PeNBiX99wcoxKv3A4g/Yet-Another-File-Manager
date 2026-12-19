@@ -1,1 +1,0 @@
-import{cn as e,ln as t}from"./panel-wmJ-hguL.js";import{t as n}from"./atoms-zroWfsm5.js";var r=t();function i(){let t=e();return(0,r.jsx)(n,{title:t(`always_applies_to_every_folder`),children:t(`global`)})}export{i as t};

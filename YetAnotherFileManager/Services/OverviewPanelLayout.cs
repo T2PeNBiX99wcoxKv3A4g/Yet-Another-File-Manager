@@ -11,11 +11,11 @@ internal static class OverviewPanelLayout
 {
     /// <summary>Every panel kind this version knows, stored as the catalog snapshot.</summary>
     internal static readonly IReadOnlyList<string> KnownKinds =
-        ["quick", "recent", "frequent", "drives", "folder", "share", "favorites", "network", "cloud", "wsl"];
+        ["quick", "recent", "frequent", "drives", "folder", "share", "favorites", "network", "cloud", "wsl", "ssh"];
 
     /// <summary>The panels a fresh layout includes, in their default order.</summary>
     internal static readonly IReadOnlyList<string> DefaultKinds =
-        ["quick", "frequent", "recent", "drives", "network", "cloud", "wsl", "share", "favorites"];
+        ["quick", "frequent", "recent", "drives", "network", "cloud", "wsl", "ssh", "share", "favorites"];
 
     /// <summary>
     ///     The kinds older builds knew before the catalog field existed. Anything new compared with

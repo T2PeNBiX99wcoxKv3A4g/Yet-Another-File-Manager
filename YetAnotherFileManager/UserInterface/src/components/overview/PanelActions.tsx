@@ -1,6 +1,9 @@
+import {useState} from "react";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {clearFrequent, clearRecent} from "../../api/files";
+import type {SshConnection} from "../../api/settings";
 import type {Panel} from "../../panels/types";
+import {SshConnectionDialog} from "../SshConnectionDialog";
 import {useOverviewPanel} from "./context";
 import {Ghost} from "./styles";
 
@@ -40,5 +43,33 @@ export function FolderActions({panel}: {panel: Panel}) {
                title={t("open_folder")} type="button">
             {t("open")}
         </Ghost>
+    );
+}
+
+export function SshActions() {
+    const t = useTranslation();
+    const {settings, save} = useOverviewPanel();
+    const [open, setOpen] = useState(false);
+
+    const add = async (connection: SshConnection) => {
+        if (!settings)
+            return;
+        await save({sshConnections: [...(settings.sshConnections ?? []), connection]});
+        setOpen(false);
+    };
+
+    return (
+        <>
+            <Ghost onClick={() => setOpen(true)} title={t("add_connection")} type="button">
+                {t("add_connection")}
+            </Ghost>
+            {open && (
+                <SshConnectionDialog
+                    connection={null}
+                    onCancel={() => setOpen(false)}
+                    onSave={add}
+                />
+            )}
+        </>
     );
 }

@@ -687,6 +687,14 @@
         "type": "string"
       },
       "description": "Panel kinds known to the version that last saved the overview layout."
+    },
+    "sshConnections": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {},
+      "description": "Saved SSH/SFTP connections; passwords and passphrases are never stored."
     }
   },
   "additionalProperties": false

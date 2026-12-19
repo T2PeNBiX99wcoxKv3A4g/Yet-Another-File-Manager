@@ -960,6 +960,58 @@ internal sealed record ShareAccessPasswordRequest(string? Password);
 /// </summary>
 internal sealed record ShareAccessPasswordPayload(bool HasPassword);
 
+// ---- ssh ------------------------------------------------------------------------------------
+
+/// <summary>
+///     Payload for <c>ssh.connect</c>. Secrets are optional and live only in this request; the
+///     reply never echoes them.
+/// </summary>
+internal sealed record SshConnectRequest(
+    string? ConnectionId,
+    string? Password = null,
+    string? Passphrase = null,
+    bool TrustHostKey = false,
+    string? HostKeyFingerprint = null);
+
+/// <summary>
+///     Body for <c>ssh.connect</c>: the opened location, or a structured reason the caller can
+///     act on (ask for a secret, confirm a host key, show an error).
+/// </summary>
+internal sealed record SshConnectPayload(
+    bool Ok,
+    string? ConnectionId = null,
+    string? Location = null,
+    string? Error = null,
+    string? ErrorCode = null,
+    string? HostKeyAlgorithm = null,
+    string? HostKeyFingerprint = null,
+    string? ExpectedHostKeyFingerprint = null);
+
+/// <summary>Body for <c>ssh.status</c> and the pushed <c>ssh.changed</c> event.</summary>
+internal sealed record SshStatusPayload(IReadOnlyList<SshConnectionStatus> Connections);
+
+/// <summary>Payload for <c>ssh.disconnect</c> and <c>ssh.hostkey.forget</c>.</summary>
+internal sealed record SshConnectionIdRequest(string ConnectionId);
+
+/// <summary>Payload for <c>ssh.browse</c>: the connection and the absolute SFTP folder.</summary>
+internal sealed record SshBrowseRequest(string ConnectionId, string? Path = null, int Since = 0);
+
+/// <summary>Body for <c>ssh.browse</c>: one remote folder, with locations rewritten to yafm://ssh.</summary>
+internal sealed record SshBrowsePayload(
+    bool Ok,
+    string? Location = null,
+    string? Parent = null,
+    IReadOnlyList<FileEntry>? Entries = null,
+    int Signature = 0,
+    bool Unchanged = false,
+    string? Error = null);
+
+/// <summary>Payload for <c>ssh.download</c>: a remote file inside the connection.</summary>
+internal sealed record SshDownloadRequest(string ConnectionId, string Path);
+
+/// <summary>Body for <c>ssh.download</c>: the local cached copy, or why it failed.</summary>
+internal sealed record SshDownloadPayload(bool Ok, string? LocalPath = null, string? Error = null);
+
 /// <summary>Asks for the payloads the host queued behind a ping, after the given sequence.</summary>
 internal sealed record PingPageRequest(string? Type, long Since);
 

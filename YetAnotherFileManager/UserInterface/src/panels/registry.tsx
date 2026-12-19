@@ -18,7 +18,8 @@ import {QuickPanel} from "../components/overview/bodies/QuickPanel";
 import {RecentPanel} from "../components/overview/bodies/RecentPanel";
 import {SharePanel} from "../components/overview/bodies/SharePanel";
 import {StorageLocationsPanel} from "../components/overview/bodies/StorageLocationsPanel";
-import {FrequentActions, FolderActions, RecentActions} from "../components/overview/PanelActions";
+import {SshPanel} from "../components/overview/bodies/SshPanel";
+import {FrequentActions, FolderActions, RecentActions, SshActions} from "../components/overview/PanelActions";
 import {DrivesSidebarPanel} from "../components/sidebar/bodies/DrivesSidebarPanel";
 import {FavoritesSidebarPanel} from "../components/sidebar/bodies/FavoritesSidebarPanel";
 import {FolderSidebarPanel} from "../components/sidebar/bodies/FolderSidebarPanel";
@@ -27,6 +28,7 @@ import {QuickSidebarPanel} from "../components/sidebar/bodies/QuickSidebarPanel"
 import {RecentSidebarPanel} from "../components/sidebar/bodies/RecentSidebarPanel";
 import {ShareSidebarPanel} from "../components/sidebar/bodies/ShareSidebarPanel";
 import {StorageLocationsSidebarPanel} from "../components/sidebar/bodies/StorageLocationsSidebarPanel";
+import {SshSidebarPanel} from "../components/sidebar/bodies/SshSidebarPanel";
 import {
     AddablePanelKinds,
     DefaultPanels,
@@ -110,6 +112,12 @@ const Components: Record<PanelKind, PanelComponents> = {
         icon: TerminalIcon,
         overviewBody: StorageLocationsPanel,
         sidebarBody: StorageLocationsSidebarPanel,
+    },
+    ssh: {
+        icon: TerminalIcon,
+        overviewBody: SshPanel,
+        overviewActions: SshActions,
+        sidebarBody: SshSidebarPanel,
     },
 };
 
