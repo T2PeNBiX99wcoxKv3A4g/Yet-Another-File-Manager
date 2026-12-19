@@ -3454,10 +3454,11 @@ export default function App() {
     }, [includeLinks, refreshAll]);
 
     /** Applies a view change to one directory. Columns are handled separately. */
-    const changeViewFor = useCallback((id: string, change: Partial<DirectoryView>) => {
+    const changeViewFor = useCallback((id: string, change: Partial<DirectoryView>,
+                                       saveImmediately = false): Promise<void> => {
         const {tabs} = stateRef.current;
         const tab = tabs.find((item) => item.id === id);
-        if (!tab || kindOf(tab) !== "files") return;
+        if (!tab || kindOf(tab) !== "files") return Promise.resolve();
 
         const folder = folderOf(tab);
         const defaults = settingsRef.current?.defaultView ?? defaultViewSettings();
@@ -3473,11 +3474,18 @@ export default function App() {
         patch(id, () => ({view: next}));
 
         // Dragging the size slider would otherwise write the database on every pixel.
-        if (viewSave.current !== null) window.clearTimeout(viewSave.current);
+        if (viewSave.current !== null) {
+            window.clearTimeout(viewSave.current);
+            viewSave.current = null;
+        }
+        if (saveImmediately)
+            return saveDirectoryView(folder, next).then(() => undefined);
+
         viewSave.current = window.setTimeout(() => {
             viewSave.current = null;
             void saveDirectoryView(folder, next);
         }, 250);
+        return Promise.resolve();
     }, [patch]);
 
     /** The focused pane's view; the split panes keep their own mode and sizes. */
@@ -3605,14 +3613,14 @@ export default function App() {
         if (!tab) return;
 
         const current = resolveView(tab, settingsRef.current?.defaultView ?? defaultViewSettings());
-        changeViewFor(id, {
+        // Only the loaded pages are on screen, so sorting them would leave the rest in the old
+        // order: the folder is read again from the first page with the new column. The view has
+        // to reach the host before that read, or the read answers with the previous order and
+        // resets the tab's view; the first click would look like it did nothing.
+        void changeViewFor(id, {
             sort: column,
             sortDescending: current.sort === column ? !current.sortDescending : false,
-        });
-
-        // Only the loaded pages are on screen, so sorting them would leave the rest in the old
-        // order: the folder is read again from the first page with the new column.
-        void load(id, folderOf(tab), true);
+        }, true).catch(() => undefined).then(() => load(id, folderOf(tab), true));
     }, [changeViewFor, load]);
 
     /**

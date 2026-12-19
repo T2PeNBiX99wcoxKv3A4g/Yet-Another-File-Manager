@@ -117,6 +117,8 @@ html.backdrop-blur {
 html.tray-window.tray-blur {
   --panel-alpha: 0.62;
   --panel-blur: none;
+  /* Windows 11's DWM rounds the acrylic window at this radius. */
+  --radius-lg: 8px;
 }
 
 html:lang(zh-TW) {
