@@ -3402,7 +3402,11 @@ export default function App() {
         let alive = true;
 
         const poll = async () => {
-            if (!document.hasFocus() || document.hidden) return;
+            // The tray window can hold focus while the main window does not, so the clipboard
+            // mirror has to keep polling whenever the tray is visible instead of only while the
+            // main page itself is focused. A clipboard that now carries text or an image has no
+            // file list and clears the tray's clipboard section on the next poll.
+            if (document.hidden || (!document.hasFocus() && !trayVisibleRef.current)) return;
 
             try {
                 const files = await getClipboardFiles();
