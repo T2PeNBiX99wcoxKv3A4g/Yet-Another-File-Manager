@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.95.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.94.2..v0.95.0) - 2026-12-19
+
+### ⛰️  Features
+
+- *(overview)* Unify panel registry and migrate new defaults - ([bba605a](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/bba605ab22e0bcef23acbbee1998c49f56c152b5))
+- *(ssh)* Add system OpenSSH client option - ([5a7c863](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/5a7c863b34824326af7c33de96aac33006bc81d6))
+- *(ssh)* Add direct SFTP connections and panel - ([ad4db64](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/ad4db64a38095ab5832035e5247b8f4c1f815986))
+- *(ssh,files)* Add managed SSH keys, concise titles, and Windows dotfile hiding - ([a4de512](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/a4de51258a3444804a3caddec80284c043fe7b6e))
+- *(storage)* Expand cloud folders and GVfs network mounts - ([495cf89](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/495cf894099f2e839b78baf8aef43c362a14eec8))
+- *(storage)* Discover network, cloud and WSL locations - ([019ca6a](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/019ca6a22835141c39951d952a31f519feef028c))
+
+### 🐛 Bug Fixes
+
+- *(history,ssh)* Include files in recent and frequent and clarify key prompts - ([708852f](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/708852f973febd10ef4c1eaea95a1064c7e7f644))
+- *(ssh)* Use a dash between connection name and folder in titles - ([c45cc57](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/c45cc57dbc3cd987499ba08eb3d08c17288412de))
+- *(ssh)* Preserve key connections and share passphrase cache by path - ([a5d1116](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/a5d11169758a64e78d02592210f3dbdb3ffb45a4))
+- *(ui)* Align overview panel rows - ([660fd21](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/660fd21307d8eb218713dd6a7b1fd8d98cf062d3))
+- *(ui)* Remove frame around the web share logo - ([90638f1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/90638f164bd9de39fea3c44481707c1cb842e295))
+- *(wsl)* Guard unavailable WSL paths and make the panel Windows-only - ([2540f69](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/2540f69b95f50033b56cfe0c1aa7127c33e40ae0))
+
+### 📚 Documentation
+
+- Refresh README screenshots - ([cfd7564](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/cfd7564813418b366989a9ecab56efd831966e95))
+- Refresh README screenshots - ([810f522](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/810f522baa75559e1e66b2fc7ec601d1033e357a))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([2a898d9](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/2a898d91c6a3ea4205a4c4067f91239b8cf7a22c))
+
+
 ## [0.94.2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.94.1..v0.94.2) - 2026-12-18
 
 ### 🐛 Bug Fixes
