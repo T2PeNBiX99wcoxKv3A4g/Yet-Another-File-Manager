@@ -76,6 +76,7 @@ pub enum Format {
     Vpk,
     UnityBundle,
     UnrealPak,
+    ChromiumPak,
     GameMaker,
     IoStore,
     Rpf,
@@ -226,6 +227,7 @@ impl Format {
             Format::Vpk => "vpk",
             Format::UnityBundle => "unity-bundle",
             Format::UnrealPak => "unreal-pak",
+            Format::ChromiumPak => "chromium-pak",
             Format::GameMaker => "gamemaker",
             Format::IoStore => "iostore",
             Format::Rpf => "rpf",
@@ -480,6 +482,7 @@ fn signature(path: &Path, head: &[u8]) -> Option<Format> {
 
     for found in [
         crate::container::rockstar_img::signature(path, head),
+        crate::container::chromium_pak::signature(path, head),
         crate::container::unreal_pak::signature(path, head),
         crate::container::iostore::signature(path, head),
         crate::container::rpf::signature(path, head),

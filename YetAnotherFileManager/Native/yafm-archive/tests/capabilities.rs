@@ -32,6 +32,7 @@ fn a_zip_is_readable_writable_and_drainable() {
     assert!(Format::Zip.supports_encoding());
     assert_eq!("rockstar-img", Format::RockstarImg.id());
     assert_eq!("unreal-pak", Format::UnrealPak.id());
+    assert_eq!("chromium-pak", Format::ChromiumPak.id());
     assert_eq!("gamemaker", Format::GameMaker.id());
 }
 
@@ -188,6 +189,7 @@ fn game_formats_claim_encoding_only_where_the_reader_honours_codepage() {
         Format::Vpk,
         Format::UnityBundle,
         Format::UnrealPak,
+        Format::ChromiumPak,
         Format::GameMaker,
         Format::IoStore,
         Format::Bsa,

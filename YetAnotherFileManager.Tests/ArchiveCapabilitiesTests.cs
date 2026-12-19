@@ -178,6 +178,52 @@ public sealed class ArchiveCapabilitiesTests : IDisposable
     }
 
     [Fact]
+    public void A_chromium_data_pack_pak_is_recognised_listed_and_extracted()
+    {
+        var png = new byte[] { 0x89, (byte)'P', (byte)'N', (byte)'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3 };
+        var text = Encoding.UTF8.GetBytes("hello data pack");
+        var archive = Path.Combine(_root, "resources.pak");
+        const int dataStart = 12 + 3 * 6;
+
+        using (var stream = File.Create(archive))
+        using (var writer = new BinaryWriter(stream))
+        {
+            writer.Write(5u);
+            writer.Write((byte)1);
+            writer.Write(new byte[3]);
+            writer.Write((ushort)2);
+            writer.Write((ushort)0);
+            writer.Write((ushort)163);
+            writer.Write((uint)dataStart);
+            writer.Write((ushort)200);
+            writer.Write((uint)(dataStart + png.Length));
+            writer.Write((ushort)0);
+            writer.Write((uint)(dataStart + png.Length + text.Length));
+            writer.Write(png);
+            writer.Write(text);
+        }
+
+        var capabilities = Archives.Describe(archive);
+        Assert.True(capabilities.IsArchive);
+        Assert.Equal("chromium-pak", capabilities.Format);
+        Assert.False(capabilities.Writable);
+        Assert.False(capabilities.SupportsEncoding);
+        Assert.True(capabilities.SupportsExtraction);
+        Assert.False(capabilities.SupportsInPlace);
+
+        var listing = Archives.List(archive, "");
+        Assert.Equal(capabilities, listing.Archive);
+        Assert.Equal(["resource-00163.png", "resource-00200.txt"],
+            listing.Entries.Select(entry => entry.Name));
+        Assert.Equal(png.Length, listing.Entries[0].Size);
+
+        var icon = Archives.ExtractEntry(Archives.VirtualPath(archive, "", "resource-00163.png"));
+        Assert.Equal(png, File.ReadAllBytes(icon));
+        var note = Archives.ExtractEntry(Archives.VirtualPath(archive, "", "resource-00200.txt"));
+        Assert.Equal(text, File.ReadAllBytes(note));
+    }
+
+    [Fact]
     public void A_split_set_is_read_only_and_never_drained()
     {
         var archive = Zip();
