@@ -450,6 +450,10 @@ import{$ as e,Ct as t,D as n,Dt as r,F as i,H as a,Tt as o,_n as s,a as c,bn as 
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+    /* Headers without a trailing action are shorter than one with a clear/open button, which
+       would move their panel bodies a few pixels up. Keep every head one height so each row's
+       panel cards start on the same line. */
+    min-height: 26px;
 `,ln=m.div`
     display: flex;
     align-items: center;

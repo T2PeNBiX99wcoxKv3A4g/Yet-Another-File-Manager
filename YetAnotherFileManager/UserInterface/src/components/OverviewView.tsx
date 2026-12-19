@@ -841,6 +841,10 @@ const Head = styled.div`
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+    /* Headers without a trailing action are shorter than one with a clear/open button, which
+       would move their panel bodies a few pixels up. Keep every head one height so each row's
+       panel cards start on the same line. */
+    min-height: 26px;
 `;
 
 const HeadStart = styled.div`
