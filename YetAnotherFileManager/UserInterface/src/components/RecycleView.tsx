@@ -982,6 +982,16 @@ export function RecycleView({
         <Page ref={root} onContextMenu={(event) => openMenu(event)}>
             {toolbarSlot && createPortal(
                 <>
+                    {selectionMenu.available && (
+                        <ToolbarButton
+                            onClick={(event) => selectionMenu.open(event.clientX, event.clientY)}
+                            title={t("selection_menu")}
+                            type="button"
+                        >
+                            <MenuIcon size={16}/>
+                        </ToolbarButton>
+                    )}
+
                     <ToolbarSeparator/>
                     <ViewPicker>
                         <SelectMenu
@@ -1032,16 +1042,6 @@ export function RecycleView({
                     >
                         <TrashIcon size={16}/>
                     </DangerButton>
-
-                    {selectionMenu.available && (
-                        <ToolbarButton
-                            onClick={(event) => selectionMenu.open(event.clientX, event.clientY)}
-                            title={t("selection_menu")}
-                            type="button"
-                        >
-                            <MenuIcon size={16}/>
-                        </ToolbarButton>
-                    )}
 
                     {view === "orphans"
                         ? isWindows && (
