@@ -1019,3 +1019,29 @@ internal sealed record PingPageItem(long Seq, string Json);
 
 /// <summary>Body for <c>app.ping.pending</c>: the queue's newest sequence and the payloads after the asked one.</summary>
 internal sealed record PingPagePayload(long Version, IReadOnlyList<PingPageItem> Items);
+
+/// <summary>One entry the main window shows in its separate file tray window.</summary>
+internal sealed record TrayItemPayload(string Path, string Name, bool IsDirectory);
+
+/// <summary>The state the main window mirrors to the file tray window.</summary>
+internal sealed record TrayStatePayload(
+    IReadOnlyList<TrayItemPayload> Items,
+    IReadOnlyList<TrayItemPayload> ClipboardItems,
+    bool ClipboardMove,
+    string CurrentDirectory);
+
+/// <summary>Payload for <c>tray.sync</c>: whether the tray is wanted and what it shows.</summary>
+internal sealed record TraySyncRequest(bool Visible, TrayStatePayload State);
+
+/// <summary>Action the file tray window sends back for the main window to carry out.</summary>
+internal sealed record TrayActionPayload(
+    string Type,
+    IReadOnlyList<string>? Paths = null,
+    string? Target = null,
+    bool Move = true);
+
+/// <summary>Payload for <c>tray.resize</c>: the content height the tray panel needs.</summary>
+internal sealed record TrayResizeRequest(int Height);
+
+/// <summary>Where the user left the floating tray window, stored in the UI state.</summary>
+internal sealed record TrayWindowPosition(int X, int Y);

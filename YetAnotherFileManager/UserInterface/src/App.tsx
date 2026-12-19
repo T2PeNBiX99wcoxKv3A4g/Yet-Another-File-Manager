@@ -85,7 +85,8 @@ import {BackgroundTasksButton} from "./components/BackgroundTasksButton";
 import {ContextMenu, type ContextMenuItem} from "./components/ContextMenu";
 import {folderName, LocationGlyph} from "./components/LocationGlyph";
 import {type PreviewInfo, PreviewPane} from "./components/PreviewPane";
-import {FileTray, isPathDrag, type TrayItem} from "./components/FileTray";
+import {isPathDrag, type TrayItem} from "./components/FileTray";
+import {syncTrayWindow, type TrayAction} from "./api/tray";
 import {type ArchiveExtractOptions, FileMenu} from "./components/FileMenu";
 import {CompressDialog} from "./components/CompressDialog";
 import {ExtractDialog} from "./components/ExtractDialog";
@@ -185,7 +186,7 @@ import {
 } from "./utils/format";
 import {applyTheme, normalizeThemeMode} from "./theme";
 import {applyFonts} from "./fonts";
-import {readStoredJson, readStoredNumber, writeStoredJson, writeStoredNumber} from "./storage";
+import {readStoredNumber, writeStoredNumber} from "./storage";
 import {
     readRecycleColumns,
     readRecycleGridSize,
@@ -434,14 +435,6 @@ function focusedTabIdOf(state: { tabs: Tab[]; activeId: string; activePane: "pri
 
     const pane = state.tabs.find((tab) => tab.id === active.splitWith);
     return pane?.id ?? state.activeId;
-}
-
-/** The tray is fixed-position, so a saved spot from a larger window still has to stay reachable. */
-function clampTrayPosition(position: { x: number; y: number }): { x: number; y: number } {
-    return {
-        x: Math.max(0, Math.min(position.x, window.innerWidth - 320)),
-        y: Math.max(38, Math.min(position.y, window.innerHeight - 100)),
-    };
 }
 
 /** The directory's own mode/size/sort sit on top of the window-wide defaults; columns are global. */
@@ -945,24 +938,28 @@ export default function App() {
         resolve: (allowed: boolean) => void;
     } | null>(null);
     const protectedDeleteId = useRef(0);
-    const [trayPosition, setTrayPosition] = useState<{ x: number; y: number }>(() => {
-        const saved = readStoredJson<{ x?: number; y?: number }>("yafm.tray.position");
 
-        if (typeof saved?.x === "number" && typeof saved?.y === "number")
-            return clampTrayPosition({x: saved.x, y: saved.y});
-
-        return clampTrayPosition({x: Math.max(20, window.innerWidth - 340), y: 110});
-    });
-
-    /** Opens the tray where it can actually be reached, even after the window shrank. */
+    /** Opens the floating tray window, which owns its own native frame and remembers its place. */
     const showTray = useCallback(() => {
-        setTrayPosition((current) => clampTrayPosition(current));
         setTrayVisible(true);
     }, []);
 
     const active = tabs.find((tab) => tab.id === activeId) ?? tabs[0];
     const kind = kindOf(active);
     const location = locationOf(active);
+
+    // The tray is its own native window; mirror what it shows and whether it should be visible.
+    useEffect(() => {
+        if (!Native.available)
+            return;
+
+        void syncTrayWindow(trayVisible, {
+            items: trayItems,
+            clipboardItems,
+            clipboardMove,
+            currentDirectory: kind === "files" ? location : "",
+        }).catch(() => undefined);
+    }, [trayVisible, trayItems, clipboardItems, clipboardMove, kind, location]);
     const activeFolder = folderOf(active);
     const activeParent = kind === "files" ? active.listing?.parent ?? parentLocation(activeFolder) : null;
     const secondary = active.splitWith
@@ -3207,14 +3204,6 @@ export default function App() {
         };
     }, [showTray, settings?.trayAutoShow]);
 
-    // Keep the floating tray inside the window when it is resized.
-    useEffect(() => {
-        const onResize = () => setTrayPosition((current) => clampTrayPosition(current));
-
-        window.addEventListener("resize", onResize);
-        return () => window.removeEventListener("resize", onResize);
-    }, []);
-
     /** Drops tray entries that were moved away by a paste, so a cut does not leave stale rows. */
     const pruneTray = useCallback(async () => {
         const items = trayRef.current;
@@ -3238,14 +3227,6 @@ export default function App() {
         setVisibilityVersion((version) => version + 1);
         refreshAll();
     }, [pruneTray, refreshAll]);
-
-    const moveTray = useCallback((position: { x: number; y: number }) => {
-        setTrayPosition(clampTrayPosition(position));
-    }, []);
-
-    const commitTrayPosition = useCallback((position: { x: number; y: number }) => {
-        writeStoredJson("yafm.tray.position", clampTrayPosition(position));
-    }, []);
 
     const toggleTray = useCallback(() => {
         trayAutoShown.current = false;
@@ -3292,6 +3273,46 @@ export default function App() {
             });
         }
     }, [refreshAll, refreshClipboard, removeTrayItems]);
+
+    // The tray window sends its button and drop actions here, where the tray state and the
+    // listing operations live, so both windows stay in step.
+    useEffect(() => {
+        if (!Native.available)
+            return;
+
+        return onPing<TrayAction>("tray.action", (action) => {
+            switch (action.type) {
+                case "close":
+                    trayAutoShown.current = false;
+                    setTrayVisible(false);
+                    break;
+                case "add":
+                    void addTrayPaths(action.paths ?? []);
+                    break;
+                case "remove":
+                    removeTrayItems(action.paths ?? []);
+                    break;
+                case "clear":
+                    clearTrayItems();
+                    break;
+                case "copy":
+                    void copyTrayToClipboard(action.paths ?? []);
+                    break;
+                case "drag-active":
+                    // The pointer reached this separate window, so the auto-shown tray must not
+                    // close merely because the drag left the main window for it.
+                    trayAutoShown.current = false;
+                    break;
+                case "transfer": {
+                    const paths = action.paths ?? [];
+                    const target = action.target ?? "";
+                    if (paths.length > 0 && target)
+                        void transferTo(paths, target, action.move !== false);
+                    break;
+                }
+            }
+        });
+    }, [addTrayPaths, removeTrayItems, clearTrayItems, copyTrayToClipboard, transferTo]);
 
     useEffect(() => {
         if (!Native.available) return;
@@ -5813,23 +5834,6 @@ export default function App() {
                         </StatusDock>
                     </Main>
                 </Body>
-
-                <FileTray
-                    clipboardItems={clipboardItems}
-                    clipboardMove={clipboardMove}
-                    currentDirectory={kind === "files" ? location : ""}
-                    items={trayItems}
-                    onAdd={(paths) => void addTrayPaths(paths)}
-                    onClear={clearTrayItems}
-                    onClose={() => setTrayVisible(false)}
-                    onCopyToClipboard={(paths) => void copyTrayToClipboard(paths)}
-                    onPosition={moveTray}
-                    onPositionCommit={commitTrayPosition}
-                    onRemove={removeTrayItems}
-                    onTransfer={transferTo}
-                    position={trayPosition}
-                    visible={trayVisible}
-                />
 
                 {createMenu && (
                     <FileMenu

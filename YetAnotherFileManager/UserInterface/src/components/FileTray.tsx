@@ -1,4 +1,4 @@
-import {type DragEvent, type PointerEvent as ReactPointerEvent, useEffect, useMemo, useRef, useState} from "react";
+import {type DragEvent, useEffect, useMemo, useRef, useState} from "react";
 import styled from "styled-components";
 import {PathIcon} from "./PathIcon";
 import {CheckIcon, CrossIcon, PackageIcon} from "./Icons";
@@ -6,7 +6,7 @@ import {elevatedPanel} from "../ui/panel";
 import {MetaTag} from "../ui/atoms";
 import {popInStyle} from "../ui/motion";
 import {parentPath, pathSeparator} from "../utils/format";
-import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
+import {useTranslation, useWindowDrag} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 /** One entry the tray holds; it can come from an in-app copy, a cut, or the system clipboard. */
 export interface TrayItem {
@@ -22,12 +22,7 @@ interface FileTrayProps {
     clipboardItems: TrayItem[];
     /** True when the clipboard entries were cut rather than copied. */
     clipboardMove: boolean;
-    visible: boolean;
-    position: { x: number; y: number };
     currentDirectory: string;
-    onPosition: (position: { x: number; y: number }) => void;
-    /** Called once the drag ends, so the stored position is written once instead of per move. */
-    onPositionCommit?: (position: { x: number; y: number }) => void;
     onAdd: (paths: string[]) => void;
     onRemove: (paths: string[]) => void;
     onClear: () => void;
@@ -35,6 +30,8 @@ interface FileTrayProps {
     /** Writes the selected tray entries to the system clipboard. */
     onCopyToClipboard: (paths: string[]) => void;
     onTransfer: (paths: string[], target: string, move: boolean) => void;
+    /** Called when a path drag reaches the tray, so an auto-shown tray stays open for the drop. */
+    onDragActive?: () => void;
 }
 
 const DragType = "application/x-yafm-paths";
@@ -150,24 +147,19 @@ export function FileTray({
                              items,
                              clipboardItems,
                              clipboardMove,
-                             visible,
-                             position,
                              currentDirectory,
-                             onPosition,
-                             onPositionCommit,
                              onAdd,
                              onRemove,
                              onClear,
                              onClose,
                              onCopyToClipboard,
                              onTransfer,
+                             onDragActive,
                          }: FileTrayProps) {
     const t = useTranslation();
+    const drag = useWindowDrag();
     const [selected, setSelected] = useState<Set<string>>(() => new Set());
-    const [dragging, setDragging] = useState(false);
-    const dragStart = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
-    const moveFrame = useRef(0);
-    const latestMove = useRef<{ x: number; y: number } | null>(null);
+    const dragActiveSent = useRef(false);
     const selectedItems = useMemo(
         () => items.filter((item) => selected.has(item.path)),
         [items, selected]
@@ -181,8 +173,6 @@ export function FileTray({
     // The panel can appear during a drag; hit-testing then misses it. A window listener over the
     // same rectangle keeps the tray a reliable drop target.
     useEffect(() => {
-        if (!visible) return;
-
         const inside = (x: number, y: number) => {
             const rect = panelRef.current?.getBoundingClientRect();
             return rect !== undefined && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
@@ -194,8 +184,17 @@ export function FileTray({
 
             event.preventDefault();
             transfer.dropEffect = "copy";
+
+            if (!dragActiveSent.current) {
+                dragActiveSent.current = true;
+                onDragActive?.();
+            }
+        };
+        const resetDrag = () => {
+            dragActiveSent.current = false;
         };
         const drop = (event: globalThis.DragEvent) => {
+            resetDrag();
             if (event.defaultPrevented || !inside(event.clientX, event.clientY)) return;
 
             const {paths} = readDraggedPaths(event);
@@ -207,20 +206,22 @@ export function FileTray({
 
         window.addEventListener("dragover", over, true);
         window.addEventListener("drop", drop, true);
+        window.addEventListener("dragend", resetDrag, true);
         return () => {
             window.removeEventListener("dragover", over, true);
             window.removeEventListener("drop", drop, true);
+            window.removeEventListener("dragend", resetDrag, true);
         };
-    }, [visible, onAdd]);
+    }, [onAdd, onDragActive]);
 
-    useEffect(() => () => {
-        if (moveFrame.current !== 0) cancelAnimationFrame(moveFrame.current);
-        moveFrame.current = 0;
-        latestMove.current = null;
-    }, []);
-
-    if (!visible)
-        return null;
+    // Drop selected paths that the tray or the clipboard no longer lists.
+    useEffect(() => {
+        setSelected((current) => {
+            const known = new Set([...items, ...clipboardItems].map((item) => item.path));
+            const next = new Set([...current].filter((path) => known.has(path)));
+            return next.size === current.size ? current : next;
+        });
+    }, [items, clipboardItems]);
 
     const allPaths = new Set([...items, ...clipboardItems].map((item) => item.path));
     const allSelected = allPaths.size > 0 && [...allPaths].every((path) => selected.has(path));
@@ -236,51 +237,6 @@ export function FileTray({
 
     const toggleAll = () => {
         setSelected(allSelected ? new Set() : allPaths);
-    };
-
-    const startDrag = (event: ReactPointerEvent) => {
-        dragStart.current = {
-            x: event.clientX,
-            y: event.clientY,
-            left: position.x,
-            top: position.y
-        };
-        event.currentTarget.setPointerCapture(event.pointerId);
-        setDragging(true);
-    };
-
-    const movePanel = (event: ReactPointerEvent) => {
-        const start = dragStart.current;
-        if (!start) return;
-
-        const x = Math.max(0, Math.min(window.innerWidth - 120, start.left + event.clientX - start.x));
-        const y = Math.max(38, Math.min(window.innerHeight - 80, start.top + event.clientY - start.y));
-        latestMove.current = {x, y};
-
-        if (moveFrame.current === 0)
-            moveFrame.current = requestAnimationFrame(() => {
-                moveFrame.current = 0;
-                if (latestMove.current) onPosition(latestMove.current);
-            });
-    };
-
-    const endDrag = (event: ReactPointerEvent) => {
-        if (!dragStart.current) return;
-
-        dragStart.current = null;
-        if (moveFrame.current !== 0) {
-            cancelAnimationFrame(moveFrame.current);
-            moveFrame.current = 0;
-        }
-        if (latestMove.current) {
-            const finished = latestMove.current;
-            latestMove.current = null;
-            onPosition(finished);
-            onPositionCommit?.(finished);
-        }
-
-        setDragging(false);
-        event.currentTarget.releasePointerCapture(event.pointerId);
     };
 
     const removeSelected = () => {
@@ -373,10 +329,8 @@ export function FileTray({
 
     return (
         <Panel
-            $dragging={dragging}
             data-tray="true"
             ref={panelRef}
-            style={{left: position.x, top: position.y}}
             onDragEnter={acceptDrag}
             onDragOver={acceptDrag}
             onDrop={(event) => {
@@ -387,13 +341,13 @@ export function FileTray({
                 }
             }}
         >
-            <Head onPointerDown={startDrag} onPointerMove={movePanel} onPointerUp={endDrag}>
+            <Head onMouseDown={drag.onMouseDown}>
                 <Title>
                     <PackageIcon size={12}/>
                     {t("tray")}
                     <MetaTag filled padding="0 5px" tone="count">{total}</MetaTag>
                 </Title>
-                <HeadActions onPointerDown={(event) => event.stopPropagation()}>
+                <HeadActions onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
                     <SmallButton onClick={toggleAll} title={allSelected ? t("select_none") : t("select_all")}
                                  type="button">
                         {allSelected ? t("none") : t("all")}
@@ -458,9 +412,8 @@ export function FileTray({
     );
 }
 
-const Panel = styled.div<{ $dragging: boolean }>`
-    position: fixed;
-    z-index: 55;
+const Panel = styled.div`
+    position: relative;
     display: flex;
     flex-direction: column;
     width: 300px;
@@ -469,8 +422,6 @@ const Panel = styled.div<{ $dragging: boolean }>`
     ${popInStyle}
     overflow: hidden;
     user-select: none;
-    cursor: ${({$dragging}) => $dragging ? "grabbing" : "default"};
-    transition: box-shadow 160ms ease;
 `;
 
 const Head = styled.div`

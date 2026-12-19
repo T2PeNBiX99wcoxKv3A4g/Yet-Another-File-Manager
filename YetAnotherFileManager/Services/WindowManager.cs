@@ -16,9 +16,9 @@ using YetAnotherFileManager.Messaging;
 namespace YetAnotherFileManager.Services;
 
 /// <summary>
-///     Owns the Photino window and the message loop: creation, hiding to the tray and bringing it
-///     back. The interface runs in one window for now; extra windows (a preview pane, a properties
-///     sheet) can follow the same pattern later.
+///     Owns the main Photino window and the message loop: creation, hiding to the tray and bringing
+///     it back. Transient windows (the picker, the floating file tray and the share prompt) are
+///     secondary windows of the same process.
 /// </summary>
 [Singleton]
 internal partial class WindowManager
@@ -223,6 +223,10 @@ internal partial class WindowManager
 
     /// <summary>The native window, for a child window such as the share approval prompt.</summary>
     internal PhotinoWindow? MainWindow => _mainWindow;
+
+    /// <summary>The shared browser profile both the main page and the floating file tray use.</summary>
+    internal string MainWebViewPath =>
+        _mainWebViewPath ?? WebViewCache.Prepare(Constants.DataDirectory, AppInfoService.BuildToken);
 
     /// <summary>
     ///     Runs when the interface reports <c>app.ready</c>: the window commands and the events the
@@ -471,6 +475,7 @@ internal partial class WindowManager
     private void OnMainMinimized()
     {
         _mainMinimized = true;
+        TrayWindowService.Instance.SuspendForMain();
 
         if (SettingsService.Instance.Current.ReducesUsageInBackground && !_mainHidden)
         {
@@ -493,6 +498,7 @@ internal partial class WindowManager
             RunOnMainWindow(() => Try.Run(() => _pageSuspension?.Shown()));
         }
 
+        TrayWindowService.Instance.ResumeForMain();
         UpdateActivity();
     }
 
@@ -892,7 +898,11 @@ internal partial class WindowManager
         Log.Information("Hiding the main window");
         _mainHidden = true;
         _minimizeSuspended = false;
-        RunOnMainWindow(() => Hide(_mainWindow!));
+        RunOnMainWindow(() =>
+        {
+            Hide(_mainWindow!);
+            TrayWindowService.Instance.SuspendForMain();
+        });
         _pageSuspension?.Hidden();
         UpdateActivity();
 
@@ -978,6 +988,7 @@ internal partial class WindowManager
             _mainMinimized = false;
             _minimizeSuspended = false;
             Hide(window);
+            TrayWindowService.Instance.SuspendForMain();
             _pageSuspension?.Hidden();
             UpdateActivity();
         });
@@ -1241,6 +1252,7 @@ internal partial class WindowManager
             }
 
             UpdateActivity();
+            TrayWindowService.Instance.ResumeForMain();
         }
 
         if (OperatingSystem.IsWindows())

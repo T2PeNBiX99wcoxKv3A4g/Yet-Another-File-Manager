@@ -186,6 +186,16 @@ body {
   height: 100%;
 }
 
+// The floating tray window is transparent around its rounded panel; the host clears the native
+// surface before loading, and this keeps the page's own layers transparent as well.
+html.tray-window,
+html.tray-window body,
+html.tray-window #root {
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+}
+
 ::selection {
   // The accent itself marks selected text; --selection-ink is the readable foreground computed
   // for that accent, so a light accent still leaves the characters visible.

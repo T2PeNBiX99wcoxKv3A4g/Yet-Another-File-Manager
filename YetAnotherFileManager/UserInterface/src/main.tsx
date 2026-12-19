@@ -57,11 +57,20 @@ loadStoredState();
 const rootElement = document.getElementById("root");
 const parameters = new URLSearchParams(window.location.search);
 const pickMode = parameters.get("picker");
+const trayMode = parameters.get("tray") === "1";
+
+if (trayMode)
+    document.documentElement.classList.add("tray-window");
 
 // A picker is a separate window with its own pages; a normal launch must not carry it, nor the
 // overview and gallery it pulls in.
 const PickerWindow = pickMode === "folder" || pickMode === "file" || pickMode === "save"
     ? lazy(() => import("./PickerWindow").then((module) => ({default: module.PickerWindow})))
+    : null;
+
+// The file tray is a second window too, but it is a light panel, not another full browser.
+const TrayWindow = trayMode
+    ? lazy(() => import("./TrayWindow").then((module) => ({default: module.TrayWindow})))
     : null;
 
 // The dialog's own parameters (its type list above all) are too big for a URL, so they come over
@@ -127,7 +136,13 @@ if (rootElement) {
         createRoot(rootElement).render(
         <StrictMode>
             <LocalizationProvider>
-                {PickerWindow === null
+                {TrayWindow !== null
+                    ? (
+                        <Suspense fallback={null}>
+                            <TrayWindow/>
+                        </Suspense>
+                    )
+                    : PickerWindow === null
                     ? <App/>
                     : (
                         <Suspense fallback={null}>

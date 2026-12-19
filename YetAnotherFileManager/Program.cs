@@ -335,6 +335,7 @@ internal static partial class Program
             // window exists.
             _ = ShareService.Instance;
             _ = SshService.Instance;
+            _ = TrayWindowService.Instance;
 
             // The panel sizes the interface stored travel in the address: the page can read that
             // before it renders, while the message bridge is not answering yet.

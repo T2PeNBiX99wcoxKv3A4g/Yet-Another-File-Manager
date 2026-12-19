@@ -327,4 +327,11 @@ namespace YetAnotherFileManager.Messaging;
 [JsonSerializable(typeof(SshDownloadRequest))]
 [JsonSerializable(typeof(SshDownloadPayload))]
 [JsonSerializable(typeof(WslDistrosPayload))]
+[JsonSerializable(typeof(TrayItemPayload))]
+[JsonSerializable(typeof(List<TrayItemPayload>))]
+[JsonSerializable(typeof(TrayStatePayload))]
+[JsonSerializable(typeof(TraySyncRequest))]
+[JsonSerializable(typeof(TrayActionPayload))]
+[JsonSerializable(typeof(TrayResizeRequest))]
+[JsonSerializable(typeof(TrayWindowPosition))]
 internal sealed partial class AppJsonContext : JsonSerializerContext;

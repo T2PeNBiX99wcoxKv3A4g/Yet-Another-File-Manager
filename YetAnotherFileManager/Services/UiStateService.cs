@@ -62,6 +62,17 @@ internal partial class UiStateService
         return context.Reply("ui.state.set.result", new OkPayload());
     }
 
+    /// <summary>Reads one stored value, or null when nothing has been saved for it.</summary>
+    internal string? ReadValue(string key)
+    {
+        lock (_sync)
+            return _values.TryGetValue(key, out var value) ? value : null;
+    }
+
+    /// <summary>Stores one value from a native service, such as the moved tray window.</summary>
+    internal Task WriteValueAsync(string key, string value) =>
+        WriteAsync(new Dictionary<string, string> {[key] = value});
+
     private async Task WriteAsync(Dictionary<string, string> entries)
     {
         await _writeGate.WaitAsync();
