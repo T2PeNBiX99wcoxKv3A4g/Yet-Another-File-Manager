@@ -5,7 +5,7 @@ import {type LocalizationKey, useTranslation} from "@t2penbix99wcoxkv3a4g/photin
 import {showMessage} from "../api/dialogs";
 import type {SshClientKind, SshConnection, SshKey} from "../api/settings";
 import {requestFile} from "../folder-picker";
-import {isPublicKeyPath, newSshId, sshKeyName} from "../sshKeys";
+import {isPublicKeyPath, newSshId, sshKeyName, sshKeyPathKey} from "../sshKeys";
 import {PrimaryButton, TextButton} from "../ui/buttons";
 import {DialogActions, DialogCard, DialogOverlay, DialogTitle} from "../ui/dialog";
 import {InlineInput} from "../ui/inputs";
@@ -51,10 +51,14 @@ export function SshConnectionDialog({connection, keys, onSaveKeys, onCancel, onS
     const [defaultPath, setDefaultPath] = useState(connection?.defaultPath ?? "");
     const [busy, setBusy] = useState(false);
     const [keyBusy, setKeyBusy] = useState(false);
+    // Only a real change to the stored list replaces local additions; an unrelated parent render
+    // with an empty fallback array must not clear a key that is still being saved.
+    const keysSignature = keys.map((key) => `${key.id}\u0000${key.name}\u0000${key.path}`).join("\u0001");
 
     useEffect(() => {
         setManagedKeys([...keys]);
-    }, [keys]);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [keysSignature]);
 
     useDialogKeys({
         onCancel: () => {
@@ -72,11 +76,12 @@ export function SshConnectionDialog({connection, keys, onSaveKeys, onCancel, onS
     const portValid = Number.isInteger(portNumber) && portNumber >= 1 && portNumber <= 65535;
     const isSystem = client === "system";
     const selectedKey = managedKeys.find((key) => key.id === keyId);
+    const keyMissing = !isSystem && auth === "key" && keyId.length > 0 && keyId !== legacyKeyId && !selectedKey;
     const usingLegacy = keyId === legacyKeyId && Boolean(connection?.keyPath);
     const activeKeyPath = selectedKey?.path ?? (usingLegacy ? connection?.keyPath ?? "" : "");
     const keyIsPublic = !isSystem && auth === "key" && isPublicKeyPath(activeKeyPath);
     const canSave = trimmedHost.length > 0 && (isSystem || trimmedUsername.length > 0)
-        && portValid && !keyIsPublic && !keyBusy && !busy;
+        && portValid && !keyIsPublic && !keyMissing && !keyBusy && !busy;
 
     const submit = async () => {
         if (!canSave)
@@ -123,7 +128,8 @@ export function SshConnectionDialog({connection, keys, onSaveKeys, onCancel, onS
         }
 
         const clean = path.trim();
-        const existing = managedKeys.find((key) => key.path === clean);
+        const pathKey = sshKeyPathKey(clean);
+        const existing = managedKeys.find((key) => sshKeyPathKey(key.path) === pathKey);
         if (existing) {
             setKeyId(existing.id);
             return;
@@ -148,6 +154,9 @@ export function SshConnectionDialog({connection, keys, onSaveKeys, onCancel, onS
         {value: "", label: t("ssh_key_automatic")},
         ...(connection?.keyPath && !connection.keyId
             ? [{value: legacyKeyId, label: sshKeyName(connection.keyPath), title: connection.keyPath}]
+            : []),
+        ...(keyMissing
+            ? [{value: keyId, label: t("ssh_key_missing")}]
             : []),
         ...managedKeys.map((key) => ({
             value: key.id,
@@ -241,11 +250,13 @@ export function SshConnectionDialog({connection, keys, onSaveKeys, onCancel, onS
                         </FieldRow>
                         {keyIsPublic
                             ? <ErrorLine>{t("ssh_public_key_selected")}</ErrorLine>
-                            : selectedKey
-                                ? <KeyHelp>{selectedKey.path}</KeyHelp>
-                                : usingLegacy
-                                    ? <KeyHelp>{t("ssh_existing_key_path", {path: connection?.keyPath ?? ""})}</KeyHelp>
-                                    : <KeyHelp>{t("private_key_help")}</KeyHelp>}
+                            : keyMissing
+                                ? <ErrorLine>{t("ssh_key_missing")}</ErrorLine>
+                                : selectedKey
+                                    ? <KeyHelp>{selectedKey.path}</KeyHelp>
+                                    : usingLegacy
+                                        ? <KeyHelp>{t("ssh_existing_key_path", {path: connection?.keyPath ?? ""})}</KeyHelp>
+                                        : <KeyHelp>{t("private_key_help")}</KeyHelp>}
                     </>
                 )}
                 <FieldRow>

@@ -512,10 +512,10 @@ Forget the saved host key from the connection menu before connecting again.`,ssh
         opacity: 0.5;
         cursor: default;
     }
-`;function zn({panel:e}){let t=v(),{drives:n,selectedPath:r,pickCard:i,onOpen:a,openCardMenu:o}=U(),s=e.kind,c=n.filter(e=>e.kind===s);return c.length===0?(0,V.jsx)(X,{children:t(s===`network`?`no_network_locations_are_available`:s===`cloud`?`no_cloud_locations_are_available`:`no_wsl_distributions_are_available`)}):e.view===`grid`?(0,V.jsx)(rn,{children:c.map(e=>(0,V.jsx)(an,{$plain:!1,$selected:r===e.name,onClick:t=>{i(e.name,!0)||a(e.name,I(t))},onDoubleClick:()=>a(e.name,!1),onContextMenu:t=>o(t,e.name,!0),title:e.name,children:(0,V.jsxs)(ln,{children:[(0,V.jsx)(W,{children:(0,V.jsx)(Bt,{drive:e,size:18})}),(0,V.jsxs)(G,{children:[(0,V.jsx)(`strong`,{children:N(e)}),(0,V.jsx)(dn,{children:zt(e)})]})]})},e.name))}):(0,V.jsx)(q,{children:c.map(e=>(0,V.jsx)(J,{$selected:r===e.name,onClick:t=>{i(e.name,!0)||a(e.name,I(t))},onDoubleClick:()=>a(e.name,!1),onContextMenu:t=>o(t,e.name,!0),title:e.name,type:`button`,children:(0,V.jsxs)(ln,{children:[(0,V.jsx)(Bt,{drive:e,size:18}),(0,V.jsxs)(Y,{children:[(0,V.jsx)(`strong`,{children:N(e)}),(0,V.jsx)(dn,{children:zt(e)})]})]})},e.name))})}var Bn=M();function Vn(e){try{let e=globalThis.crypto?.randomUUID?.();if(e)return e}catch{}return`${e}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,10)}`}function Hn(e){return e.trim().toLowerCase().endsWith(`.pub`)}function Un(e){let t=e.trim().replace(/[\\/]+$/,``);return t.split(/[\\/]/).filter(Boolean).at(-1)??t}var Wn=[{value:`password`,label:`authentication_password`},{value:`key`,label:`authentication_private_key`}],Gn=[{value:`builtin`,label:`ssh_client_builtin`},{value:`system`,label:`ssh_client_system`}];function Kn({connection:e,keys:t,onSaveKeys:n,onCancel:r,onSave:i}){let a=v(),o=(0,B.useRef)(null),s=(0,B.useRef)(e?.id??Vn(`ssh`)),c=`__legacy__`,[l,u]=(0,B.useState)(e?.name??``),[d,f]=(0,B.useState)(e?.host??``),[p,m]=(0,B.useState)(String(e?.port??22)),[h,g]=(0,B.useState)(e?.username??``),[_,y]=(0,B.useState)(e?.client===`system`?`system`:`builtin`),[b,x]=(0,B.useState)(e?.auth===`key`?`key`:`password`),[S,C]=(0,B.useState)(()=>e?.keyId??(e?.keyPath?c:``)),[w,T]=(0,B.useState)(()=>[...t]),[ee,E]=(0,B.useState)(e?.defaultPath??``),[D,te]=(0,B.useState)(!1),[ne,O]=(0,B.useState)(!1);(0,B.useEffect)(()=>{T([...t])},[t]),ce({onCancel:()=>{D||r()},initialFocus:o,stopOtherKeys:!1});let k=d.trim(),A=h.trim(),j=p.trim(),M=/^\d+$/.test(j)?Number(j):NaN,N=Number.isInteger(M)&&M>=1&&M<=65535,re=_===`system`,ie=w.find(e=>e.id===S),ae=S===c&&!!e?.keyPath,oe=ie?.path??(ae?e?.keyPath??``:``),se=!re&&b===`key`&&Hn(oe),P=k.length>0&&(re||A.length>0)&&N&&!se&&!ne&&!D,le=async()=>{if(!P)return;let t=ee.trim(),n={id:s.current,name:l.trim()||(A?`${A}@${k}`:k),host:k,port:M,username:A,auth:b,keyPath:b===`key`&&ae&&e?.keyPath?.trim()||null,keyId:b===`key`&&ie?ie.id:null,defaultPath:t||null,client:_};te(!0);try{await i(n)}catch{}finally{te(!1)}},ue=e=>{e.key===`Enter`&&(e.preventDefault(),le())},de=async()=>{let r=await me();if(!r)return;if(Hn(r)){await F(a(`ssh_public_key_selected`));return}let i=r.trim(),o=w.find(e=>e.path===i);if(o){C(o.id);return}let s={id:Vn(`key`),name:Un(i),path:i},l=[...w,s];T(l),C(s.id),O(!0);try{await n(l)}catch{T([...t]),C(e?.keyId??(e?.keyPath?c:``))}finally{O(!1)}},fe=[{value:``,label:a(`ssh_key_automatic`)},...e?.keyPath&&!e.keyId?[{value:c,label:Un(e.keyPath),title:e.keyPath}]:[],...w.map(e=>({value:e.id,label:e.name||Un(e.path),title:e.path}))];return(0,Bn.createPortal)((0,V.jsx)(Pe,{$zIndex:3600,onPointerDown:e=>{e.target===e.currentTarget&&!D&&r()},children:(0,V.jsxs)(qn,{"aria-modal":`true`,role:`dialog`,children:[(0,V.jsx)(Jn,{children:a(e?`edit_connection`:`add_connection`)}),(0,V.jsxs)(Z,{children:[(0,V.jsx)(Q,{children:a(`name`)}),(0,V.jsx)(Yn,{onChange:e=>u(e.target.value),onKeyDown:ue,value:l})]}),(0,V.jsxs)(Z,{children:[(0,V.jsx)(Q,{children:a(`ssh_client`)}),(0,V.jsx)(Le,{onChange:e=>y(e===`system`?`system`:`builtin`),options:Gn.map(e=>({value:e.value,label:a(e.label)})),value:_,width:236,zIndex:3700})]}),re&&(0,V.jsx)($n,{children:a(`ssh_system_help`)}),(0,V.jsxs)(Z,{children:[(0,V.jsx)(Q,{children:a(`host`)}),(0,V.jsx)(Yn,{onChange:e=>f(e.target.value),onKeyDown:ue,ref:o,spellCheck:!1,value:d})]}),(0,V.jsxs)(Z,{children:[(0,V.jsx)(Q,{children:a(`port`)}),(0,V.jsx)(Xn,{inputMode:`numeric`,onChange:e=>m(e.target.value),onKeyDown:ue,value:p})]}),!N&&(0,V.jsx)(Qn,{children:a(`port_invalid`)}),(0,V.jsxs)(Z,{children:[(0,V.jsx)(Q,{children:a(`username`)}),(0,V.jsx)(Yn,{onChange:e=>g(e.target.value),onKeyDown:ue,spellCheck:!1,value:h})]}),!re&&(0,V.jsxs)(Z,{children:[(0,V.jsx)(Q,{children:a(`authentication`)}),(0,V.jsx)(Le,{onChange:e=>x(e===`key`?`key`:`password`),options:Wn.map(e=>({value:e.value,label:a(e.label)})),value:b,width:236,zIndex:3700})]}),!re&&b===`key`&&(0,V.jsxs)(V.Fragment,{children:[(0,V.jsxs)(Z,{children:[(0,V.jsx)(Q,{children:a(`private_key_path`)}),(0,V.jsxs)(Zn,{children:[(0,V.jsx)(Le,{onChange:e=>C(e),options:fe,value:S,width:236,zIndex:3700}),(0,V.jsx)(nr,{disabled:ne,onClick:()=>void de(),type:`button`,children:a(`add_key`)})]})]}),se?(0,V.jsx)(Qn,{children:a(`ssh_public_key_selected`)}):ie?(0,V.jsx)($n,{children:ie.path}):ae?(0,V.jsx)($n,{children:a(`ssh_existing_key_path`,{path:e?.keyPath??``})}):(0,V.jsx)($n,{children:a(`private_key_help`)})]}),(0,V.jsxs)(Z,{children:[(0,V.jsx)(Q,{children:a(`default_remote_folder`)}),(0,V.jsx)(Yn,{onChange:e=>E(e.target.value),onKeyDown:ue,placeholder:a(`default_remote_folder_hint`),spellCheck:!1,value:ee})]}),(0,V.jsxs)(er,{children:[(0,V.jsx)(tr,{disabled:D,onClick:r,type:`button`,children:a(`cancel`)}),(0,V.jsx)(rr,{disabled:!P,onClick:()=>void le(),type:`button`,children:a(`save`)})]})]})}),document.body)}var qn=t(Ne)`
+`;function zn({panel:e}){let t=v(),{drives:n,selectedPath:r,pickCard:i,onOpen:a,openCardMenu:o}=U(),s=e.kind,c=n.filter(e=>e.kind===s);return c.length===0?(0,V.jsx)(X,{children:t(s===`network`?`no_network_locations_are_available`:s===`cloud`?`no_cloud_locations_are_available`:`no_wsl_distributions_are_available`)}):e.view===`grid`?(0,V.jsx)(rn,{children:c.map(e=>(0,V.jsx)(an,{$plain:!1,$selected:r===e.name,onClick:t=>{i(e.name,!0)||a(e.name,I(t))},onDoubleClick:()=>a(e.name,!1),onContextMenu:t=>o(t,e.name,!0),title:e.name,children:(0,V.jsxs)(ln,{children:[(0,V.jsx)(W,{children:(0,V.jsx)(Bt,{drive:e,size:18})}),(0,V.jsxs)(G,{children:[(0,V.jsx)(`strong`,{children:N(e)}),(0,V.jsx)(dn,{children:zt(e)})]})]})},e.name))}):(0,V.jsx)(q,{children:c.map(e=>(0,V.jsx)(J,{$selected:r===e.name,onClick:t=>{i(e.name,!0)||a(e.name,I(t))},onDoubleClick:()=>a(e.name,!1),onContextMenu:t=>o(t,e.name,!0),title:e.name,type:`button`,children:(0,V.jsxs)(ln,{children:[(0,V.jsx)(Bt,{drive:e,size:18}),(0,V.jsxs)(Y,{children:[(0,V.jsx)(`strong`,{children:N(e)}),(0,V.jsx)(dn,{children:zt(e)})]})]})},e.name))})}function Bn(e){try{let e=globalThis.crypto?.randomUUID?.();if(e)return e}catch{}return`${e}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,10)}`}function Vn(e){return e.trim().toLowerCase().endsWith(`.pub`)}function Hn(e){let t=e.trim().replace(/[\\/]+$/,``);return t.split(/[\\/]/).filter(Boolean).at(-1)??t}function Un(e){let t=e.trim().replace(/[\\/]+$/,``);return/^[a-zA-Z]:[\\/]/.test(t)||t.startsWith(`\\\\`)||t.startsWith(`//`)?t.replace(/\//g,`\\`).toLowerCase():t}function Wn(e,t,n){let r=new Set(n.map(e=>e.id)),i=new Map(t.filter(e=>!r.has(e.id)).map(e=>[e.id,e.path]));if(i.size===0)return null;let a=!1,o=e.map(e=>!e.keyId||!i.has(e.keyId)?e:(a=!0,{...e,keyId:null,keyPath:i.get(e.keyId)??e.keyPath}));return a?o:null}var Gn=M(),Kn=[{value:`password`,label:`authentication_password`},{value:`key`,label:`authentication_private_key`}],qn=[{value:`builtin`,label:`ssh_client_builtin`},{value:`system`,label:`ssh_client_system`}];function Jn({connection:e,keys:t,onSaveKeys:n,onCancel:r,onSave:i}){let a=v(),o=(0,B.useRef)(null),s=(0,B.useRef)(e?.id??Bn(`ssh`)),c=`__legacy__`,[l,u]=(0,B.useState)(e?.name??``),[d,f]=(0,B.useState)(e?.host??``),[p,m]=(0,B.useState)(String(e?.port??22)),[h,g]=(0,B.useState)(e?.username??``),[_,y]=(0,B.useState)(e?.client===`system`?`system`:`builtin`),[b,x]=(0,B.useState)(e?.auth===`key`?`key`:`password`),[S,C]=(0,B.useState)(()=>e?.keyId??(e?.keyPath?c:``)),[w,T]=(0,B.useState)(()=>[...t]),[ee,E]=(0,B.useState)(e?.defaultPath??``),[D,te]=(0,B.useState)(!1),[ne,O]=(0,B.useState)(!1),k=t.map(e=>`${e.id} ${e.name} ${e.path}`).join(``);(0,B.useEffect)(()=>{T([...t])},[k]),ce({onCancel:()=>{D||r()},initialFocus:o,stopOtherKeys:!1});let A=d.trim(),j=h.trim(),M=p.trim(),N=/^\d+$/.test(M)?Number(M):NaN,re=Number.isInteger(N)&&N>=1&&N<=65535,ie=_===`system`,ae=w.find(e=>e.id===S),oe=!ie&&b===`key`&&S.length>0&&S!==c&&!ae,se=S===c&&!!e?.keyPath,P=ae?.path??(se?e?.keyPath??``:``),le=!ie&&b===`key`&&Vn(P),ue=A.length>0&&(ie||j.length>0)&&re&&!le&&!oe&&!ne&&!D,de=async()=>{if(!ue)return;let t=ee.trim(),n={id:s.current,name:l.trim()||(j?`${j}@${A}`:A),host:A,port:N,username:j,auth:b,keyPath:b===`key`&&se&&e?.keyPath?.trim()||null,keyId:b===`key`&&ae?ae.id:null,defaultPath:t||null,client:_};te(!0);try{await i(n)}catch{}finally{te(!1)}},fe=e=>{e.key===`Enter`&&(e.preventDefault(),de())},pe=async()=>{let r=await me();if(!r)return;if(Vn(r)){await F(a(`ssh_public_key_selected`));return}let i=r.trim(),o=Un(i),s=w.find(e=>Un(e.path)===o);if(s){C(s.id);return}let l={id:Bn(`key`),name:Hn(i),path:i},u=[...w,l];T(u),C(l.id),O(!0);try{await n(u)}catch{T([...t]),C(e?.keyId??(e?.keyPath?c:``))}finally{O(!1)}},he=[{value:``,label:a(`ssh_key_automatic`)},...e?.keyPath&&!e.keyId?[{value:c,label:Hn(e.keyPath),title:e.keyPath}]:[],...oe?[{value:S,label:a(`ssh_key_missing`)}]:[],...w.map(e=>({value:e.id,label:e.name||Hn(e.path),title:e.path}))];return(0,Gn.createPortal)((0,V.jsx)(Pe,{$zIndex:3600,onPointerDown:e=>{e.target===e.currentTarget&&!D&&r()},children:(0,V.jsxs)(Yn,{"aria-modal":`true`,role:`dialog`,children:[(0,V.jsx)(Xn,{children:a(e?`edit_connection`:`add_connection`)}),(0,V.jsxs)(Z,{children:[(0,V.jsx)(Q,{children:a(`name`)}),(0,V.jsx)(Zn,{onChange:e=>u(e.target.value),onKeyDown:fe,value:l})]}),(0,V.jsxs)(Z,{children:[(0,V.jsx)(Q,{children:a(`ssh_client`)}),(0,V.jsx)(Le,{onChange:e=>y(e===`system`?`system`:`builtin`),options:qn.map(e=>({value:e.value,label:a(e.label)})),value:_,width:236,zIndex:3700})]}),ie&&(0,V.jsx)(tr,{children:a(`ssh_system_help`)}),(0,V.jsxs)(Z,{children:[(0,V.jsx)(Q,{children:a(`host`)}),(0,V.jsx)(Zn,{onChange:e=>f(e.target.value),onKeyDown:fe,ref:o,spellCheck:!1,value:d})]}),(0,V.jsxs)(Z,{children:[(0,V.jsx)(Q,{children:a(`port`)}),(0,V.jsx)(Qn,{inputMode:`numeric`,onChange:e=>m(e.target.value),onKeyDown:fe,value:p})]}),!re&&(0,V.jsx)(er,{children:a(`port_invalid`)}),(0,V.jsxs)(Z,{children:[(0,V.jsx)(Q,{children:a(`username`)}),(0,V.jsx)(Zn,{onChange:e=>g(e.target.value),onKeyDown:fe,spellCheck:!1,value:h})]}),!ie&&(0,V.jsxs)(Z,{children:[(0,V.jsx)(Q,{children:a(`authentication`)}),(0,V.jsx)(Le,{onChange:e=>x(e===`key`?`key`:`password`),options:Kn.map(e=>({value:e.value,label:a(e.label)})),value:b,width:236,zIndex:3700})]}),!ie&&b===`key`&&(0,V.jsxs)(V.Fragment,{children:[(0,V.jsxs)(Z,{children:[(0,V.jsx)(Q,{children:a(`private_key_path`)}),(0,V.jsxs)($n,{children:[(0,V.jsx)(Le,{onChange:e=>C(e),options:he,value:S,width:236,zIndex:3700}),(0,V.jsx)(ir,{disabled:ne,onClick:()=>void pe(),type:`button`,children:a(`add_key`)})]})]}),le?(0,V.jsx)(er,{children:a(`ssh_public_key_selected`)}):oe?(0,V.jsx)(er,{children:a(`ssh_key_missing`)}):ae?(0,V.jsx)(tr,{children:ae.path}):se?(0,V.jsx)(tr,{children:a(`ssh_existing_key_path`,{path:e?.keyPath??``})}):(0,V.jsx)(tr,{children:a(`private_key_help`)})]}),(0,V.jsxs)(Z,{children:[(0,V.jsx)(Q,{children:a(`default_remote_folder`)}),(0,V.jsx)(Zn,{onChange:e=>E(e.target.value),onKeyDown:fe,placeholder:a(`default_remote_folder_hint`),spellCheck:!1,value:ee})]}),(0,V.jsxs)(nr,{children:[(0,V.jsx)(rr,{disabled:D,onClick:r,type:`button`,children:a(`cancel`)}),(0,V.jsx)(ar,{disabled:!ue,onClick:()=>void de(),type:`button`,children:a(`save`)})]})]})}),document.body)}var Yn=t(Ne)`
     width: min(510px, 100%);
     padding: 18px;
-`,Jn=t(Me)`
+`,Xn=t(Me)`
     margin: 0 0 18px;
 `,Z=t.div`
     display: flex;
@@ -527,33 +527,33 @@ Forget the saved host key from the connection menu before connecting again.`,ssh
     flex-shrink: 0;
     color: var(--text-secondary);
     font-size: 11px;
-`,Yn=t(Ie)`
+`,Zn=t(Ie)`
     min-width: 0;
     flex: 1;
     height: 32px;
     padding: 0 9px;
     font-size: 12px;
-`,Xn=t(Yn)`
+`,Qn=t(Zn)`
     flex: 0 0 110px;
-`,Zn=t.div`
+`,$n=t.div`
     display: flex;
     align-items: center;
     gap: 8px;
     flex: 1;
     min-width: 0;
-`,Qn=t.div`
+`,er=t.div`
     margin: -8px 0 12px 124px;
     color: #fca5a5;
     font-size: 10px;
     line-height: 1.45;
-`,$n=t.div`
+`,tr=t.div`
     margin: -8px 0 12px 124px;
     color: var(--text-muted);
     font-size: 10px;
     line-height: 1.45;
-`,er=t(Fe)`
+`,nr=t(Fe)`
     margin-top: 20px;
-`,tr=t(C)`
+`,rr=t(C)`
     min-width: auto;
     min-height: 32px;
     padding: 0 11px;
@@ -562,9 +562,9 @@ Forget the saved host key from the connection menu before connecting again.`,ssh
     &:disabled {
         opacity: 0.5;
     }
-`,nr=t(tr)`
+`,ir=t(rr)`
     flex-shrink: 0;
-`,rr=t(y)`
+`,ar=t(y)`
     min-width: auto;
     min-height: 32px;
     padding: 0 11px;
@@ -573,7 +573,7 @@ Forget the saved host key from the connection menu before connecting again.`,ssh
     &:disabled {
         opacity: 0.5;
     }
-`;function ir({panel:t}){let n=v(),{settings:o,save:s,editing:c,onOpen:l}=U(),u=o?.sshConnections??[],[d,f]=(0,B.useState)([]),[p,m]=(0,B.useState)(null),[h,g]=(0,B.useState)(null),[_,y]=(0,B.useState)(null),[b,x]=(0,B.useState)(null),S=(0,B.useCallback)(()=>{T.available&&Ee().then(f,()=>void 0)},[]);(0,B.useEffect)(()=>{if(T.available)return S(),T.on(e=>{e.type===`ssh.changed`&&S()})},[S]);let C=new Map(d.map(e=>[e.id,e])),w=async(e,t)=>{if(!(c||p!==null)){m(e.id);try{let r=await yt(e,n);r&&(S(),l(r,t))}finally{m(null)}}},ee=async e=>{try{f(await Oe(e.id))}catch{S()}},E=async e=>{try{f(await De(e.id))}catch{S()}},D=async e=>{let t=o?.sshConnections??[],n=t.some(t=>t.id===e.id)?t.map(t=>t.id===e.id?e:t):[...t,e];await s({sshConnections:n}),y(null)},te=async e=>{await s({sshKeys:e})},ne=async()=>{let e=b;if(!e)return;x(null);let t=(o?.sshConnections??[]).filter(t=>t.id!==e.id);try{await s({sshConnections:t})}catch{return}C.get(e.id)?.connected&&Oe(e.id).then(f,()=>S())},O=(e,t)=>{c||(e.preventDefault(),e.stopPropagation(),g({x:e.clientX,y:e.clientY,connection:t}))},k=e=>(0,V.jsxs)(cr,{children:[(0,V.jsx)(lr,{onClick:t=>{t.stopPropagation(),y({connection:e})},title:n(`edit`),type:`button`,children:(0,V.jsx)(r,{size:11})}),(0,V.jsx)(lr,{$danger:!0,onClick:t=>{t.stopPropagation(),x(e)},title:n(`delete`),type:`button`,children:(0,V.jsx)(i,{size:11})})]}),A=e=>{let t=p===e.id?`busy`:C.get(e.id)?.connected?`connected`:`disconnected`;return(0,V.jsx)(ur,{$state:t,filled:!0,padding:`1px 7px`,size:9.5,children:n(t===`busy`?`connecting`:t===`connected`?`connected`:`disconnected`)})},j=(0,V.jsxs)(or,{$row:t.view===`list`,onClick:()=>y({connection:null}),title:n(`add_connection`),type:`button`,children:[t.view===`list`?(0,V.jsx)(e,{size:15}):(0,V.jsx)(W,{children:(0,V.jsx)(e,{size:15})}),t.view===`list`?(0,V.jsx)(Y,{children:(0,V.jsx)(`strong`,{children:n(`add_connection`)})}):(0,V.jsx)(G,{children:(0,V.jsx)(`strong`,{children:n(`add_connection`)})})]}),M=[];if(h){let e=h.connection,t=C.get(e.id)?.connected??!1;M.push({label:n(`connect`),onSelect:()=>void w(e,!1),disabled:p!==null}),t&&M.push({label:n(`disconnect`),onSelect:()=>void ee(e)}),M.push({label:n(`edit`),onSelect:()=>y({connection:e}),separatorBefore:!0},{label:n(`forget_host_key`),onSelect:()=>void E(e)},{label:n(`delete`),onSelect:()=>x(e),danger:!0,separatorBefore:!0})}let N=(0,V.jsxs)(V.Fragment,{children:[_&&(0,V.jsx)(Kn,{connection:_.connection,keys:o?.sshKeys??[],onSaveKeys:te,onCancel:()=>y(null),onSave:D},_.connection?.id??`new`),(0,V.jsx)(ue,{confirmLabel:n(`delete`),danger:!0,message:b?n(`delete_connection_question`,{name:mt(b)}):``,onCancel:()=>x(null),onConfirm:()=>void ne(),open:b!==null,title:n(`delete_connection`)}),h&&(0,V.jsx)(Ce,{items:M,onClose:()=>g(null),x:h.x,y:h.y})]});return u.length===0?(0,V.jsxs)(V.Fragment,{children:[(0,V.jsx)(X,{children:n(`no_ssh_connections_yet`)}),(0,V.jsx)(sr,{children:j}),N]}):t.view===`grid`?(0,V.jsxs)(V.Fragment,{children:[(0,V.jsxs)(rn,{children:[u.map(e=>{let t=mt(e),n=pt(e);return(0,V.jsx)(an,{$plain:c,onClick:t=>{c||w(e,I(t))},onContextMenu:t=>{c||O(t,e)},title:n,children:(0,V.jsxs)(ln,{children:[(0,V.jsx)(W,{children:(0,V.jsx)(a,{size:18})}),(0,V.jsxs)(ar,{children:[(0,V.jsx)(`strong`,{children:t}),(0,V.jsx)(dn,{children:n})]}),c?k(e):A(e)]})},e.id)}),c&&j]}),N]}):(0,V.jsxs)(V.Fragment,{children:[(0,V.jsxs)(q,{children:[u.map(e=>{let t=mt(e),n=pt(e);return(0,V.jsxs)(J,{onClick:t=>{c||w(e,I(t))},onContextMenu:t=>{c||O(t,e)},title:n,type:`button`,children:[(0,V.jsx)(a,{size:15}),(0,V.jsxs)(Y,{children:[(0,V.jsx)(`strong`,{children:t}),(0,V.jsx)(K,{children:n})]}),c?k(e):A(e)]},e.id)}),c&&j]}),N]})}var ar=t(G)`
+`;function or({panel:t}){let n=v(),{settings:o,save:s,editing:c,onOpen:l}=U(),u=o?.sshConnections??[],[d,f]=(0,B.useState)([]),[p,m]=(0,B.useState)(null),[h,g]=(0,B.useState)(null),[_,y]=(0,B.useState)(null),[b,x]=(0,B.useState)(null),S=(0,B.useCallback)(()=>{T.available&&Ee().then(f,()=>void 0)},[]);(0,B.useEffect)(()=>{if(T.available)return S(),T.on(e=>{e.type===`ssh.changed`&&S()})},[S]);let C=new Map(d.map(e=>[e.id,e])),w=async(e,t)=>{if(!(c||p!==null)){m(e.id);try{let r=await yt(e,n);r&&(S(),l(r,t))}finally{m(null)}}},ee=async e=>{try{f(await Oe(e.id))}catch{S()}},E=async e=>{try{f(await De(e.id))}catch{S()}},D=async e=>{let t=o?.sshConnections??[],n=t.some(t=>t.id===e.id)?t.map(t=>t.id===e.id?e:t):[...t,e];await s({sshConnections:n}),y(null)},te=async e=>{let t=Wn(o?.sshConnections??[],o?.sshKeys??[],e);await s(t?{sshKeys:e,sshConnections:t}:{sshKeys:e})},ne=async()=>{let e=b;if(!e)return;x(null);let t=(o?.sshConnections??[]).filter(t=>t.id!==e.id);try{await s({sshConnections:t})}catch{return}C.get(e.id)?.connected&&Oe(e.id).then(f,()=>S())},O=(e,t)=>{c||(e.preventDefault(),e.stopPropagation(),g({x:e.clientX,y:e.clientY,connection:t}))},k=e=>(0,V.jsxs)(ur,{children:[(0,V.jsx)(dr,{onClick:t=>{t.stopPropagation(),y({connection:e})},title:n(`edit`),type:`button`,children:(0,V.jsx)(r,{size:11})}),(0,V.jsx)(dr,{$danger:!0,onClick:t=>{t.stopPropagation(),x(e)},title:n(`delete`),type:`button`,children:(0,V.jsx)(i,{size:11})})]}),A=e=>{let t=p===e.id?`busy`:C.get(e.id)?.connected?`connected`:`disconnected`;return(0,V.jsx)(fr,{$state:t,filled:!0,padding:`1px 7px`,size:9.5,children:n(t===`busy`?`connecting`:t===`connected`?`connected`:`disconnected`)})},j=(0,V.jsxs)(cr,{$row:t.view===`list`,onClick:()=>y({connection:null}),title:n(`add_connection`),type:`button`,children:[t.view===`list`?(0,V.jsx)(e,{size:15}):(0,V.jsx)(W,{children:(0,V.jsx)(e,{size:15})}),t.view===`list`?(0,V.jsx)(Y,{children:(0,V.jsx)(`strong`,{children:n(`add_connection`)})}):(0,V.jsx)(G,{children:(0,V.jsx)(`strong`,{children:n(`add_connection`)})})]}),M=[];if(h){let e=h.connection,t=C.get(e.id)?.connected??!1;M.push({label:n(`connect`),onSelect:()=>void w(e,!1),disabled:p!==null}),t&&M.push({label:n(`disconnect`),onSelect:()=>void ee(e)}),M.push({label:n(`edit`),onSelect:()=>y({connection:e}),separatorBefore:!0},{label:n(`forget_host_key`),onSelect:()=>void E(e)},{label:n(`delete`),onSelect:()=>x(e),danger:!0,separatorBefore:!0})}let N=(0,V.jsxs)(V.Fragment,{children:[_&&(0,V.jsx)(Jn,{connection:_.connection,keys:o?.sshKeys??[],onSaveKeys:te,onCancel:()=>y(null),onSave:D},_.connection?.id??`new`),(0,V.jsx)(ue,{confirmLabel:n(`delete`),danger:!0,message:b?n(`delete_connection_question`,{name:mt(b)}):``,onCancel:()=>x(null),onConfirm:()=>void ne(),open:b!==null,title:n(`delete_connection`)}),h&&(0,V.jsx)(Ce,{items:M,onClose:()=>g(null),x:h.x,y:h.y})]});return u.length===0?(0,V.jsxs)(V.Fragment,{children:[(0,V.jsx)(X,{children:n(`no_ssh_connections_yet`)}),(0,V.jsx)(lr,{children:j}),N]}):t.view===`grid`?(0,V.jsxs)(V.Fragment,{children:[(0,V.jsxs)(rn,{children:[u.map(e=>{let t=mt(e),n=pt(e);return(0,V.jsx)(an,{$plain:c,onClick:t=>{c||w(e,I(t))},onContextMenu:t=>{c||O(t,e)},title:n,children:(0,V.jsxs)(ln,{children:[(0,V.jsx)(W,{children:(0,V.jsx)(a,{size:18})}),(0,V.jsxs)(sr,{children:[(0,V.jsx)(`strong`,{children:t}),(0,V.jsx)(dn,{children:n})]}),c?k(e):A(e)]})},e.id)}),c&&j]}),N]}):(0,V.jsxs)(V.Fragment,{children:[(0,V.jsxs)(q,{children:[u.map(e=>{let t=mt(e),n=pt(e);return(0,V.jsxs)(J,{onClick:t=>{c||w(e,I(t))},onContextMenu:t=>{c||O(t,e)},title:n,type:`button`,children:[(0,V.jsx)(a,{size:15}),(0,V.jsxs)(Y,{children:[(0,V.jsx)(`strong`,{children:t}),(0,V.jsx)(K,{children:n})]}),c?k(e):A(e)]},e.id)}),c&&j]}),N]})}var sr=t(G)`
     flex: 1;
     overflow: hidden;
 
@@ -582,16 +582,16 @@ Forget the saved host key from the connection menu before connecting again.`,ssh
         text-overflow: ellipsis;
         white-space: nowrap;
     }
-`,or=t(on)`
+`,cr=t(on)`
     width: 100%;
-`,sr=t.div`
+`,lr=t.div`
     margin-top: 8px;
-`,cr=t.span`
+`,ur=t.span`
     display: inline-flex;
     align-items: center;
     gap: 2px;
     margin-left: auto;
-`,lr=t.button`
+`,dr=t.button`
     display: grid;
     place-items: center;
     width: 20px;
@@ -608,22 +608,22 @@ Forget the saved host key from the connection menu before connecting again.`,ssh
         background: ${({$danger:e})=>e?`rgba(248, 113, 113, 0.16)`:`rgba(var(--accent-secondary-rgb), 0.24)`};
         color: ${({$danger:e})=>e?`#fca5a5`:`var(--text-primary)`};
     }
-`,ur=t(je)`
+`,fr=t(je)`
     margin-left: auto;
     font-family: inherit;
     background: ${({$state:e})=>e===`connected`?`rgba(var(--accent-rgb), 0.14)`:e===`busy`?`rgba(251, 191, 36, 0.14)`:`rgba(148, 163, 184, 0.12)`};
     color: ${({$state:e})=>e===`connected`?`var(--accent-primary)`:e===`busy`?`#fcd34d`:`var(--text-muted)`};
-`;function dr({keys:t,onCancel:n,onSave:r}){let a=v(),o=(0,B.useRef)(null),[s,c]=(0,B.useState)(()=>t.map(e=>({...e}))),[l,u]=(0,B.useState)(!1);ce({onCancel:()=>{l||n()},initialFocus:o,stopOtherKeys:!1});let d=async()=>{let e=await me();if(!e)return;if(Hn(e)){await F(a(`ssh_public_key_selected`));return}let t=e.trim();s.some(e=>e.path===t)||c(e=>[...e,{id:Vn(`key`),name:Un(t),path:t}])},f=(e,t)=>{c(n=>n.map(n=>n.id===e?{...n,name:t}:n))},p=e=>{c(t=>t.filter(t=>t.id!==e))},m=async()=>{if(!l){u(!0);try{await r(s.map(e=>({...e,name:e.name.trim()||Un(e.path)})))}catch{}finally{u(!1)}}};return(0,Bn.createPortal)((0,V.jsx)(Pe,{$zIndex:3600,onPointerDown:e=>{e.target===e.currentTarget&&!l&&n()},children:(0,V.jsxs)(fr,{"aria-modal":`true`,role:`dialog`,children:[(0,V.jsx)(pr,{children:a(`manage_ssh_keys`)}),(0,V.jsx)(mr,{children:a(`ssh_keys_note`)}),s.length===0?(0,V.jsx)(hr,{children:a(`no_ssh_keys_yet`)}):(0,V.jsx)(gr,{children:s.map(e=>(0,V.jsxs)(_r,{children:[(0,V.jsx)(vr,{"aria-label":a(`name`),onChange:t=>f(e.id,t.target.value),spellCheck:!1,value:e.name}),(0,V.jsx)(yr,{title:e.path,children:e.path}),(0,V.jsx)(br,{onClick:()=>p(e.id),title:a(`remove`),type:`button`,children:(0,V.jsx)(i,{size:10})})]},e.id))}),(0,V.jsx)(xr,{children:(0,V.jsxs)(C,{onClick:()=>void d(),type:`button`,children:[(0,V.jsx)(e,{size:12}),a(`add_key`)]})}),(0,V.jsxs)(Sr,{children:[(0,V.jsx)(Cr,{disabled:l,onClick:n,type:`button`,children:a(`cancel`)}),(0,V.jsx)(wr,{disabled:l,onClick:()=>void m(),ref:o,type:`button`,children:a(`save`)})]})]})}),document.body)}var fr=t(Ne)`
+`;function pr({keys:t,onCancel:n,onSave:r}){let a=v(),o=(0,B.useRef)(null),[s,c]=(0,B.useState)(()=>t.map(e=>({...e}))),[l,u]=(0,B.useState)(!1);ce({onCancel:()=>{l||n()},initialFocus:o,stopOtherKeys:!1});let d=async()=>{let e=await me();if(!e)return;if(Vn(e)){await F(a(`ssh_public_key_selected`));return}let t=e.trim(),n=Un(t);s.some(e=>Un(e.path)===n)||c(e=>[...e,{id:Bn(`key`),name:Hn(t),path:t}])},f=(e,t)=>{c(n=>n.map(n=>n.id===e?{...n,name:t}:n))},p=e=>{c(t=>t.filter(t=>t.id!==e))},m=async()=>{if(!l){u(!0);try{await r(s.map(e=>({...e,name:e.name.trim()||Hn(e.path)})))}catch{}finally{u(!1)}}};return(0,Gn.createPortal)((0,V.jsx)(Pe,{$zIndex:3600,onPointerDown:e=>{e.target===e.currentTarget&&!l&&n()},children:(0,V.jsxs)(mr,{"aria-modal":`true`,role:`dialog`,children:[(0,V.jsx)(hr,{children:a(`manage_ssh_keys`)}),(0,V.jsx)(gr,{children:a(`ssh_keys_note`)}),s.length===0?(0,V.jsx)(_r,{children:a(`no_ssh_keys_yet`)}):(0,V.jsx)(vr,{children:s.map(e=>(0,V.jsxs)(yr,{children:[(0,V.jsx)(br,{"aria-label":a(`name`),onChange:t=>f(e.id,t.target.value),spellCheck:!1,value:e.name}),(0,V.jsx)(xr,{title:e.path,children:e.path}),(0,V.jsx)(Sr,{onClick:()=>p(e.id),title:a(`remove`),type:`button`,children:(0,V.jsx)(i,{size:10})})]},e.id))}),(0,V.jsx)(Cr,{children:(0,V.jsxs)(C,{onClick:()=>void d(),type:`button`,children:[(0,V.jsx)(e,{size:12}),a(`add_key`)]})}),(0,V.jsxs)(wr,{children:[(0,V.jsx)(Tr,{disabled:l,onClick:n,type:`button`,children:a(`cancel`)}),(0,V.jsx)(Er,{disabled:l,onClick:()=>void m(),ref:o,type:`button`,children:a(`save`)})]})]})}),document.body)}var mr=t(Ne)`
     width: min(580px, 100%);
     padding: 18px;
-`,pr=t(Me)`
+`,hr=t(Me)`
     margin: 0 0 8px;
-`,mr=t.p`
+`,gr=t.p`
     margin: 0 0 14px;
     color: var(--text-muted);
     font-size: 11px;
     line-height: 1.5;
-`,hr=t.p`
+`,_r=t.p`
     margin: 0 0 6px;
     padding: 14px 12px;
     border: 1px dashed var(--border-color);
@@ -631,13 +631,13 @@ Forget the saved host key from the connection menu before connecting again.`,ssh
     color: var(--text-secondary);
     font-size: 11px;
     line-height: 1.5;
-`,gr=t.div`
+`,vr=t.div`
     display: flex;
     flex-direction: column;
     gap: 6px;
     max-height: 260px;
     overflow-y: auto;
-`,_r=t.div`
+`,yr=t.div`
     display: flex;
     align-items: center;
     gap: 8px;
@@ -645,12 +645,12 @@ Forget the saved host key from the connection menu before connecting again.`,ssh
     border: 1px solid var(--border-color);
     border-radius: var(--radius-sm);
     background: var(--bg-input);
-`,vr=t(Ie)`
+`,br=t(Ie)`
     flex: 0 0 150px;
     height: 28px;
     padding: 0 7px;
     font-size: 11px;
-`,yr=t.span`
+`,xr=t.span`
     flex: 1;
     min-width: 0;
     overflow: hidden;
@@ -659,7 +659,7 @@ Forget the saved host key from the connection menu before connecting again.`,ssh
     font-size: 10px;
     text-overflow: ellipsis;
     white-space: nowrap;
-`,br=t.button`
+`,Sr=t.button`
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -676,21 +676,21 @@ Forget the saved host key from the connection menu before connecting again.`,ssh
         background: rgba(239, 68, 68, 0.14);
         color: #f87171;
     }
-`,xr=t.div`
+`,Cr=t.div`
     margin-top: 10px;
-`,Sr=t(Fe)`
+`,wr=t(Fe)`
     margin-top: 16px;
-`,Cr=t(C)`
+`,Tr=t(C)`
     min-width: auto;
     min-height: 32px;
     padding: 0 11px;
     font-size: 11px;
-`,wr=t(y)`
+`,Er=t(y)`
     min-width: auto;
     min-height: 32px;
     padding: 0 11px;
     font-size: 11px;
-`;function Tr(){let e=v(),{onRecentCleared:t}=U();return(0,V.jsx)(Kt,{onClick:()=>void le().then(t),title:e(`clear`),type:`button`,children:e(`clear`)})}function Er(){let e=v(),{onHistoryChanged:t}=U();return(0,V.jsx)(Kt,{onClick:()=>void oe().then(()=>t?.()),title:e(`clear_the_frequent_list`),type:`button`,children:e(`clear`)})}function Dr({panel:e}){let t=v(),{homePath:n,onOpen:r}=U();return(0,V.jsx)(Kt,{onClick:()=>r(e.path??n),title:t(`open_folder`),type:`button`,children:t(`open`)})}function Or(){let e=v(),{settings:t,save:n}=U(),[r,i]=(0,B.useState)(!1),[a,o]=(0,B.useState)(!1),s=async e=>{t&&(await n({sshConnections:[...t.sshConnections??[],e]}),i(!1))},c=async e=>{t&&await n({sshKeys:e})};return(0,V.jsxs)(V.Fragment,{children:[(0,V.jsx)(Kt,{onClick:()=>o(!0),title:e(`manage_ssh_keys`),type:`button`,children:e(`manage_ssh_keys`)}),(0,V.jsx)(Kt,{onClick:()=>i(!0),title:e(`add_connection`),type:`button`,children:e(`add_connection`)}),r&&(0,V.jsx)(Kn,{connection:null,keys:t?.sshKeys??[],onSaveKeys:c,onCancel:()=>i(!1),onSave:s}),a&&(0,V.jsx)(dr,{keys:t?.sshKeys??[],onCancel:()=>o(!1),onSave:async e=>{await c(e),o(!1)}})]})}var kr=(0,B.createContext)(null);function $(){let e=(0,B.useContext)(kr);if(!e)throw Error(`Sidebar panel components must be rendered inside Sidebar.`);return e}var Ar=e=>e.key===`ContextMenu`||e.shiftKey&&e.key===`F10`;function jr(e){return{onContextMenu:t=>e(t),onKeyDown:t=>{Ar(t)&&e(t)}}}function Mr(e){if(e.preventDefault(),e.stopPropagation(),`clientX`in e)return{x:e.clientX,y:e.clientY};let t=e.currentTarget.getBoundingClientRect();return{x:t.left+8,y:t.bottom}}var Nr=t.aside`
+`;function Dr(){let e=v(),{onRecentCleared:t}=U();return(0,V.jsx)(Kt,{onClick:()=>void le().then(t),title:e(`clear`),type:`button`,children:e(`clear`)})}function Or(){let e=v(),{onHistoryChanged:t}=U();return(0,V.jsx)(Kt,{onClick:()=>void oe().then(()=>t?.()),title:e(`clear_the_frequent_list`),type:`button`,children:e(`clear`)})}function kr({panel:e}){let t=v(),{homePath:n,onOpen:r}=U();return(0,V.jsx)(Kt,{onClick:()=>r(e.path??n),title:t(`open_folder`),type:`button`,children:t(`open`)})}function Ar(){let e=v(),{settings:t,save:n}=U(),[r,i]=(0,B.useState)(!1),[a,o]=(0,B.useState)(!1),s=async e=>{t&&(await n({sshConnections:[...t.sshConnections??[],e]}),i(!1))},c=async e=>{if(!t)return;let r=Wn(t.sshConnections??[],t.sshKeys??[],e);await n(r?{sshKeys:e,sshConnections:r}:{sshKeys:e})};return(0,V.jsxs)(V.Fragment,{children:[(0,V.jsx)(Kt,{onClick:()=>o(!0),title:e(`manage_ssh_keys`),type:`button`,children:e(`manage_ssh_keys`)}),(0,V.jsx)(Kt,{onClick:()=>i(!0),title:e(`add_connection`),type:`button`,children:e(`add_connection`)}),r&&(0,V.jsx)(Jn,{connection:null,keys:t?.sshKeys??[],onSaveKeys:c,onCancel:()=>i(!1),onSave:s}),a&&(0,V.jsx)(pr,{keys:t?.sshKeys??[],onCancel:()=>o(!1),onSave:async e=>{await c(e),o(!1)}})]})}var jr=(0,B.createContext)(null);function $(){let e=(0,B.useContext)(jr);if(!e)throw Error(`Sidebar panel components must be rendered inside Sidebar.`);return e}var Mr=e=>e.key===`ContextMenu`||e.shiftKey&&e.key===`F10`;function Nr(e){return{onContextMenu:t=>e(t),onKeyDown:t=>{Mr(t)&&e(t)}}}function Pr(e){if(e.preventDefault(),e.stopPropagation(),`clientX`in e)return{x:e.clientX,y:e.clientY};let t=e.currentTarget.getBoundingClientRect();return{x:t.left+8,y:t.bottom}}var Fr=t.aside`
     position: absolute;
     z-index: 20;
     top: 8px;
@@ -728,35 +728,35 @@ Forget the saved host key from the connection menu before connecting again.`,ssh
         scrollbar-width: none;
     }
 
-    &:not(:hover):not(:focus-within) ${()=>Hr} {
+    &:not(:hover):not(:focus-within) ${()=>Wr} {
         display: none;
     }
 
-    &:hover ${()=>Vr},
-    &:focus-within ${()=>Vr} {
+    &:hover ${()=>Ur},
+    &:focus-within ${()=>Ur} {
         opacity: 1;
     }
-`,Pr=t.div`
+`,Ir=t.div`
     display: flex;
     flex-direction: column;
     gap: 1px;
     flex-shrink: 0;
-`,Fr=t(Pr)`
+`,Lr=t(Ir)`
     margin-top: auto;
-`,Ir=t.div`
+`,Rr=t.div`
     display: flex;
     flex-direction: column;
-`,Lr=t.div`
+`,zr=t.div`
     display: grid;
     grid-template-rows: 0fr;
     overflow: hidden;
     transition: grid-template-rows 150ms ease;
 
-    ${Nr}:hover ${Ir}:hover > &,
-    ${Nr}:focus-within ${Ir}:focus-within > & {
+    ${Fr}:hover ${Rr}:hover > &,
+    ${Fr}:focus-within ${Rr}:focus-within > & {
         grid-template-rows: 1fr;
     }
-`,Rr=t.div`
+`,Br=t.div`
     display: flex;
     flex-direction: column;
     gap: 1px;
@@ -769,7 +769,7 @@ Forget the saved host key from the connection menu before connecting again.`,ssh
     &::-webkit-scrollbar {
         width: 0;
     }
-`,zr=t.button`
+`,Vr=t.button`
     position: relative;
     display: flex;
     align-items: center;
@@ -826,7 +826,7 @@ Forget the saved host key from the connection menu before connecting again.`,ssh
         outline: 2px solid var(--border-color-focus);
         outline-offset: 1px;
     }
-`,Br=t.span`
+`,Hr=t.span`
     display: grid;
     place-items: center;
     width: 18px;
@@ -838,7 +838,7 @@ Forget the saved host key from the connection menu before connecting again.`,ssh
         height: 16px;
         object-fit: contain;
     }
-`,Vr=t.span`
+`,Ur=t.span`
     display: flex;
     flex-direction: column;
     gap: 2px;
@@ -848,25 +848,25 @@ Forget the saved host key from the connection menu before connecting again.`,ssh
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-`,Hr=t.span`
+`,Wr=t.span`
     font-family: var(--font-mono);
     font-size: 9px;
     color: var(--text-muted);
-`,Ur=t.span`
+`,Gr=t.span`
     position: absolute;
     inset: 0;
     z-index: 0;
     overflow: hidden;
     border-radius: inherit;
     pointer-events: none;
-`,Wr=t.span`
+`,Kr=t.span`
     display: block;
     height: 100%;
     opacity: 0.14;
     transition: width 130ms ease, background 130ms ease;
     -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 70%, transparent 100%);
     mask-image: linear-gradient(90deg, #000 0%, #000 70%, transparent 100%);
-`,Gr=t.span`
+`,qr=t.span`
     position: relative;
     z-index: 1;
     display: flex;
@@ -881,18 +881,18 @@ Forget the saved host key from the connection menu before connecting again.`,ssh
         color: inherit;
         opacity: 0.9;
     }
-`,Kr=t(Vr)`
+`,Jr=t(Ur)`
     flex: 1;
-`,qr=t.span`
+`,Yr=t.span`
     display: flex;
     align-items: baseline;
     gap: 8px;
     min-width: 0;
-`,Jr=t.span`
+`,Xr=t.span`
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-`,Yr=t.span`
+`,Zr=t.span`
     flex-shrink: 0;
     margin-left: auto;
     color: ${({$ink:e})=>e};
@@ -902,7 +902,7 @@ Forget the saved host key from the connection menu before connecting again.`,ssh
     font-variant-numeric: tabular-nums;
     opacity: 0.85;
     transition: color 130ms ease;
-`,Xr=t(Hr)`
+`,Qr=t(Wr)`
     color: inherit;
     opacity: 0.78;
-`;function Zr({children:e}){return(0,V.jsx)(zr,{as:`div`,$active:!1,children:(0,V.jsx)(Vr,{children:e})})}function Qr({path:e,name:t,isDirectory:n=!1,active:r=!1,trackActive:i=!1,label:a,icon:o,title:s,onActivate:c,onPathMenu:l}){let u=Te(),d=R(u,e),f=o??(d&&u.useIcons?(0,V.jsx)(z,{place:d}):(0,V.jsx)(L,{isDirectory:n,name:t,path:e,size:18}));return(0,V.jsxs)(zr,{$active:r,"data-sidebar-active":i&&r?`true`:void 0,onClick:c,...jr(l),title:s??e,type:`button`,children:[f,(0,V.jsx)(Vr,{children:a??(d?.name||t)})]})}function $r({drive:e,active:t,trackActive:n=!1,showUsage:r=!1,onActivate:i,onPathMenu:a}){let o=Rt(e),s=o&&e.totalSize>0?1-e.freeSpace/e.totalSize:0,c=Math.round(Math.min(Math.max(s,0),1)*100),l=j(s),u=r&&o;return(0,V.jsxs)(zr,{$active:t,"data-sidebar-active":n&&t?`true`:void 0,onClick:i,...jr(a),title:e.name,type:`button`,children:[u&&(0,V.jsx)(Ur,{"aria-hidden":`true`,children:(0,V.jsx)(Wr,{style:{width:`${c}%`,background:l}})}),(0,V.jsxs)(Gr,{children:[(0,V.jsx)(Bt,{drive:e}),(0,V.jsxs)(Kr,{children:[(0,V.jsxs)(qr,{children:[(0,V.jsx)(Jr,{children:N(e)}),u&&(0,V.jsxs)(Yr,{$ink:D(s),children:[c,`%`]})]}),(0,V.jsx)(Xr,{children:u?`${te(e.freeSpace)} free`:zt(e)})]})]})]})}function ei(){let{drives:e,currentPath:t,showFiles:n,onNavigate:r,openPathMenu:i}=$();return(0,V.jsx)(V.Fragment,{children:e.map(e=>(0,V.jsx)($r,{drive:e,active:n&&E(t,e.name),showUsage:!0,onActivate:t=>r(e.name,I(t)),onPathMenu:t=>i(t,e.name,!0,{favorite:!1,onOpen:()=>r(e.name,!1),onOpenInNewTab:()=>r(e.name,!0)})},e.name))})}function ti(){let e=v(),{settings:t,onNavigate:n,openPathMenu:r}=$(),i=t?.favorites??[];return i.length===0?(0,V.jsx)(Zr,{children:e(`no_favorites_yet`)}):(0,V.jsx)(V.Fragment,{children:i.map(e=>(0,V.jsx)(Qr,{path:e.path,name:e.name,isDirectory:e.isDirectory,onActivate:t=>e.isDirectory?n(e.path,I(t)):void P(e.path),onPathMenu:t=>r(t,e.path,e.isDirectory,{onOpen:()=>e.isDirectory?n(e.path,!1):void P(e.path),onOpenInNewTab:e.isDirectory?()=>n(e.path,!0):void 0})},e.path))})}var ni=10,ri=40;function ii({panel:e}){let{homePath:t,onNavigate:n,openPathMenu:r}=$(),i=e.path||t,[a,o]=(0,B.useState)(null);(0,B.useEffect)(()=>{i&&(o(null),se(i,!1).then(o,()=>o(null)))},[i]),(0,B.useEffect)(()=>{if(i&&T.available)return A(`fs.changed`,e=>{typeof e?.path==`string`&&E(e.path,i)&&se(i,!1,!1,0,void 0,void 0,!0).then(o,()=>void 0)})},[i]);let s=a?.entries??[],c=s.filter(e=>e.isDirectory).slice(0,ni),l=s.filter(e=>!e.isDirectory).slice(0,ri),u=e=>{let t=()=>e.isDirectory?n(e.fullPath,!1):void P(e.fullPath);return(0,V.jsx)(Qr,{path:e.fullPath,name:e.name,isDirectory:e.isDirectory,onActivate:t=>e.isDirectory?n(e.fullPath,I(t)):void P(e.fullPath),onPathMenu:i=>r(i,e.fullPath,e.isDirectory,{onOpen:t,onOpenInNewTab:e.isDirectory?()=>n(e.fullPath,!0):void 0})},e.fullPath)};return(0,V.jsxs)(V.Fragment,{children:[c.map(u),l.map(u)]})}function ai(){let e=v(),{historyVersion:t,onNavigate:n,openPathMenu:r}=$(),[i,a]=(0,B.useState)(null);return(0,B.useEffect)(()=>{re().then(a,()=>a([]))},[t]),(0,V.jsx)(V.Fragment,{children:(i??[]).slice(0,15).map(t=>(0,V.jsx)(Qr,{path:t.path,name:t.name,isDirectory:t.isDirectory,title:O(e,t.count,`k_1_visit_path`,`count_visits_path`,{path:t.path}),onActivate:e=>t.isDirectory?n(t.path,I(e)):void P(t.path),onPathMenu:e=>r(e,t.path,t.isDirectory,{onOpen:()=>t.isDirectory?n(t.path,!1):void P(t.path),onOpenInNewTab:t.isDirectory?()=>n(t.path,!0):void 0})},t.path))})}function oi({panel:e}){let{places:t,settings:n,currentPath:r,showFiles:i,onNavigate:a,openPathMenu:o,removeQuickPlace:s,onSettingsChanged:c}=$();return(0,V.jsx)(V.Fragment,{children:ot(e,t,n).map(t=>{let n=i&&E(r,t.path);return(0,V.jsx)(Qr,{path:t.path,name:t.name,label:t.name,icon:(0,V.jsx)(z,{place:t}),isDirectory:!0,active:n,trackActive:!0,onActivate:e=>a(t.path,I(e)),onPathMenu:n=>o(n,t.path,!0,{onOpen:()=>a(t.path,!1),onOpenInNewTab:()=>a(t.path,!0),remove:c?{label:`remove_from_quick_access`,onSelect:()=>s(e,t.path)}:void 0})},t.path)})})}function si(){let{recent:e,recentLimit:t,currentPath:n,showFiles:r,onNavigate:i,openPathMenu:a}=$();return(0,V.jsx)(V.Fragment,{children:e.slice(0,t).map(e=>{let t=r&&E(n,e.path);return(0,V.jsx)(Qr,{path:e.path,name:e.name,isDirectory:e.isDirectory,active:t,onActivate:t=>e.isDirectory?i(e.path,I(t)):void P(e.path),onPathMenu:t=>a(t,e.path,e.isDirectory,{onOpen:()=>e.isDirectory?i(e.path,!1):void P(e.path),onOpenInNewTab:e.isDirectory?()=>i(e.path,!0):void 0})},e.path)})})}function ci(){let e=v(),{onNavigate:t,openPathMenu:n}=$(),[r,i]=(0,B.useState)(null);(0,B.useEffect)(()=>{ye().then(i,()=>i([]))},[]),(0,B.useEffect)(()=>T.on(e=>{e.type===`share.peers`&&ye().then(i,()=>void 0)}),[]);let a=(r??[]).flatMap(e=>e.paired?e.shares.map(t=>({peer:e,share:t})):[]);return a.length===0?(0,V.jsx)(Zr,{children:e(`nothing_is_shared_yet`)}):(0,V.jsx)(V.Fragment,{children:a.map(({peer:e,share:r})=>(0,V.jsxs)(zr,{$active:!1,onClick:n=>t(k(e.id,r.id),I(n)),...jr(i=>n(i,k(e.id,r.id),!0,{local:!1,favorite:!1,onOpen:()=>t(k(e.id,r.id),!1),onOpenInNewTab:()=>t(k(e.id,r.id),!0)})),title:`${e.name} · ${r.name}`,type:`button`,children:[(0,V.jsx)(l,{size:16}),(0,V.jsxs)(Vr,{children:[r.name,(0,V.jsx)(Hr,{children:e.name})]})]},`${e.id}:${r.id}`))})}function li({panel:e}){let{drives:t,currentPath:n,showFiles:r,onNavigate:i,openPathMenu:a}=$();return(0,V.jsx)(V.Fragment,{children:t.filter(t=>t.kind===e.kind).map(e=>(0,V.jsx)($r,{drive:e,active:r&&E(n,e.name),trackActive:!0,onActivate:t=>i(e.name,I(t)),onPathMenu:t=>a(t,e.name,!0,{favorite:!1,onOpen:()=>i(e.name,!1),onOpenInNewTab:()=>i(e.name,!0)})},e.name))})}function ui(){let e=v(),{settings:t,onNavigate:n}=$(),[r,i]=(0,B.useState)(null),o=t?.sshConnections??[];if(o.length===0)return(0,V.jsx)(Zr,{children:e(`no_ssh_connections_yet`)});let s=async(t,a)=>{if(r===null){i(t.id);try{let r=await yt(t,e);r&&n(r,a)}finally{i(null)}}};return(0,V.jsx)(V.Fragment,{children:o.map(t=>{let n=mt(t),i=pt(t);return(0,V.jsxs)(zr,{$active:!1,onClick:e=>void s(t,I(e)),title:`${n} · ${i}`,type:`button`,children:[(0,V.jsx)(a,{size:16}),(0,V.jsxs)(Vr,{children:[n,(0,V.jsx)(Hr,{children:r===t.id?e(`connecting`):i})]})]},t.id)})})}var di={quick:{icon:w,overviewBody:On,sidebarBody:oi},recent:{icon:o,overviewBody:kn,overviewActions:Tr,sidebarBody:si},frequent:{icon:d,overviewBody:Dn,overviewActions:Er,sidebarBody:ai},drives:{icon:m,overviewBody:_n,sidebarBody:ei},folder:{icon:w,overviewBody:Sn,overviewActions:Dr,sidebarBody:ii},share:{icon:l,overviewBody:An,sidebarBody:ci},favorites:{icon:g,overviewBody:xn,sidebarBody:ti},network:{icon:S,overviewBody:zn,sidebarBody:li},cloud:{icon:u,overviewBody:zn,sidebarBody:li},wsl:{icon:a,overviewBody:zn,sidebarBody:li},ssh:{icon:a,overviewBody:ir,overviewActions:Or,sidebarBody:ui}},fi=Object.fromEntries(St.map(e=>[e,{kind:e,...H[e],...di[e]}]));function pi(e){return fi[e]??fi.folder}Tt.map(e=>fi[e]);function mi(e){return At(e).map(e=>fi[e])}function hi({panel:e,size:t=16}){let n=e.icon?.startsWith(`file:`)?e.icon.slice(5):null,r=ae(n);if(r)return(0,V.jsx)(`img`,{alt:``,src:r,style:{width:t,height:t,objectFit:`contain`}});let i=e.icon?ge[e.icon]:void 0;if(i)return(0,V.jsx)(V.Fragment,{children:i(t)});let a=pi(e.kind).icon;return(0,V.jsx)(a,{size:t})}export{Zt as A,ut as B,pn as C,Yt as D,Jt as E,Rt as F,Ft as I,Ot as L,nn as M,Wt as N,Xt as O,U as P,Dt as R,$t as S,mn as T,lt as V,yn as _,Fr as a,Qt as b,zr as c,Ir as d,Lr as f,bn as g,kr as h,Nr as i,tn as j,fn as k,Vr as l,jr as m,mi as n,Br as o,Mr as p,pi as r,Rr as s,hi as t,Pr as u,qt as v,Gt as w,en as x,Kt as y,Et as z};
+`;function $r({children:e}){return(0,V.jsx)(Vr,{as:`div`,$active:!1,children:(0,V.jsx)(Ur,{children:e})})}function ei({path:e,name:t,isDirectory:n=!1,active:r=!1,trackActive:i=!1,label:a,icon:o,title:s,onActivate:c,onPathMenu:l}){let u=Te(),d=R(u,e),f=o??(d&&u.useIcons?(0,V.jsx)(z,{place:d}):(0,V.jsx)(L,{isDirectory:n,name:t,path:e,size:18}));return(0,V.jsxs)(Vr,{$active:r,"data-sidebar-active":i&&r?`true`:void 0,onClick:c,...Nr(l),title:s??e,type:`button`,children:[f,(0,V.jsx)(Ur,{children:a??(d?.name||t)})]})}function ti({drive:e,active:t,trackActive:n=!1,showUsage:r=!1,onActivate:i,onPathMenu:a}){let o=Rt(e),s=o&&e.totalSize>0?1-e.freeSpace/e.totalSize:0,c=Math.round(Math.min(Math.max(s,0),1)*100),l=j(s),u=r&&o;return(0,V.jsxs)(Vr,{$active:t,"data-sidebar-active":n&&t?`true`:void 0,onClick:i,...Nr(a),title:e.name,type:`button`,children:[u&&(0,V.jsx)(Gr,{"aria-hidden":`true`,children:(0,V.jsx)(Kr,{style:{width:`${c}%`,background:l}})}),(0,V.jsxs)(qr,{children:[(0,V.jsx)(Bt,{drive:e}),(0,V.jsxs)(Jr,{children:[(0,V.jsxs)(Yr,{children:[(0,V.jsx)(Xr,{children:N(e)}),u&&(0,V.jsxs)(Zr,{$ink:D(s),children:[c,`%`]})]}),(0,V.jsx)(Qr,{children:u?`${te(e.freeSpace)} free`:zt(e)})]})]})]})}function ni(){let{drives:e,currentPath:t,showFiles:n,onNavigate:r,openPathMenu:i}=$();return(0,V.jsx)(V.Fragment,{children:e.map(e=>(0,V.jsx)(ti,{drive:e,active:n&&E(t,e.name),showUsage:!0,onActivate:t=>r(e.name,I(t)),onPathMenu:t=>i(t,e.name,!0,{favorite:!1,onOpen:()=>r(e.name,!1),onOpenInNewTab:()=>r(e.name,!0)})},e.name))})}function ri(){let e=v(),{settings:t,onNavigate:n,openPathMenu:r}=$(),i=t?.favorites??[];return i.length===0?(0,V.jsx)($r,{children:e(`no_favorites_yet`)}):(0,V.jsx)(V.Fragment,{children:i.map(e=>(0,V.jsx)(ei,{path:e.path,name:e.name,isDirectory:e.isDirectory,onActivate:t=>e.isDirectory?n(e.path,I(t)):void P(e.path),onPathMenu:t=>r(t,e.path,e.isDirectory,{onOpen:()=>e.isDirectory?n(e.path,!1):void P(e.path),onOpenInNewTab:e.isDirectory?()=>n(e.path,!0):void 0})},e.path))})}var ii=10,ai=40;function oi({panel:e}){let{homePath:t,onNavigate:n,openPathMenu:r}=$(),i=e.path||t,[a,o]=(0,B.useState)(null);(0,B.useEffect)(()=>{i&&(o(null),se(i,!1).then(o,()=>o(null)))},[i]),(0,B.useEffect)(()=>{if(i&&T.available)return A(`fs.changed`,e=>{typeof e?.path==`string`&&E(e.path,i)&&se(i,!1,!1,0,void 0,void 0,!0).then(o,()=>void 0)})},[i]);let s=a?.entries??[],c=s.filter(e=>e.isDirectory).slice(0,ii),l=s.filter(e=>!e.isDirectory).slice(0,ai),u=e=>{let t=()=>e.isDirectory?n(e.fullPath,!1):void P(e.fullPath);return(0,V.jsx)(ei,{path:e.fullPath,name:e.name,isDirectory:e.isDirectory,onActivate:t=>e.isDirectory?n(e.fullPath,I(t)):void P(e.fullPath),onPathMenu:i=>r(i,e.fullPath,e.isDirectory,{onOpen:t,onOpenInNewTab:e.isDirectory?()=>n(e.fullPath,!0):void 0})},e.fullPath)};return(0,V.jsxs)(V.Fragment,{children:[c.map(u),l.map(u)]})}function si(){let e=v(),{historyVersion:t,onNavigate:n,openPathMenu:r}=$(),[i,a]=(0,B.useState)(null);return(0,B.useEffect)(()=>{re().then(a,()=>a([]))},[t]),(0,V.jsx)(V.Fragment,{children:(i??[]).slice(0,15).map(t=>(0,V.jsx)(ei,{path:t.path,name:t.name,isDirectory:t.isDirectory,title:O(e,t.count,`k_1_visit_path`,`count_visits_path`,{path:t.path}),onActivate:e=>t.isDirectory?n(t.path,I(e)):void P(t.path),onPathMenu:e=>r(e,t.path,t.isDirectory,{onOpen:()=>t.isDirectory?n(t.path,!1):void P(t.path),onOpenInNewTab:t.isDirectory?()=>n(t.path,!0):void 0})},t.path))})}function ci({panel:e}){let{places:t,settings:n,currentPath:r,showFiles:i,onNavigate:a,openPathMenu:o,removeQuickPlace:s,onSettingsChanged:c}=$();return(0,V.jsx)(V.Fragment,{children:ot(e,t,n).map(t=>{let n=i&&E(r,t.path);return(0,V.jsx)(ei,{path:t.path,name:t.name,label:t.name,icon:(0,V.jsx)(z,{place:t}),isDirectory:!0,active:n,trackActive:!0,onActivate:e=>a(t.path,I(e)),onPathMenu:n=>o(n,t.path,!0,{onOpen:()=>a(t.path,!1),onOpenInNewTab:()=>a(t.path,!0),remove:c?{label:`remove_from_quick_access`,onSelect:()=>s(e,t.path)}:void 0})},t.path)})})}function li(){let{recent:e,recentLimit:t,currentPath:n,showFiles:r,onNavigate:i,openPathMenu:a}=$();return(0,V.jsx)(V.Fragment,{children:e.slice(0,t).map(e=>{let t=r&&E(n,e.path);return(0,V.jsx)(ei,{path:e.path,name:e.name,isDirectory:e.isDirectory,active:t,onActivate:t=>e.isDirectory?i(e.path,I(t)):void P(e.path),onPathMenu:t=>a(t,e.path,e.isDirectory,{onOpen:()=>e.isDirectory?i(e.path,!1):void P(e.path),onOpenInNewTab:e.isDirectory?()=>i(e.path,!0):void 0})},e.path)})})}function ui(){let e=v(),{onNavigate:t,openPathMenu:n}=$(),[r,i]=(0,B.useState)(null);(0,B.useEffect)(()=>{ye().then(i,()=>i([]))},[]),(0,B.useEffect)(()=>T.on(e=>{e.type===`share.peers`&&ye().then(i,()=>void 0)}),[]);let a=(r??[]).flatMap(e=>e.paired?e.shares.map(t=>({peer:e,share:t})):[]);return a.length===0?(0,V.jsx)($r,{children:e(`nothing_is_shared_yet`)}):(0,V.jsx)(V.Fragment,{children:a.map(({peer:e,share:r})=>(0,V.jsxs)(Vr,{$active:!1,onClick:n=>t(k(e.id,r.id),I(n)),...Nr(i=>n(i,k(e.id,r.id),!0,{local:!1,favorite:!1,onOpen:()=>t(k(e.id,r.id),!1),onOpenInNewTab:()=>t(k(e.id,r.id),!0)})),title:`${e.name} · ${r.name}`,type:`button`,children:[(0,V.jsx)(l,{size:16}),(0,V.jsxs)(Ur,{children:[r.name,(0,V.jsx)(Wr,{children:e.name})]})]},`${e.id}:${r.id}`))})}function di({panel:e}){let{drives:t,currentPath:n,showFiles:r,onNavigate:i,openPathMenu:a}=$();return(0,V.jsx)(V.Fragment,{children:t.filter(t=>t.kind===e.kind).map(e=>(0,V.jsx)(ti,{drive:e,active:r&&E(n,e.name),trackActive:!0,onActivate:t=>i(e.name,I(t)),onPathMenu:t=>a(t,e.name,!0,{favorite:!1,onOpen:()=>i(e.name,!1),onOpenInNewTab:()=>i(e.name,!0)})},e.name))})}function fi(){let e=v(),{settings:t,onNavigate:n}=$(),[r,i]=(0,B.useState)(null),o=t?.sshConnections??[];if(o.length===0)return(0,V.jsx)($r,{children:e(`no_ssh_connections_yet`)});let s=async(t,a)=>{if(r===null){i(t.id);try{let r=await yt(t,e);r&&n(r,a)}finally{i(null)}}};return(0,V.jsx)(V.Fragment,{children:o.map(t=>{let n=mt(t),i=pt(t);return(0,V.jsxs)(Vr,{$active:!1,onClick:e=>void s(t,I(e)),title:`${n} · ${i}`,type:`button`,children:[(0,V.jsx)(a,{size:16}),(0,V.jsxs)(Ur,{children:[n,(0,V.jsx)(Wr,{children:r===t.id?e(`connecting`):i})]})]},t.id)})})}var pi={quick:{icon:w,overviewBody:On,sidebarBody:ci},recent:{icon:o,overviewBody:kn,overviewActions:Dr,sidebarBody:li},frequent:{icon:d,overviewBody:Dn,overviewActions:Or,sidebarBody:si},drives:{icon:m,overviewBody:_n,sidebarBody:ni},folder:{icon:w,overviewBody:Sn,overviewActions:kr,sidebarBody:oi},share:{icon:l,overviewBody:An,sidebarBody:ui},favorites:{icon:g,overviewBody:xn,sidebarBody:ri},network:{icon:S,overviewBody:zn,sidebarBody:di},cloud:{icon:u,overviewBody:zn,sidebarBody:di},wsl:{icon:a,overviewBody:zn,sidebarBody:di},ssh:{icon:a,overviewBody:or,overviewActions:Ar,sidebarBody:fi}},mi=Object.fromEntries(St.map(e=>[e,{kind:e,...H[e],...pi[e]}]));function hi(e){return mi[e]??mi.folder}Tt.map(e=>mi[e]);function gi(e){return At(e).map(e=>mi[e])}function _i({panel:e,size:t=16}){let n=e.icon?.startsWith(`file:`)?e.icon.slice(5):null,r=ae(n);if(r)return(0,V.jsx)(`img`,{alt:``,src:r,style:{width:t,height:t,objectFit:`contain`}});let i=e.icon?ge[e.icon]:void 0;if(i)return(0,V.jsx)(V.Fragment,{children:i(t)});let a=hi(e.kind).icon;return(0,V.jsx)(a,{size:t})}export{Zt as A,ut as B,pn as C,Yt as D,Jt as E,Rt as F,Ft as I,Ot as L,nn as M,Wt as N,Xt as O,U as P,Dt as R,$t as S,mn as T,lt as V,yn as _,Lr as a,Qt as b,Vr as c,Rr as d,zr as f,bn as g,jr as h,Fr as i,tn as j,fn as k,Ur as l,Nr as m,gi as n,Hr as o,Pr as p,hi as r,Br as s,_i as t,Ir as u,qt as v,Gt as w,en as x,Kt as y,Et as z};

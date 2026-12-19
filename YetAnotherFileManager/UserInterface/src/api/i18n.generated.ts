@@ -1003,6 +1003,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "ssh_keys_note": true;
         "ssh_key_automatic": true;
         "ssh_key_error": true;
+        "ssh_key_missing": true;
         "ssh_public_key_selected": true;
         "ssh_system_failed": true;
         "ssh_system_help": true;

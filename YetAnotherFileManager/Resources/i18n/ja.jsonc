@@ -1188,6 +1188,7 @@
   "no_ssh_keys_yet": "SSH 鍵はまだありません。秘密鍵ファイルを追加すると、複数の接続で再利用できます。",
   "ssh_existing_key_path": "保存済みのパスを使用: {path}",
   "ssh_key_automatic": "自動（~/.ssh/id_*）",
+  "ssh_key_missing": "この接続のキーは鍵一覧にありません。別の鍵を選択してください。",
   "ssh_keys_note": "保存されるのはファイルのパスのみです。パスフレーズは ssh-agent と同様に、このアプリの実行中だけメモリに保持されます。",
   "ssh_client": "SSH クライアント",
   "ssh_client_builtin": "内蔵（SSH.NET）",

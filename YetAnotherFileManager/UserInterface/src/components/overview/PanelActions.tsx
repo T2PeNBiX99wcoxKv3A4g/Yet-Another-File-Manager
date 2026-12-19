@@ -3,6 +3,7 @@ import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {clearFrequent, clearRecent} from "../../api/files";
 import type {SshConnection, SshKey} from "../../api/settings";
 import type {Panel} from "../../panels/types";
+import {releaseRemovedKeys} from "../../sshKeys";
 import {SshConnectionDialog} from "../SshConnectionDialog";
 import {SshKeysDialog} from "../SshKeysDialog";
 import {useOverviewPanel} from "./context";
@@ -63,7 +64,8 @@ export function SshActions() {
     const saveKeys = async (keys: SshKey[]) => {
         if (!settings)
             return;
-        await save({sshKeys: keys});
+        const released = releaseRemovedKeys(settings.sshConnections ?? [], settings.sshKeys ?? [], keys);
+        await save(released ? {sshKeys: keys, sshConnections: released} : {sshKeys: keys});
     };
 
     return (

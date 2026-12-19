@@ -212,6 +212,15 @@ internal sealed class SettingsService : SettingsServiceBase<SettingsService, App
     {
         _overviewPanelLayoutChanged = false;
 
+        try
+        {
+            SshService.Instance.PruneUnlockedKeys(settings);
+        }
+        catch (Exception ex)
+        {
+            Log.Debug(ex, "Could not prune cached SSH key passphrases");
+        }
+
         if (ProfileMode.IsIsolated)
             return;
 

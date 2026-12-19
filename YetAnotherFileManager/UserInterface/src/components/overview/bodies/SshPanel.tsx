@@ -7,6 +7,7 @@ import {wantsNewTab} from "../../../shortcuts";
 import {connectSavedSsh, sshConnectionName, sshConnectionTarget} from "../../../sshPrompt";
 import {disconnectSsh, forgetSshHostKey, getSshStatus, type SshConnectionStatus} from "../../../api/ssh";
 import type {SshConnection, SshKey} from "../../../api/settings";
+import {releaseRemovedKeys} from "../../../sshKeys";
 import {MetaTag} from "../../../ui/atoms";
 import {ConfirmDialog} from "../../ConfirmDialog";
 import {ContextMenu, type ContextMenuItem} from "../../ContextMenu";
@@ -109,7 +110,8 @@ export function SshPanel({panel}: {panel: Panel}) {
     };
 
     const saveKeys = async (keys: SshKey[]) => {
-        await save({sshKeys: keys});
+        const released = releaseRemovedKeys(settings?.sshConnections ?? [], settings?.sshKeys ?? [], keys);
+        await save(released ? {sshKeys: keys, sshConnections: released} : {sshKeys: keys});
     };
 
     const confirmDelete = async () => {

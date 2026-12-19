@@ -333,8 +333,9 @@ internal partial class SshService
                     + "the public key belongs in the server's ~/.ssh/authorized_keys.");
 
             // Like ssh-agent, a passphrase unlocked once stays in memory for the rest of the app
-            // session, shared by every connection that uses the same managed key (or key file).
-            var unlockKey = keyId.Length > 0 ? $"id:{keyId}:{keyPath}" : $"path:{keyPath}";
+            // session, shared by every connection that uses the same key file, whether through a
+            // managed key or a saved legacy path.
+            var unlockKey = $"path:{keyPath}";
             var passphrase = request.Passphrase;
             string? cached = null;
             var fromCache = string.IsNullOrEmpty(passphrase)
@@ -546,6 +547,51 @@ internal partial class SshService
         }
 
         return managed.Path;
+    }
+
+    /// <summary>
+    ///     Drops cached passphrases whose key file is no longer managed or used by any built-in key
+    ///     connection, so removing a key from the list also forgets its unlocked secret.
+    /// </summary>
+    internal void PruneUnlockedKeys(AppSettings settings)
+    {
+        if (_unlockedKeys.IsEmpty)
+            return;
+
+        var keep = new HashSet<string>(StringComparer.Ordinal);
+
+        void Keep(string? configured)
+        {
+            try
+            {
+                if (ResolveKeyPath(configured) is { Length: > 0 } path)
+                    keep.Add(path);
+            }
+            catch (Exception)
+            {
+                // An unusable path cannot match a cached file anyway.
+            }
+        }
+
+        foreach (var key in settings.SshKeys ?? [])
+            Keep(key.Path);
+
+        foreach (var connection in settings.SshConnections ?? [])
+        {
+            if (UsesSystemSsh(connection)
+                || !string.Equals(connection.Auth?.Trim(), "key", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (KeyPathFor(connection, settings.SshKeys, out var error) is { } configured && error is null)
+                Keep(configured);
+        }
+
+        foreach (var cached in _unlockedKeys.Keys)
+        {
+            if (cached.StartsWith("path:", StringComparison.Ordinal)
+                && !keep.Contains(cached["path:".Length..]))
+                _unlockedKeys.TryRemove(cached, out _);
+        }
     }
 
     private static string KeyFailureCode(Exception exception, string? passphrase)

@@ -1188,6 +1188,7 @@
   "no_ssh_keys_yet": "No SSH keys yet. Add a private key file to reuse it across connections.",
   "ssh_existing_key_path": "Using the saved path: {path}",
   "ssh_key_automatic": "Automatic (~/.ssh/id_*)",
+  "ssh_key_missing": "This connection's key is no longer in the key list. Choose another key.",
   "ssh_keys_note": "Only the file path is saved. Passphrases are remembered in memory for this app session, like ssh-agent.",
   "ssh_client": "SSH client",
   "ssh_client_builtin": "Built-in (SSH.NET)",

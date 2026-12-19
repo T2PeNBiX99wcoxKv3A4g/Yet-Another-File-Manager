@@ -5,7 +5,7 @@ import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {showMessage} from "../api/dialogs";
 import type {SshKey} from "../api/settings";
 import {requestFile} from "../folder-picker";
-import {isPublicKeyPath, newSshId, sshKeyName} from "../sshKeys";
+import {isPublicKeyPath, newSshId, sshKeyName, sshKeyPathKey} from "../sshKeys";
 import {PrimaryButton, TextButton} from "../ui/buttons";
 import {DialogActions, DialogCard, DialogOverlay, DialogTitle} from "../ui/dialog";
 import {InlineInput} from "../ui/inputs";
@@ -44,7 +44,8 @@ export function SshKeysDialog({keys, onCancel, onSave}: SshKeysDialogProps) {
         }
 
         const clean = path.trim();
-        if (entries.some((key) => key.path === clean))
+        const pathKey = sshKeyPathKey(clean);
+        if (entries.some((key) => sshKeyPathKey(key.path) === pathKey))
             return;
 
         setEntries((current) => [
