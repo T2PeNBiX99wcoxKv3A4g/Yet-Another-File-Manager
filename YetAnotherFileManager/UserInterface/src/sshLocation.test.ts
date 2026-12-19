@@ -54,18 +54,18 @@ describe("sshTitle", () => {
     it("uses the saved connection name and only the current folder, not the whole path", () => {
         expect(sshTitle("yafm://ssh/conn-1", connections)).toBe("Build Server");
         expect(sshTitle("yafm://ssh/conn-1/home/user/notes", connections))
-            .toBe("Build Server/notes");
-        expect(sshTitle("yafm://ssh/conn-1/opt", connections)).toBe("Build Server/opt");
+            .toBe("Build Server - notes");
+        expect(sshTitle("yafm://ssh/conn-1/opt", connections)).toBe("Build Server - opt");
     });
 
     it("decodes the path and accepts a trailing separator", () => {
         expect(sshTitle("yafm://ssh/conn-1/home/my%20docs/", connections))
-            .toBe("Build Server/my docs");
+            .toBe("Build Server - my docs");
         expect(sshTitle("yafm://ssh/my%20id/", connections)).toBe("My Server");
     });
 
     it("falls back to the connection id while the profile is unknown", () => {
-        expect(sshTitle("yafm://ssh/gone/opt", connections)).toBe("gone/opt");
+        expect(sshTitle("yafm://ssh/gone/opt", connections)).toBe("gone - opt");
         expect(sshTitle("yafm://ssh/conn-1", [])).toBe("conn-1");
     });
 

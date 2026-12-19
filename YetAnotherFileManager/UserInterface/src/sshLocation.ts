@@ -67,8 +67,9 @@ export interface SshKnownConnection {
 
 /**
  * The name a tab, history entry or menu shows for an SSH location: "Server" at the root, then
- * "Server/folder" with only the current folder's name rather than the whole remote path. Null
- * when the location is not an SSH location.
+ * "Server - folder" with only the current folder's name rather than the whole remote path. The
+ * separator is a dash, not a slash, so the title is not mistaken for a path. Null when the
+ * location is not an SSH location.
  */
 export function sshTitle(location: string, connections: readonly SshKnownConnection[]): string | null {
     const parsed = parseSshLocation(location);
@@ -78,5 +79,5 @@ export function sshTitle(location: string, connections: readonly SshKnownConnect
         || parsed.connectionId;
     const folder = parsed.path.split("/").filter(Boolean).at(-1);
 
-    return folder ? `${name}/${folder}` : name;
+    return folder ? `${name} - ${folder}` : name;
 }
