@@ -47,8 +47,11 @@ export function askSshHostKey(prompt: SshHostKeyPrompt): Promise<boolean> {
 
 /** The username@host (plus non-default port) shown as the connection's secondary line. */
 export function sshConnectionTarget(connection: SshConnection): string {
+    const host = connection.host?.trim() ?? "";
+    const user = connection.username?.trim() ?? "";
+    const target = user ? `${user}@${host}` : host;
     const port = connection.port && connection.port !== 22 ? `:${connection.port}` : "";
-    return `${connection.username}@${connection.host}${port}`;
+    return `${target}${port}`;
 }
 
 /** The name a saved connection shows, falling back to its user@host target when unnamed. */
@@ -69,6 +72,7 @@ const FallbackMessages: Record<string, string> = {
     host_key_changed_message: "The host key for {host}:{port} has changed.\nNew key ({algorithm}): {fingerprint}\nPreviously trusted: {expected}\nForget the saved host key from the connection menu before connecting again.",
     ssh_key_error: "The private key file could not be read: {error}",
     ssh_public_key_selected: "That is a public key (.pub). Choose the matching private key without the .pub extension; the public key belongs on the server in ~/.ssh/authorized_keys.",
+    ssh_system_failed: "System SSH could not connect: {error}",
     ssh_connection_failed: "Could not connect to the SSH server: {error}",
     ssh_connection_not_found: "That SSH connection no longer exists.",
     ssh_unavailable: "SSH connections need the desktop app.",
@@ -96,6 +100,27 @@ export async function connectSavedSsh(connection: SshConnection,
     const t = translate;
     const label = connectionLabel(connection);
     const usesKey = connection.auth === "key";
+
+    // System OpenSSH handles its own authentication through ~/.ssh/config, ssh-agent and saved
+    // keys. It runs with BatchMode so a prompt can never block a background pipe; this branch
+    // therefore reports the failure instead of asking for a password or passphrase.
+    if (connection.client === "system") {
+        try {
+            const result = await connectSsh(connection.id, {});
+            if (result.ok)
+                return result.location ?? null;
+
+            await showMessage(t("ssh_system_failed", {
+                error: result.error?.trim() || result.errorCode || "unknown error",
+            }));
+        } catch (error) {
+            await showMessage(t("ssh_system_failed", {
+                error: error instanceof Error ? error.message : String(error),
+            }));
+        }
+        return null;
+    }
+
     let password: string | undefined;
     let passphrase: string | undefined;
     let passwordError: string | undefined;

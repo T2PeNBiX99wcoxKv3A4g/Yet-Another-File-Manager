@@ -54,7 +54,7 @@ public sealed class SshServiceTests : IDisposable
         var path = Path.Combine(_directory, "settings.toml");
         var store = new TomlSettingsStore<AppSettings>(path, AppSettings.Default, AppTomlContext.Default.AppSettings);
         var profile = new SshConnection("prod", "Production", "example.com", 2222, "deploy", "key",
-            "~/.ssh/id_ed25519", "/srv/app");
+            "~/.ssh/id_ed25519", "/srv/app", "system");
 
         Assert.True(await store.SaveAsync(AppSettings.Default with { SshConnections = [profile] }));
 
@@ -62,6 +62,10 @@ public sealed class SshServiceTests : IDisposable
             .Load();
         var restored = Assert.Single(reloaded.SshConnections!);
         Assert.Equal(profile, restored);
+        Assert.Equal("system", restored.Client);
+        Assert.True(SshService.UsesSystemSsh(restored));
+        Assert.False(SshService.UsesSystemSsh(profile with { Client = "builtin" }));
+        Assert.False(SshService.UsesSystemSsh(profile with { Client = null }));
         var text = await File.ReadAllTextAsync(path);
         Assert.Contains("sshConnections", text);
     }

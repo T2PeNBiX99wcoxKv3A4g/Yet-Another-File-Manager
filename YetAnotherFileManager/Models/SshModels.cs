@@ -12,7 +12,8 @@ public sealed record SshConnection(
     string Username,
     string Auth = "password",
     string? KeyPath = null,
-    string? DefaultPath = null);
+    string? DefaultPath = null,
+    string? Client = null);
 
 /// <summary>What one saved SSH connection is doing right now.</summary>
 internal sealed record SshConnectionStatus(string Id, bool Connected, string? WorkingDirectory = null);

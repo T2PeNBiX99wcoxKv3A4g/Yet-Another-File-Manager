@@ -2,7 +2,7 @@ import {type KeyboardEvent, useRef, useState} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {type LocalizationKey, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
-import type {SshConnection} from "../api/settings";
+import type {SshClientKind, SshConnection} from "../api/settings";
 import {requestFile} from "../folder-picker";
 import {PrimaryButton, TextButton} from "../ui/buttons";
 import {DialogActions, DialogCard, DialogOverlay, DialogTitle} from "../ui/dialog";
@@ -20,6 +20,11 @@ export interface SshConnectionDialogProps {
 const AuthOptions: {value: SshConnection["auth"]; label: LocalizationKey}[] = [
     {value: "password", label: "authentication_password"},
     {value: "key", label: "authentication_private_key"},
+];
+
+const ClientOptions: {value: SshClientKind; label: LocalizationKey}[] = [
+    {value: "builtin", label: "ssh_client_builtin"},
+    {value: "system", label: "ssh_client_system"},
 ];
 
 function newConnectionId(): string {
@@ -43,6 +48,7 @@ export function SshConnectionDialog({connection, onCancel, onSave}: SshConnectio
     const [host, setHost] = useState(connection?.host ?? "");
     const [port, setPort] = useState(String(connection?.port ?? 22));
     const [username, setUsername] = useState(connection?.username ?? "");
+    const [client, setClient] = useState<SshClientKind>(connection?.client === "system" ? "system" : "builtin");
     const [auth, setAuth] = useState<SshConnection["auth"]>(connection?.auth === "key" ? "key" : "password");
     const [keyPath, setKeyPath] = useState(connection?.keyPath ?? "");
     const [defaultPath, setDefaultPath] = useState(connection?.defaultPath ?? "");
@@ -62,8 +68,10 @@ export function SshConnectionDialog({connection, onCancel, onSave}: SshConnectio
     const trimmedPort = port.trim();
     const portNumber = /^\d+$/.test(trimmedPort) ? Number(trimmedPort) : Number.NaN;
     const portValid = Number.isInteger(portNumber) && portNumber >= 1 && portNumber <= 65535;
-    const keyIsPublic = auth === "key" && /\.pub$/i.test(keyPath.trim());
-    const canSave = trimmedHost.length > 0 && trimmedUsername.length > 0 && portValid && !keyIsPublic && !busy;
+    const isSystem = client === "system";
+    const keyIsPublic = !isSystem && auth === "key" && /\.pub$/i.test(keyPath.trim());
+    const canSave = trimmedHost.length > 0 && (isSystem || trimmedUsername.length > 0)
+        && portValid && !keyIsPublic && !busy;
 
     const submit = async () => {
         if (!canSave)
@@ -73,13 +81,14 @@ export function SshConnectionDialog({connection, onCancel, onSave}: SshConnectio
         const trimmedDefault = defaultPath.trim();
         const next: SshConnection = {
             id: id.current,
-            name: name.trim() || `${trimmedUsername}@${trimmedHost}`,
+            name: name.trim() || (trimmedUsername ? `${trimmedUsername}@${trimmedHost}` : trimmedHost),
             host: trimmedHost,
             port: portNumber,
             username: trimmedUsername,
             auth,
             keyPath: auth === "key" ? (trimmedKey || null) : null,
             defaultPath: trimmedDefault || null,
+            client,
         };
 
         setBusy(true);
@@ -121,6 +130,17 @@ export function SshConnectionDialog({connection, onCancel, onSave}: SshConnectio
                     />
                 </FieldRow>
                 <FieldRow>
+                    <Label>{t("ssh_client")}</Label>
+                    <SelectMenu
+                        onChange={(value) => setClient(value === "system" ? "system" : "builtin")}
+                        options={ClientOptions.map((option) => ({value: option.value, label: t(option.label)}))}
+                        value={client}
+                        width={236}
+                        zIndex={3700}
+                    />
+                </FieldRow>
+                {isSystem && <KeyHelp>{t("ssh_system_help")}</KeyHelp>}
+                <FieldRow>
                     <Label>{t("host")}</Label>
                     <Input
                         onChange={(event) => setHost(event.target.value)}
@@ -149,17 +169,19 @@ export function SshConnectionDialog({connection, onCancel, onSave}: SshConnectio
                         value={username}
                     />
                 </FieldRow>
-                <FieldRow>
-                    <Label>{t("authentication")}</Label>
-                    <SelectMenu
-                        onChange={(value) => setAuth(value === "key" ? "key" : "password")}
-                        options={AuthOptions.map((option) => ({value: option.value, label: t(option.label)}))}
-                        value={auth}
-                        width={236}
-                        zIndex={3700}
-                    />
-                </FieldRow>
-                {auth === "key" && (
+                {!isSystem && (
+                    <FieldRow>
+                        <Label>{t("authentication")}</Label>
+                        <SelectMenu
+                            onChange={(value) => setAuth(value === "key" ? "key" : "password")}
+                            options={AuthOptions.map((option) => ({value: option.value, label: t(option.label)}))}
+                            value={auth}
+                            width={236}
+                            zIndex={3700}
+                        />
+                    </FieldRow>
+                )}
+                {!isSystem && auth === "key" && (
                     <>
                         <FieldRow>
                             <Label>{t("private_key_path")}</Label>

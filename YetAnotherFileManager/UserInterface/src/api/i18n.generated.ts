@@ -989,11 +989,16 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "split_volumes": true;
         "spreadsheet": true;
         "ssh": true;
+        "ssh_client": true;
+        "ssh_client_builtin": true;
+        "ssh_client_system": true;
         "ssh_connection_failed": true;
         "ssh_connection_not_found": true;
         "ssh_invalid_connection": true;
         "ssh_key_error": true;
         "ssh_public_key_selected": true;
+        "ssh_system_failed": true;
+        "ssh_system_help": true;
         "ssh_unavailable": true;
         "startup": true;
         "start_hidden_in_the_tray": true;

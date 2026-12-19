@@ -14,12 +14,15 @@ namespace YetAnotherFileManager.Services;
 
 /// <summary>
 ///     Direct SSH/SFTP connections: saved profiles live in settings, secrets stay in memory for the
-///     running app, and trusted host keys live in their own small file beside the settings. Remote
+///     running app, and trusted host keys live in their own small file beside the settings. Each
+///     profile uses either the built-in SSH.NET client or the system OpenSSH executable. Remote
 ///     folders are exposed as <c>yafm://ssh/&lt;connection&gt;/...</c> virtual locations.
 /// </summary>
 [Singleton]
 internal partial class SshService
 {
+    private const string SystemClient = "system";
+
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan OperationTimeout = TimeSpan.FromMinutes(2);
 
@@ -29,19 +32,24 @@ internal partial class SshService
 
     private sealed record SshSecret(string? Password, string? Passphrase);
 
-    private sealed class SshSession(SftpClient client, string homePath, string startPath) : IDisposable
+    private sealed class SshSession(ISshTransport transport, string homePath, string startPath) : IDisposable
     {
-        public SftpClient Client { get; } = client;
+        public ISshTransport Transport { get; } = transport;
         public string HomePath { get; } = homePath;
         public string StartPath { get; } = startPath;
+        public bool IsConnected => Transport.IsConnected;
         public SemaphoreSlim Gate { get; } = new(1, 1);
 
         public void Dispose()
         {
-            Try.Run(() => Client.Dispose());
+            Try.Run(Transport.Dispose);
             Gate.Dispose();
         }
     }
+
+    /// <summary>Whether a profile asks the system OpenSSH client rather than the built-in one.</summary>
+    internal static bool UsesSystemSsh(SshConnection profile) =>
+        string.Equals(profile.Client?.Trim(), SystemClient, StringComparison.OrdinalIgnoreCase);
 
     [NativeMessage("ssh.status")]
     private NativeResponse Status(NativeContext context) =>
@@ -66,7 +74,7 @@ internal partial class SshService
             // Clicking an already-open connection just returns to its landing folder. An explicit
             // secret means a deliberate reconnect, even when the old session still exists.
             if (string.IsNullOrEmpty(request.Password) && string.IsNullOrEmpty(request.Passphrase)
-                && _sessions.TryGetValue(profile.Id, out var existing) && existing.Client.IsConnected)
+                && _sessions.TryGetValue(profile.Id, out var existing) && existing.IsConnected)
                 return context.Reply("ssh.connect.result",
                     new SshConnectPayload(true, profile.Id, SshLocation.Build(profile.Id, existing.StartPath)));
 
@@ -105,7 +113,10 @@ internal partial class SshService
         if (profile is null)
             return context.Reply("ssh.hostkey.forget.result", StatusPayload());
 
-        await SshHostKeyStore.Instance.ForgetAsync(profile.Host, profile.Port);
+        if (UsesSystemSsh(profile))
+            await SystemSshClient.ForgetKnownHostAsync(profile.Host, profile.Port);
+        else
+            await SshHostKeyStore.Instance.ForgetAsync(profile.Host, profile.Port);
 
         await _connectGate.WaitAsync();
         try
@@ -142,24 +153,21 @@ internal partial class SshService
 
         try
         {
-            var payload = await WithSessionAsync(session, async (client, token) =>
+            var payload = await WithSessionAsync(session, async (transport, token) =>
             {
                 var remote = SshLocation.Resolve(request.Path, session.HomePath);
                 var entries = new List<FileEntry>();
 
-                await foreach (var file in client.ListDirectoryAsync(remote, token))
+                foreach (var file in await transport.ListDirectoryAsync(remote, token))
                 {
-                    if (file.Name is "." or "..")
-                        continue;
-
                     var child = SshLocation.Join(remote, file.Name);
                     var directory = file.IsDirectory;
-                    var modified = ToUnixMilliseconds(file.LastWriteTimeUtc);
+                    var modified = ToUnixMilliseconds(file.ModifiedUtc);
                     entries.Add(new FileEntry(
                         file.Name,
                         SshLocation.Build(profile.Id, child),
                         directory,
-                        directory ? 0 : Math.Max(0, file.Length),
+                        directory ? 0 : Math.Max(0, file.Size),
                         modified,
                         file.Name.StartsWith('.'),
                         false,
@@ -221,12 +229,12 @@ internal partial class SshService
         var destination = LocalCachePath(profile.Id, remote);
         try
         {
-            await WithSessionAsync(session, async (client, token) =>
+            await WithSessionAsync(session, async (transport, token) =>
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
                 await using var stream = new FileStream(destination, FileMode.Create, FileAccess.Write, FileShare.None,
                     81920, useAsync: true);
-                await client.DownloadFileAsync(remote, stream, token);
+                await transport.DownloadFileAsync(remote, stream, token);
             }, CancellationToken.None);
 
             return context.Reply("ssh.download.result", new SshDownloadPayload(true, destination));
@@ -250,20 +258,22 @@ internal partial class SshService
 
     private async Task<SshSession?> EnsureSessionAsync(SshConnection profile)
     {
-        if (_sessions.TryGetValue(profile.Id, out var current) && current.Client.IsConnected)
+        if (_sessions.TryGetValue(profile.Id, out var current) && current.IsConnected)
             return current;
 
         var hasSecret = _secrets.TryGetValue(profile.Id, out var secret);
-        // A key connection without a cached passphrase can reopen by itself (for example a tab
-        // restored at launch). Encrypted keys simply fail here with passphrase_required and the
-        // user reconnects from the SSH panel, which can ask for the passphrase.
-        if (!hasSecret && !string.Equals(profile.Auth?.Trim(), "key", StringComparison.OrdinalIgnoreCase))
+        var usesSystem = UsesSystemSsh(profile);
+        // A system-SSH profile or a key connection without a cached passphrase can reopen by
+        // itself (for example a tab restored at launch). Encrypted built-in keys simply fail here
+        // with passphrase_required and the user reconnects from the SSH panel.
+        if (!hasSecret && !usesSystem
+            && !string.Equals(profile.Auth?.Trim(), "key", StringComparison.OrdinalIgnoreCase))
             return null;
 
         await _connectGate.WaitAsync();
         try
         {
-            if (_sessions.TryGetValue(profile.Id, out current) && current.Client.IsConnected)
+            if (_sessions.TryGetValue(profile.Id, out current) && current.IsConnected)
                 return current;
 
             if (_sessions.TryRemove(profile.Id, out var dead))
@@ -284,9 +294,15 @@ internal partial class SshService
     private async Task<SshConnectPayload> ConnectCoreAsync(SshConnection profile, SshConnectRequest request)
     {
         var host = profile.Host?.Trim() ?? "";
+        if (host.Length == 0)
+            return Fail("invalid", "The SSH connection has an invalid host.");
+
+        if (UsesSystemSsh(profile))
+            return await ConnectSystemAsync(profile);
+
         var username = profile.Username?.Trim() ?? "";
         var auth = (profile.Auth ?? "password").Trim().ToLowerInvariant();
-        if (host.Length == 0 || username.Length == 0 || profile.Port is < 1 or > 65535 || auth is not ("password" or "key"))
+        if (username.Length == 0 || profile.Port is < 1 or > 65535 || auth is not ("password" or "key"))
             return Fail("invalid", "The SSH connection has an invalid host, user, port or authentication method.");
 
         PrivateKeyFile? keyFile = null;
@@ -410,7 +426,7 @@ internal partial class SshService
             if (_sessions.TryRemove(profile.Id, out var previous))
                 previous.Dispose();
 
-            var session = new SshSession(client, home, start);
+            var session = new SshSession(new SshNetTransport(client), home, start);
             _sessions[profile.Id] = session;
             _secrets[profile.Id] = new SshSecret(request.Password, request.Passphrase);
             NotifyChanged();
@@ -431,6 +447,48 @@ internal partial class SshService
         {
             client.Dispose();
             return Fail("connection_failed", ex.Message);
+        }
+        catch (Exception ex)
+        {
+            client.Dispose();
+            return Fail("connection_failed", ex.Message);
+        }
+    }
+
+    private async Task<SshConnectPayload> ConnectSystemAsync(SshConnection profile)
+    {
+        if (profile.Port is < 0 or > 65535)
+            return Fail("invalid", "The SSH connection has an invalid port.");
+
+        SystemSshClient client;
+        try
+        {
+            client = await SystemSshClient.ConnectAsync(profile, CancellationToken.None);
+        }
+        catch (SystemSshException ex)
+        {
+            return Fail(ex.Code, ex.Message);
+        }
+        catch (Exception ex)
+        {
+            return Fail("connection_failed", ex.Message);
+        }
+
+        try
+        {
+            var home = client.HomePath;
+            var start = SshLocation.Resolve(profile.DefaultPath, home);
+            if (start != home && !await client.ExistsAsync(start, CancellationToken.None))
+                start = home;
+
+            if (_sessions.TryRemove(profile.Id, out var previous))
+                previous.Dispose();
+
+            var session = new SshSession(client, home, start);
+            _sessions[profile.Id] = session;
+            _secrets.TryRemove(profile.Id, out _);
+            NotifyChanged();
+            return new SshConnectPayload(true, profile.Id, SshLocation.Build(profile.Id, start));
         }
         catch (Exception ex)
         {
@@ -492,12 +550,12 @@ internal partial class SshService
     }
 
     private static async Task<T> WithSessionAsync<T>(SshSession session,
-        Func<SftpClient, CancellationToken, Task<T>> action, CancellationToken token)
+        Func<ISshTransport, CancellationToken, Task<T>> action, CancellationToken token)
     {
         await session.Gate.WaitAsync(token);
         try
         {
-            return await action(session.Client, token);
+            return await action(session.Transport, token);
         }
         finally
         {
@@ -506,12 +564,12 @@ internal partial class SshService
     }
 
     private static async Task WithSessionAsync(SshSession session,
-        Func<SftpClient, CancellationToken, Task> action, CancellationToken token)
+        Func<ISshTransport, CancellationToken, Task> action, CancellationToken token)
     {
         await session.Gate.WaitAsync(token);
         try
         {
-            await action(session.Client, token);
+            await action(session.Transport, token);
         }
         finally
         {
@@ -521,7 +579,7 @@ internal partial class SshService
 
     private void InvalidateIfDisconnected(string connectionId, SshSession session)
     {
-        if (session.Client.IsConnected)
+        if (session.IsConnected)
             return;
 
         if (_sessions.TryGetValue(connectionId, out var current) && ReferenceEquals(current, session))
@@ -591,7 +649,7 @@ internal partial class SshService
 
     private SshStatusPayload StatusPayload() =>
         new(_sessions
-            .Where(pair => pair.Value.Client.IsConnected)
+            .Where(pair => pair.Value.IsConnected)
             .Select(pair => new SshConnectionStatus(pair.Key, true, pair.Value.StartPath))
             .ToList());
 

@@ -206,6 +206,8 @@ export interface AppSettings {
     sshConnections: SshConnection[] | null;
 }
 
+export type SshClientKind = "builtin" | "system";
+
 /** One saved SSH/SFTP connection shown in the Overview and sidebar. Secrets are never stored here. */
 export interface SshConnection {
     id: string;
@@ -216,6 +218,7 @@ export interface SshConnection {
     auth: "password" | "key";
     keyPath: string | null;
     defaultPath: string | null;
+    client?: SshClientKind | null;
 }
 
 /** A file or folder pinned to the overview's Favorites panel. */
