@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Photino.NET;
 using PhotinoNetUtils.Extensions;
@@ -25,9 +26,14 @@ internal partial class TrayWindowService
     private const int DefaultHeight = 380;
     private const int MinHeight = 120;
     private const int MaxHeight = 420;
+    private const int TrayCornerRadius = 18;
     private const string PositionKey = "yafm.tray.position";
     private const long WsExAppWindow = 0x00040000;
     private const uint SwpFrameChanged = 0x0020;
+    private const int WcaAccentPolicy = 19;
+    private const int AccentEnableAcrylicBlurBehind = 4;
+    private const int AccentFlags = 2;
+    private const uint AcrylicTint = 0x40202020;
     private static readonly IntPtr HwndTopMost = new(-1);
 
     private readonly Lock _gate = new();
@@ -226,8 +232,14 @@ internal partial class TrayWindowService
             HideWindow(window);
     }
 
-    private static string TrayUrl(string appUrl) =>
-        $"{appUrl}{(appUrl.Contains('?') ? '&' : '?')}tray=1";
+    private static bool SupportsNativeBlur =>
+        OperatingSystem.IsWindows() && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17134);
+
+    private static string TrayUrl(string appUrl)
+    {
+        var url = $"{appUrl}{(appUrl.Contains('?') ? '&' : '?')}tray=1";
+        return SupportsNativeBlur ? $"{url}&trayBlur=1" : url;
+    }
 
     private void OnWindowCreated(PhotinoWindow window)
     {
@@ -251,6 +263,112 @@ internal partial class TrayWindowService
         NativeMethods.SetWindowPos(handle, IntPtr.Zero, 0, 0, 0, 0,
             NativeMethods.SwpNoMove | NativeMethods.SwpNoSize | NativeMethods.SwpNoZOrder
             | NativeMethods.SwpNoActivate | SwpFrameChanged);
+
+        if (SupportsNativeBlur)
+        {
+            EnableWindowsAcrylic(handle);
+            UpdateWindowsTrayRegion(window);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct AccentPolicy
+    {
+        public int AccentState;
+        public int AccentFlags;
+        public uint GradientColor;
+        public int AnimationId;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowCompositionAttributeData
+    {
+        public int Attribute;
+        public IntPtr Data;
+        public int Size;
+    }
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool SetWindowCompositionAttribute(IntPtr window,
+        ref WindowCompositionAttributeData data);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowRect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [LibraryImport("user32.dll", EntryPoint = "GetWindowRect")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetWindowRect(IntPtr window, out WindowRect rect);
+
+    [LibraryImport("user32.dll")]
+    private static partial uint GetDpiForWindow(IntPtr window);
+
+    [LibraryImport("gdi32.dll")]
+    private static partial IntPtr CreateRoundRectRgn(int left, int top, int right, int bottom,
+        int width, int height);
+
+    [LibraryImport("gdi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool DeleteObject(IntPtr gdiObject);
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static void EnableWindowsAcrylic(IntPtr handle)
+    {
+        var policy = new AccentPolicy
+        {
+            AccentState = AccentEnableAcrylicBlurBehind,
+            AccentFlags = AccentFlags,
+            GradientColor = AcrylicTint,
+            AnimationId = 0
+        };
+        var size = Marshal.SizeOf<AccentPolicy>();
+        var pointer = Marshal.AllocHGlobal(size);
+        try
+        {
+            Marshal.StructureToPtr(policy, pointer, false);
+            var data = new WindowCompositionAttributeData
+            {
+                Attribute = WcaAccentPolicy,
+                Data = pointer,
+                Size = size
+            };
+            if (!SetWindowCompositionAttribute(handle, ref data))
+                Serilog.Log.Debug("Could not enable the Windows acrylic tray background");
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(pointer);
+        }
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static void UpdateWindowsTrayRegion(PhotinoWindow window)
+    {
+        var handle = window.WindowHandle;
+        if (handle == IntPtr.Zero || !GetWindowRect(handle, out var rect))
+            return;
+
+        var width = rect.Right - rect.Left;
+        var height = rect.Bottom - rect.Top;
+        if (width <= 0 || height <= 0)
+            return;
+
+        var dpi = GetDpiForWindow(handle);
+        if (dpi == 0)
+            dpi = 96;
+        var radius = (int)Math.Round(TrayCornerRadius * dpi / 96.0);
+        var region = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius * 2, radius * 2);
+        if (region == IntPtr.Zero)
+            return;
+
+        if (NativeMethods.SetWindowRgn(handle, region, true) == 0)
+            _ = DeleteObject(region);
     }
 
     [System.Runtime.Versioning.SupportedOSPlatform("linux")]
@@ -287,6 +405,7 @@ internal partial class TrayWindowService
         NativeMethods.SetWindowPos(handle, HwndTopMost, 0, 0, 0, 0,
             NativeMethods.SwpNoMove | NativeMethods.SwpNoSize
             | NativeMethods.SwpNoActivate | NativeMethods.SwpShowWindow);
+        UpdateWindowsTrayRegion(window);
     }
 
     [System.Runtime.Versioning.SupportedOSPlatform("linux")]
@@ -330,6 +449,8 @@ internal partial class TrayWindowService
     private static void ResizeWindow(PhotinoWindow window, int height)
     {
         window.SetSize(TrayWidth, height);
+        if (OperatingSystem.IsWindows())
+            UpdateWindowsTrayRegion(window);
 
         // GTK drops a resize request that arrives while the toplevel is still mapping; one retry
         // after the frame settles covers a panel that grew while it was first being shown.

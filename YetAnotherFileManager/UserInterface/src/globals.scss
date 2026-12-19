@@ -112,6 +112,13 @@ html.backdrop-blur {
   --tooltip-blur: blur(18px) saturate(140%);
 }
 
+// Windows paints acrylic blur behind the tray window's shaped surface. Make the panel itself
+// lighter and drop the CSS backdrop filter, which can only blur content inside this page.
+html.tray-window.tray-blur {
+  --panel-alpha: 0.62;
+  --panel-blur: none;
+}
+
 html:lang(zh-TW) {
   --font-cjk: "Noto Sans TC", "Microsoft JhengHei UI", "PingFang TC";
 }

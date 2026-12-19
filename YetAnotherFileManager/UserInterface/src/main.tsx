@@ -58,9 +58,13 @@ const rootElement = document.getElementById("root");
 const parameters = new URLSearchParams(window.location.search);
 const pickMode = parameters.get("picker");
 const trayMode = parameters.get("tray") === "1";
+const trayBlur = trayMode && parameters.get("trayBlur") === "1";
 
-if (trayMode)
+if (trayMode) {
     document.documentElement.classList.add("tray-window");
+    if (trayBlur)
+        document.documentElement.classList.add("tray-blur");
+}
 
 // A picker is a separate window with its own pages; a normal launch must not carry it, nor the
 // overview and gallery it pulls in.
