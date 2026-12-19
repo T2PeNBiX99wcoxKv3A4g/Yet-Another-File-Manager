@@ -19,15 +19,18 @@ internal partial class HistoryService
     {
     }
 
-    /// <summary>The most recent entries, folders first, capped by the user's limit.</summary>
+    /// <summary>The most recent items, keeping room for files as well as folders.</summary>
     public Task<IReadOnlyList<RecentEntry>> RecentAsync(int limit) => _store.RecentAsync(limit);
 
     /// <summary>Moves a folder or an opened file to the front of the recent list.</summary>
     public Task RecordRecentAsync(string path, bool isDirectory = true) => _store.RecordRecentAsync(path, isDirectory);
 
+    /// <summary>Records an opened file in recent and frequent history.</summary>
+    public Task RecordFileVisitAsync(string path) => _store.RecordFileVisitAsync(path);
+
     public Task ClearRecentAsync() => _store.ClearRecentAsync();
 
-    /// <summary>The folders opened most often, ranked with recency decay.</summary>
+    /// <summary>The files and folders opened most often, ranked with recency decay.</summary>
     public Task<IReadOnlyList<FrequentEntry>> FrequentAsync(int limit = 50) => _store.FrequentAsync(limit);
 
     /// <summary>Records one real folder navigation in recent, frequent and visit history.</summary>

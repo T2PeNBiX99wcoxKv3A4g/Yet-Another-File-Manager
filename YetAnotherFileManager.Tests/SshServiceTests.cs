@@ -39,6 +39,16 @@ public sealed class SshServiceTests : IDisposable
     }
 
     [Fact]
+    public void Public_key_paths_are_recognized_so_the_dialog_can_explain_the_difference()
+    {
+        Assert.True(SshService.IsPublicKeyPath(@"C:\Users\me\.ssh\id_ed25519.pub"));
+        Assert.True(SshService.IsPublicKeyPath("id_rsa.PUB"));
+        Assert.False(SshService.IsPublicKeyPath(@"C:\Users\me\.ssh\id_ed25519"));
+        Assert.False(SshService.IsPublicKeyPath(""));
+        Assert.False(SshService.IsPublicKeyPath(null));
+    }
+
+    [Fact]
     public async Task Saved_connections_survive_toml_persistence_without_secrets()
     {
         var path = Path.Combine(_directory, "settings.toml");

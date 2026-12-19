@@ -305,6 +305,11 @@ internal partial class SshService
             if (keyPath is null || !File.Exists(keyPath))
                 return Fail("key_error", "The private key file does not exist.");
 
+            if (IsPublicKeyPath(keyPath))
+                return Fail("public_key_selected",
+                    "The selected file is a public key (.pub). Choose the private key without the .pub extension; "
+                    + "the public key belongs in the server's ~/.ssh/authorized_keys.");
+
             try
             {
                 keyFile = string.IsNullOrEmpty(request.Passphrase)
@@ -433,6 +438,13 @@ internal partial class SshService
             return Fail("connection_failed", ex.Message);
         }
     }
+
+    /// <summary>
+    ///     A <c>.pub</c> file is the public half that belongs in the server's authorized_keys; the
+    ///     client has to present the private key file next to it.
+    /// </summary>
+    internal static bool IsPublicKeyPath(string? path) =>
+        path is not null && path.Trim().EndsWith(".pub", StringComparison.OrdinalIgnoreCase);
 
     private static string KeyFailureCode(Exception exception, string? passphrase)
     {

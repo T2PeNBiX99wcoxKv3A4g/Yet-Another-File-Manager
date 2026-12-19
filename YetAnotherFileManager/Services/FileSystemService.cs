@@ -1721,8 +1721,9 @@ internal partial class FileSystemService : INativeMessageHandler
         if (!File.Exists(path)) return false;
 
         // Record the file the user opened, not the temporary copy extracted from an archive. A
-        // virtual archive path is not a real file and is skipped by the history store.
-        await HistoryService.Instance.RecordRecentAsync(original, false);
+        // virtual archive path is not a real file and is skipped by the history store. The record
+        // reaches both the recent list and the frequent ranking.
+        await HistoryService.Instance.RecordFileVisitAsync(original);
         WindowManager.Instance.Notify("history.changed", new OkPayload());
 
         return await Task.Run(() => Try.Run(() =>

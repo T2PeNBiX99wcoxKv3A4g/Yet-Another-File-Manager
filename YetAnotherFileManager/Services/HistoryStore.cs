@@ -24,9 +24,9 @@ internal sealed class HistoryStore
     internal const int FrequentCapacity = 100;
 
     /// <summary>
-    ///     A folder loses half of its usage weight every week when it is not opened again. A folder
-    ///     used a few times this week then outranks an old folder that merely collected a large
-    ///     lifetime count months ago, while a daily folder keeps its lead.
+    ///     The files and folders opened most often, ranked with recency decay. A folder or file
+    ///     used a few times this week then outranks one that merely collected a large older count,
+    ///     while a daily item keeps its lead.
     /// </summary>
     internal static readonly long FrequentHalfLifeMs = (long)TimeSpan.FromDays(7).TotalMilliseconds;
 
@@ -47,7 +47,8 @@ internal sealed class HistoryStore
             Name    TEXT NOT NULL,
             Count   INTEGER NOT NULL,
             Last    INTEGER NOT NULL,
-            Score   REAL NOT NULL DEFAULT 0
+            Score   REAL NOT NULL DEFAULT 0,
+            IsDirectory INTEGER NOT NULL DEFAULT 1
         );
         CREATE INDEX IF NOT EXISTS IX_Frequent_Count ON Frequent (Count DESC, Last DESC);
 
@@ -98,45 +99,66 @@ internal sealed class HistoryStore
                 await command.ExecuteNonQueryAsync();
             }
 
-            await MigrateFrequentScoreAsync(connection);
+            var addedKind = await MigrateFrequentSchemaAsync(connection);
             await ImportRecentAsync();
             await ImportFrequentAsync();
+            if (addedKind)
+                await BackfillFrequentFilesAsync(connection);
         })).OnFailure(ex => Log.Warning(ex, "Could not initialize the history database"));
     }
 
-    /// <summary>Adds the decayed score column to older databases and anchors their counts at Last.</summary>
-    private static async Task MigrateFrequentScoreAsync(SqliteConnection connection)
+    /// <summary>
+    ///     Adds the newer score and kind columns to older databases and anchors their counts. The
+    ///     returned flag says the kind column was newly added, so recently opened files already in
+    ///     the recent list can be seeded into the frequent list once.
+    /// </summary>
+    private static async Task<bool> MigrateFrequentSchemaAsync(SqliteConnection connection)
     {
-        var hasScore = false;
+        var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         await using (var info = connection.CreateCommand())
         {
             info.CommandText = "PRAGMA table_info(Frequent)";
             await using var reader = await info.ExecuteReaderAsync();
             while (await reader.ReadAsync())
-            {
-                if (!string.Equals(reader.GetString(1), "Score", StringComparison.OrdinalIgnoreCase))
-                    continue;
-                hasScore = true;
-                break;
-            }
+                columns.Add(reader.GetString(1));
         }
 
-        if (!hasScore)
+        if (!columns.Contains("Score"))
         {
             await using var alter = connection.CreateCommand();
             alter.CommandText = "ALTER TABLE Frequent ADD COLUMN Score REAL NOT NULL DEFAULT 0";
             await alter.ExecuteNonQueryAsync();
         }
 
+        var addedKind = !columns.Contains("IsDirectory");
+        if (addedKind)
+        {
+            await using var alter = connection.CreateCommand();
+            alter.CommandText = "ALTER TABLE Frequent ADD COLUMN IsDirectory INTEGER NOT NULL DEFAULT 1";
+            await alter.ExecuteNonQueryAsync();
+        }
+
         await using var backfill = connection.CreateCommand();
         backfill.CommandText = "UPDATE Frequent SET Score = MAX(Count, 1) WHERE Score <= 0";
         await backfill.ExecuteNonQueryAsync();
+        return addedKind;
+    }
+
+    private static async Task BackfillFrequentFilesAsync(SqliteConnection connection)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            INSERT OR IGNORE INTO Frequent (PathKey, Path, Name, IsDirectory, Count, Last, Score)
+            SELECT PathKey, Path, Name, 0, 1, At, 1 FROM Recent WHERE IsDirectory = 0
+            """;
+        await command.ExecuteNonQueryAsync();
     }
 
     /// <summary>
-    ///     The most recent entries: folders first, newest first, then files if there is room. A
-    ///     folder just opened therefore cannot be pushed out of a short overview list by files
-    ///     opened around it. Missing entries and bare drive roots are left out.
+    ///     The most recent items, newest first. A short list keeps room for files as well as
+    ///     folders, so a burst of folder navigation cannot hide every file from the overview.
+    ///     Missing entries and bare drive roots are left out.
     /// </summary>
     public async Task<IReadOnlyList<RecentEntry>> RecentAsync(int limit)
     {
@@ -150,11 +172,12 @@ internal sealed class HistoryStore
             await using var connection = await OpenAsync();
             await using var command = connection.CreateCommand();
             command.CommandText =
-                "SELECT Path, Name, IsDirectory, At FROM Recent ORDER BY IsDirectory DESC, At DESC";
+                "SELECT Path, Name, IsDirectory, At FROM Recent ORDER BY At DESC";
 
             await using var reader = await command.ExecuteReaderAsync();
-            var entries = new List<RecentEntry>();
-            while (await reader.ReadAsync() && entries.Count < limit)
+            var folders = new List<RecentEntry>();
+            var files = new List<RecentEntry>();
+            while (await reader.ReadAsync())
             {
                 var path = reader.GetString(0);
                 var isDirectory = reader.GetInt64(2) != 0;
@@ -163,16 +186,33 @@ internal sealed class HistoryStore
                 {
                     if (IsFilesystemRoot(path) || !Directory.Exists(path))
                         continue;
+                    folders.Add(new(path, reader.GetString(1), true, reader.GetInt64(3)));
                 }
-                else if (!File.Exists(path))
+                else
                 {
-                    continue;
+                    if (!File.Exists(path))
+                        continue;
+                    files.Add(new(path, reader.GetString(1), false, reader.GetInt64(3)));
                 }
-
-                entries.Add(new(path, reader.GetString(1), isDirectory, reader.GetInt64(3)));
             }
 
-            return (IReadOnlyList<RecentEntry>)entries;
+            if (folders.Count + files.Count == 0)
+                return (IReadOnlyList<RecentEntry>)[];
+
+            if (limit == 1)
+                return (IReadOnlyList<RecentEntry>)folders.Concat(files)
+                    .OrderByDescending(entry => entry.At)
+                    .Take(1)
+                    .ToList();
+
+            var fileSlots = files.Count > 0 ? Math.Min(files.Count, Math.Max(1, limit / 3)) : 0;
+            var folderSlots = Math.Min(folders.Count, limit - fileSlots);
+            var extraFileSlots = Math.Min(files.Count - fileSlots, limit - fileSlots - folderSlots);
+
+            return (IReadOnlyList<RecentEntry>)folders.Take(folderSlots)
+                .Concat(files.Take(fileSlots + extraFileSlots))
+                .OrderByDescending(entry => entry.At)
+                .ToList();
         });
 
         return result.OnFailure(ex => Log.Warning(ex, "Could not read the recent list")).GetOrElse(_ => []);
@@ -215,6 +255,40 @@ internal sealed class HistoryStore
         }
     }
 
+    /// <summary>Moves an opened file to the front, counts it in Frequent and trims both lists.</summary>
+    public async Task RecordFileVisitAsync(string path, long? atMs = null)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return;
+
+        var full = Try.Run(() => new FileInfo(path).FullName).GetOrElse(_ => path);
+        if (!Try.Run(() => File.Exists(full)).GetOrElse(_ => false))
+            return;
+
+        var name = Try.Run(() => new FileInfo(full).Name).GetOrElse(_ => "");
+        if (name.Length == 0)
+            name = full;
+
+        var now = atMs ?? Now();
+        await _ready.Value;
+        await _writeGate.WaitAsync();
+        try
+        {
+            (await Try.Run(async () =>
+            {
+                await using var connection = await OpenAsync();
+                await UpsertRecentAsync(connection, full, name, false, now);
+                await TrimAsync(connection, "Recent", "At DESC", RecentCapacity);
+                await CountFrequentAsync(connection, full, name, false, now);
+                await TrimFrequentAsync(connection, now);
+            })).OnFailure(ex => Log.Warning(ex, "Could not record {Path} as an opened file", path));
+        }
+        finally
+        {
+            _writeGate.Release();
+        }
+    }
+
     public async Task ClearRecentAsync()
     {
         await _ready.Value;
@@ -222,8 +296,9 @@ internal sealed class HistoryStore
     }
 
     /// <summary>
-    ///     The folders opened most often, ranked by frequency decayed since the last visit. Drive
-    ///     roots are left out because the drives panel already lists them; missing folders vanish.
+    ///     The files and folders opened most often, ranked by frequency decayed since the last
+    ///     visit. Drive roots are left out because the drives panel already lists them; missing
+    ///     entries vanish.
     /// </summary>
     public async Task<IReadOnlyList<FrequentEntry>> FrequentAsync(int limit = 50, long? atMs = null)
     {
@@ -237,14 +312,15 @@ internal sealed class HistoryStore
         {
             await using var connection = await OpenAsync();
             await using var command = connection.CreateCommand();
-            command.CommandText = "SELECT Path, Name, Count, Last, Score FROM Frequent";
+            command.CommandText = "SELECT Path, Name, Count, Last, Score, IsDirectory FROM Frequent";
 
             await using var reader = await command.ExecuteReaderAsync();
             var ranked = new List<(FrequentEntry Entry, double Score)>();
             while (await reader.ReadAsync())
             {
                 var path = reader.GetString(0);
-                if (IsFilesystemRoot(path) || !Directory.Exists(path))
+                var isDirectory = reader.GetInt64(5) != 0;
+                if (isDirectory ? IsFilesystemRoot(path) || !Directory.Exists(path) : !File.Exists(path))
                     continue;
 
                 var count = reader.GetInt32(2);
@@ -253,7 +329,7 @@ internal sealed class HistoryStore
                 if (stored <= 0)
                     stored = count;
 
-                ranked.Add((new(path, reader.GetString(1), count, last), Decayed(stored, last, now)));
+                ranked.Add((new(path, reader.GetString(1), count, last, isDirectory), Decayed(stored, last, now)));
             }
 
             return (IReadOnlyList<FrequentEntry>)ranked
@@ -303,7 +379,7 @@ internal sealed class HistoryStore
                 {
                     await UpsertRecentAsync(connection, full, name, true, now);
                     await TrimAsync(connection, "Recent", "At DESC", RecentCapacity);
-                    await CountFrequentAsync(connection, full, name, now);
+                    await CountFrequentAsync(connection, full, name, true, now);
                     await TrimFrequentAsync(connection, now);
                 }
 
@@ -416,7 +492,8 @@ internal sealed class HistoryStore
         await command.ExecuteNonQueryAsync();
     }
 
-    private static async Task CountFrequentAsync(SqliteConnection connection, string path, string name, long now)
+    private static async Task CountFrequentAsync(SqliteConnection connection, string path, string name,
+        bool isDirectory, long now)
     {
         var key = KeyFor(path);
         var count = 1;
@@ -442,11 +519,12 @@ internal sealed class HistoryStore
         await using var write = connection.CreateCommand();
         write.CommandText =
             """
-            INSERT INTO Frequent (PathKey, Path, Name, Count, Last, Score)
-            VALUES ($key, $path, $name, $count, $last, $score)
+            INSERT INTO Frequent (PathKey, Path, Name, IsDirectory, Count, Last, Score)
+            VALUES ($key, $path, $name, $directory, $count, $last, $score)
             ON CONFLICT(PathKey) DO UPDATE SET
                 Path = excluded.Path,
                 Name = excluded.Name,
+                IsDirectory = excluded.IsDirectory,
                 Count = excluded.Count,
                 Last = excluded.Last,
                 Score = excluded.Score
@@ -454,6 +532,7 @@ internal sealed class HistoryStore
         write.Parameters.AddWithValue("$key", key);
         write.Parameters.AddWithValue("$path", path);
         write.Parameters.AddWithValue("$name", name);
+        write.Parameters.AddWithValue("$directory", isDirectory ? 1 : 0);
         write.Parameters.AddWithValue("$count", count);
         write.Parameters.AddWithValue("$last", now);
         write.Parameters.AddWithValue("$score", score);
@@ -594,8 +673,8 @@ internal sealed class HistoryStore
             await using var command = connection.CreateCommand();
             command.Transaction = (SqliteTransaction)transaction;
             command.CommandText =
-                "INSERT OR REPLACE INTO Frequent (PathKey, Path, Name, Count, Last, Score) " +
-                "VALUES ($key, $path, $name, $count, $last, $count)";
+                "INSERT OR REPLACE INTO Frequent (PathKey, Path, Name, IsDirectory, Count, Last, Score) " +
+                "VALUES ($key, $path, $name, 1, $count, $last, $count)";
             var key = command.Parameters.Add("$key", SqliteType.Text);
             var path = command.Parameters.Add("$path", SqliteType.Text);
             var name = command.Parameters.Add("$name", SqliteType.Text);

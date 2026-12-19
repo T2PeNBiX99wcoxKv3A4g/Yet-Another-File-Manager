@@ -67,7 +67,8 @@ const FallbackMessages: Record<string, string> = {
     authentication_failed: "Authentication failed. Check the username and password and try again.",
     invalid_passphrase: "The passphrase did not unlock the private key. Try again.",
     host_key_changed_message: "The host key for {host}:{port} has changed.\nNew key ({algorithm}): {fingerprint}\nPreviously trusted: {expected}\nForget the saved host key from the connection menu before connecting again.",
-    ssh_key_error: "The private key could not be read: {error}",
+    ssh_key_error: "The private key file could not be read: {error}",
+    ssh_public_key_selected: "That is a public key (.pub). Choose the matching private key without the .pub extension; the public key belongs on the server in ~/.ssh/authorized_keys.",
     ssh_connection_failed: "Could not connect to the SSH server: {error}",
     ssh_connection_not_found: "That SSH connection no longer exists.",
     ssh_unavailable: "SSH connections need the desktop app.",
@@ -199,6 +200,10 @@ export async function connectSavedSsh(connection: SshConnection,
             }
             case "key_error": {
                 await showMessage(t("ssh_key_error", {error: result.error?.trim() || code}));
+                return null;
+            }
+            case "public_key_selected": {
+                await showMessage(t("ssh_public_key_selected"));
                 return null;
             }
             case "connection_failed": {

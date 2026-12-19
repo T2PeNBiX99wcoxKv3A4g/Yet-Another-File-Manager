@@ -1,6 +1,6 @@
 import {useEffect, useState} from "react";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
-import {type FrequentEntry, listFrequent} from "../../../api/files";
+import {type FrequentEntry, listFrequent, openFile} from "../../../api/files";
 import type {Panel} from "../../../panels/types";
 import {quickPlace, useQuickAccess} from "../../../quick";
 import {wantsNewTab} from "../../../shortcuts";
@@ -10,7 +10,7 @@ import {PlaceIcon} from "../../PlaceIcon";
 import {useOverviewPanel} from "../context";
 import {Card, CardText, Empty, Glyph, Meta, Places, Row, RowText, Rows} from "../styles";
 
-/** The folders this user opens most often, ranked by how many visits the host counted. */
+/** The files and folders this user opens most often, ranked by how many visits the host counted. */
 export function FrequentPanel({panel}: {panel: Panel}) {
     const t = useTranslation();
     const quick = useQuickAccess();
@@ -40,6 +40,12 @@ export function FrequentPanel({panel}: {panel: Panel}) {
     const subtitle = (entry: FrequentEntry) =>
         plural(t, entry.count, "k_1_visit_path", "count_visits_path", {path: entry.path});
 
+    const activate = (entry: FrequentEntry, newTab: boolean) => {
+        if (pick(entry.path)) return;
+        if (entry.isDirectory) onOpen(entry.path, newTab);
+        else void openFile(entry.path);
+    };
+
     if (panel.view === "grid")
         return (
             <Places>
@@ -51,17 +57,19 @@ export function FrequentPanel({panel}: {panel: Panel}) {
                             key={entry.path}
                             $plain={false}
                             $selected={selectedPath === entry.path}
-                            onClick={(event) => {
-                                if (!pick(entry.path)) onOpen(entry.path, wantsNewTab(event));
+                            onClick={(event) => activate(entry, wantsNewTab(event))}
+                            onDoubleClick={() => {
+                                if (entry.isDirectory) onOpen(entry.path, false);
+                                else void openFile(entry.path);
                             }}
-                            onDoubleClick={() => onOpen(entry.path, false)}
-                            onContextMenu={(event) => openCardMenu(event, entry.path, true)}
+                            onContextMenu={(event) => openCardMenu(event, entry.path, entry.isDirectory)}
                             title={entry.path}
                         >
                             <Glyph>
                                 {place && quick.useIcons
                                     ? <PlaceIcon place={place} size={18}/>
-                                    : <PathIcon isDirectory name={entry.name} path={entry.path} size={18}/>}
+                                    : <PathIcon isDirectory={entry.isDirectory} name={entry.name} path={entry.path}
+                                                size={18}/>}
                             </Glyph>
                             <CardText>
                                 <strong>{place?.name || entry.name}</strong>
@@ -82,17 +90,19 @@ export function FrequentPanel({panel}: {panel: Panel}) {
                     <Row
                         key={entry.path}
                         $selected={selectedPath === entry.path}
-                        onClick={(event) => {
-                            if (!pick(entry.path)) onOpen(entry.path, wantsNewTab(event));
+                        onClick={(event) => activate(entry, wantsNewTab(event))}
+                        onDoubleClick={() => {
+                            if (entry.isDirectory) onOpen(entry.path, false);
+                            else void openFile(entry.path);
                         }}
-                        onDoubleClick={() => onOpen(entry.path, false)}
-                        onContextMenu={(event) => openCardMenu(event, entry.path, true)}
+                        onContextMenu={(event) => openCardMenu(event, entry.path, entry.isDirectory)}
                         title={entry.path}
                         type="button"
                     >
                         {place && quick.useIcons
                             ? <PlaceIcon place={place} size={15}/>
-                            : <PathIcon isDirectory name={entry.name} path={entry.path} size={15}/>}
+                            : <PathIcon isDirectory={entry.isDirectory} name={entry.name} path={entry.path}
+                                        size={15}/>}
                         <RowText>
                             <strong>{place?.name || entry.name}</strong>
                             <Meta>{subtitle(entry)}</Meta>

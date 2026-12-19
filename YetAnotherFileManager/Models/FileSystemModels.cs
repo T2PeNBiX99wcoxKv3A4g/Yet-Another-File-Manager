@@ -69,14 +69,14 @@ public sealed class AssociationBackupFile
     public Dictionary<string, string>? LinuxArchiveDefaults { get; set; }
 }
 
-/// <summary>A folder (or, later, a file) that was opened recently.</summary>
+/// <summary>A file or folder that was opened recently.</summary>
 public sealed record RecentEntry(string Path, string Name, bool IsDirectory, long At);
 
 /// <summary>One place opened in a tab, kept for the history list across launches.</summary>
 public sealed record VisitEntry(string Path, string Name, bool IsDirectory, long At);
 
-/// <summary>A folder that is opened often, with how many times it was opened.</summary>
-public sealed record FrequentEntry(string Path, string Name, int Count, long Last);
+/// <summary>A file or folder that is opened often, with how many times it was opened.</summary>
+public sealed record FrequentEntry(string Path, string Name, int Count, long Last, bool IsDirectory = true);
 
 /// <summary>One item in the recycle bin, as its metadata record describes it.</summary>
 /// <param name="Id">Opaque handle: the metadata record, or the stored content when the record is gone.</param>

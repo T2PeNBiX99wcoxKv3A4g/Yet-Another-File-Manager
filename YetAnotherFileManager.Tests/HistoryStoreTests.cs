@@ -108,7 +108,37 @@ public sealed class HistoryStoreTests : IDisposable
     }
 
     [Fact]
-    public async Task Recent_lists_folders_before_newer_files_and_drops_missing_paths()
+    public async Task Recent_keeps_files_visible_when_many_folders_are_open_and_drops_missing_paths()
+    {
+        var store = Store();
+        const long now = 1_800_000_000_000;
+        var folders = Enumerable.Range(0, 15).Select(index => Folder($"folder-{index}")).ToArray();
+        var file = CreateFile("note.txt");
+
+        for (var index = 0; index < folders.Length; index++)
+            await store.RecordDirectoryVisitAsync(folders[index], now + index * 1000);
+        await store.RecordRecentAsync(file, false, now - 1000);
+
+        var recent = await store.RecentAsync(10);
+        Assert.Equal(10, recent.Count);
+        var shownFile = Assert.Single(recent, entry => entry.Path == file);
+        Assert.False(shownFile.IsDirectory);
+        Assert.Equal(9, recent.Count(entry => entry.IsDirectory));
+        for (var index = 1; index < recent.Count; index++)
+            Assert.True(recent[index - 1].At >= recent[index].At);
+
+        var single = await store.RecentAsync(1);
+        Assert.Equal(folders[^1], Assert.Single(single).Path);
+
+        foreach (var folder in folders)
+            Directory.Delete(folder);
+        File.Delete(file);
+
+        Assert.Empty(await store.RecentAsync(10));
+    }
+
+    [Fact]
+    public async Task Opened_files_enter_frequent_alongside_folders()
     {
         var store = Store();
         const long now = 1_800_000_000_000;
@@ -116,16 +146,20 @@ public sealed class HistoryStoreTests : IDisposable
         var file = CreateFile("note.txt");
 
         await store.RecordDirectoryVisitAsync(folder, now);
-        await store.RecordRecentAsync(file, false, now + 1000);
+        await store.RecordFileVisitAsync(file, now + 1000);
 
         var recent = await store.RecentAsync(10);
-        Assert.Equal(new[] {folder, file}, recent.Select(entry => entry.Path));
-        Assert.Equal(new[] {folder}, (await store.RecentAsync(1)).Select(entry => entry.Path));
+        Assert.Equal(new[] {file, folder}, recent.Select(entry => entry.Path));
+        Assert.False(recent[0].IsDirectory);
+        Assert.True(recent[1].IsDirectory);
 
-        Directory.Delete(folder);
+        var frequent = await store.FrequentAsync(10, now + 1000);
+        Assert.Equal(new[] {file, folder}, frequent.Select(entry => entry.Path));
+        Assert.False(frequent[0].IsDirectory);
+        Assert.True(frequent[1].IsDirectory);
+
         File.Delete(file);
-
-        Assert.Empty(await store.RecentAsync(10));
+        Assert.Equal(folder, Assert.Single(await store.FrequentAsync(10, now + 1000)).Path);
     }
 
     [Fact]
@@ -168,11 +202,13 @@ public sealed class HistoryStoreTests : IDisposable
         Assert.Equal(fresh, ranked[0].Path);
         var migrated = Assert.Single(ranked, entry => entry.Path == old);
         Assert.Equal(50, migrated.Count);
+        Assert.True(migrated.IsDirectory);
 
         await using var check = new SqliteConnection($"Data Source={database}");
         await check.OpenAsync();
         await using var columns = check.CreateCommand();
-        columns.CommandText = "SELECT COUNT(*) FROM pragma_table_info('Frequent') WHERE name = 'Score'";
-        Assert.Equal(1L, await columns.ExecuteScalarAsync());
+        columns.CommandText =
+            "SELECT COUNT(*) FROM pragma_table_info('Frequent') WHERE name IN ('Score', 'IsDirectory')";
+        Assert.Equal(2L, await columns.ExecuteScalarAsync());
     }
 }

@@ -764,6 +764,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "previous_colour_colour": true;
         "previous_match_shift_enter": true;
         "previous_tab": true;
+        "private_key_help": true;
         "private_key_hint": true;
         "private_key_path": true;
         "process_id_n": true;
@@ -992,6 +993,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "ssh_connection_not_found": true;
         "ssh_invalid_connection": true;
         "ssh_key_error": true;
+        "ssh_public_key_selected": true;
         "ssh_unavailable": true;
         "startup": true;
         "start_hidden_in_the_tray": true;

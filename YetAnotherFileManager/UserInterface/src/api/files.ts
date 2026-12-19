@@ -460,6 +460,7 @@ export interface FrequentEntry {
     name: string;
     count: number;
     last: number;
+    isDirectory: boolean;
 }
 
 export interface FileVisibility {
@@ -1106,7 +1107,7 @@ export async function listGallery(offset = 0, count = 150, refresh = false): Pro
     return await Native.request<GalleryPage>("fs.gallery", {offset, count, refresh});
 }
 
-/** The folders opened most recently, newest first; opened files follow when there is room. */
+/** The items opened most recently, newest first; a short list keeps room for folders and files. */
 export async function listRecent(): Promise<RecentEntry[]> {
     if (!Native.available) return [];
 
@@ -1114,7 +1115,7 @@ export async function listRecent(): Promise<RecentEntry[]> {
     return data.entries;
 }
 
-/** The folders opened most often, ranked by frequency decayed since the last visit. */
+/** The files and folders opened most often, ranked by frequency decayed since the last visit. */
 export async function listFrequent(): Promise<FrequentEntry[]> {
     if (!Native.available) return [];
 

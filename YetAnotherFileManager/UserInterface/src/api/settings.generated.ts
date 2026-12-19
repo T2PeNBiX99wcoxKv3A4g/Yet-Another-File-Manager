@@ -14,7 +14,7 @@ export interface AppSettingsGenerated {
     extensionIcons: Record<string, string> | null;
     /** Quick access folders, in order; empty keeps the well-known defaults. */
     quickAccess: string[] | null;
-    /** How many recent folders to show; 0 turns the list off. */
+    /** How many recently opened items to show; 0 turns the list off. */
     recentLimit: number | null;
     /** Folders the gallery scans; empty uses the Pictures folder. */
     galleryRoots: string[] | null;

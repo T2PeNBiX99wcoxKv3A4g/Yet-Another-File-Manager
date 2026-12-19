@@ -62,7 +62,8 @@ export function SshConnectionDialog({connection, onCancel, onSave}: SshConnectio
     const trimmedPort = port.trim();
     const portNumber = /^\d+$/.test(trimmedPort) ? Number(trimmedPort) : Number.NaN;
     const portValid = Number.isInteger(portNumber) && portNumber >= 1 && portNumber <= 65535;
-    const canSave = trimmedHost.length > 0 && trimmedUsername.length > 0 && portValid && !busy;
+    const keyIsPublic = auth === "key" && /\.pub$/i.test(keyPath.trim());
+    const canSave = trimmedHost.length > 0 && trimmedUsername.length > 0 && portValid && !keyIsPublic && !busy;
 
     const submit = async () => {
         if (!canSave)
@@ -159,21 +160,26 @@ export function SshConnectionDialog({connection, onCancel, onSave}: SshConnectio
                     />
                 </FieldRow>
                 {auth === "key" && (
-                    <FieldRow>
-                        <Label>{t("private_key_path")}</Label>
-                        <KeyRow>
-                            <Input
-                                onChange={(event) => setKeyPath(event.target.value)}
-                                onKeyDown={onEnter}
-                                placeholder={t("private_key_hint")}
-                                spellCheck={false}
-                                value={keyPath}
-                            />
-                            <BrowseButton onClick={chooseKey} type="button">
-                                {t("choose_a_file")}
-                            </BrowseButton>
-                        </KeyRow>
-                    </FieldRow>
+                    <>
+                        <FieldRow>
+                            <Label>{t("private_key_path")}</Label>
+                            <KeyRow>
+                                <Input
+                                    onChange={(event) => setKeyPath(event.target.value)}
+                                    onKeyDown={onEnter}
+                                    placeholder={t("private_key_hint")}
+                                    spellCheck={false}
+                                    value={keyPath}
+                                />
+                                <BrowseButton onClick={chooseKey} type="button">
+                                    {t("choose_a_file")}
+                                </BrowseButton>
+                            </KeyRow>
+                        </FieldRow>
+                        {keyIsPublic
+                            ? <ErrorLine>{t("ssh_public_key_selected")}</ErrorLine>
+                            : <KeyHelp>{t("private_key_help")}</KeyHelp>}
+                    </>
                 )}
                 <FieldRow>
                     <Label>{t("default_remote_folder")}</Label>
@@ -244,6 +250,14 @@ const ErrorLine = styled.div`
     margin: -8px 0 12px 124px;
     color: #fca5a5;
     font-size: 10px;
+    line-height: 1.45;
+`;
+
+const KeyHelp = styled.div`
+    margin: -8px 0 12px 124px;
+    color: var(--text-muted);
+    font-size: 10px;
+    line-height: 1.45;
 `;
 
 const Actions = styled(DialogActions)`

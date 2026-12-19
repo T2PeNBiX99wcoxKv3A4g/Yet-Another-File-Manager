@@ -59,7 +59,7 @@
         "integer",
         "null"
       ],
-      "description": "How many recent folders to show; 0 turns the list off."
+      "description": "How many recently opened items to show; 0 turns the list off."
     },
     "galleryRoots": {
       "type": [

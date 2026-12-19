@@ -34,7 +34,10 @@ export function RecentPanel({panel}: {panel: Panel}) {
                                 if (entry.isDirectory) onOpen(entry.path, wantsNewTab(event));
                                 else void openFile(entry.path);
                             }}
-                            onDoubleClick={() => onOpen(entry.path, false)}
+                            onDoubleClick={() => {
+                                if (entry.isDirectory) onOpen(entry.path, false);
+                                else void openFile(entry.path);
+                            }}
                             onContextMenu={(event) => openCardMenu(event, entry.path, entry.isDirectory)}
                             title={entry.path}
                         >
@@ -68,7 +71,10 @@ export function RecentPanel({panel}: {panel: Panel}) {
                             if (entry.isDirectory) onOpen(entry.path, wantsNewTab(event));
                             else void openFile(entry.path);
                         }}
-                        onDoubleClick={() => onOpen(entry.path, false)}
+                        onDoubleClick={() => {
+                            if (entry.isDirectory) onOpen(entry.path, false);
+                            else void openFile(entry.path);
+                        }}
                         onContextMenu={(event) => openCardMenu(event, entry.path, entry.isDirectory)}
                         title={entry.path}
                         type="button"

@@ -21,7 +21,7 @@ public sealed record AppSettings(
     Dictionary<string, string>? ExtensionIcons = null,
     [property: Setting(Comment = "Quick access folders, in order; empty keeps the well-known defaults.")]
     List<string>? QuickAccess = null,
-    [property: Setting(Comment = "How many recent folders to show; 0 turns the list off.")]
+    [property: Setting(Comment = "How many recently opened items to show; 0 turns the list off.")]
     int? RecentLimit = null,
     [property: Setting(Comment = "Folders the gallery scans; empty uses the Pictures folder.")]
     List<string>? GalleryRoots = null,
