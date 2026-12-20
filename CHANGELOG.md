@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.98.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.98.0..v0.98.1) - 2026-12-20
+
+### 🐛 Bug Fixes
+
+- *(data)* Wrap encryption lock answers for the page - ([020a615](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/020a615738a66ea17eebfcc0476576f9af8b2f7e))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([f428ca6](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/f428ca62296dd69ecdf7ce283e2b71ec357059bc))
+
+
 ## [0.98.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.97.0..v0.98.0) - 2026-12-20
 
 ### ⛰️  Features
