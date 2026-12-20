@@ -108,9 +108,14 @@ export async function removeSavedArchivePassword(password: string): Promise<Arch
     return await Native.request<ArchivePasswordState>("archive.password.remove", {password});
 }
 
-/** The engine phrases a refused archive differently per encryption method. */
+/** The engine phrases a refused archive differently per encryption method and interface language. */
 export function isArchivePasswordError(message: string | null | undefined): boolean {
     // An unsupported or later-part refusal is not a password prompt: "unsupported format" and
-    // "this is a later part of a multi-volume RAR; open its first part" are plain errors.
-    return !!message && /password|encrypt|cryptographic|cannot determine compressed stream/i.test(message);
+    // "this is a later part of a multi-volume RAR; open its first part" are plain errors, even
+    // when their detail mentions an encrypted container. The translated password sentences do not
+    // carry the English words, so their terms are matched too.
+    if (!message || /not supported|unsupported|不支援|不支持|サポートされていません/i.test(message))
+        return false;
+
+    return /password|encrypt|cryptographic|cannot determine compressed stream|密碼|密码|加密|暗号|パスワード|암호/i.test(message);
 }

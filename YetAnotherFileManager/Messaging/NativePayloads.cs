@@ -539,7 +539,7 @@ internal sealed record ArchiveExtractRequest(string Path, string Target, int? Co
 internal sealed record ArchiveExtractPayload(bool Ok, string? Error = null,
     bool Required = false, string? Token = null, IReadOnlyList<ProtectedHit>? Protected = null,
     int DelaySeconds = 0, bool Cancelled = false, IReadOnlyList<string>? NestedSkipped = null,
-    int NestedExtracted = 0, int Written = 0);
+    int NestedExtracted = 0, int Written = 0, bool PasswordRequired = false);
 
 /// <summary>Payload for <c>fs.archive.extractEntries</c>: the selected virtual entries and the real target folder.</summary>
 internal sealed record ArchiveExtractEntriesRequest(IReadOnlyList<string> Paths, string Target, int? CodePage = null,
@@ -548,7 +548,7 @@ internal sealed record ArchiveExtractEntriesRequest(IReadOnlyList<string> Paths,
 /// <summary>Body for <c>fs.archive.extractEntries</c>.</summary>
 internal sealed record ArchiveExtractEntriesPayload(bool Ok, string? Error = null,
     bool Required = false, string? Token = null, IReadOnlyList<ProtectedHit>? Protected = null,
-    int DelaySeconds = 0, bool Cancelled = false, int Written = 0);
+    int DelaySeconds = 0, bool Cancelled = false, int Written = 0, bool PasswordRequired = false);
 
 /// <summary>Payload for opening one file or applying edits to an archive.</summary>
 internal sealed record ArchivePathRequest(string Path, int? CodePage = null, string? Password = null);
@@ -589,7 +589,7 @@ internal sealed record ShareRequest(List<string>? Paths);
 internal sealed record ShareResultPayload(bool Ok, string? Error);
 
 /// <summary>Physical path of a temporary archive entry, or why it could not be extracted.</summary>
-internal sealed record ArchiveOpenPayload(string? Path, string? Error = null);
+internal sealed record ArchiveOpenPayload(string? Path, string? Error = null, bool PasswordRequired = false);
 
 /// <summary>Request for <c>fs.archive.capabilities</c>: the selected files to probe.</summary>
 internal sealed record ArchiveCapabilitiesRequest(IReadOnlyList<string> Paths);

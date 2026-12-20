@@ -488,7 +488,7 @@ internal static class Archives
                 var path = VirtualPath(archivePath, inner, child.DisplayName);
                 return child.Entry is { } entry
                     ? new FileEntry(child.DisplayName, path, false, entry.Size, entry.Modified ?? 0,
-                        false, false, null)
+                        false, false, null, IsEncrypted: entry.Encrypted ? true : null)
                     : new FileEntry(child.DisplayName, path, true, 0, child.Modified, false, false, null);
             })
             .OrderByDescending(entry => entry.IsDirectory)
@@ -868,11 +868,35 @@ internal static class Archives
     ///     interface asks for one and sends the extraction again, so this attempt is not reported as
     ///     a finished failure.
     /// </summary>
-    public static bool IsPasswordFailure(string? message) =>
-        message is { Length: > 0 }
-        && (message.Contains("password", StringComparison.OrdinalIgnoreCase)
-            || message.Contains("encrypt", StringComparison.OrdinalIgnoreCase)
-            || message.Contains("cryptographic", StringComparison.OrdinalIgnoreCase));
+    public static bool IsPasswordFailure(string? message)
+    {
+        if (message is not { Length: > 0 }
+            || message.Contains("not supported", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("unsupported", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("不支援", StringComparison.Ordinal)
+            || message.Contains("不支持", StringComparison.Ordinal)
+            || message.Contains("サポートされていません", StringComparison.Ordinal))
+            return false;
+
+        return message.Contains("password", StringComparison.OrdinalIgnoreCase)
+               || message.Contains("encrypt", StringComparison.OrdinalIgnoreCase)
+               || message.Contains("cryptographic", StringComparison.OrdinalIgnoreCase)
+               || message.Contains('密')
+               || message.Contains('パ')
+               || message.Contains("暗号", StringComparison.OrdinalIgnoreCase)
+               || message.Contains("加密", StringComparison.OrdinalIgnoreCase)
+               || message.Contains("암호", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    ///     The same answer when the engine's exception is still at hand: its status does not depend
+    ///     on the translated wording, so every interface language asks for the password alike.
+    /// </summary>
+    public static bool IsPasswordFailure(Exception error) => error switch
+    {
+        ArchiveEngineException engine => engine.Status is "PasswordRequired" or "WrongPassword",
+        _ => IsPasswordFailure(error.Message)
+    };
 
     /// <summary>Drops a cached encryption answer, so a moved or replaced archive is checked again.</summary>
     public static void ForgetEncryption(string archivePath) =>

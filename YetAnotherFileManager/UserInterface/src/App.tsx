@@ -4750,7 +4750,7 @@ export default function App() {
                             let result = await extractArchiveEntry(file, archiveEncodingRef.current,
                                 archivePasswordFor(file));
 
-                            if (!result.path && isArchivePasswordError(result.error)) {
+                            if (!result.path && result.passwordRequired) {
                                 const archive = archiveFile(file);
                                 const stored = getArchivePassword(archive);
                                 if (stored) clearArchivePassword(archive);
@@ -4855,7 +4855,7 @@ export default function App() {
         let result = await extractArchive(archive, target, archiveEncodingRef.current,
             archivePasswordFor(archive), run.deleteAfter, run);
 
-        if (!result.ok && isArchivePasswordError(result.error)) {
+        if (!result.ok && result.passwordRequired) {
             const stored = getArchivePassword(archive);
             if (stored) clearArchivePassword(archive);
             const typed = await requestArchivePassword(archive, !!stored);
@@ -4892,7 +4892,7 @@ export default function App() {
         let result = await extractArchiveEntries(paths, target, archiveEncodingRef.current,
             archivePasswordFor(archive));
 
-        if (!result.ok && isArchivePasswordError(result.error)) {
+        if (!result.ok && result.passwordRequired) {
             const stored = getArchivePassword(archive);
             if (stored) clearArchivePassword(archive);
             const typed = await requestArchivePassword(archive, !!stored);
@@ -4926,10 +4926,35 @@ export default function App() {
 
         let named = base === "named";
         if (base === "auto") {
-            const entries = samePath(archive, activeFolder)
-                ? active.listing?.entries ?? []
-                : (await listDirectory(archive, false, false, archiveEncodingRef.current,
-                    archivePasswordFor(archive))).entries;
+            let entries: FileEntry[];
+
+            if (samePath(archive, activeFolder)) {
+                entries = active.listing?.entries ?? [];
+            } else {
+                const read = async (password: string | undefined) =>
+                    (await listDirectory(archive, false, false, archiveEncodingRef.current, password)).entries;
+
+                try {
+                    entries = await read(archivePasswordFor(archive));
+                } catch (cause) {
+                    if (!isArchivePasswordError(errorText(cause)))
+                        throw cause;
+
+                    const stored = getArchivePassword(archive);
+                    if (stored) clearArchivePassword(archive);
+                    const typed = await requestArchivePassword(archive, !!stored);
+                    if (!typed) return null;
+
+                    try {
+                        entries = await read(typed);
+                        void rememberArchivePassword(archive, typed).catch(() => undefined);
+                    } catch (retryCause) {
+                        void showMessage(errorText(retryCause));
+                        return null;
+                    }
+                }
+            }
+
             named = !(entries.length === 1 && entries[0].isDirectory);
         }
 

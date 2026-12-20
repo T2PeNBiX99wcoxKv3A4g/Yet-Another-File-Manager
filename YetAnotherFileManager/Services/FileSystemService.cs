@@ -895,9 +895,10 @@ internal partial class FileSystemService : INativeMessageHandler
                 }
                 catch (Exception ex)
                 {
-                    FailExtraction(taskId, ex.Message);
+                    var passwordFailure = Archives.IsPasswordFailure(ex);
+                    FailExtraction(taskId, ex.Message, passwordFailure);
                     return context.Reply("fs.archive.extractEntries.result",
-                        new ArchiveExtractEntriesPayload(false, ex.Message));
+                        new ArchiveExtractEntriesPayload(false, ex.Message, PasswordRequired: passwordFailure));
                 }
             }
 
@@ -923,7 +924,8 @@ internal partial class FileSystemService : INativeMessageHandler
                 }
                 catch (Exception ex)
                 {
-                    return context.Reply("fs.archive.extractEntry.result", new ArchiveOpenPayload(null, ex.Message));
+                    return context.Reply("fs.archive.extractEntry.result",
+                        new ArchiveOpenPayload(null, ex.Message, Archives.IsPasswordFailure(ex)));
                 }
             }
 
@@ -2199,7 +2201,7 @@ internal partial class FileSystemService : INativeMessageHandler
             // Only archive files carry the "asks for a password" mark. A cached answer is free;
             // the rest are checked after the folder is on screen, because opening a large
             // container just to draw a lock is what made a drive full of archives crawl.
-            if (!entry.IsDirectory && Archives.IsArchive(entry.Name))
+            if (!entry.IsDirectory && Archives.IsArchive(entry.FullPath))
             {
                 if (Archives.KnownEncryption(entry.FullPath, entry.Size, listed.ModifiedTicks) is { } known)
                     entry = entry with { IsEncrypted = known };
@@ -2869,13 +2871,17 @@ internal partial class FileSystemService : INativeMessageHandler
                 return new(true);
             }
 
-            FailExtraction(taskId, elevated.Error ?? ex.Message);
-            return new ArchiveExtractPayload(false, elevated.Error ?? ex.Message);
+            var passwordFailure = Archives.IsPasswordFailure(ex)
+                                  || Archives.IsPasswordFailure(elevated.Error);
+            FailExtraction(taskId, elevated.Error ?? ex.Message, passwordFailure);
+            return new ArchiveExtractPayload(false, elevated.Error ?? ex.Message,
+                PasswordRequired: passwordFailure);
         }
         catch (Exception ex)
         {
-            FailExtraction(taskId, ex.Message);
-            return new ArchiveExtractPayload(false, ex.Message);
+            var passwordFailure = Archives.IsPasswordFailure(ex);
+            FailExtraction(taskId, ex.Message, passwordFailure);
+            return new ArchiveExtractPayload(false, ex.Message, PasswordRequired: passwordFailure);
         }
     }
 
@@ -2937,9 +2943,9 @@ internal partial class FileSystemService : INativeMessageHandler
     ///     asks for it and sends the extraction again, so the row that already errored would sit
     ///     beside the successful one.
     /// </summary>
-    private static void FailExtraction(string taskId, string error)
+    private static void FailExtraction(string taskId, string error, bool? passwordFailure = null)
     {
-        if (Archives.IsPasswordFailure(error))
+        if (passwordFailure ?? Archives.IsPasswordFailure(error))
             TaskCenter.Instance.Dismiss(taskId);
         else
             TaskCenter.Instance.Fail(taskId, error);

@@ -139,6 +139,23 @@ public sealed class ArchiveEngineWriteTests : IDisposable
         Assert.Equal(Text, File.ReadAllText(Path.Combine(target, "data", "readme.txt")));
     }
 
+    [Fact]
+    public async Task Encrypted_members_inside_an_archive_carry_the_encryption_badge()
+    {
+        var archive = Written(await FileOperations.CompressAsync(
+            Request("zip", method: "deflate", encryption: "aes256", password: "open sesame")));
+
+        var folder = Assert.Single(Archives.List(archive, "").Entries);
+        Assert.True(folder.IsDirectory);
+
+        var listing = Archives.List(archive, "data");
+        var files = listing.Entries.Where(entry => !entry.IsDirectory).ToList();
+        Assert.NotEmpty(files);
+        Assert.All(files, entry => Assert.True(entry.IsEncrypted));
+        Assert.All(listing.Entries.Where(entry => entry.IsDirectory),
+            entry => Assert.NotEqual(true, entry.IsEncrypted));
+    }
+
     [Theory]
     [InlineData("store")]
     [InlineData("deflate")]
