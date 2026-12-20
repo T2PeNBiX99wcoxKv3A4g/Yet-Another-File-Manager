@@ -167,6 +167,8 @@ internal static class DataPlane
         var encrypted = ArchiveEncryptionService.Encrypted(path);
 
         var writer = new CborWriter();
+        writer.WriteStartMap(1);
+        writer.WriteTextString("encrypted");
         writer.WriteStartMap(encrypted.Count);
 
         foreach (var (name, value) in encrypted)
@@ -175,6 +177,7 @@ internal static class DataPlane
             writer.WriteBoolean(value);
         }
 
+        writer.WriteEndMap();
         writer.WriteEndMap();
         return Cbor(writer.Encode());
     }
