@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.98.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.97.0..v0.98.0) - 2026-12-20
+
+### ⛰️  Features
+
+- *(archive)* Complete encryption detection, headers, and edit flow - ([8c99355](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/8c993551f509913f4c157b512a109c25d38a1f42))
+- *(archive)* Expand encryption probes and validation - ([93948e4](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/93948e41dbd612fb4206f5292c1bda48b5755dc6))
+
+### 🐛 Bug Fixes
+
+- *(archive)* Badge large header-indexed encrypted archives - ([0bacb9f](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/0bacb9ff6eb1a35c18b13306492ed807bdcf5f5d))
+
+### ⚡ Performance
+
+- *(archive)* Probe encryption from container metadata - ([41ce31d](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/41ce31d317823feaac269c918ad8d79f38467356))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([b383127](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/b38312758573232f9fb1fddb7b6ef768d6360ca3))
+
+
 ## [0.97.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.96.0..v0.97.0) - 2026-12-20
 
 ### ⛰️  Features
