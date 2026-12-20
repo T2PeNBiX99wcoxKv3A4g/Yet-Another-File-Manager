@@ -169,7 +169,20 @@ internal static class ArchiveEngine
     /// </summary>
     public static List<string> Extract(string path, IReadOnlyList<int>? indexes, string destination,
         string? password = null, int codePage = 0, Action<ArchiveProgress>? progress = null,
-        CancellationToken token = default)
+        CancellationToken token = default) =>
+        ExtractCore(path, indexes, destination, password, codePage, progress, null, token);
+
+    /// <summary>
+    ///     The whole archive through the same engine loop, with progress measured in bytes across
+    ///     every member instead of one member at a time, so a long extraction shows one steady bar.
+    /// </summary>
+    public static List<string> ExtractAll(string path, string destination, string? password = null,
+        int codePage = 0, Action<ArchiveProgress>? progress = null, CancellationToken token = default) =>
+        ExtractCore(path, null, destination, password, codePage, null, progress, token);
+
+    private static List<string> ExtractCore(string path, IReadOnlyList<int>? indexes, string destination,
+        string? password, int codePage, Action<ArchiveProgress>? progress,
+        Action<ArchiveProgress>? overall, CancellationToken token)
     {
         var root = Path.GetFullPath(destination).TrimEnd(Path.DirectorySeparatorChar)
                    + Path.DirectorySeparatorChar;
@@ -178,9 +191,26 @@ internal static class ArchiveEngine
         using var archive = Open(path, password, codePage);
         var folders = Folders(archive.Entries);
         var selected = indexes is null ? null : new HashSet<int>(indexes);
-        Action<long, long, string>? report = progress is null
+        Action<long, long, string>? memberReport = progress is null
             ? null
             : (done, total, name) => progress(new(done, total, name));
+        var totalBytes = 0L;
+
+        if (overall is not null)
+        {
+            foreach (var entry in archive.Entries)
+            {
+                if (selected is not null && !selected.Contains(entry.Index) || entry.IsDirectory)
+                    continue;
+
+                totalBytes = SaturatingAdd(totalBytes, Math.Max(entry.Size, 0));
+            }
+
+            overall(new(0, totalBytes, ""));
+        }
+
+        var completedBytes = 0L;
+        var parents = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var written = new List<string>();
 
         foreach (var entry in archive.Entries)
@@ -190,12 +220,34 @@ internal static class ArchiveEngine
             if (selected is not null && !selected.Contains(entry.Index))
                 continue;
 
-            if (Write(archive.Handle, entry, root, folders, report, token) is { } file)
+            Action<long, long, string>? report = memberReport;
+
+            if (overall is not null)
+            {
+                var baseBytes = completedBytes;
+                report = (done, _, name) =>
+                    overall(new(Math.Min(totalBytes, SaturatingAdd(baseBytes, Math.Max(done, 0))),
+                        totalBytes, name));
+            }
+
+            if (Write(archive.Handle, entry, root, folders, report, token, parents) is { } file)
                 written.Add(file);
+
+            if (overall is not null)
+            {
+                if (!entry.IsDirectory)
+                    completedBytes = Math.Min(totalBytes,
+                        SaturatingAdd(completedBytes, Math.Max(entry.Size, 0)));
+
+                overall(new(completedBytes, totalBytes, entry.Name));
+            }
         }
 
         return written;
     }
+
+    private static long SaturatingAdd(long left, long right) =>
+        left > long.MaxValue - right ? long.MaxValue : left + right;
 
     /// <summary>
     ///     Empties the archive at <paramref name="path" /> into <paramref name="destination" />: the
@@ -207,9 +259,10 @@ internal static class ArchiveEngine
     /// <remarks>
     ///     Only a ZIP and a plain TAR can be drained, and a ZIP split into parts cannot: the call
     ///     answers <see cref="ArchiveEngineException.Unsupported" /> for everything else, before it
-    ///     touches the file. Progress counts members rather than bytes. A member that would land on a
-    ///     file the user already has there fails the run instead of being skipped, because the member
-    ///     is still inside the archive and the archive is what is being given up.
+    ///     touches the file. Progress is measured in bytes across the whole archive while the file
+    ///     shrinks. A member that would land on a file the user already has there fails the run
+    ///     instead of being skipped, because the member is still inside the archive and the archive
+    ///     is what is being given up.
     /// </remarks>
     public static void ExtractInPlace(string path, string destination, string? password = null, int codePage = 0,
         Action<ArchiveProgress>? progress = null, CancellationToken token = default)
@@ -280,7 +333,7 @@ internal static class ArchiveEngine
     ///     answers null.
     /// </summary>
     private static string? Write(ArchiveHandle handle, ArchiveEntry entry, string root, HashSet<string> folders,
-        Action<long, long, string>? report, CancellationToken token)
+        Action<long, long, string>? report, CancellationToken token, HashSet<string> parents)
     {
         var name = entry.Name.Replace('/', Path.DirectorySeparatorChar)
             .TrimStart(Path.DirectorySeparatorChar);
@@ -307,14 +360,14 @@ internal static class ArchiveEngine
             return null;
         }
 
-        if (Path.GetDirectoryName(destination) is { Length: > 0 } parent)
+        if (Path.GetDirectoryName(destination) is { Length: > 0 } parent && parents.Add(parent))
             Directory.CreateDirectory(parent);
 
         // A second extraction must never replace a file the user already has there.
         if (File.Exists(destination))
             return null;
 
-        ExtractMember(handle, entry.Index, destination, report, token);
+        ExtractMember(handle, entry.Index, destination, report, token, existed: false);
 
         if (entry.Modified is { } modified && modified > 0)
             File.SetLastWriteTime(destination, DateTimeOffset.FromUnixTimeMilliseconds(modified).LocalDateTime);
@@ -324,9 +377,9 @@ internal static class ArchiveEngine
 
     /// <summary>One member through the engine, with its stop answer turned into the app's own.</summary>
     private static void ExtractMember(ArchiveHandle handle, int index, string destination,
-        Action<long, long, string>? report, CancellationToken token)
+        Action<long, long, string>? report, CancellationToken token, bool? existed = null)
     {
-        var existed = File.Exists(destination);
+        var existedBefore = existed ?? File.Exists(destination);
 
         try
         {
@@ -334,7 +387,7 @@ internal static class ArchiveEngine
         }
         catch (ArchiveEngineException fault) when (fault.Cancelled)
         {
-            if (!existed)
+            if (!existedBefore)
                 Try.Run(() => File.Delete(destination));
 
             throw new OperationCanceledException(token);
@@ -343,7 +396,7 @@ internal static class ArchiveEngine
         {
             // A failed member (a wrong password, a damaged stream or a full disk) must not leave a
             // partial file behind: a retry would skip an existing destination and claim success.
-            if (!existed)
+            if (!existedBefore)
                 Try.Run(() => File.Delete(destination));
 
             throw;

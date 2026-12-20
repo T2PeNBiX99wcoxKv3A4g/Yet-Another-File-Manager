@@ -3157,6 +3157,9 @@ function stepTo(tiles: HTMLElement[], from: DOMRect, direction: NavDirection): H
 
 /** The short badge a row shows while an operation is changing it. */
 function busyLabel(t: Translate, kind: string): string {
+    if (kind === "extract")
+        return t("extracting_in_place");
+
     return kind === "move" ? t("moving") : t("deleting");
 }
 
@@ -3164,6 +3167,9 @@ function busyLabel(t: Translate, kind: string): string {
 function busyTitle(t: Translate, kind: string): string {
     if (kind === "move")
         return t("this_item_is_being_moved_and_cannot_be_used");
+
+    if (kind === "extract")
+        return t("this_archive_is_being_extracted_in_place_and_cannot_be_used");
 
     const what = kind === "recycle" ? t("moving_to_the_recycle_bin") : t("deleting_permanently");
     return `${t("this_item_is_being_deleted_and_cannot_be_used")} ${what}`;

@@ -42,6 +42,20 @@ public sealed class BusyPathsTests : IDisposable
     }
 
     [Fact]
+    public void An_in_place_extraction_mark_uses_its_own_kind()
+    {
+        var archive = Path.Combine(_root, "archive.zip");
+
+        using (BusyPaths.Mark([archive], BusyPaths.Extract))
+        {
+            Assert.True(BusyPaths.IsBusy(archive));
+            Assert.Equal(BusyPaths.Extract, Assert.Single(BusyPaths.Snapshot()).Kind);
+        }
+
+        Assert.False(BusyPaths.IsBusy(archive));
+    }
+
+    [Fact]
     public void Overlapping_marks_keep_the_path_busy_until_the_last_one_ends()
     {
         var file = Path.Combine(_root, "file.txt");

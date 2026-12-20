@@ -4,7 +4,7 @@ import {normalizePath, parentLocation} from "../utils/format";
 /** One path an operation is changing, and what it is doing to it. */
 export interface BusyPath {
     path: string;
-    /** "delete", "recycle" or "move". */
+    /** "delete", "recycle", "move" or "extract". */
     kind: string;
     since: number;
 }

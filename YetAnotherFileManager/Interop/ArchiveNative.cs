@@ -274,9 +274,10 @@ internal static unsafe class ArchiveNative
     ///     container but a ZIP and a plain TAR, and for a ZIP that is split into parts.
     /// </summary>
     /// <remarks>
-    ///     The progress callback counts members here, not bytes: <c>done</c> of <c>total</c> members
-    ///     are out and <c>name</c> is the one that just landed. A non-zero answer, like a signalled
-    ///     token, stops the run before the next member.
+    ///     Progress counts uncompressed bytes written so far out of the archive's total, reported
+    ///     while a large member streams as well as when each member lands; <c>name</c> is the member
+    ///     being written. A non-zero answer, like a signalled token, stops the run before the next
+    ///     member.
     /// </remarks>
     public static void ExtractInPlace(string path, string destination, string? password, int codePage,
         Action<long, long, string>? progress = null, CancellationToken cancellationToken = default)
@@ -588,11 +589,14 @@ internal static unsafe class ArchiveNative
     {
         try
         {
-            var text = name is null || nameLength == 0
-                ? ""
-                : Marshal.PtrToStringUTF8((nint)name, checked((int)nameLength)) ?? "";
+            if (_report is not null)
+            {
+                var text = name is null || nameLength == 0
+                    ? ""
+                    : Marshal.PtrToStringUTF8((nint)name, checked((int)nameLength)) ?? "";
 
-            _report?.Invoke((long)done, (long)total, text);
+                _report((long)done, (long)total, text);
+            }
         }
         catch (Exception error)
         {

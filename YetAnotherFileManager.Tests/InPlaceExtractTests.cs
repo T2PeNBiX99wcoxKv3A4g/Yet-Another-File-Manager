@@ -79,9 +79,12 @@ public sealed class InPlaceExtractTests : IDisposable
         // The archive gave itself up as the members came out, so there is nothing left to delete.
         Assert.False(File.Exists(archive));
 
-        // A drain reports members, not bytes: every one of them landed.
+        // A drain reports the bytes written across the archive, including those written before the
+        // last member lands, so one large member still moves the status bar.
         Assert.Contains(reports, report => report.Name == "readme.txt");
-        Assert.Equal(reports.Max(report => report.Total), (long)reports.Count);
+        var totalBytes = (long)(Encoding.UTF8.GetByteCount(Text) + Encoding.UTF8.GetByteCount(Note));
+        Assert.Equal(totalBytes, reports.Max(report => report.Total));
+        Assert.Contains(reports, report => report.Done == totalBytes && report.Total == totalBytes);
     }
 
     [Fact]

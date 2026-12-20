@@ -362,6 +362,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "extension": true;
         "extension_and_the_icon_to_draw_for_it": true;
         "extract": true;
+        "extracting_in_place": true;
         "extracts_the_archives_that_came_out_of_the_one_you_just_extracted_each_into_a_folder_beside_itself_one_level_only_and_off_by_default": true;
         "extract_archive": true;
         "extract_here": true;
@@ -1151,6 +1152,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "the_tray_appears_when_a_drag_starts_and_closes_again_if_it_is_still_empty_off_leaves_it_to_the_title_bar_button": true;
         "the_update_failed": true;
         "this_app_ships_count_open_source_projects_pick_one_to_read_its_whole_licence": true;
+        "this_archive_is_being_extracted_in_place_and_cannot_be_used": true;
         "this_archive_is_damaged": true;
         "this_archive_is_encrypted_and_asks_for_a_password_when_opened": true;
         "this_archive_is_encrypted_enter_its_password": true;

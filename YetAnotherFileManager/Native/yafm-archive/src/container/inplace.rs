@@ -19,7 +19,7 @@
 //! all, so the archive is left exactly as it was before that member.
 
 use std::cmp::Reverse;
-use std::fs::OpenOptions as FileOptions;
+use std::fs::{File, OpenOptions as FileOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -65,8 +65,10 @@ pub(crate) trait Drain: Archive {
 /// so an archive that is damaged leaves the damage where it is instead of losing the members behind
 /// it.
 ///
-/// The archive file is deleted when nothing is left of it. Cancelling stops before the next member,
-/// closes what is left and answers [`Error::Cancelled`].
+/// The archive file is deleted when nothing is left of it. `progress` is told the bytes written
+/// so far out of the archive's total uncompressed bytes, and the name of the member being written;
+/// it is called while a large member streams as well as when each member lands. Cancelling stops
+/// before the next member, closes what is left and answers [`Error::Cancelled`].
 pub fn extract_in_place(
     archive: &Path,
     destination: &Path,
@@ -95,6 +97,9 @@ fn open(path: &Path, options: &InPlaceOptions) -> Result<Box<dyn Drain>> {
     }
 }
 
+/// How often a streaming member reports progress, in bytes.
+const STEP: u64 = 1024 * 1024;
+
 /// The extraction itself, which is the same walk for every container that knows how to be cut.
 fn drain_into(
     archive: &mut dyn Drain,
@@ -105,14 +110,19 @@ fn drain_into(
 ) -> Result<usize> {
     let entries = archive.entries().to_vec();
     let offsets = archive.offsets();
+    let total_bytes: u64 = entries
+        .iter()
+        .filter(|entry| !entry.is_directory)
+        .map(|entry| entry.size)
+        .fold(0u64, u64::saturating_add);
 
     // From the back: the first member taken out is the last one in the file, so every cut is a
     // truncation and nothing has to be moved.
     let mut order: Vec<usize> = (0..entries.len()).collect();
     order.sort_by_key(|&index| Reverse(offsets[index]));
 
-    let total = entries.len() as u64;
     let mut done = 0usize;
+    let mut done_bytes = 0u64;
     let mut cut = None;
 
     for index in order {
@@ -121,13 +131,22 @@ fn drain_into(
         }
 
         let entry = &entries[index];
-        write_member(archive, index, entry, destination)?;
+        let written = write_member(
+            archive,
+            index,
+            entry,
+            destination,
+            done_bytes,
+            total_bytes,
+            progress,
+        )?;
 
         archive.cut(offsets[index])?;
         cut = Some(offsets[index]);
 
+        done_bytes = done_bytes.saturating_add(written);
         done += 1;
-        progress(done as u64, total, &entry.name);
+        progress(done_bytes, total_bytes, &entry.name);
     }
 
     // Every member is out, so the archive holds nothing at all: its file goes, and its space with it.
@@ -161,13 +180,17 @@ fn stop(archive: &mut dyn Drain, archive_path: &Path, cut: Option<u64>) -> Error
     }
 }
 
-/// Hands one member back to disk, under the destination and with the name it carries.
+/// Hands one member back to disk, under the destination and with the name it carries, and answers
+/// the bytes written. A streaming member reports progress as it writes.
 fn write_member(
     archive: &mut dyn Drain,
     index: usize,
     entry: &Entry,
     destination: &Path,
-) -> Result<()> {
+    base: u64,
+    total: u64,
+    progress: &mut dyn FnMut(u64, u64, &str),
+) -> Result<u64> {
     let path = under(destination, &entry.name)?;
 
     if entry.is_directory {
@@ -178,7 +201,7 @@ fn write_member(
         }
 
         std::fs::create_dir_all(&path)?;
-        return Ok(());
+        return Ok(0);
     }
 
     if let Some(parent) = path.parent() {
@@ -196,13 +219,23 @@ fn write_member(
         Err(error) => return Err(Error::Io(error)),
     };
 
-    let written = match archive.extract(index, &mut file) {
-        Ok(()) => file.flush().map_err(Error::Io),
-        Err(error) => Err(error),
+    let (result, written) = {
+        let mut writer = ProgressWriter {
+            file: &mut file,
+            name: &entry.name,
+            progress,
+            total,
+            done: base,
+            next: base.saturating_add(STEP),
+            written: 0,
+        };
+        let result = archive.extract(index, &mut writer);
+        (result, writer.written)
     };
+    let result = result.and_then(|()| file.flush().map_err(Error::Io));
 
-    match written {
-        Ok(()) => Ok(()),
+    match result {
+        Ok(()) => Ok(written),
         Err(error) => {
             // A member that failed is not a member that came out: the half-written file goes, so the
             // name is free for the attempt the caller will make again.
@@ -210,6 +243,36 @@ fn write_member(
             std::fs::remove_file(&path).ok();
             Err(error)
         }
+    }
+}
+
+/// The file a streaming member writes into, reporting progress as bytes cross a step.
+struct ProgressWriter<'a> {
+    file: &'a mut File,
+    name: &'a str,
+    progress: &'a mut dyn FnMut(u64, u64, &str),
+    total: u64,
+    done: u64,
+    next: u64,
+    written: u64,
+}
+
+impl std::io::Write for ProgressWriter<'_> {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        let written = self.file.write(buffer)?;
+        self.done = self.done.saturating_add(written as u64);
+        self.written = self.written.saturating_add(written as u64);
+
+        if self.done >= self.next {
+            self.next = self.done.saturating_add(STEP);
+            (self.progress)(self.done, self.total, self.name);
+        }
+
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
     }
 }
 

@@ -26,6 +26,9 @@ internal static class BusyPaths
     /// <summary>The entry is being moved to another folder.</summary>
     public const string Move = "move";
 
+    /// <summary>The archive is being emptied while its members are extracted in place.</summary>
+    public const string Extract = "extract";
+
     private sealed record Entry(string Kind, int Count, long Since);
 
     private static readonly Lock Gate = new();

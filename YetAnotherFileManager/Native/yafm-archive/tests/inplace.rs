@@ -88,16 +88,57 @@ fn a_zip_gives_up_its_members_in_place() {
     assert!(out.join("folder").is_dir(), "the folder member is made");
 
     // The members come out from the back, so the last one written is the first one reported.
+    let total_bytes = (members[0].1.len() + members[1].1.len()) as u64;
     let reported: Vec<&str> = reports.iter().map(|(_, _, name)| name.as_str()).collect();
     assert_eq!(["folder/", "second.bin", "first.txt"], reported.as_slice());
-    assert_eq!(vec![1, 2, 3], reports.iter().map(|(done, _, _)| *done).collect::<Vec<_>>());
-    assert!(reports.iter().all(|(_, total, _)| *total == members.len() as u64));
+    assert_eq!(
+        vec![0, members[1].1.len() as u64, total_bytes],
+        reports.iter().map(|(done, _, _)| *done).collect::<Vec<_>>()
+    );
+    assert!(reports.iter().all(|(_, total, _)| *total == total_bytes));
 
     // Nothing is left of the archive: the space it held is back on the disk.
     assert!(
         !archive.exists() || fs::metadata(&archive).expect("the file").len() == 0,
         "the archive should be gone"
     );
+}
+
+#[test]
+fn a_large_member_reports_its_bytes_while_it_streams() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let archive = folder.path().join("large.zip");
+    let out = folder.path().join("out");
+    let body: Vec<u8> = (0..3 * 1024 * 1024 + 123)
+        .map(|at| (at % 251) as u8)
+        .collect();
+    let expected = body.len() as u64;
+
+    let mut writer = create(Format::Zip, &archive, CreateOptions::default()).expect("a writer");
+    writer
+        .add_file("large.bin", &mut Cursor::new(&body), expected, None)
+        .expect("a member");
+    writer.finish().expect("the end of the archive");
+
+    let mut reports: Vec<(u64, u64, String)> = Vec::new();
+    extract_in_place(
+        &archive,
+        &out,
+        &InPlaceOptions::default(),
+        &mut |done, total, name| reports.push((done, total, name.to_string())),
+        &|| false,
+    )
+    .expect("the extraction");
+
+    assert_eq!(body, fs::read(out.join("large.bin")).expect("the member"));
+    assert!(reports.len() > 2, "a streaming member reports between 1 MiB steps");
+    assert!(reports.windows(2).all(|pair| pair[0].0 <= pair[1].0), "{reports:?}");
+    assert!(reports.iter().all(|(_, total, _)| *total == expected));
+    assert!(
+        reports.iter().any(|(done, _, _)| *done > 0 && *done < expected),
+        "the member reported bytes before it finished: {reports:?}"
+    );
+    assert_eq!(Some((expected, expected)), reports.last().map(|(done, total, _)| (*done, *total)));
 }
 
 #[test]

@@ -99,9 +99,10 @@
 //! fails — a bad CRC, an i/o error — is left in the archive: the cut behind it is not made, so the
 //! archive is exactly what it was before that member.
 //!
-//! For this call the progress callback counts members, not bytes: `done` of `total` members are out
-//! and `name` is the one that just landed. Cancelling stops before the next member, closes what is
-//! left so it still opens as a complete archive, and ends with status 6.
+//! For this call the progress callback counts uncompressed bytes written so far out of the
+//! archive's total, while a large member streams as well as when each member lands, and `name` is
+//! the member being written. Cancelling stops before the next member, closes what is left so it
+//! still opens as a complete archive, and ends with status 6.
 //!
 //! A ZIP and a plain TAR can be emptied this way. Anything else answers with status 1: another
 //! format, a compressed TAR (`.tar.gz` and friends, whose offsets live in the decompressed stream),
@@ -249,9 +250,10 @@ pub unsafe extern "C" fn yafm_archive_extract_range(
 /// is cut down behind it, so the file shrinks as the extraction runs. The archive is deleted when
 /// nothing is left of it.
 ///
-/// For this call the progress callback counts members rather than bytes, and a non-zero return
-/// cancels before the next member: what is still inside is closed again and opens as a whole
-/// archive, and the call answers with status 6.
+/// For this call `done` and `total` count uncompressed bytes written so far and in the archive,
+/// reported while a large member streams and after each member lands; `name` is the member being
+/// written. A non-zero return cancels before the next member: what is still inside is closed again
+/// and opens as a whole archive, and the call answers with status 6.
 #[no_mangle]
 pub unsafe extern "C" fn yafm_archive_extract_in_place(
     path: *const u8,

@@ -103,6 +103,27 @@ public sealed class ArchiveEngineTests : IDisposable
     }
 
     [Fact]
+    public void The_extraction_reports_overall_bytes_across_the_members()
+    {
+        var target = Path.Combine(_root, "overall");
+        var reports = new List<ArchiveProgress>();
+
+        var written = Archives.Extract(_archive, target, progress: reports.Add);
+
+        var total = (long)(Encoding.UTF8.GetByteCount(Text) + Encoding.UTF8.GetByteCount(Note));
+        Assert.Equal(2, written.Count);
+        Assert.NotEmpty(reports);
+        Assert.Equal(0, reports[0].Done);
+        Assert.Equal(total, reports[0].Total);
+        Assert.Contains(reports, report => report.Done > 0 && report.Done < total);
+        Assert.Equal(total, reports.Max(report => report.Done));
+        Assert.Contains(reports, report => report.Name == "readme.txt");
+        Assert.Contains(reports, report => report.Name.Replace('\\', '/') == "docs/note.txt");
+        Assert.Equal(Text, File.ReadAllText(Path.Combine(target, "readme.txt")));
+        Assert.Equal(Note, File.ReadAllText(Path.Combine(target, "docs", "note.txt")));
+    }
+
+    [Fact]
     public void The_engine_reads_a_compressed_tar()
     {
         var archive = Path.Combine(_root, "bundle.tar.gz");

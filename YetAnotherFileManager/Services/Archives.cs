@@ -622,10 +622,12 @@ internal static class Archives
 
     /// <summary>
     ///     Extracts the whole archive into <paramref name="target" /> and answers the files this run
-    ///     wrote, which is what the nested pass looks at.
+    ///     wrote, which is what the nested pass looks at. Progress counts written bytes against the
+    ///     archive's total, so the status row follows one member as well as many.
     /// </summary>
     public static IReadOnlyList<string> Extract(string archivePath, string target, int codePage = 0,
-        string? password = null, CancellationToken cancellationToken = default)
+        string? password = null, CancellationToken cancellationToken = default,
+        Action<ArchiveProgress>? progress = null)
     {
         password = ResolvePassword(archivePath, password);
         var root = Path.GetFullPath(target).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
@@ -633,8 +635,8 @@ internal static class Archives
 
         EnsureReadable(archivePath);
 
-        return ArchiveEngine.Extract(archivePath, null, root, password,
-            EngineCodePage(archivePath, codePage, password), null, cancellationToken);
+        return ArchiveEngine.ExtractAll(archivePath, root, password,
+            EngineCodePage(archivePath, codePage, password), progress, cancellationToken);
     }
 
     /// <summary>
@@ -832,7 +834,7 @@ internal static class Archives
         }
         catch (ArchiveEngineException fault) when (fault.Unsupported && Written(root, entries).Count == 0)
         {
-            return Extract(archivePath, root, codePage, password, cancellationToken);
+            return Extract(archivePath, root, codePage, password, cancellationToken, progress);
         }
 
         return Written(root, entries);

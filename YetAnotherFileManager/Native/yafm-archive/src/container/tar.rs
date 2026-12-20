@@ -52,6 +52,7 @@ pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {
             entries,
             members,
             source: Source::Plain(source),
+            scratch: vec![0u8; WINDOW],
         }));
     };
 
@@ -72,6 +73,7 @@ pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {
                 kind,
                 path: path.to_path_buf(),
             },
+            scratch: vec![0u8; WINDOW],
         }));
     }
 
@@ -104,6 +106,7 @@ pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {
             kind,
             path: path.to_path_buf(),
         },
+        scratch: vec![0u8; WINDOW],
     }))
 }
 
@@ -134,6 +137,7 @@ pub(crate) fn open_for_drain(path: &Path, _options: OpenOptions) -> Result<Box<d
         entries,
         members,
         source: Source::Plain(source),
+        scratch: vec![0u8; WINDOW],
     }))
 }
 
@@ -157,6 +161,9 @@ struct TarArchive {
     /// One per entry, in the same order: where the bytes are and whether they can be handed back.
     members: Vec<Spot>,
     source: Source,
+    /// The streaming buffer, kept across members so a many-file archive does not allocate and
+    /// zero one per member.
+    scratch: Vec<u8>,
 }
 
 /// Where one member's bytes start, and why this reader refuses them when it does.
@@ -203,12 +210,12 @@ impl Archive for TarArchive {
         match &mut self.source {
             Source::Plain(file) => {
                 file.seek(SeekFrom::Start(spot.data))?;
-                stream_exact(file, size, out)
+                stream_exact(file, size, out, &mut self.scratch)
             }
             Source::Stream { kind, path } => {
                 let mut input = kind.open(path)?;
                 skip(&mut input, spot.data)?;
-                stream_exact(&mut input, size, out)
+                stream_exact(&mut input, size, out, &mut self.scratch)
             }
         }
     }
@@ -233,7 +240,7 @@ impl Archive for TarArchive {
         match &mut self.source {
             Source::Plain(file) => {
                 file.seek(SeekFrom::Start(spot.data + offset))?;
-                stream_exact(file, want, out)
+                stream_exact(file, want, out, &mut self.scratch)
             }
             Source::Stream { .. } => Err(Error::Unsupported(
                 "a compressed tar cannot read a member from the middle".to_string(),
@@ -933,9 +940,13 @@ fn skip(input: &mut dyn Read, bytes: u64) -> Result<()> {
     Ok(())
 }
 
-/// Copies exactly `want` bytes of a member into `out`.
-fn stream_exact(input: &mut dyn Read, want: u64, out: &mut dyn Write) -> Result<()> {
-    let mut window = vec![0u8; WINDOW];
+/// Copies exactly `want` bytes of a member into `out`, reusing the archive's streaming window.
+fn stream_exact(
+    input: &mut dyn Read,
+    want: u64,
+    out: &mut dyn Write,
+    window: &mut [u8],
+) -> Result<()> {
     let mut left = want;
     while left > 0 {
         let ask = window.len().min(left as usize);

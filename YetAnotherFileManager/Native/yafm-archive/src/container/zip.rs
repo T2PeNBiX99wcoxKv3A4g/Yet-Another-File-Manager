@@ -108,6 +108,7 @@ fn index_of(bytes: Bytes, options: OpenOptions) -> Result<ZipArchive> {
         comment: None,
         password: options.password,
         codepage: options.codepage,
+        scratch: vec![0u8; BLOCK],
     };
 
     match archive.read_directory() {
@@ -458,6 +459,9 @@ struct ZipArchive {
     comment: Option<String>,
     password: Option<String>,
     codepage: Option<&'static Encoding>,
+    /// The streaming buffer, kept across members so a many-file archive does not allocate and
+    /// zero one per member.
+    scratch: Vec<u8>,
 }
 
 impl Archive for ZipArchive {
@@ -474,15 +478,15 @@ impl Archive for ZipArchive {
         let name = self.entries[index].name.clone();
         let data_offset = self.data_offset(index)?;
 
-        let payload = self.payload(&record, data_offset)?;
+        let (payload, auth) = self.payload(&record, data_offset)?;
         let mut decoder = member_decoder(&record, payload)?;
 
         let mut hasher = crc32fast::Hasher::new();
-        let mut buffer = vec![0u8; BLOCK];
+        let buffer = &mut self.scratch;
         let mut written = 0u64;
 
         loop {
-            let read = match decoder.read(&mut buffer) {
+            let read = match decoder.read(&mut buffer[..]) {
                 Ok(read) => read,
                 Err(error) => return Err(record.blame(Error::Io(error))),
             };
@@ -511,11 +515,10 @@ impl Archive for ZipArchive {
             ))));
         }
 
-        // AES carries its own authentication code over the ciphertext, checked in a second pass
-        // because a decompressor may stop before the last ciphertext byte has been pulled in.
-        if record.aes.is_some() {
-            self.authenticate(&record, data_offset, &name)
-                .map_err(|error| record.blame(error))?;
+        // AES carries its own authentication code over the ciphertext; the stream hashes every
+        // ciphertext byte as it is read, and drains any the decompressor left behind.
+        if let Some(auth) = auth {
+            auth.finish(&name).map_err(|error| record.blame(error))?;
         }
 
         Ok(())
@@ -561,9 +564,9 @@ impl Archive for ZipArchive {
 
         // A compressed member has to be decoded from its first byte; the skipped part is thrown
         // away, which still beats decompressing the whole member into memory.
-        let payload = self.payload(&record, data_offset)?;
+        let (payload, _auth) = self.payload(&record, data_offset)?;
         let mut decoder = member_decoder(&record, payload)?;
-        let mut buffer = vec![0u8; BLOCK];
+        let buffer = &mut self.scratch;
 
         let mut skipped = offset;
         while skipped > 0 {
@@ -683,12 +686,17 @@ impl ZipArchive {
         Ok(offset)
     }
 
-    /// The member's bytes on disk, already decrypted when the member is protected.
-    fn payload(&self, record: &Record, data_offset: u64) -> Result<codec::Reader> {
+    /// The member's bytes on disk, already decrypted when the member is protected. An AES member
+    /// also carries the handle that finishes its authentication over the ciphertext as it streams.
+    fn payload(
+        &self,
+        record: &Record,
+        data_offset: u64,
+    ) -> Result<(codec::Reader, Option<AesAuth>)> {
         let mut file = self.bytes.reader(data_offset)?;
 
         match record.encryption {
-            Encryption::None => Ok(Box::new(file.take(record.compressed))),
+            Encryption::None => Ok((Box::new(file.take(record.compressed)), None)),
 
             Encryption::ZipCrypto => {
                 if record.compressed < 12 {
@@ -723,10 +731,13 @@ impl ZipArchive {
                     return Err(Error::WrongPassword);
                 }
 
-                Ok(Box::new(ZipCryptoReader {
-                    inner: file.take(record.compressed - 12),
-                    keys,
-                }))
+                Ok((
+                    Box::new(ZipCryptoReader {
+                        inner: file.take(record.compressed - 12),
+                        keys,
+                    }),
+                    None,
+                ))
             }
 
             Encryption::Aes128 | Encryption::Aes192 | Encryption::Aes256 => {
@@ -752,65 +763,23 @@ impl ZipArchive {
                     return Err(Error::WrongPassword);
                 }
 
-                Ok(Box::new(AesReader {
-                    inner: file.take(record.compressed - overhead as u64),
+                let mac = Hmac::<Sha1>::new_from_slice(&keys.mac)
+                    .map_err(|_| Error::Other("the HMAC key was refused".to_string()))?;
+                let stream = Arc::new(Mutex::new(AesStream {
+                    inner: file,
+                    remaining: record.compressed - overhead as u64,
+                    mac: Some(mac),
                     ctr: Ctr::new(strength, &keys.key)?,
-                }))
+                }));
+
+                Ok((
+                    Box::new(AesReader {
+                        stream: Arc::clone(&stream),
+                    }),
+                    Some(AesAuth { stream }),
+                ))
             }
         }
-    }
-
-    /// Reads the ciphertext once more and compares the truncated HMAC-SHA1 WinZip puts behind it.
-    fn authenticate(&self, record: &Record, data_offset: u64, name: &str) -> Result<()> {
-        let Some(strength) = record.aes else {
-            return Ok(());
-        };
-
-        let salt_length = salt_length(strength)?;
-        let overhead = salt_length + 2 + AES_TAG;
-        if record.compressed < overhead as u64 {
-            return Err(Error::Damaged(format!(
-                "{name} is shorter than an AES header and its code"
-            )));
-        }
-
-        let mut file = self.bytes.reader(data_offset)?;
-
-        let mut salt = vec![0u8; salt_length];
-        file.read_exact(&mut salt)?;
-
-        let mut verifier = [0u8; 2];
-        file.read_exact(&mut verifier)?;
-
-        let keys = derive(self.password()?, &salt, strength)?;
-        let mut mac = Hmac::<Sha1>::new_from_slice(&keys.mac)
-            .map_err(|_| Error::Other("the HMAC key was refused".to_string()))?;
-
-        let mut remaining = record.compressed - overhead as u64;
-        let mut buffer = vec![0u8; BLOCK];
-        while remaining > 0 {
-            let want = buffer.len().min(remaining as usize);
-            let read = file.read(&mut buffer[..want])?;
-            if read == 0 {
-                return Err(Error::Damaged(format!(
-                    "{name} is shorter than its index says"
-                )));
-            }
-            mac.update(&buffer[..read]);
-            remaining -= read as u64;
-        }
-
-        let computed = mac.finalize().into_bytes();
-        let mut stored = [0u8; AES_TAG];
-        file.read_exact(&mut stored)?;
-
-        if computed[..AES_TAG] != stored {
-            return Err(Error::Damaged(format!(
-                "{name} fails its authentication code"
-            )));
-        }
-
-        Ok(())
     }
 
     fn password(&self) -> Result<&str> {
@@ -1864,16 +1833,96 @@ impl Ctr {
     }
 }
 
-struct AesReader {
-    inner: io::Take<codec::Reader>,
+/// The shared AES-CTR ciphertext stream: the decryption and the HMAC run over each ciphertext
+/// chunk once, and the final check drains any bytes the decompressor did not pull in.
+struct AesStream {
+    inner: codec::Reader,
+    remaining: u64,
+    mac: Option<Hmac<Sha1>>,
     ctr: Ctr,
+}
+
+impl AesStream {
+    fn read_cipher(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.remaining == 0 {
+            return Ok(0);
+        }
+
+        let want = buf
+            .len()
+            .min(usize::try_from(self.remaining).unwrap_or(usize::MAX));
+        let read = self.inner.read(&mut buf[..want])?;
+        if read == 0 {
+            return Ok(0);
+        }
+
+        if let Some(mac) = self.mac.as_mut() {
+            mac.update(&buf[..read]);
+        }
+        self.ctr.apply(&mut buf[..read]);
+        self.remaining -= read as u64;
+        Ok(read)
+    }
+}
+
+struct AesReader {
+    stream: Arc<Mutex<AesStream>>,
 }
 
 impl Read for AesReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let read = self.inner.read(buf)?;
-        self.ctr.apply(&mut buf[..read]);
-        Ok(read)
+        let mut stream = self
+            .stream
+            .lock()
+            .map_err(|_| io::Error::other("the AES stream lock was poisoned"))?;
+        stream.read_cipher(buf)
+    }
+}
+
+/// The handle that finishes one AES member's authentication after its stream has ended.
+struct AesAuth {
+    stream: Arc<Mutex<AesStream>>,
+}
+
+impl AesAuth {
+    fn finish(&self, name: &str) -> Result<()> {
+        let mut stream = self
+            .stream
+            .lock()
+            .map_err(|_| Error::Other("the AES stream lock was poisoned".to_string()))?;
+        let mut buffer = vec![0u8; BLOCK];
+
+        while stream.remaining > 0 {
+            let want = buffer
+                .len()
+                .min(usize::try_from(stream.remaining).unwrap_or(usize::MAX));
+            let read = stream.inner.read(&mut buffer[..want])?;
+            if read == 0 {
+                return Err(Error::Damaged(format!(
+                    "{name} is shorter than its index says"
+                )));
+            }
+            if let Some(mac) = stream.mac.as_mut() {
+                mac.update(&buffer[..read]);
+            }
+            stream.remaining -= read as u64;
+        }
+
+        let mac = stream
+            .mac
+            .take()
+            .ok_or_else(|| Error::Other("the AES authentication code was checked twice".to_string()))?;
+        let computed = mac.finalize().into_bytes();
+        let mut stored = [0u8; AES_TAG];
+        stream.inner.read_exact(&mut stored)?;
+
+        if computed[..AES_TAG] != stored {
+            return Err(Error::Damaged(format!(
+                "{name} fails its authentication code"
+            )));
+        }
+
+        Ok(())
     }
 }
 

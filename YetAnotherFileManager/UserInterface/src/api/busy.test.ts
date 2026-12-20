@@ -23,6 +23,14 @@ describe("busy paths", () => {
         expect(busyKindOf(busy, "c:\\work\\folder\\file.txt")).toBe("delete");
     });
 
+    it("keeps an in-place extraction mark on the archive itself", () => {
+        const busy = toBusyPaths([{path: "C:\\Work\\Archive.zip", kind: "extract", since: 0}]);
+
+        expect(busyKindOf(busy, "C:\\Work\\Archive.zip")).toBe("extract");
+        expect(busyKindOf(busy, "C:\\Work\\Archive.zip\\child")).toBe("extract");
+        expect(busyKindOf(busy, "C:\\Work\\Other.zip")).toBeNull();
+    });
+
     it("leaves a sibling and an unrelated path free", () => {
         const busy = toBusyPaths([{path: "C:\\Work\\Folder", kind: "move", since: 0}]);
 

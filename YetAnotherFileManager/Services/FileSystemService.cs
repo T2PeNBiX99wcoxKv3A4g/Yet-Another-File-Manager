@@ -2912,29 +2912,38 @@ internal partial class FileSystemService : INativeMessageHandler
     private static IReadOnlyList<string> ExtractFiles(string archive, string target, int codePage,
         string? password, ExtractRun run, string taskId, CancellationToken cancellationToken)
     {
+        // Every extraction path reports bytes written across the archive, so one large member keeps
+        // the status bar moving instead of leaving the row indeterminate or counting only members.
+        Action<ArchiveProgress> report = progress =>
+        {
+            TaskCenter.Instance.UpdateTotal(taskId, 0, progress.Total);
+            TaskCenter.Instance.Progress(taskId, 0, progress.Done);
+        };
+
         if (!run.DeleteAfter)
-            return Archives.Extract(archive, target, codePage, password, cancellationToken);
+            return Archives.Extract(archive, target, codePage, password, cancellationToken, report);
 
         return InPlaceExtract.Decide(archive, target, run.InPlace, password, codePage) switch
         {
-            ExtractRoute.InPlace => Drain(archive, target, codePage, password, taskId, cancellationToken),
+            ExtractRoute.InPlace => Drain(archive, target, codePage, password, report,
+                cancellationToken),
             ExtractRoute.NoRoom => throw new IOException(
                 Localization.Get("there_is_not_enough_free_space_to_extract_the_archive")),
-            _ => Archives.Extract(archive, target, codePage, password, cancellationToken)
+            _ => Archives.Extract(archive, target, codePage, password, cancellationToken, report)
         };
     }
 
     /// <summary>
     ///     Empties the archive into the folder, following the status row the extraction already has:
-    ///     a drain reports members, so the row counts them instead of bytes.
+    ///     the archive is marked busy for the whole drain because the file itself shrinks member by
+    ///     member and cannot be opened or moved meanwhile.
     /// </summary>
     private static IReadOnlyList<string> Drain(string archive, string target, int codePage, string? password,
-        string taskId, CancellationToken cancellationToken) =>
-        Archives.ExtractInPlace(archive, target, codePage, password, progress =>
-        {
-            TaskCenter.Instance.UpdateTotal(taskId, (int)progress.Total, 0);
-            TaskCenter.Instance.Progress(taskId, (int)progress.Done, 0);
-        }, cancellationToken);
+        Action<ArchiveProgress> report, CancellationToken cancellationToken)
+    {
+        using var busy = BusyPaths.Mark([archive], BusyPaths.Extract);
+        return Archives.ExtractInPlace(archive, target, codePage, password, report, cancellationToken);
+    }
 
     /// <summary>
     ///     The one level below a finished extraction: the archives it just wrote come apart too, when

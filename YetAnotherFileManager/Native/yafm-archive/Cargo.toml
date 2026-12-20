@@ -11,7 +11,7 @@ crate-type = ["rlib"]
 [dependencies]
 thiserror = "2"
 crc32fast = "1"
-flate2 = "1"
+flate2 = { version = "1", features = ["zlib-rs"] }
 bzip2 = "0.6"
 xz2 = "0.1"
 zstd = "0.14"

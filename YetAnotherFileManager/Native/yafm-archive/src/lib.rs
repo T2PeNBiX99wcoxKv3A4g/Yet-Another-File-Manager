@@ -51,8 +51,9 @@ pub fn create(format: Format, path: &Path, options: CreateOptions) -> Result<Box
 /// Extracts every member into `destination`, truncating the archive as each member is done.
 ///
 /// The archive is deleted when nothing is left of it, so the space it held is handed back while the
-/// extraction runs. `progress` is told the members completed and the name of the last one, and
-/// `cancel` is asked before each member; a cancellation closes what is left so the rest still opens.
+/// extraction runs. `progress` is told the bytes written so far out of the total uncompressed bytes
+/// and the name of the member being written; `cancel` is asked before each member, and a
+/// cancellation closes what is left so the rest still opens.
 pub fn extract_in_place(
     archive: &Path,
     destination: &Path,
