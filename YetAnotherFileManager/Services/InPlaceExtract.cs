@@ -110,12 +110,21 @@ internal static class InPlaceExtract
     /// </summary>
     public static (long Total, long Largest) Sizes(ArchiveListing listing)
     {
-        var sizes = listing.Entries
-            .Where(entry => !entry.IsDirectory)
-            .Select(entry => Math.Max(entry.Size, 0))
-            .ToList();
+        var total = 0L;
+        var largest = 0L;
 
-        return (sizes.Sum(), sizes.Count == 0 ? 0 : sizes.Max());
+        foreach (var entry in listing.Entries)
+        {
+            if (entry.IsDirectory)
+                continue;
+
+            var size = Math.Max(entry.Size, 0);
+            total = total > long.MaxValue - size ? long.MaxValue : total + size;
+            if (size > largest)
+                largest = size;
+        }
+
+        return (total, largest);
     }
 
     /// <summary>

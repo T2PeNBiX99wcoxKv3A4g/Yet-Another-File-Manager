@@ -14,7 +14,7 @@
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use encoding_rs::{Encoding, SHIFT_JIS, WINDOWS_1252};
 
@@ -133,9 +133,10 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
     }
 
     Ok(Box::new(Lzh {
-        path: path.to_path_buf(),
+        file: source.file,
         entries,
         members,
+        buffer: vec![0u8; 64 * 1024],
     }))
 }
 
@@ -170,9 +171,11 @@ struct Member {
 
 /// An opened LHA archive.
 struct Lzh {
-    path: PathBuf,
+    file: File,
     entries: Vec<Entry>,
     members: Vec<Member>,
+    /// Scratch buffer reused for every member's extraction.
+    buffer: Vec<u8>,
 }
 
 impl Archive for Lzh {
@@ -185,18 +188,22 @@ impl Archive for Lzh {
     }
 
     fn extract(&mut self, index: usize, out: &mut dyn Write) -> Result<()> {
-        let member = self
-            .members
+        let Lzh {
+            file,
+            members,
+            buffer,
+            ..
+        } = self;
+        let member = members
             .get(index)
             .ok_or_else(|| Error::Other(format!("there is no entry {index} in this archive")))?;
 
-        let mut decoder = self.decoder(member)?;
+        let mut decoder = Lzh::decoder(file, member)?;
         let mut crc = Crc16::new();
-        let mut buffer = vec![0u8; 64 * 1024];
         let mut written = 0u64;
 
         loop {
-            let read = decoder.read(&mut buffer).map_err(as_damage)?;
+            let read = decoder.read(buffer).map_err(as_damage)?;
             if read == 0 {
                 break;
             }
@@ -229,8 +236,13 @@ impl Archive for Lzh {
         len: usize,
         out: &mut dyn Write,
     ) -> Result<()> {
-        let member = self
-            .members
+        let Lzh {
+            file,
+            members,
+            buffer,
+            ..
+        } = self;
+        let member = members
             .get(index)
             .ok_or_else(|| Error::Other(format!("there is no entry {index} in this archive")))?;
 
@@ -239,12 +251,11 @@ impl Archive for Lzh {
         }
         let mut remaining = (len as u64).min(member.original - offset);
 
-        let mut decoder = self.decoder(member)?;
+        let mut decoder = Lzh::decoder(file, member)?;
         let mut skip = offset;
-        let mut buffer = vec![0u8; 64 * 1024];
 
         while remaining > 0 {
-            let read = decoder.read(&mut buffer).map_err(as_damage)?;
+            let read = decoder.read(buffer).map_err(as_damage)?;
             if read == 0 {
                 return Err(Error::Damaged(format!(
                     "{} ends before byte {} of the requested range",
@@ -270,11 +281,11 @@ impl Archive for Lzh {
 }
 
 impl Lzh {
-    /// A decoder for one member, read straight out of the file.
-    fn decoder(&self, member: &Member) -> Result<codec::Reader> {
-        let mut file = File::open(&self.path)?;
-        file.seek(SeekFrom::Start(member.data_offset))?;
-        let input: codec::Reader = Box::new(file.take(member.compressed));
+    /// A decoder for one member, cloned from the archive's open handle.
+    fn decoder(file: &File, member: &Member) -> Result<codec::Reader> {
+        let mut handle = file.try_clone()?;
+        handle.seek(SeekFrom::Start(member.data_offset))?;
+        let input: codec::Reader = Box::new(handle.take(member.compressed));
         codec::lha::decoder(&member.method, input, member.original)
     }
 }
@@ -637,22 +648,39 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 /// The CRC-16 LHA checks members with: the reflected 0x8005 polynomial, seeded with zero.
 struct Crc16(u16);
 
+/// Reflected 0x8005 table, computed at compile time from the same bitwise step.
+const CRC16_TABLE: [u16; 256] = {
+    let mut table = [0u16; 256];
+    let mut index = 0usize;
+    while index < 256 {
+        let mut crc = index as u16;
+        let mut bit = 0;
+        while bit < 8 {
+            if crc & 1 != 0 {
+                crc = (crc >> 1) ^ 0xa001;
+            } else {
+                crc >>= 1;
+            }
+            bit += 1;
+        }
+        table[index] = crc;
+        index += 1;
+    }
+    table
+};
+
 impl Crc16 {
     fn new() -> Self {
         Self(0)
     }
 
     fn update(&mut self, bytes: &[u8]) {
+        let mut crc = self.0;
         for byte in bytes {
-            self.0 ^= u16::from(*byte);
-            for _ in 0..8 {
-                let carry = self.0 & 1 != 0;
-                self.0 >>= 1;
-                if carry {
-                    self.0 ^= 0xa001;
-                }
-            }
+            let index = usize::from((crc ^ u16::from(*byte)) & 0x00ff);
+            crc = (crc >> 8) ^ CRC16_TABLE[index];
         }
+        self.0 = crc;
     }
 
     fn value(&self) -> u16 {
@@ -697,6 +725,41 @@ mod tests {
         let mut crc = Crc16::new();
         crc.update(b"123456789");
         assert_eq!(crc.value(), 0xbb3d);
+    }
+
+    #[test]
+    fn the_table_crc_matches_the_bitwise_step() {
+        fn reference(bytes: &[u8]) -> u16 {
+            let mut crc = 0u16;
+            for byte in bytes {
+                crc ^= u16::from(*byte);
+                for _ in 0..8 {
+                    let carry = crc & 1 != 0;
+                    crc >>= 1;
+                    if carry {
+                        crc ^= 0xa001;
+                    }
+                }
+            }
+            crc
+        }
+
+        for sample in [
+            &b""[..],
+            b"a",
+            b"123456789",
+            b"the quick brown fox jumps over the lazy dog",
+            &[0xff, 0x00, 0x80, 0x7f],
+        ] {
+            let mut crc = Crc16::new();
+            crc.update(sample);
+            assert_eq!(crc.value(), reference(sample));
+        }
+
+        let mut split = Crc16::new();
+        split.update(b"the quick ");
+        split.update(b"brown fox jumps over the lazy dog");
+        assert_eq!(split.value(), reference(b"the quick brown fox jumps over the lazy dog"));
     }
 
     #[test]

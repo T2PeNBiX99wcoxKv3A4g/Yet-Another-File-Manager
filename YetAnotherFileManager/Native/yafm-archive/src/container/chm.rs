@@ -36,8 +36,6 @@ const FRAME: usize = 32 * 1024;
 const DIRECTORY_CHUNK_LIMIT: u64 = 1 << 20;
 /// The directory section is read whole to find its chunks.
 const DIRECTORY_SECTION_LIMIT: u64 = 64 << 20;
-/// A stored member is read whole, so it is given the same kind of bound.
-const STORED_LIMIT: u64 = 64 << 20;
 /// How many sections the name list may hold before the file is assumed to be broken.
 const SECTION_LIMIT: usize = 64;
 
@@ -102,6 +100,33 @@ struct Lzx {
     /// Frames per reset interval; the window is dropped at each one.
     interval: u64,
     window: u8,
+    /// Reusable decode cursor, so sequential members continue through the section.
+    state: LzxState,
+}
+
+/// Retained LZX decoding state for one section.
+struct LzxState {
+    /// Decoder positioned at `next_frame` in the reset group starting at `group_start`.
+    decoder: Option<CabinetLzxDecoder>,
+    group_start: u64,
+    next_frame: u64,
+    /// Which frame the retained decode buffer holds.
+    decoded_index: Option<u64>,
+    decoded: Vec<u8>,
+    compressed: Vec<u8>,
+}
+
+impl LzxState {
+    fn new() -> Self {
+        Self {
+            decoder: None,
+            group_start: 0,
+            next_frame: 0,
+            decoded_index: None,
+            decoded: Vec::new(),
+            compressed: Vec::new(),
+        }
+    }
 }
 
 /// An opened help file.
@@ -341,19 +366,7 @@ impl Chm {
 
         let stream_offset = self.members[content].offset;
         let control = self.item(control)?;
-        let words = u32_at(&control, 0) as usize;
-        if control.len() < 20 || words < 5 || &control[4..8] != SIGNATURE_LZXC {
-            return Err(Error::Unsupported(format!(
-                "section {label} is compressed with something other than LZX"
-            )));
-        }
-        let reset_interval = log2(u32_at(&control, 12))
-            .ok_or_else(|| Error::Damaged(format!("section {label} has an odd reset interval")))?;
-        let window = log2(u32_at(&control, 16))
-            .ok_or_else(|| Error::Damaged(format!("section {label} has an odd window size")))?;
-        // The format records the window as a power of two above the minimum 32 KiB window.
-        let window = (15 + window).clamp(15, 21) as u8;
-        let interval = 1u64 << reset_interval;
+        let (window, interval) = lzx_control(&control, label)?;
 
         let span = self.item(span)?;
         let unpacked = u64_at(&span, 0);
@@ -414,6 +427,7 @@ impl Chm {
             unpacked,
             interval,
             window,
+            state: LzxState::new(),
         })
     }
 
@@ -440,80 +454,274 @@ impl Chm {
             return Ok(());
         }
         if section == 0 {
-            if len > STORED_LIMIT {
-                return Err(Error::Damaged(
-                    "a stored member is longer than this reader holds".to_string(),
-                ));
+            // Section 0 is stored, so stream it through a small buffer instead of holding the
+            // whole member in memory.
+            let at = self.content_offset.checked_add(offset).ok_or_else(|| {
+                Error::Damaged("a stored member starts past the end of the file".to_string())
+            })?;
+            let file = &mut self.file;
+            let length = self.length;
+            let mut buffer = [0u8; 32 * 1024];
+            let mut position = at;
+            let mut remaining = len;
+            while remaining > 0 {
+                let chunk = remaining.min(buffer.len() as u64) as usize;
+                read_exact_at(file, position, &mut buffer[..chunk], length)?;
+                out.write_all(&buffer[..chunk])?;
+                position += chunk as u64;
+                remaining -= chunk as u64;
             }
-            let at = self.content_offset + offset;
-            let mut buffer = vec![0u8; len as usize];
-            read_exact_at(&mut self.file, at, &mut buffer, self.length)?;
-            out.write_all(&buffer)?;
             return Ok(());
         }
 
+        let file = &mut self.file;
+        let length = self.length;
         let lzx = self
             .sections
-            .get(section)
-            .and_then(|section| section.as_ref())
+            .get_mut(section)
+            .and_then(|section| section.as_mut())
             .ok_or_else(|| {
                 Error::Unsupported(format!(
                     "section {section} is not LZX compressed, or its decoder could not be built"
                 ))
             })?;
-        if offset + len > lzx.unpacked {
+        if offset
+            .checked_add(len)
+            .is_none_or(|end| end > lzx.unpacked)
+        {
             return Err(Error::Damaged(
                 "a member runs past the end of its section".to_string(),
             ));
         }
+        lzx.copy(file, length, offset, len, out)
+    }
+}
 
-        let first = offset / FRAME as u64;
-        let last = (offset + len - 1) / FRAME as u64;
-        let folder = first / lzx.interval;
-        let start = folder * lzx.interval;
-        let mut decoder = CabinetLzxDecoder::new(lzx.window)
-            .map_err(|error| Error::Unsupported(format!("LZX window {}: {error}", lzx.window)))?;
+impl Lzx {
+    /// Positions the section's decoder so it can decode `first` without losing an earlier group.
+    fn prepare(&mut self, first: u64) -> Result<()> {
+        let group_start = (first / self.interval) * self.interval;
+        let resume = self.state.decoder.is_some()
+            && self.state.group_start == group_start
+            && self.state.next_frame <= first;
+        if !resume {
+            let decoder = CabinetLzxDecoder::new(self.window)
+                .map_err(|error| Error::Unsupported(format!("LZX window {}: {error}", self.window)))?;
+            self.state.decoder = Some(decoder);
+            self.state.group_start = group_start;
+            self.state.next_frame = group_start;
+        }
+        Ok(())
+    }
 
-        let mut decoded = vec![0u8; FRAME];
-        let mut written = offset;
-        for index in start..=last {
-            let begin = lzx.frames[index as usize];
-            let end = lzx
-                .frames
-                .get(index as usize + 1)
-                .copied()
-                .unwrap_or(lzx.compressed);
-            if end < begin {
+    /// Decodes one frame into the retained buffer and advances the decoder cursor.
+    fn decode_frame(&mut self, file: &mut File, length: u64, index: u64) -> Result<()> {
+        let frame = usize::try_from(index)
+            .map_err(|_| Error::Damaged("a reset table frame index is too large".to_string()))?;
+        let begin = *self.frames.get(frame).ok_or_else(|| {
+            Error::Damaged("a reset table is missing a frame offset".to_string())
+        })?;
+        let end = self
+            .frames
+            .get(frame + 1)
+            .copied()
+            .unwrap_or(self.compressed);
+        if end < begin || end > self.compressed {
+            return Err(Error::Damaged(
+                "a reset table's offsets do not climb".to_string(),
+            ));
+        }
+        let compressed_len = usize::try_from(end - begin).map_err(|_| {
+            Error::Damaged("a compressed frame is too large to address".to_string())
+        })?;
+        let at = self.content.checked_add(begin).ok_or_else(|| {
+            Error::Damaged("a compressed frame starts past the end of the file".to_string())
+        })?;
+
+        let LzxState {
+            decoder,
+            decoded,
+            compressed,
+            next_frame,
+            decoded_index,
+            ..
+        } = &mut self.state;
+        compressed.resize(compressed_len, 0);
+        read_exact_at(file, at, compressed, length)?;
+        decoded.resize(FRAME, 0);
+        let result = match decoder.as_mut() {
+            Some(decoder) => decoder.decompress_frame(compressed, decoded),
+            None => {
                 return Err(Error::Damaged(
-                    "a reset table's offsets do not climb".to_string(),
-                ));
+                    "the LZX decoder was not prepared for this frame".to_string(),
+                ))
             }
-            let mut compressed = vec![0u8; (end - begin) as usize];
-            read_exact_at(
-                &mut self.file,
-                lzx.content + begin,
-                &mut compressed,
-                self.length,
-            )?;
-            decoder
-                .decompress_frame(&compressed, &mut decoded)
-                .map_err(|error| Error::Damaged(format!("LZX: {error}")))?;
+        };
+        if let Err(error) = result {
+            *decoder = None;
+            *decoded_index = None;
+            return Err(Error::Damaged(format!("LZX: {error}")));
+        }
+        *decoded_index = Some(index);
+        *next_frame = index + 1;
+        Ok(())
+    }
 
-            // Frames before the member's offset are decoded only to keep the window right.
-            let frame_start = index * FRAME as u64;
-            let from = (written.max(frame_start) - frame_start) as usize;
-            let to = ((frame_start + FRAME as u64).min(offset + len) - frame_start) as usize;
-            if from < to {
-                out.write_all(&decoded[from..to])?;
-                written += (to - from) as u64;
+    /// Writes a member range, continuing the retained decoder for sequential members.
+    fn copy(
+        &mut self,
+        file: &mut File,
+        length: u64,
+        offset: u64,
+        len: u64,
+        out: &mut dyn Write,
+    ) -> Result<()> {
+        let end = offset + len;
+        let first = offset / FRAME as u64;
+        let last = (end - 1) / FRAME as u64;
+        let mut written = 0u64;
+        let mut next = first;
+
+        // The retained buffer can serve the first frame even when the request starts inside it or
+        // slightly after the last call stopped.
+        if self.state.decoded_index == Some(first) && self.state.decoded.len() == FRAME {
+            written += write_frame_overlap(&self.state.decoded, first, offset, end, out)?;
+            next = first + 1;
+        }
+
+        if next <= last {
+            self.prepare(next)?;
+            while self.state.next_frame <= last {
+                let index = self.state.next_frame;
+                self.decode_frame(file, length, index)?;
+                if index >= next {
+                    written +=
+                        write_frame_overlap(&self.state.decoded, index, offset, end, out)?;
+                }
             }
         }
-        if written != offset + len {
+        if written != len {
             return Err(Error::Damaged(
                 "the last frame ends before the member does".to_string(),
             ));
         }
         Ok(())
+    }
+}
+
+/// Writes the part of one decoded frame that overlaps the requested range.
+fn write_frame_overlap(
+    decoded: &[u8],
+    frame: u64,
+    offset: u64,
+    end: u64,
+    out: &mut dyn Write,
+) -> Result<u64> {
+    let frame_start = frame * FRAME as u64;
+    let frame_end = frame_start + FRAME as u64;
+    let from = offset.max(frame_start);
+    let to = end.min(frame_end);
+    if from >= to {
+        return Ok(0);
+    }
+    let start = (from - frame_start) as usize;
+    let stop = (to - frame_start) as usize;
+    out.write_all(&decoded[start..stop])?;
+    Ok((stop - start) as u64)
+}
+
+/// Reads the LZX control data: the window order and how many frames share one reset group.
+fn lzx_control(control: &[u8], label: &str) -> Result<(u8, u64)> {
+    let words = u32_at(control, 0) as usize;
+    if control.len() < 20 || words < 5 || &control[4..8] != SIGNATURE_LZXC {
+        return Err(Error::Unsupported(format!(
+            "section {label} is compressed with something other than LZX"
+        )));
+    }
+    let version = u32_at(control, 8);
+    let (reset_bytes, window_bytes) = match version {
+        1 => (u32_at(control, 12), u32_at(control, 16)),
+        2 => {
+            // Version 2 records both fields in 32 KiB blocks.
+            let reset = u32_at(control, 12)
+                .checked_mul(FRAME as u32)
+                .ok_or_else(|| {
+                    Error::Damaged(format!("section {label} has an odd reset interval"))
+                })?;
+            let window = u32_at(control, 16)
+                .checked_mul(FRAME as u32)
+                .ok_or_else(|| Error::Damaged(format!("section {label} has an odd window size")))?;
+            (reset, window)
+        }
+        other => {
+            return Err(Error::Unsupported(format!(
+                "section {label} uses LZX control version {other}"
+            )))
+        }
+    };
+    if reset_bytes == 0 {
+        return Err(Error::Damaged(format!(
+            "section {label} has an odd reset interval"
+        )));
+    }
+    let interval = u64::from(reset_bytes / FRAME as u32).max(1);
+    let window_order = log2(window_bytes)
+        .ok_or_else(|| Error::Damaged(format!("section {label} has an odd window size")))?;
+    let window = window_order.clamp(15, 21) as u8;
+    Ok((window, interval))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn control(version: u32, reset: u32, window: u32) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&6u32.to_le_bytes());
+        bytes.extend_from_slice(b"LZXC");
+        bytes.extend_from_slice(&version.to_le_bytes());
+        bytes.extend_from_slice(&reset.to_le_bytes());
+        bytes.extend_from_slice(&window.to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn lzx_control_converts_version_two_block_counts_to_frames() {
+        // Version 2 counts 32 KiB blocks, and the reset interval need not be a power of two.
+        let (window, interval) = lzx_control(&control(2, 3, 2), "MSCompressed").expect("control");
+        assert_eq!(window, 16);
+        assert_eq!(interval, 3);
+    }
+
+    #[test]
+    fn lzx_control_reads_version_one_fields_in_bytes() {
+        let (window, interval) =
+            lzx_control(&control(1, 0x10000, 0x8000), "MSCompressed").expect("control");
+        assert_eq!(window, 15);
+        assert_eq!(interval, 2);
+
+        // An interval shorter than a frame still decodes every frame from its start.
+        let (_, interval) =
+            lzx_control(&control(1, 1000, 0x8000), "MSCompressed").expect("control");
+        assert_eq!(interval, 1);
+    }
+
+    #[test]
+    fn lzx_control_rejects_bad_reset_and_window_values() {
+        assert!(matches!(
+            lzx_control(&control(2, 0, 2), "MSCompressed"),
+            Err(Error::Damaged(_))
+        ));
+        assert!(matches!(
+            lzx_control(&control(1, 0x10000, 0x9000), "MSCompressed"),
+            Err(Error::Damaged(_))
+        ));
+        assert!(matches!(
+            lzx_control(&control(3, 2, 2), "MSCompressed"),
+            Err(Error::Unsupported(_))
+        ));
     }
 }
 

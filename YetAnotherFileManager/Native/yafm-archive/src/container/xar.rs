@@ -665,6 +665,7 @@ struct HeapReader {
     file: Arc<File>,
     at: u64,
     remaining: u64,
+    positioned: bool,
 }
 
 impl HeapReader {
@@ -673,14 +674,18 @@ impl HeapReader {
             file: Arc::clone(file),
             at,
             remaining,
+            positioned: false,
         }
     }
 
     /// Moves forward inside the slice without reading, which a stored member can do for free.
     fn advance(&mut self, len: u64) {
         let step = len.min(self.remaining);
-        self.at += step;
-        self.remaining -= step;
+        if step > 0 {
+            self.at += step;
+            self.remaining -= step;
+            self.positioned = false;
+        }
     }
 }
 
@@ -691,7 +696,10 @@ impl Read for HeapReader {
         }
         let want = bytes.len().min(self.remaining as usize);
         let mut handle = &*self.file;
-        handle.seek(SeekFrom::Start(self.at))?;
+        if !self.positioned {
+            handle.seek(SeekFrom::Start(self.at))?;
+            self.positioned = true;
+        }
         let read = handle.read(&mut bytes[..want])?;
         if read == 0 {
             return Err(std::io::Error::new(
@@ -811,13 +819,7 @@ fn copy_heap(
             let mut reader = HeapReader::new(file, payload.offset, length);
             reader.advance(skip);
             let take = (length - skip).min(limit);
-            let copied = std::io::copy(&mut (&mut reader).take(take), out)?;
-            if copied != take {
-                return Err(Error::Damaged(
-                    "the heap ends inside a member".to_string(),
-                ));
-            }
-            Ok(())
+            copy_exact(&mut reader, take, out)
         }
         // `application/x-gzip` is a zlib stream — a two-byte header and an Adler-32 — so it is not
         // the raw deflate stream the codec module speaks.
@@ -843,6 +845,23 @@ fn copy_heap(
     }
 }
 
+/// Copies exactly `take` bytes from `reader`, using a large chunk and treating an early end as damaged.
+fn copy_exact(reader: &mut impl Read, mut take: u64, out: &mut dyn Write) -> Result<()> {
+    let mut buffer = [0u8; 64 * 1024];
+    while take > 0 {
+        let want = take.min(buffer.len() as u64) as usize;
+        let read = reader.read(&mut buffer[..want])?;
+        if read == 0 {
+            return Err(Error::Damaged(
+                "the heap ends inside a member".to_string(),
+            ));
+        }
+        out.write_all(&buffer[..read])?;
+        take -= read as u64;
+    }
+    Ok(())
+}
+
 /// Reads a decoded member, throwing away `skip` bytes and writing at most `limit`.
 fn copy_decoded(
     decoder: &mut dyn Read,
@@ -850,7 +869,7 @@ fn copy_decoded(
     limit: u64,
     out: &mut dyn Write,
 ) -> Result<()> {
-    let mut buffer = [0u8; 8192];
+    let mut buffer = [0u8; 64 * 1024];
     let mut discarding = skip;
     while discarding > 0 {
         let want = buffer

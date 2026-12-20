@@ -432,6 +432,7 @@ impl Vhd {
                 continue;
             }
 
+            let bitmap_len = dynamic.bitmap_len();
             let bitmap = dynamic.bitmap_of(file, length, index, entry)?;
             let present = (0..count).all(|sector| {
                 let bit = sector_in_block + sector;
@@ -440,7 +441,7 @@ impl Vhd {
                     .is_some_and(|byte| byte & (0x80 >> (bit % 8)) != 0)
             });
             if present {
-                let at = u64::from(entry) * SECTOR + dynamic.bitmap_len() + in_block;
+                let at = u64::from(entry) * SECTOR + bitmap_len + in_block;
                 file.seek(SeekFrom::Start(at))?;
                 file.read_exact(&mut out[written..written + bytes])?;
                 written += bytes;
@@ -455,8 +456,7 @@ impl Vhd {
                     .get(bit / 8)
                     .is_some_and(|value| value & (0x80 >> (bit % 8)) != 0);
                 if set {
-                    let at =
-                        u64::from(entry) * SECTOR + dynamic.bitmap_len() + (bit as u64) * SECTOR;
+                    let at = u64::from(entry) * SECTOR + bitmap_len + (bit as u64) * SECTOR;
                     file.seek(SeekFrom::Start(at))?;
                     file.read_exact(&mut out[written..written + byte])?;
                 } else {
@@ -483,16 +483,22 @@ impl VhdDynamic {
         length: u64,
         index: usize,
         entry: u32,
-    ) -> Result<Vec<u8>> {
-        if let Some((cached, bitmap)) = &self.bitmap {
-            if *cached == index {
-                return Ok(bitmap.clone());
-            }
+    ) -> Result<&[u8]> {
+        if self
+            .bitmap
+            .as_ref()
+            .is_some_and(|(cached, _)| *cached == index)
+        {
+            return Ok(&self.bitmap.as_ref().expect("the bitmap is cached").1);
         }
         let len = usize::try_from(self.bitmap_len()).expect("bounded");
         let bitmap = read_at(file, u64::from(entry) * SECTOR, len, length)?;
-        self.bitmap = Some((index, bitmap.clone()));
-        Ok(bitmap)
+        self.bitmap = Some((index, bitmap));
+        Ok(&self
+            .bitmap
+            .as_ref()
+            .expect("the bitmap was just cached")
+            .1)
     }
 }
 
@@ -1643,8 +1649,10 @@ impl Qcow {
                 continue;
             }
 
-            let entries = self.table(file, length, l1_index, l1 & QCOW_OFFSET)?;
-            let entry = entries[usize::try_from(l2_index).expect("bounded")];
+            let entry = {
+                let entries = self.table(file, length, l1_index, l1 & QCOW_OFFSET)?;
+                entries[usize::try_from(l2_index).expect("bounded")]
+            };
 
             if entry == 0 || entry & QCOW_ZERO != 0 {
                 out[written..written + count].fill(0);
@@ -1673,11 +1681,17 @@ impl Qcow {
     }
 
     /// The level-2 table under one level-1 entry, read at most once per table.
-    fn table(&mut self, file: &mut File, length: u64, index: u64, at: u64) -> Result<Vec<u64>> {
-        if let Some(cache) = &self.cache {
-            if cache.index == index {
-                return Ok(cache.entries.clone());
-            }
+    fn table(&mut self, file: &mut File, length: u64, index: u64, at: u64) -> Result<&[u64]> {
+        if self
+            .cache
+            .as_ref()
+            .is_some_and(|cache| cache.index == index)
+        {
+            return Ok(&self
+                .cache
+                .as_ref()
+                .expect("the table is cached")
+                .entries);
         }
         let bytes = read_at(file, at, self.cluster as usize, length)?;
         let entries = bytes
@@ -1686,19 +1700,18 @@ impl Qcow {
             .iter()
             .map(|word| u64::from_be_bytes(*word))
             .collect::<Vec<u64>>();
-        self.cache = Some(QcowTable {
-            index,
-            entries: entries.clone(),
-        });
-        Ok(entries)
+        self.cache = Some(QcowTable { index, entries });
+        Ok(&self.cache.as_ref().expect("the table was just cached").entries)
     }
 
     /// A compressed cluster, inflated in full and kept for the next read inside it.
-    fn unpacked(&mut self, file: &mut File, length: u64, entry: u64) -> Result<Vec<u8>> {
-        if let Some((cached, data)) = &self.packed {
-            if *cached == entry {
-                return Ok(data.clone());
-            }
+    fn unpacked(&mut self, file: &mut File, length: u64, entry: u64) -> Result<&[u8]> {
+        if self
+            .packed
+            .as_ref()
+            .is_some_and(|(cached, _)| *cached == entry)
+        {
+            return Ok(&self.packed.as_ref().expect("the cluster is cached").1);
         }
 
         let at = entry & QCOW_OFFSET;
@@ -1719,8 +1732,8 @@ impl Qcow {
         })?;
         data.truncate(usize::try_from(self.cluster).expect("bounded"));
 
-        self.packed = Some((entry, data.clone()));
-        Ok(data)
+        self.packed = Some((entry, data));
+        Ok(&self.packed.as_ref().expect("the cluster was just cached").1)
     }
 }
 
@@ -1858,8 +1871,11 @@ impl Vmdk {
                 continue;
             }
 
-            let table = self.table(file, length, directory_index, u64::from(entry) * SECTOR)?;
-            let grain = table[usize::try_from(table_index).expect("bounded")];
+            let grain = {
+                let table =
+                    self.table(file, length, directory_index, u64::from(entry) * SECTOR)?;
+                table[usize::try_from(table_index).expect("bounded")]
+            };
             if grain <= 1 {
                 out[written..written + count].fill(0);
                 written += count;
@@ -1890,11 +1906,17 @@ impl Vmdk {
         Ok(written)
     }
 
-    fn table(&mut self, file: &mut File, length: u64, index: u64, at: u64) -> Result<Vec<u32>> {
-        if let Some(cache) = &self.cache {
-            if cache.index == index {
-                return Ok(cache.entries.clone());
-            }
+    fn table(&mut self, file: &mut File, length: u64, index: u64, at: u64) -> Result<&[u32]> {
+        if self
+            .cache
+            .as_ref()
+            .is_some_and(|cache| cache.index == index)
+        {
+            return Ok(&self
+                .cache
+                .as_ref()
+                .expect("the table is cached")
+                .entries);
         }
         let bytes = read_at(file, at, (self.gtes * 4) as usize, length)?;
         let entries = bytes
@@ -1903,19 +1925,18 @@ impl Vmdk {
             .iter()
             .map(|word| u32::from_le_bytes(*word))
             .collect::<Vec<u32>>();
-        self.cache = Some(VmdkTable {
-            index,
-            entries: entries.clone(),
-        });
-        Ok(entries)
+        self.cache = Some(VmdkTable { index, entries });
+        Ok(&self.cache.as_ref().expect("the table was just cached").entries)
     }
 
     /// One compressed grain, inflated in full and kept for the next read inside it.
-    fn unpacked(&mut self, file: &mut File, length: u64, grain: u32) -> Result<Vec<u8>> {
-        if let Some((cached, data)) = &self.packed {
-            if *cached == u64::from(grain) {
-                return Ok(data.clone());
-            }
+    fn unpacked(&mut self, file: &mut File, length: u64, grain: u32) -> Result<&[u8]> {
+        if self
+            .packed
+            .as_ref()
+            .is_some_and(|(cached, _)| *cached == u64::from(grain))
+        {
+            return Ok(&self.packed.as_ref().expect("the grain is cached").1);
         }
 
         // A compressed grain is a zlib stream with no length of its own, so the decoder is fed the
@@ -1937,8 +1958,8 @@ impl Vmdk {
         })?;
         data.truncate(usize::try_from(self.grain).expect("bounded"));
 
-        self.packed = Some((u64::from(grain), data.clone()));
-        Ok(data)
+        self.packed = Some((u64::from(grain), data));
+        Ok(&self.packed.as_ref().expect("the grain was just cached").1)
     }
 }
 

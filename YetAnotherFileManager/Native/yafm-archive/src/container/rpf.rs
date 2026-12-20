@@ -25,7 +25,7 @@
 //! are rejected as damaged. Signatures accept both byte orders of the `RPFx`/`xFPR` magic words.
 
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use aes::cipher::{BlockCipherDecrypt, KeyInit};
@@ -144,22 +144,12 @@ impl Archive for RpfArchive {
                 size,
                 compressed,
                 encrypted,
-            } => {
-                if !compressed && !encrypted {
-                    self.stream_stored(offset, stored, out)
-                } else if !compressed {
-                    let mut data = self.read_member(offset, stored)?;
-                    self.decrypt_entry(&mut data)?;
-                    out.write_all(&data)?;
-                    Ok(())
-                } else if !encrypted {
-                    self.inflate_at(offset, stored, size, out)
-                } else {
-                    let mut data = self.read_member(offset, stored)?;
-                    self.decrypt_entry(&mut data)?;
-                    inflate_bytes(&data, size, out)
-                }
-            }
+            } => match (compressed, encrypted) {
+                (false, false) => self.stream_stored(offset, stored, out),
+                (false, true) => self.stream_decrypted(offset, stored, out),
+                (true, false) => self.inflate_at(offset, stored, size, out),
+                (true, true) => self.inflate_decrypted(offset, stored, size, out),
+            },
         }
     }
 
@@ -174,24 +164,16 @@ impl Archive for RpfArchive {
             .members
             .get(index)
             .ok_or_else(|| Error::Damaged(format!("there is no member {index}")))?;
-        let (data_offset, size) = match member {
+        let (data_offset, size, stored, compressed, encrypted) = match member {
             Member::Directory => return Ok(()),
-            Member::Raw { offset, size } => (offset, size),
+            Member::Raw { offset, size } => (offset, size, size, false, false),
             Member::Binary {
                 offset,
+                stored,
                 size,
                 compressed,
                 encrypted,
-                ..
-            } => {
-                if compressed || encrypted {
-                    return Err(Error::Unsupported(
-                        "this RPF member is compressed or encrypted and cannot be read from the middle"
-                            .to_string(),
-                    ));
-                }
-                (offset, size)
-            }
+            } => (offset, size, stored, compressed, encrypted),
         };
         if offset >= size {
             return Ok(());
@@ -201,44 +183,79 @@ impl Archive for RpfArchive {
         if want == 0 {
             return Ok(());
         }
-        let start = data_offset.checked_add(offset).ok_or_else(overflow)?;
-        self.file.seek(SeekFrom::Start(start))?;
-        let mut source = (&mut self.file).take(want);
-        let copied = std::io::copy(&mut source, out)?;
-        if copied != want {
-            return Err(truncated());
+        if compressed {
+            return Err(Error::Unsupported(
+                "this RPF member is compressed or encrypted and cannot be read from the middle"
+                    .to_string(),
+            ));
         }
-        Ok(())
+        if encrypted {
+            let reaches_end = offset + want == stored;
+            if offset % 16 != 0 || (want % 16 != 0 && !reaches_end) || offset + want > stored {
+                return Err(Error::Unsupported(
+                    "this RPF member is compressed or encrypted and cannot be read from the middle"
+                        .to_string(),
+                ));
+            }
+            return self.stream_decrypted_range(data_offset, offset, want, out);
+        }
+        let start = data_offset.checked_add(offset).ok_or_else(overflow)?;
+        copy_file_range(&mut self.file, start, want, out)
     }
 }
 
 impl RpfArchive {
     fn stream_stored(&mut self, offset: u64, size: u64, out: &mut dyn Write) -> Result<()> {
+        copy_file_range(&mut self.file, offset, size, out)
+    }
+
+    fn stream_decrypted(&mut self, offset: u64, size: u64, out: &mut dyn Write) -> Result<()> {
         if size == 0 {
             return Ok(());
         }
+        let key = self.aes_key.ok_or_else(|| {
+            Error::Unsupported("this RPF member is encrypted and has no usable key".to_string())
+        })?;
         self.file.seek(SeekFrom::Start(offset))?;
-        let mut source = (&mut self.file).take(size);
-        let copied = std::io::copy(&mut source, out)?;
-        if copied != size {
-            return Err(truncated());
+        let cipher = aes::Aes256::new_from_slice(&key).expect("a 32-byte AES-256 key");
+        let mut buffer = vec![0u8; COPY_BUFFER];
+        let mut remaining = size;
+        while remaining > 0 {
+            let take = remaining.min(buffer.len() as u64) as usize;
+            self.file
+                .read_exact(&mut buffer[..take])
+                .map_err(read_error)?;
+            aes_decrypt_ecb_with(&cipher, &mut buffer[..take], 1);
+            out.write_all(&buffer[..take])?;
+            remaining -= take as u64;
         }
         Ok(())
     }
 
-    fn read_member(&mut self, offset: u64, size: u64) -> Result<Vec<u8>> {
-        let len = usize::try_from(size)
-            .map_err(|_| Error::Damaged("an RPF member is too large to read".to_string()))?;
-        let mut data = vec![0u8; len];
-        read_exact_at(&mut self.file, offset, &mut data)?;
-        Ok(data)
-    }
-
-    fn decrypt_entry(&self, data: &mut [u8]) -> Result<()> {
+    fn stream_decrypted_range(
+        &mut self,
+        data_offset: u64,
+        offset: u64,
+        want: u64,
+        out: &mut dyn Write,
+    ) -> Result<()> {
         let key = self.aes_key.ok_or_else(|| {
             Error::Unsupported("this RPF member is encrypted and has no usable key".to_string())
         })?;
-        aes_decrypt_ecb(data, &key, 1);
+        let start = data_offset.checked_add(offset).ok_or_else(overflow)?;
+        self.file.seek(SeekFrom::Start(start))?;
+        let cipher = aes::Aes256::new_from_slice(&key).expect("a 32-byte AES-256 key");
+        let mut buffer = vec![0u8; COPY_BUFFER];
+        let mut remaining = want;
+        while remaining > 0 {
+            let take = remaining.min(buffer.len() as u64) as usize;
+            self.file
+                .read_exact(&mut buffer[..take])
+                .map_err(read_error)?;
+            aes_decrypt_ecb_with(&cipher, &mut buffer[..take], 1);
+            out.write_all(&buffer[..take])?;
+            remaining -= take as u64;
+        }
         Ok(())
     }
 
@@ -249,19 +266,128 @@ impl RpfArchive {
         size: u64,
         out: &mut dyn Write,
     ) -> Result<()> {
-        let mut first = [0u8; 2];
-        if stored >= 2 {
-            read_exact_at(&mut self.file, offset, &mut first)?;
-        }
         self.file.seek(SeekFrom::Start(offset))?;
         let source = (&mut self.file).take(stored);
-        if stored >= 2 && looks_like_zlib(&first) {
-            let mut decoder = ZlibDecoder::new(source);
-            copy_inflated(&mut decoder, size, out)
-        } else {
-            let mut decoder = DeflateDecoder::new(source);
-            copy_inflated(&mut decoder, size, out)
+        inflate_stream(source, stored, size, out)
+    }
+
+    fn inflate_decrypted(
+        &mut self,
+        offset: u64,
+        stored: u64,
+        size: u64,
+        out: &mut dyn Write,
+    ) -> Result<()> {
+        let key = self.aes_key.ok_or_else(|| {
+            Error::Unsupported("this RPF member is encrypted and has no usable key".to_string())
+        })?;
+        let source = EcbDecryptReader::new(&mut self.file, offset, stored, &key)?;
+        inflate_stream(source, stored, size, out)
+    }
+}
+
+/// Streams bytes from an encrypted DEFLATE/ZLIB member, decrypting whole AES-ECB blocks in turn.
+struct EcbDecryptReader<'a> {
+    source: std::io::Take<&'a mut File>,
+    cipher: aes::Aes256,
+    buffer: Vec<u8>,
+    pos: usize,
+    end: usize,
+}
+
+impl<'a> EcbDecryptReader<'a> {
+    fn new(file: &'a mut File, offset: u64, stored: u64, key: &[u8; 32]) -> Result<Self> {
+        file.seek(SeekFrom::Start(offset))?;
+        let cipher = aes::Aes256::new_from_slice(key).expect("a 32-byte AES-256 key");
+        Ok(Self {
+            source: file.take(stored),
+            cipher,
+            buffer: vec![0u8; COPY_BUFFER],
+            pos: 0,
+            end: 0,
+        })
+    }
+
+    fn refill(&mut self) -> std::io::Result<()> {
+        let limit = self.source.limit();
+        if limit == 0 {
+            self.pos = 0;
+            self.end = 0;
+            return Ok(());
         }
+        let want = limit.min(self.buffer.len() as u64) as usize;
+        self.source.read_exact(&mut self.buffer[..want])?;
+        aes_decrypt_ecb_with(&self.cipher, &mut self.buffer[..want], 1);
+        self.pos = 0;
+        self.end = want;
+        Ok(())
+    }
+}
+
+impl Read for EcbDecryptReader<'_> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        if self.pos >= self.end {
+            self.refill()?;
+            if self.pos >= self.end {
+                return Ok(0);
+            }
+        }
+        let take = (self.end - self.pos).min(out.len());
+        out[..take].copy_from_slice(&self.buffer[self.pos..self.pos + take]);
+        self.pos += take;
+        Ok(take)
+    }
+}
+
+/// Inflates a stored member stream, checking the first two bytes for a zlib header.
+fn inflate_stream(
+    mut source: impl Read,
+    stored: u64,
+    size: u64,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let mut first = [0u8; 2];
+    let prefix = if stored >= 2 {
+        source.read_exact(&mut first).map_err(read_error)?;
+        2
+    } else {
+        0
+    };
+    let source = Cursor::new(first[..prefix].to_vec()).chain(source);
+    if stored >= 2 && looks_like_zlib(&first) {
+        copy_inflated(&mut ZlibDecoder::new(source), size, out)
+    } else {
+        copy_inflated(&mut DeflateDecoder::new(source), size, out)
+    }
+}
+
+/// Copies `len` bytes starting at `offset` from the file in large chunks.
+fn copy_file_range(file: &mut File, offset: u64, len: u64, out: &mut dyn Write) -> Result<()> {
+    if len == 0 {
+        return Ok(());
+    }
+    file.seek(SeekFrom::Start(offset))?;
+    let mut buffer = vec![0u8; COPY_BUFFER];
+    let mut remaining = len;
+    while remaining > 0 {
+        let take = remaining.min(buffer.len() as u64) as usize;
+        let read = file.read(&mut buffer[..take])?;
+        if read == 0 {
+            return Err(truncated());
+        }
+        out.write_all(&buffer[..read])?;
+        remaining -= read as u64;
+    }
+    Ok(())
+}
+
+fn read_error(error: std::io::Error) -> Error {
+    match error.kind() {
+        std::io::ErrorKind::UnexpectedEof => truncated(),
+        _ => Error::Io(error),
     }
 }
 
@@ -819,6 +945,10 @@ fn parse_key(password: Option<&str>) -> Option<[u8; 32]> {
 
 fn aes_decrypt_ecb(data: &mut [u8], key: &[u8; 32], rounds: u32) {
     let cipher = aes::Aes256::new_from_slice(key).expect("a 32-byte AES-256 key");
+    aes_decrypt_ecb_with(&cipher, data, rounds);
+}
+
+fn aes_decrypt_ecb_with(cipher: &aes::Aes256, data: &mut [u8], rounds: u32) {
     let aligned = data.len() / 16 * 16;
     for chunk in data[..aligned].chunks_exact_mut(16) {
         let mut block = [0u8; 16];
@@ -828,14 +958,6 @@ fn aes_decrypt_ecb(data: &mut [u8], key: &[u8; 32], rounds: u32) {
             cipher.decrypt_block(reference);
         }
         chunk.copy_from_slice(&block);
-    }
-}
-
-fn inflate_bytes(data: &[u8], size: u64, out: &mut dyn Write) -> Result<()> {
-    if looks_like_zlib(data) {
-        copy_inflated(&mut ZlibDecoder::new(data), size, out)
-    } else {
-        copy_inflated(&mut DeflateDecoder::new(data), size, out)
     }
 }
 
@@ -894,4 +1016,66 @@ fn overflow() -> Error {
 
 fn truncated() -> Error {
     Error::Damaged("the RPF ends before the data it describes".to_string())
+}
+
+#[cfg(test)]
+mod range_tests {
+    use super::*;
+    use aes::cipher::BlockCipherEncrypt;
+
+    #[test]
+    fn encrypted_stored_aligned_range_streams() {
+        let key = [0x5Au8; 32];
+        let plain: Vec<u8> = (0..50u8).map(|byte| byte.wrapping_mul(7)).collect();
+        let mut encrypted = plain.clone();
+        let cipher = aes::Aes256::new_from_slice(&key).expect("key");
+        for chunk in encrypted.chunks_exact_mut(16) {
+            let mut block = [0u8; 16];
+            block.copy_from_slice(chunk);
+            let reference: &mut aes::Block = (&mut block).into();
+            cipher.encrypt_block(reference);
+            chunk.copy_from_slice(&block);
+        }
+        let directory = tempfile::tempdir().expect("temp");
+        let path = directory.path().join("encrypted.bin");
+        std::fs::write(&path, &encrypted).expect("write");
+        let file = File::open(&path).expect("open");
+        let size = plain.len() as u64;
+        let mut archive = RpfArchive {
+            file,
+            entries: vec![Entry {
+                index: 0,
+                name: "secret.bin".to_string(),
+                is_directory: false,
+                size,
+                compressed: size,
+                crc32: 0,
+                method: Method::Store,
+                encrypted: true,
+                modified: None,
+                attributes: 0,
+            }],
+            members: vec![Member::Binary {
+                offset: 0,
+                stored: size,
+                size,
+                compressed: false,
+                encrypted: true,
+            }],
+            aes_key: Some(key),
+        };
+        let mut full = Vec::new();
+        archive.extract(0, &mut full).expect("full");
+        assert_eq!(full, plain);
+        let mut range = Vec::new();
+        archive.extract_range(0, 16, 32, &mut range).expect("range");
+        assert_eq!(range, plain[16..48]);
+        let mut tail = Vec::new();
+        archive.extract_range(0, 16, 34, &mut tail).expect("tail range");
+        assert_eq!(tail, plain[16..]);
+        assert!(matches!(
+            archive.extract_range(0, 0, 4, &mut Vec::new()),
+            Err(Error::Unsupported(_))
+        ));
+    }
 }

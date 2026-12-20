@@ -68,19 +68,26 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
         entries: Vec::new(),
         members: Vec::new(),
         directories: HashSet::new(),
+        fat: FatCache::new(),
     };
     if volume.fat_type == FatType::Fat32 {
         indexer.directory(DirStart::Cluster(volume.root_cluster), "", 0)?;
     } else {
         indexer.directory(DirStart::FixedRoot, "", 0)?;
     }
-    let (entries, members) = (indexer.entries, indexer.members);
+    let Indexer {
+        entries,
+        members,
+        fat,
+        ..
+    } = indexer;
 
     Ok(Box::new(Fat {
         file,
         volume,
         entries,
         members,
+        fat,
     }))
 }
 
@@ -368,6 +375,70 @@ enum DirStart {
     Cluster(u32),
 }
 
+/// Bytes of the FAT table kept in one cache page.
+const FAT_PAGE_BYTES: u64 = 64 << 10;
+/// How many FAT pages stay cached while walking chains.
+const FAT_CACHE_PAGES: usize = 8;
+/// The most bytes read at once when a member's clusters are contiguous on disk.
+const MAX_CLUSTER_RUN_BYTES: u64 = 256 << 10;
+
+/// A small bounded page cache over the FAT so walking a chain does not seek and read once per
+/// cluster. Each page is clipped to the FAT's declared length, preserving the table bounds.
+struct FatCache {
+    pages: Vec<(u64, Vec<u8>)>,
+}
+
+impl FatCache {
+    fn new() -> Self {
+        Self { pages: Vec::new() }
+    }
+
+    fn page(&mut self, file: &mut File, volume: &Volume, index: u64) -> Result<usize> {
+        if let Some(at) = self.pages.iter().position(|(cached, _)| *cached == index) {
+            return Ok(at);
+        }
+        let fat_end = volume
+            .fat_offset
+            .checked_add(volume.fat_bytes)
+            .ok_or_else(|| Error::Damaged("the FAT offset overflows".to_string()))?;
+        let start = index
+            .checked_mul(FAT_PAGE_BYTES)
+            .ok_or_else(|| Error::Damaged("the FAT offset overflows".to_string()))?;
+        let len = usize::try_from(fat_end.saturating_sub(start).min(FAT_PAGE_BYTES))
+            .expect("page size is bounded");
+        let mut page = vec![0u8; len];
+        read_at(file, start, &mut page)?;
+        if self.pages.len() >= FAT_CACHE_PAGES {
+            self.pages.remove(0);
+        }
+        self.pages.push((index, page));
+        Ok(self.pages.len() - 1)
+    }
+
+    fn read(
+        &mut self,
+        file: &mut File,
+        volume: &Volume,
+        offset: u64,
+        out: &mut [u8],
+    ) -> Result<()> {
+        let mut done = 0usize;
+        while done < out.len() {
+            let at = offset
+                .checked_add(done as u64)
+                .ok_or_else(|| Error::Damaged("the FAT offset overflows".to_string()))?;
+            let index = at / FAT_PAGE_BYTES;
+            let within = (at % FAT_PAGE_BYTES) as usize;
+            let at_page = self.page(file, volume, index)?;
+            let page = &self.pages[at_page].1;
+            let take = (page.len() - within).min(out.len() - done);
+            out[done..done + take].copy_from_slice(&page[within..within + take]);
+            done += take;
+        }
+        Ok(())
+    }
+}
+
 /// One member's location, kept apart from the display entry so listing stays cheap.
 #[derive(Clone, Copy)]
 struct Member {
@@ -394,6 +465,7 @@ struct Indexer<'a> {
     members: Vec<Member>,
     /// Cluster numbers already opened as directories, so two branches cannot share or loop one.
     directories: HashSet<u32>,
+    fat: FatCache,
 }
 
 impl Indexer<'_> {
@@ -420,8 +492,8 @@ impl Indexer<'_> {
                 }
                 let mut pending = Vec::new();
                 let mut read_bytes = 0u64;
+                let mut bytes = vec![0u8; self.volume.cluster_bytes as usize];
                 loop {
-                    let mut bytes = vec![0u8; self.volume.cluster_bytes as usize];
                     read_cluster(self.file, self.volume, cluster, &mut bytes)?;
                     if self.records(&bytes, &mut pending, prefix, depth)? {
                         return Ok(());
@@ -432,7 +504,7 @@ impl Indexer<'_> {
                             "a directory listing is far too long".to_string(),
                         ));
                     }
-                    match next_cluster(self.file, self.volume, cluster)? {
+                    match next_cluster(&mut self.fat, self.file, self.volume, cluster)? {
                         Some(next) => {
                             cluster = next;
                             if !self.directories.insert(cluster) {
@@ -734,7 +806,7 @@ fn cp437(bytes: &[u8]) -> String {
 }
 
 /// Reads one FAT entry, with the tight layout of the 12-bit table and the wide fields of 32-bit.
-fn fat_value(file: &mut File, volume: &Volume, cluster: u32) -> Result<u32> {
+fn fat_value(fat: &mut FatCache, file: &mut File, volume: &Volume, cluster: u32) -> Result<u32> {
     let end = volume
         .fat_offset
         .checked_add(volume.fat_bytes)
@@ -751,7 +823,7 @@ fn fat_value(file: &mut File, volume: &Volume, cluster: u32) -> Result<u32> {
                 )));
             }
             let mut bytes = [0u8; 2];
-            read_at(file, offset, &mut bytes)?;
+            fat.read(file, volume, offset, &mut bytes)?;
             let word = u16::from_le_bytes(bytes);
             Ok(if cluster & 1 == 0 {
                 u32::from(word & 0x0FFF)
@@ -770,7 +842,7 @@ fn fat_value(file: &mut File, volume: &Volume, cluster: u32) -> Result<u32> {
                 )));
             }
             let mut bytes = [0u8; 2];
-            read_at(file, offset, &mut bytes)?;
+            fat.read(file, volume, offset, &mut bytes)?;
             Ok(u32::from(u16::from_le_bytes(bytes)))
         }
         FatType::Fat32 => {
@@ -784,15 +856,20 @@ fn fat_value(file: &mut File, volume: &Volume, cluster: u32) -> Result<u32> {
                 )));
             }
             let mut bytes = [0u8; 4];
-            read_at(file, offset, &mut bytes)?;
+            fat.read(file, volume, offset, &mut bytes)?;
             Ok(u32::from_le_bytes(bytes) & FAT_HIGH_BITS)
         }
     }
 }
 
 /// The next cluster in a chain, `None` at its end, or an error when the entry is not a valid link.
-fn next_cluster(file: &mut File, volume: &Volume, cluster: u32) -> Result<Option<u32>> {
-    let value = fat_value(file, volume, cluster)?;
+fn next_cluster(
+    fat: &mut FatCache,
+    file: &mut File,
+    volume: &Volume,
+    cluster: u32,
+) -> Result<Option<u32>> {
+    let value = fat_value(fat, file, volume, cluster)?;
     let kind = volume.fat_type;
     if value == kind.bad()
         || (value >= kind.reserved() && value < kind.eoc())
@@ -865,6 +942,7 @@ struct Fat {
     volume: Volume,
     entries: Vec<Entry>,
     members: Vec<Member>,
+    fat: FatCache,
 }
 
 impl Fat {
@@ -892,31 +970,43 @@ impl Archive for Fat {
         }
 
         let cluster_bytes = self.volume.cluster_bytes;
-        let required = member.size.div_ceil(cluster_bytes);
         let mut visited = HashSet::new();
         let mut cluster = member.first_cluster;
         let mut remaining = member.size;
-        let mut buffer = vec![0u8; cluster_bytes as usize];
+        let mut buffer = Vec::new();
 
-        for _ in 0..required {
+        while remaining > 0 {
             if !visited.insert(cluster) {
                 return Err(Error::Damaged(
                     "a member's cluster chain loops".to_string(),
                 ));
             }
+            let clusters = chain_run(
+                &mut self.fat,
+                &mut self.file,
+                &self.volume,
+                cluster,
+                0,
+                remaining,
+                &mut visited,
+            )?;
             let offset = cluster_offset(&self.volume, cluster)?;
-            read_at(&mut self.file, offset, &mut buffer)?;
-            let take = remaining.min(cluster_bytes) as usize;
+            let take = usize::try_from(remaining.min(clusters * cluster_bytes))
+                .expect("a bounded run fits memory");
+            if buffer.len() < take {
+                buffer.resize(take, 0);
+            }
+            read_at(&mut self.file, offset, &mut buffer[..take])?;
             out.write_all(&buffer[..take])?;
             remaining -= take as u64;
             if remaining > 0 {
-                cluster = next_cluster(&mut self.file, &self.volume, cluster)?.ok_or_else(
-                    || {
+                let last = (u64::from(cluster) + clusters - 1) as u32;
+                cluster = next_cluster(&mut self.fat, &mut self.file, &self.volume, last)?
+                    .ok_or_else(|| {
                         Error::Damaged(
                             "a member's cluster chain ends before its size".to_string(),
                         )
-                    },
-                )?;
+                    })?;
             }
         }
         Ok(())
@@ -948,9 +1038,10 @@ impl Archive for Fat {
                     "a member's cluster chain loops".to_string(),
                 ));
             }
-            cluster = next_cluster(&mut self.file, &self.volume, cluster)?.ok_or_else(|| {
-                Error::Damaged("a member's cluster chain ends before its size".to_string())
-            })?;
+            cluster = next_cluster(&mut self.fat, &mut self.file, &self.volume, cluster)?
+                .ok_or_else(|| {
+                    Error::Damaged("a member's cluster chain ends before its size".to_string())
+                })?;
         }
         if !visited.insert(cluster) {
             return Err(Error::Damaged(
@@ -958,23 +1049,35 @@ impl Archive for Fat {
             ));
         }
 
-        let mut buffer = vec![0u8; cluster_bytes as usize];
+        let mut buffer = Vec::new();
         while left > 0 {
+            let clusters = chain_run(
+                &mut self.fat,
+                &mut self.file,
+                &self.volume,
+                cluster,
+                within,
+                left,
+                &mut visited,
+            )?;
             let start = cluster_offset(&self.volume, cluster)?;
-            let available = cluster_bytes - within;
-            let take = left.min(available) as usize;
+            let available = clusters * cluster_bytes - within;
+            let take = usize::try_from(left.min(available)).expect("a bounded run fits memory");
+            if buffer.len() < take {
+                buffer.resize(take, 0);
+            }
             read_at(&mut self.file, start + within, &mut buffer[..take])?;
             out.write_all(&buffer[..take])?;
             left -= take as u64;
             within = 0;
             if left > 0 {
-                cluster = next_cluster(&mut self.file, &self.volume, cluster)?.ok_or_else(
-                    || {
+                let last = (u64::from(cluster) + clusters - 1) as u32;
+                cluster = next_cluster(&mut self.fat, &mut self.file, &self.volume, last)?
+                    .ok_or_else(|| {
                         Error::Damaged(
                             "a member's cluster chain ends before its size".to_string(),
                         )
-                    },
-                )?;
+                    })?;
                 if !visited.insert(cluster) {
                     return Err(Error::Damaged(
                         "a member's cluster chain loops".to_string(),
@@ -984,4 +1087,44 @@ impl Archive for Fat {
         }
         Ok(())
     }
+}
+
+/// Extends a contiguous physical run of clusters from `start` as far as the chain stays
+/// consecutive and `needed` bytes (after skipping `within` bytes of the first cluster) require,
+/// inserting each added cluster in `visited` and stopping before the run buffer cap.
+fn chain_run(
+    fat: &mut FatCache,
+    file: &mut File,
+    volume: &Volume,
+    start: u32,
+    within: u64,
+    needed: u64,
+    visited: &mut HashSet<u32>,
+) -> Result<u64> {
+    let cluster_bytes = volume.cluster_bytes;
+    let cap = (MAX_CLUSTER_RUN_BYTES / cluster_bytes).max(1);
+    let mut clusters = 1u64;
+    while clusters * cluster_bytes - within < needed && clusters < cap {
+        let last = (u64::from(start) + clusters - 1) as u32;
+        match next_cluster(fat, file, volume, last)? {
+            Some(next) => {
+                if u64::from(next) == u64::from(start) + clusters {
+                    if !visited.insert(next) {
+                        return Err(Error::Damaged(
+                            "a member's cluster chain loops".to_string(),
+                        ));
+                    }
+                    clusters += 1;
+                } else {
+                    break;
+                }
+            }
+            None => {
+                return Err(Error::Damaged(
+                    "a member's cluster chain ends before its size".to_string(),
+                ));
+            }
+        }
+    }
+    Ok(clusters)
 }

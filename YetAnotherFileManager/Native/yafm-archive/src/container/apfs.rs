@@ -1507,6 +1507,8 @@ impl ApfsDecmpfs {
     fn copy_range(
         &self,
         disk: &mut Disk,
+        member: usize,
+        cache: &mut Option<hfs::DecodedChunkCache>,
         start: u64,
         end: u64,
         out: &mut dyn Write,
@@ -1554,6 +1556,8 @@ impl ApfsDecmpfs {
                         self.size,
                         start,
                         end,
+                        member,
+                        cache,
                         out,
                     )
                 }
@@ -1570,6 +1574,8 @@ impl ApfsDecmpfs {
                         self.size,
                         start,
                         end,
+                        member,
+                        cache,
                         out,
                     )
                 }
@@ -2064,6 +2070,7 @@ struct Apfs {
     disk: Disk,
     entries: Vec<Entry>,
     members: Vec<Member>,
+    decmpfs_cache: Option<hfs::DecodedChunkCache>,
 }
 
 impl Archive for Apfs {
@@ -2096,6 +2103,7 @@ impl Apfs {
             disk,
             entries,
             members,
+            decmpfs_cache,
         } = self;
         let entry = entries
             .get(index)
@@ -2127,7 +2135,9 @@ impl Apfs {
                 Ok(())
             }
             Content::Extents(runs) => copy_runs(disk, runs, start, end, out),
-            Content::Decmpfs(content) => content.copy_range(disk, start, end, out),
+            Content::Decmpfs(content) => {
+                content.copy_range(disk, index, decmpfs_cache, start, end, out)
+            }
             Content::Unsupported(reason) => Err(Error::Unsupported(reason.clone())),
         }
     }
@@ -2905,6 +2915,7 @@ pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {
                 disk,
                 entries,
                 members,
+                decmpfs_cache: None,
             })),
             VolumeMount::Unsupported { reason } => Err(Error::Unsupported(reason)),
         };
@@ -2976,5 +2987,6 @@ pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {
         disk,
         entries,
         members,
+        decmpfs_cache: None,
     }))
 }

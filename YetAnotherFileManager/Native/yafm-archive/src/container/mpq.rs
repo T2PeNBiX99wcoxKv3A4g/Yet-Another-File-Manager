@@ -1493,7 +1493,16 @@ fn extract_block(
             }
             return copy_exact(file, block_start, u64::from(block.file_size), out);
         }
-        return extract_single_unit(file, block, block_start, encrypted, key, out);
+        return extract_single_unit(
+            file,
+            block,
+            block_start,
+            encrypted,
+            key,
+            0,
+            u64::from(block.file_size),
+            out,
+        );
     }
 
     let file_size = u64::from(block.file_size);
@@ -1515,8 +1524,10 @@ fn extract_block(
         None
     };
 
+    let mut raw = Vec::new();
+    let mut decoded = Vec::new();
     for sector_index in 0..sector_count {
-        let sector = read_sector(
+        let is_decoded = read_sector_into(
             file,
             block_start,
             block,
@@ -1527,8 +1538,11 @@ fn extract_block(
             encrypted,
             key,
             offsets.as_deref(),
+            &mut raw,
+            &mut decoded,
         )?;
-        out.write_all(&sector)?;
+        let sector: &[u8] = if is_decoded { &decoded } else { &raw };
+        out.write_all(sector)?;
     }
     Ok(())
 }
@@ -1566,19 +1580,16 @@ fn extract_block_range(
             }
             return copy_exact(file, block_start + offset, want, out);
         }
-        let mut all = Vec::new();
-        extract_single_unit(file, block, block_start, encrypted, key, &mut all)?;
-        let from = usize::try_from(offset)
-            .map_err(|_| Error::Damaged("the MPQ range offset is too large".to_string()))?;
-        let to = usize::try_from(offset + want)
-            .map_err(|_| Error::Damaged("the MPQ range end is too large".to_string()))?;
-        if to > all.len() || from > to {
-            return Err(Error::Damaged(
-                "the MPQ single-unit range lies past the member".to_string(),
-            ));
-        }
-        out.write_all(&all[from..to])?;
-        return Ok(());
+        return extract_single_unit(
+            file,
+            block,
+            block_start,
+            encrypted,
+            key,
+            offset,
+            want,
+            out,
+        );
     }
 
     let file_size = size;
@@ -1616,8 +1627,10 @@ fn extract_block_range(
         .ok_or_else(|| Error::Damaged("the MPQ range end overflows".to_string()))?;
     let first = offset / sector_size;
     let last = (end - 1) / sector_size;
+    let mut raw = Vec::new();
+    let mut decoded = Vec::new();
     for sector_index in first..=last {
-        let sector = read_sector(
+        let is_decoded = read_sector_into(
             file,
             block_start,
             block,
@@ -1628,7 +1641,10 @@ fn extract_block_range(
             encrypted,
             key,
             offsets.as_deref(),
+            &mut raw,
+            &mut decoded,
         )?;
+        let sector: &[u8] = if is_decoded { &decoded } else { &raw };
         let sector_start = sector_index
             .checked_mul(sector_size)
             .ok_or_else(|| Error::Damaged("the MPQ sector offset overflows".to_string()))?;
@@ -1679,46 +1695,431 @@ fn file_key(block: &BlockEntry, key_name: Option<&[u8]>) -> Result<u32> {
     Ok(key)
 }
 
+/// Buffers output bytes in `[skip, skip + take)` while discarding everything outside that range.
+struct RangeSink<'a> {
+    out: &'a mut dyn Write,
+    skip: u64,
+    end: u64,
+    buffer: Vec<u8>,
+    position: u64,
+}
+
+impl<'a> RangeSink<'a> {
+    fn new(out: &'a mut dyn Write, skip: u64, take: u64) -> Self {
+        Self {
+            out,
+            skip,
+            end: skip.saturating_add(take),
+            buffer: Vec::with_capacity(COPY_BUFFER),
+            position: 0,
+        }
+    }
+
+    fn position(&self) -> u64 {
+        self.position
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        if !self.buffer.is_empty() {
+            self.out.write_all(&self.buffer)?;
+            self.buffer.clear();
+        }
+        Ok(())
+    }
+
+    fn write_slice(&mut self, mut bytes: &[u8]) -> Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        if self.buffer.is_empty() && bytes.len() >= COPY_BUFFER {
+            self.out.write_all(bytes)?;
+            return Ok(());
+        }
+        while !bytes.is_empty() {
+            let space = COPY_BUFFER - self.buffer.len();
+            let take = bytes.len().min(space);
+            self.buffer.extend_from_slice(&bytes[..take]);
+            bytes = &bytes[take..];
+            if self.buffer.len() >= COPY_BUFFER {
+                self.flush()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn push_byte(&mut self, byte: u8) -> Result<()> {
+        let position = self.position;
+        self.position += 1;
+        if position >= self.skip && position < self.end {
+            if self.buffer.len() >= COPY_BUFFER {
+                self.flush()?;
+            }
+            self.buffer.push(byte);
+        }
+        Ok(())
+    }
+
+    fn push_slice(&mut self, bytes: &[u8]) -> Result<()> {
+        let start = self.position;
+        let end = start.saturating_add(bytes.len() as u64);
+        self.position = end;
+        let from = start.max(self.skip);
+        let to = end.min(self.end);
+        if from < to {
+            self.write_slice(&bytes[(from - start) as usize..(to - start) as usize])?;
+        }
+        Ok(())
+    }
+
+    fn push_zeros(&mut self, count: u64) -> Result<()> {
+        let start = self.position;
+        let end = start.saturating_add(count);
+        self.position = end;
+        let from = start.max(self.skip);
+        let to = end.min(self.end);
+        if from < to {
+            self.flush()?;
+            const ZEROS: [u8; 4096] = [0u8; 4096];
+            let mut remaining = to - from;
+            while remaining > 0 {
+                let take = remaining.min(ZEROS.len() as u64) as usize;
+                self.out.write_all(&ZEROS[..take])?;
+                remaining -= take as u64;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<()> {
+        self.flush()
+    }
+}
+
+/// Streams a decrypted MPQ single-unit block through the stateful MPQ block cipher.
+struct MpqDecryptReader<R: Read> {
+    inner: R,
+    key: u32,
+    seed: u32,
+    remaining: u64,
+    buffer: Vec<u8>,
+    pos: usize,
+    end: usize,
+}
+
+impl<R: Read> MpqDecryptReader<R> {
+    fn new(inner: R, key: u32, length: u64) -> Self {
+        Self {
+            inner,
+            key,
+            seed: 0xEEEE_EEEE,
+            remaining: length,
+            buffer: vec![0u8; COPY_BUFFER],
+            pos: 0,
+            end: 0,
+        }
+    }
+
+    fn refill(&mut self) -> std::io::Result<()> {
+        if self.remaining == 0 {
+            self.pos = 0;
+            self.end = 0;
+            return Ok(());
+        }
+        let want = self.remaining.min(self.buffer.len() as u64) as usize;
+        self.inner.read_exact(&mut self.buffer[..want])?;
+        decrypt_words(&mut self.buffer[..want], &mut self.key, &mut self.seed);
+        self.remaining -= want as u64;
+        self.pos = 0;
+        self.end = want;
+        Ok(())
+    }
+}
+
+impl<R: Read> Read for MpqDecryptReader<R> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        if self.pos >= self.end {
+            self.refill()?;
+            if self.pos >= self.end {
+                return Ok(0);
+            }
+        }
+        let take = (self.end - self.pos).min(out.len());
+        out[..take].copy_from_slice(&self.buffer[self.pos..self.pos + take]);
+        self.pos += take;
+        Ok(take)
+    }
+}
+
+fn decrypt_words(data: &mut [u8], key: &mut u32, seed: &mut u32) {
+    let aligned = data.len() / 4 * 4;
+    for chunk in data[..aligned].chunks_exact_mut(4) {
+        *seed = seed.wrapping_add(CRYPT_TABLE[HASH_KEY2_MIX + (*key & 0xFF) as usize]);
+        let encrypted = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        let plaintext = encrypted ^ key.wrapping_add(*seed);
+        chunk.copy_from_slice(&plaintext.to_le_bytes());
+        *key = (!*key).wrapping_shl(0x15).wrapping_add(0x1111_1111) | (*key >> 0x0B);
+        *seed = plaintext
+            .wrapping_add(*seed)
+            .wrapping_add(seed.wrapping_shl(5))
+            .wrapping_add(3);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn extract_single_unit(
     file: &mut File,
     block: &BlockEntry,
     block_start: u64,
     encrypted: bool,
     key: Option<u32>,
+    skip: u64,
+    take: u64,
     out: &mut dyn Write,
 ) -> Result<()> {
-    let compressed_len = usize::try_from(block.compressed)
-        .map_err(|_| Error::Damaged("the MPQ single-unit block is too large".to_string()))?;
-    let mut raw = vec![0u8; compressed_len];
-    read_exact_at(file, block_start, &mut raw)?;
-    if encrypted {
-        let key = key.ok_or_else(|| {
+    let key = if encrypted {
+        Some(key.ok_or_else(|| {
             Error::Unsupported(
                 "the encrypted MPQ member has no known file name to derive its key".to_string(),
             )
-        })?;
-        decrypt_block(&mut raw, key);
+        })?)
+    } else {
+        None
+    };
+    let compressed_len = u64::from(block.compressed);
+    file.seek(SeekFrom::Start(block_start))?;
+    let source = file.take(compressed_len);
+    match key {
+        Some(key) => {
+            let mut decrypt = MpqDecryptReader::new(source, key, compressed_len);
+            extract_single_unit_source(&mut decrypt, block, skip, take, out)
+        }
+        None => {
+            let mut source = source;
+            extract_single_unit_source(&mut source, block, skip, take, out)
+        }
     }
+}
 
-    let file_size = usize::try_from(block.file_size)
+fn extract_single_unit_source<R: Read>(
+    source: &mut R,
+    block: &BlockEntry,
+    skip: u64,
+    take: u64,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let expected = usize::try_from(block.file_size)
         .map_err(|_| Error::Damaged("the MPQ member is too large".to_string()))?;
     if block.flags & FILE_COMPRESS != 0 {
-        let decoded = decompress_sector(&raw, file_size)?;
-        out.write_all(&decoded)?;
-        return Ok(());
+        let Some(mask) = read_source_byte(source)? else {
+            return Err(Error::Damaged(
+                "the MPQ compressed single-unit is empty".to_string(),
+            ));
+        };
+        if mask == COMPRESSION_LZMA {
+            let payload = read_source_all(source)?;
+            return decode_lzma_to(&payload, expected, skip, take, out);
+        }
+        validate_mask(mask)?;
+        if mask == COMPRESSION_ZLIB {
+            let mut decoder = ZlibDecoder::new(source);
+            return decode_stream_to(&mut decoder, expected, skip, take, out, "zlib");
+        }
+        if mask == COMPRESSION_BZIP2 {
+            let mut decoder = BzDecoder::new(source);
+            return decode_stream_to(&mut decoder, expected, skip, take, out, "bzip2");
+        }
+        let payload = read_source_all(source)?;
+        decode_mpq_filter_to(
+            mask,
+            &payload,
+            expected,
+            skip,
+            take,
+            "single-unit",
+            out,
+        )
+    } else if block.flags & FILE_IMPLODE != 0 {
+        let payload = read_source_all(source)?;
+        explode_pkware_to(&payload, expected, skip, take, out)
+    } else {
+        copy_plain_source(source, expected, skip, take, out)
     }
-    if block.flags & FILE_IMPLODE != 0 {
-        let decoded = explode_pkware(&raw, file_size)?;
-        out.write_all(&decoded)?;
-        return Ok(());
+}
+
+fn read_source_byte(source: &mut impl Read) -> Result<Option<u8>> {
+    let mut byte = [0u8; 1];
+    loop {
+        match source.read(&mut byte) {
+            Ok(0) => return Ok(None),
+            Ok(_) => return Ok(Some(byte[0])),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => {
+                return Err(match error.kind() {
+                    io::ErrorKind::UnexpectedEof => Error::Damaged(
+                        "the MPQ compressed single-unit is truncated".to_string(),
+                    ),
+                    _ => Error::Io(error),
+                })
+            }
+        }
     }
-    if raw.len() < file_size {
-        return Err(Error::Damaged(
-            "the MPQ single-unit file is truncated".to_string(),
-        ));
+}
+
+fn read_source_all(source: &mut impl Read) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    source.read_to_end(&mut bytes).map_err(|error| match error.kind() {
+        io::ErrorKind::UnexpectedEof => {
+            Error::Damaged("the MPQ compressed single-unit is truncated".to_string())
+        }
+        _ => Error::Io(error),
+    })?;
+    Ok(bytes)
+}
+
+fn copy_plain_source(
+    source: &mut impl Read,
+    expected: usize,
+    skip: u64,
+    take: u64,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let mut sink = RangeSink::new(out, skip, take);
+    let mut buffer = [0u8; COPY_BUFFER];
+    let mut total = 0usize;
+    while total < expected {
+        let want = (expected - total).min(buffer.len());
+        let read = source.read(&mut buffer[..want]).map_err(|error| match error.kind() {
+            io::ErrorKind::UnexpectedEof => {
+                Error::Damaged("the MPQ single-unit file is truncated".to_string())
+            }
+            _ => Error::Io(error),
+        })?;
+        if read == 0 {
+            return Err(Error::Damaged(
+                "the MPQ single-unit file is truncated".to_string(),
+            ));
+        }
+        sink.push_slice(&buffer[..read])?;
+        total += read;
     }
-    out.write_all(&raw[..file_size])?;
+    sink.finish()
+}
+
+fn validate_mask(mask: u8) -> Result<()> {
+    if mask == 0 || mask & !COMPRESSION_KNOWN != 0 {
+        return Err(Error::Unsupported(format!(
+            "MPQ compression mask 0x{mask:02x}"
+        )));
+    }
+    if mask & (COMPRESSION_ADPCM_MONO | COMPRESSION_ADPCM_STEREO) != 0 {
+        return Err(Error::Unsupported("MPQ ADPCM compression".to_string()));
+    }
     Ok(())
+}
+
+fn decode_stream_to<R: Read>(
+    mut reader: R,
+    expected: usize,
+    skip: u64,
+    take: u64,
+    out: &mut dyn Write,
+    label: &str,
+) -> Result<()> {
+    let mut sink = RangeSink::new(out, skip, take);
+    let mut buffer = [0u8; COPY_BUFFER];
+    loop {
+        let read = reader.read(&mut buffer).map_err(|error| {
+            Error::Damaged(format!("MPQ {label} decompression failed: {error}"))
+        })?;
+        if read == 0 {
+            break;
+        }
+        if sink.position().saturating_add(read as u64) > expected as u64 {
+            return Err(Error::Damaged(format!(
+                "the MPQ {label} is larger than expected"
+            )));
+        }
+        sink.push_slice(&buffer[..read])?;
+    }
+    if sink.position() != expected as u64 {
+        return Err(Error::Damaged(format!(
+            "the MPQ {label} decompressed to {} bytes, expected {expected}",
+            sink.position()
+        )));
+    }
+    sink.finish()
+}
+
+fn decode_mpq_filter_to(
+    mask: u8,
+    payload: &[u8],
+    expected: usize,
+    skip: u64,
+    take: u64,
+    _container_label: &str,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let steps: [(u8, &str); 5] = [
+        (COMPRESSION_BZIP2, "bzip2"),
+        (COMPRESSION_PKWARE, "PKWARE"),
+        (COMPRESSION_ZLIB, "zlib"),
+        (COMPRESSION_HUFFMAN, "Huffman"),
+        (COMPRESSION_SPARSE, "sparse"),
+    ];
+    let active: Vec<(u8, &str)> = steps
+        .iter()
+        .filter(|&&(bit, _)| mask & bit != 0)
+        .copied()
+        .collect();
+    if active.is_empty() {
+        return Err(Error::Unsupported(format!(
+            "MPQ compression mask 0x{mask:02x}"
+        )));
+    }
+    let mut intermediate = Vec::new();
+    let mut have_intermediate = false;
+    for (index, &(bit, label)) in active.iter().enumerate() {
+        let source: &[u8] = if have_intermediate {
+            intermediate.as_slice()
+        } else {
+            payload
+        };
+        if index + 1 == active.len() {
+            return match bit {
+                COMPRESSION_BZIP2 => {
+                    let mut decoder = BzDecoder::new(source);
+                    decode_stream_to(&mut decoder, expected, skip, take, out, label)
+                }
+                COMPRESSION_ZLIB => {
+                    let mut decoder = ZlibDecoder::new(source);
+                    decode_stream_to(&mut decoder, expected, skip, take, out, label)
+                }
+                COMPRESSION_PKWARE => explode_pkware_to(source, expected, skip, take, out),
+                COMPRESSION_HUFFMAN => huffman_decode_to(source, expected, skip, take, out),
+                COMPRESSION_SPARSE => sparse_decode_to(source, expected, skip, take, out),
+                _ => unreachable!(),
+            };
+        }
+        let next = match bit {
+            COMPRESSION_BZIP2 => read_stream_limited(BzDecoder::new(source), expected, label)?,
+            COMPRESSION_ZLIB => read_stream_limited(ZlibDecoder::new(source), expected, label)?,
+            COMPRESSION_PKWARE => explode_pkware(source, expected)?,
+            COMPRESSION_HUFFMAN => huffman_decompress(source, expected)?,
+            COMPRESSION_SPARSE => sparse_decompress(source, expected)?,
+            _ => unreachable!(),
+        };
+        if next.len() > expected {
+            return Err(Error::Damaged(format!(
+                "the MPQ {label} is larger than expected"
+            )));
+        }
+        intermediate = next;
+        have_intermediate = true;
+    }
+    unreachable!()
 }
 
 fn load_sector_offsets(
@@ -1791,7 +2192,7 @@ fn load_sector_offsets(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn read_sector(
+fn read_sector_into(
     file: &mut File,
     block_start: u64,
     block: &BlockEntry,
@@ -1802,7 +2203,9 @@ fn read_sector(
     encrypted: bool,
     key: Option<u32>,
     offsets: Option<&[u32]>,
-) -> Result<Vec<u8>> {
+    raw: &mut Vec<u8>,
+    decoded: &mut Vec<u8>,
+) -> Result<bool> {
     let logical_start = sector_index
         .checked_mul(sector_size)
         .ok_or_else(|| Error::Damaged("the MPQ sector offset overflows".to_string()))?;
@@ -1831,7 +2234,9 @@ fn read_sector(
     };
 
     if raw_len == 0 {
-        return Ok(vec![0u8; uncompressed_len]);
+        decoded.clear();
+        decoded.resize(uncompressed_len, 0);
+        return Ok(true);
     }
     if raw_len > sector_size {
         return Err(Error::Damaged(
@@ -1848,11 +2253,12 @@ fn read_sector(
     }
     let raw_len = usize::try_from(raw_len)
         .map_err(|_| Error::Damaged("the MPQ sector is too large".to_string()))?;
-    let mut data = vec![0u8; raw_len];
+    raw.clear();
+    raw.resize(raw_len, 0);
     let data_start = block_start
         .checked_add(raw_rel)
         .ok_or_else(|| Error::Damaged("the MPQ sector offset overflows".to_string()))?;
-    read_exact_at(file, data_start, &mut data)?;
+    read_exact_at(file, data_start, raw)?;
     if encrypted {
         let key = key.ok_or_else(|| {
             Error::Unsupported(
@@ -1863,19 +2269,21 @@ fn read_sector(
             u32::try_from(sector_index)
                 .map_err(|_| Error::Damaged("the MPQ sector index is too large".to_string()))?,
         );
-        decrypt_block(&mut data, sector_key);
+        decrypt_block(raw, sector_key);
     }
 
     if raw_len == uncompressed_len {
-        return Ok(data);
+        return Ok(false);
     }
     if raw_len < uncompressed_len {
         if block.flags & FILE_COMPRESS != 0 {
-            return decompress_sector(&data, uncompressed_len);
+            decompress_sector_into(raw, uncompressed_len, decoded)?;
+            return Ok(true);
         }
         if block.flags & FILE_IMPLODE != 0 {
-            let decoded = explode_pkware(&data, uncompressed_len)?;
-            return Ok(decoded);
+            decoded.clear();
+            explode_pkware_to(raw, uncompressed_len, 0, uncompressed_len as u64, decoded)?;
+            return Ok(true);
         }
         return Err(Error::Damaged(
             "the MPQ uncompressed sector is shorter than its logical size".to_string(),
@@ -1886,82 +2294,44 @@ fn read_sector(
     ))
 }
 
-fn decompress_sector(data: &[u8], expected: usize) -> Result<Vec<u8>> {
-    decompress_mpq_data(data, expected, "sector")
+fn decompress_sector_into(data: &[u8], expected: usize, out: &mut Vec<u8>) -> Result<()> {
+    decompress_mpq_data_into(data, expected, "sector", out)
 }
 
-fn decompress_mpq_data(data: &[u8], expected: usize, container_label: &str) -> Result<Vec<u8>> {
+fn decompress_mpq_data_into(
+    data: &[u8],
+    expected: usize,
+    container_label: &str,
+    out: &mut Vec<u8>,
+) -> Result<()> {
+    out.clear();
     let Some((&mask, payload)) = data.split_first() else {
         return Err(Error::Damaged(format!(
             "the MPQ compressed {container_label} is empty"
         )));
     };
     if mask == COMPRESSION_LZMA {
-        return lzma_decompress(payload, expected);
+        return decode_lzma_to(payload, expected, 0, expected as u64, out);
     }
-    if mask == 0 || mask & !COMPRESSION_KNOWN != 0 {
-        return Err(Error::Unsupported(format!(
-            "MPQ compression mask 0x{mask:02x}"
-        )));
-    }
-    if mask & (COMPRESSION_ADPCM_MONO | COMPRESSION_ADPCM_STEREO) != 0 {
-        return Err(Error::Unsupported("MPQ ADPCM compression".to_string()));
-    }
-
+    validate_mask(mask)?;
     // Decompression runs in the reverse of the order the Blizzard compression masks are
     // applied. The mask byte can name more than one filter (for example sparse over zlib is
     // 0x22); the chain runs bzip2, PKWARE, zlib, Huffman, sparse.
-    let steps: [(u8, &str); 5] = [
-        (COMPRESSION_BZIP2, "bzip2"),
-        (COMPRESSION_PKWARE, "PKWARE"),
-        (COMPRESSION_ZLIB, "zlib"),
-        (COMPRESSION_HUFFMAN, "Huffman"),
-        (COMPRESSION_SPARSE, "sparse"),
-    ];
-    let mut current = payload.to_vec();
-    let mut applied = false;
-    for (index, &(bit, label)) in steps.iter().enumerate() {
-        if mask & bit == 0 {
-            continue;
-        }
-        applied = true;
-        let is_last = steps[index + 1..]
-            .iter()
-            .all(|&(later, _)| mask & later == 0);
-        current = match bit {
-            COMPRESSION_BZIP2 => {
-                let decoded =
-                    read_stream_limited(BzDecoder::new(current.as_slice()), expected, "bzip2")?;
-                decoded
-            }
-            COMPRESSION_ZLIB => {
-                let decoded =
-                    read_stream_limited(ZlibDecoder::new(current.as_slice()), expected, "zlib")?;
-                decoded
-            }
-            COMPRESSION_PKWARE => explode_pkware(&current, expected)?,
-            COMPRESSION_HUFFMAN => huffman_decompress(&current, expected)?,
-            COMPRESSION_SPARSE => sparse_decompress(&current, expected)?,
-            _ => unreachable!(),
-        };
-        if current.len() > expected {
-            return Err(Error::Damaged(format!(
-                "the MPQ {label} {container_label} is larger than expected"
-            )));
-        }
-        if is_last && current.len() != expected {
-            return Err(Error::Damaged(format!(
-                "the MPQ {label} {container_label} decompressed to {} bytes, expected {expected}",
-                current.len()
-            )));
-        }
-    }
-    if !applied {
-        return Err(Error::Unsupported(format!(
-            "MPQ compression mask 0x{mask:02x}"
-        )));
-    }
-    Ok(current)
+    decode_mpq_filter_to(
+        mask,
+        payload,
+        expected,
+        0,
+        expected as u64,
+        container_label,
+        out,
+    )
+}
+
+fn decompress_mpq_data(data: &[u8], expected: usize, container_label: &str) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    decompress_mpq_data_into(data, expected, container_label, &mut out)?;
+    Ok(out)
 }
 
 fn read_stream_limited<R: Read>(reader: R, limit: usize, label: &str) -> Result<Vec<u8>> {
@@ -1979,7 +2349,13 @@ fn read_stream_limited<R: Read>(reader: R, limit: usize, label: &str) -> Result<
     Ok(out)
 }
 
-fn lzma_decompress(payload: &[u8], expected: usize) -> Result<Vec<u8>> {
+fn decode_lzma_to(
+    payload: &[u8],
+    expected: usize,
+    skip: u64,
+    take: u64,
+    out: &mut dyn Write,
+) -> Result<()> {
     const LZMA_HEADER_SIZE: usize = 14;
     if payload.len() <= LZMA_HEADER_SIZE {
         return Err(Error::Damaged(
@@ -2004,17 +2380,22 @@ fn lzma_decompress(payload: &[u8], expected: usize) -> Result<Vec<u8>> {
         props,
         Some(expected as u64),
     )?;
-    let out = read_stream_limited(reader, expected, "LZMA")?;
-    if out.len() != expected {
-        return Err(Error::Damaged(format!(
-            "the MPQ LZMA sector decompressed to {} bytes, expected {expected}",
-            out.len()
-        )));
-    }
-    Ok(out)
+    decode_stream_to(reader, expected, skip, take, out, "LZMA")
 }
 
 fn sparse_decompress(data: &[u8], expected: usize) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    sparse_decode_to(data, expected, 0, expected as u64, &mut out)?;
+    Ok(out)
+}
+
+fn sparse_decode_to(
+    data: &[u8],
+    expected: usize,
+    skip: u64,
+    take: u64,
+    out: &mut dyn Write,
+) -> Result<()> {
     if data.len() < 4 {
         return Err(Error::Damaged(
             "the MPQ sparse sector is truncated".to_string(),
@@ -2026,7 +2407,7 @@ fn sparse_decompress(data: &[u8], expected: usize) -> Result<Vec<u8>> {
             "the MPQ sparse sector declares {declared} bytes, expected {expected}"
         )));
     }
-    let mut out = Vec::with_capacity(expected.min(64 * 1024));
+    let mut sink = RangeSink::new(out, skip, take);
     let mut pos = 4usize;
     while pos < data.len() {
         let marker = data[pos];
@@ -2041,36 +2422,36 @@ fn sparse_decompress(data: &[u8], expected: usize) -> Result<Vec<u8>> {
                     "the MPQ sparse sector chunk is truncated".to_string(),
                 ));
             }
-            let new_len = out.len().checked_add(count).ok_or_else(|| {
+            let new_len = sink.position().checked_add(count as u64).ok_or_else(|| {
                 Error::Damaged("the MPQ sparse sector output overflows".to_string())
             })?;
-            if new_len > expected {
+            if new_len > expected as u64 {
                 return Err(Error::Damaged(
                     "the MPQ sparse sector is larger than expected".to_string(),
                 ));
             }
-            out.extend_from_slice(&data[pos..end]);
+            sink.push_slice(&data[pos..end])?;
             pos = end;
         } else {
             let count = (marker & 0x7F) as usize + 3;
-            let new_len = out.len().checked_add(count).ok_or_else(|| {
+            let new_len = sink.position().checked_add(count as u64).ok_or_else(|| {
                 Error::Damaged("the MPQ sparse sector output overflows".to_string())
             })?;
-            if new_len > expected {
+            if new_len > expected as u64 {
                 return Err(Error::Damaged(
                     "the MPQ sparse sector is larger than expected".to_string(),
                 ));
             }
-            out.resize(new_len, 0);
+            sink.push_zeros(count as u64)?;
         }
     }
-    if out.len() != expected {
+    if sink.position() != expected as u64 {
         return Err(Error::Damaged(format!(
             "the MPQ sparse sector decompressed to {} bytes, expected {expected}",
-            out.len()
+            sink.position()
         )));
     }
-    Ok(out)
+    sink.finish()
 }
 
 const PKW_NONE: usize = usize::MAX;
@@ -2317,8 +2698,22 @@ fn gen_pkware_asc_tabs(decoder: &mut PkwareDecoder<'_>) {
 }
 
 fn explode_pkware(data: &[u8], expected: usize) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    explode_pkware_to(data, expected, 0, expected as u64, &mut out)?;
+    Ok(out)
+}
+
+fn explode_pkware_to(
+    data: &[u8],
+    expected: usize,
+    skip: u64,
+    take: u64,
+    out: &mut dyn Write,
+) -> Result<()> {
     let mut decoder = PkwareDecoder::new(data)?;
-    let mut out = Vec::with_capacity(expected.min(64 * 1024));
+    let mut sink = RangeSink::new(out, skip, take);
+    let mut ring = vec![0u8; 1 << 16];
+    const RING_MASK: usize = (1 << 16) - 1;
     loop {
         let literal = decoder.decode_literal().ok_or_else(|| {
             Error::Damaged("the MPQ PKWARE stream is corrupt or truncated".to_string())
@@ -2336,42 +2731,47 @@ fn explode_pkware(data: &[u8], expected: usize) -> Result<Vec<u8>> {
             let distance = decoder.decode_distance(rep_length).ok_or_else(|| {
                 Error::Damaged("the MPQ PKWARE stream is corrupt or truncated".to_string())
             })? as usize;
-            if distance == 0 || distance > out.len() {
+            let produced = sink.position();
+            if distance == 0 || distance as u64 > produced {
                 return Err(Error::Damaged(
                     "the MPQ PKWARE repetition distance is invalid".to_string(),
                 ));
             }
             let rep_length_usize = rep_length as usize;
-            let new_len = out.len().checked_add(rep_length_usize).ok_or_else(|| {
+            let new_len = produced.checked_add(rep_length_usize as u64).ok_or_else(|| {
                 Error::Damaged("the MPQ PKWARE output size overflows".to_string())
             })?;
-            if new_len > expected {
+            if new_len > expected as u64 {
                 return Err(Error::Damaged(
                     "the MPQ PKWARE sector is larger than expected".to_string(),
                 ));
             }
-            let mut source = out.len() - distance;
             for _ in 0..rep_length_usize {
-                let byte = out[source];
-                out.push(byte);
-                source += 1;
+                let position = sink.position();
+                let source = ((position - distance as u64) as usize) & RING_MASK;
+                let byte = ring[source];
+                ring[(position as usize) & RING_MASK] = byte;
+                sink.push_byte(byte)?;
             }
         } else {
-            if out.len() >= expected {
+            let position = sink.position();
+            if position >= expected as u64 {
                 return Err(Error::Damaged(
                     "the MPQ PKWARE sector is larger than expected".to_string(),
                 ));
             }
-            out.push(literal as u8);
+            let byte = literal as u8;
+            ring[(position as usize) & RING_MASK] = byte;
+            sink.push_byte(byte)?;
         }
     }
-    if out.len() != expected {
+    if sink.position() != expected as u64 {
         return Err(Error::Damaged(format!(
             "the MPQ PKWARE sector decompressed to {} bytes, expected {expected}",
-            out.len()
+            sink.position()
         )));
     }
-    Ok(out)
+    sink.finish()
 }
 
 const HUFF_ITEM_COUNT: usize = 515;
@@ -2692,6 +3092,18 @@ impl<'a> HuffBitReader<'a> {
 }
 
 fn huffman_decompress(data: &[u8], expected: usize) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    huffman_decode_to(data, expected, 0, expected as u64, &mut out)?;
+    Ok(out)
+}
+
+fn huffman_decode_to(
+    data: &[u8],
+    expected: usize,
+    skip: u64,
+    take: u64,
+    out: &mut dyn Write,
+) -> Result<()> {
     let mut reader = HuffBitReader::new(data);
     let data_type = reader
         .get8()
@@ -2709,7 +3121,7 @@ fn huffman_decompress(data: &[u8], expected: usize) -> Result<Vec<u8>> {
             "the MPQ Huffman tree could not be built".to_string(),
         ));
     }
-    let mut out = Vec::with_capacity(expected.min(64 * 1024));
+    let mut sink = RangeSink::new(out, skip, take);
     loop {
         let value = tree.decode_one_byte(&mut reader).ok_or_else(|| {
             Error::Damaged("the MPQ Huffman stream is corrupt or truncated".to_string())
@@ -2746,12 +3158,12 @@ fn huffman_decompress(data: &[u8], expected: usize) -> Result<Vec<u8>> {
                 }
                 tree.inc_weights_and_rebalance(item);
             }
-            if out.len() >= expected {
+            if sink.position() >= expected as u64 {
                 return Err(Error::Damaged(
                     "the MPQ Huffman sector is larger than expected".to_string(),
                 ));
             }
-            out.push(new_byte as u8);
+            sink.push_byte(new_byte as u8)?;
             if sparse {
                 let item = tree
                     .items_by_byte
@@ -2772,12 +3184,12 @@ fn huffman_decompress(data: &[u8], expected: usize) -> Result<Vec<u8>> {
                 "the MPQ Huffman stream contains an invalid symbol".to_string(),
             ));
         }
-        if out.len() >= expected {
+        if sink.position() >= expected as u64 {
             return Err(Error::Damaged(
                 "the MPQ Huffman sector is larger than expected".to_string(),
             ));
         }
-        out.push(value as u8);
+        sink.push_byte(value as u8)?;
         if sparse {
             let item = tree
                 .items_by_byte
@@ -2792,13 +3204,13 @@ fn huffman_decompress(data: &[u8], expected: usize) -> Result<Vec<u8>> {
             tree.inc_weights_and_rebalance(item);
         }
     }
-    if out.len() != expected {
+    if sink.position() != expected as u64 {
         return Err(Error::Damaged(format!(
             "the MPQ Huffman sector decompressed to {} bytes, expected {expected}",
-            out.len()
+            sink.position()
         )));
     }
-    Ok(out)
+    sink.finish()
 }
 
 fn copy_exact(file: &mut File, start: u64, mut length: u64, out: &mut dyn Write) -> Result<()> {
@@ -3183,5 +3595,22 @@ mod tests {
             hash_string_jenkins(b"dir\\File.BIN"),
             hash_string_jenkins(b"dir/file.bin")
         );
+    }
+
+    #[test]
+    fn streaming_decrypt_words_matches_block_decrypt() {
+        for length in [1000usize, 1003] {
+            let original: Vec<u8> = (0..length).map(|i| (i * 37 + 11) as u8).collect();
+            let key = 0x1234_5678u32;
+            let mut expected = original.clone();
+            decrypt_block(&mut expected, key);
+            let mut actual = original;
+            let mut stream_key = key;
+            let mut seed = 0xEEEE_EEEEu32;
+            for chunk in actual.chunks_mut(64) {
+                decrypt_words(chunk, &mut stream_key, &mut seed);
+            }
+            assert_eq!(actual, expected, "length {length}");
+        }
     }
 }

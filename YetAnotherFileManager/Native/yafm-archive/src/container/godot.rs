@@ -903,10 +903,30 @@ impl Archive for GodotArchive {
         if encrypted {
             let key = self.require_key()?;
             let layout = self.blob_layout(index)?;
-            self.verify_member(index, &layout, &key)?;
-            return decrypt_blob_stream(&mut self.file, &key, &layout, |bytes| {
-                out.write_all(bytes).map_err(Error::Io)
-            });
+            if self.verified[index] {
+                return decrypt_blob_stream(&mut self.file, &key, &layout, |bytes| {
+                    out.write_all(bytes).map_err(Error::Io)
+                });
+            }
+            let length = usize::try_from(layout.length).map_err(|_| {
+                Error::Damaged("the encrypted Godot PCK member is too large".to_string())
+            })?;
+            let mut data = Vec::new();
+            data.try_reserve_exact(length).map_err(|_| {
+                Error::Damaged("the encrypted Godot PCK member is too large".to_string())
+            })?;
+            let mut md5 = Md5::new();
+            decrypt_blob_stream(&mut self.file, &key, &layout, |bytes| {
+                md5.update(bytes);
+                data.extend_from_slice(bytes);
+                Ok(())
+            })?;
+            if md5.finish() != layout.expected_md5 {
+                return Err(Error::WrongPassword);
+            }
+            out.write_all(&data)?;
+            self.verified[index] = true;
+            return Ok(());
         }
         self.copy(offset, size, out)
     }

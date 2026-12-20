@@ -1494,19 +1494,7 @@ fn decode_block<R: Read>(
             let expected = usize::try_from(full)
                 .map_err(|_| damaged("an Unreal pak LZ4 block is too large"))?;
             let source = BufReader::with_capacity(crate::codec::BUFFER, source);
-            let decoded = lz4_decompress(source, expected)?;
-            let start = usize::try_from(skip)
-                .map_err(|_| damaged("an Unreal pak LZ4 block offset is too large"))?;
-            let len = usize::try_from(take)
-                .map_err(|_| damaged("an Unreal pak LZ4 block length is too large"))?;
-            let end = start
-                .checked_add(len)
-                .ok_or_else(|| damaged("a compressed member range overflows"))?;
-            let slice = decoded
-                .get(start..end)
-                .ok_or_else(|| damaged("an Unreal pak LZ4 block is shorter than declared"))?;
-            out.write_all(slice)?;
-            Ok(())
+            lz4_decompress_to(source, expected, skip, take, out)
         }
         Codec::Store => Err(Error::Other(
             "internal error: store is not a compressed block codec".to_string(),
@@ -1517,29 +1505,96 @@ fn decode_block<R: Read>(
     }
 }
 
+/// Buffers the requested slice of a decoded LZ4 block while discarding the rest.
+struct Lz4Sink<'a> {
+    out: &'a mut dyn Write,
+    skip: u64,
+    end: u64,
+    buffer: Vec<u8>,
+    position: u64,
+}
+
+impl<'a> Lz4Sink<'a> {
+    fn new(out: &'a mut dyn Write, skip: u64, take: u64) -> Self {
+        Self {
+            out,
+            skip,
+            end: skip.saturating_add(take),
+            buffer: Vec::with_capacity(CHUNK),
+            position: 0,
+        }
+    }
+
+    fn position(&self) -> u64 {
+        self.position
+    }
+
+    fn push_slice(&mut self, bytes: &[u8]) -> Result<()> {
+        let start = self.position;
+        let end = start.saturating_add(bytes.len() as u64);
+        self.position = end;
+        let from = start.max(self.skip);
+        let to = end.min(self.end);
+        if from >= to {
+            return Ok(());
+        }
+        let bytes = &bytes[(from - start) as usize..(to - start) as usize];
+        if self.buffer.is_empty() && bytes.len() >= CHUNK {
+            self.out.write_all(bytes)?;
+            return Ok(());
+        }
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            let space = CHUNK - self.buffer.len();
+            let take = rest.len().min(space);
+            self.buffer.extend_from_slice(&rest[..take]);
+            rest = &rest[take..];
+            if self.buffer.len() >= CHUNK {
+                self.out.write_all(&self.buffer)?;
+                self.buffer.clear();
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<()> {
+        if !self.buffer.is_empty() {
+            self.out.write_all(&self.buffer)?;
+        }
+        Ok(())
+    }
+}
+
 /// Decodes one raw LZ4 block (the format written by `LZ4_compress_default`/HC, without a frame
-/// header or size prefix) into exactly `expected` bytes.
-fn lz4_decompress<R: Read>(mut source: R, expected: usize) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    out.try_reserve_exact(expected)
-        .map_err(|_| damaged("an Unreal pak LZ4 block is too large to hold in memory"))?;
+/// header or size prefix) into exactly `expected` bytes, keeping only a 64 KiB history window and
+/// writing the requested `[skip, skip + take)` slice.
+fn lz4_decompress_to<R: Read>(
+    mut source: R,
+    expected: usize,
+    skip: u64,
+    take: u64,
+    out: &mut dyn Write,
+) -> Result<()> {
+    const RING_SIZE: usize = 1 << 16;
+    let mut ring = vec![0u8; RING_SIZE];
+    let mut scratch = [0u8; 4096];
+    let mut sink = Lz4Sink::new(out, skip, take);
     let mut token = match lz4_byte(&mut source)? {
         Some(byte) => byte,
         None => {
             return if expected == 0 {
-                Ok(out)
+                sink.finish()
             } else {
                 Err(damaged("an Unreal pak LZ4 block is empty but declares output"))
             };
         }
     };
-    let mut literals = [0u8; 4096];
     loop {
         let literal_len = lz4_length(&mut source, usize::from(token >> 4))?;
-        if out
-            .len()
-            .checked_add(literal_len)
-            .is_none_or(|len| len > expected)
+        if sink
+            .position()
+            .checked_add(literal_len as u64)
+            .is_none_or(|len| len > expected as u64)
         {
             return Err(damaged(
                 "an Unreal pak LZ4 block expands past its declared size",
@@ -1547,10 +1602,11 @@ fn lz4_decompress<R: Read>(mut source: R, expected: usize) -> Result<Vec<u8>> {
         }
         let mut remaining = literal_len;
         while remaining > 0 {
-            let take = remaining.min(literals.len());
-            lz4_read_exact(&mut source, &mut literals[..take])?;
-            out.extend_from_slice(&literals[..take]);
-            remaining -= take;
+            let chunk = remaining.min(scratch.len());
+            lz4_read_exact(&mut source, &mut scratch[..chunk])?;
+            ring_write(&mut ring, sink.position(), &scratch[..chunk]);
+            sink.push_slice(&scratch[..chunk])?;
+            remaining -= chunk;
         }
 
         let offset_low = match lz4_byte(&mut source)? {
@@ -1558,7 +1614,8 @@ fn lz4_decompress<R: Read>(mut source: R, expected: usize) -> Result<Vec<u8>> {
             None => break,
         };
         let offset = usize::from(u16::from_le_bytes([offset_low, lz4_required(&mut source)?]));
-        if offset == 0 || offset > out.len() {
+        let produced = sink.position();
+        if offset == 0 || offset as u64 > produced || offset > RING_SIZE {
             return Err(damaged(
                 "an Unreal pak LZ4 match points before the output",
             ));
@@ -1566,42 +1623,84 @@ fn lz4_decompress<R: Read>(mut source: R, expected: usize) -> Result<Vec<u8>> {
         let match_len = lz4_length(&mut source, usize::from(token & 0x0f))?
             .checked_add(4)
             .ok_or_else(|| damaged("an Unreal pak LZ4 match length overflows"))?;
-        if out
-            .len()
-            .checked_add(match_len)
-            .is_none_or(|len| len > expected)
+        if produced
+            .checked_add(match_len as u64)
+            .is_none_or(|len| len > expected as u64)
         {
             return Err(damaged(
                 "an Unreal pak LZ4 block expands past its declared size",
             ));
         }
-        let start = out.len() - offset;
-        let initial = match_len.min(offset);
-        out.extend_from_within(start..start + initial);
-
-        let mut written = initial;
-        let mut pending = match_len - initial;
-
-        while pending > 0 {
-            let chunk = pending.min(written);
-            let from = out.len() - written;
-            out.extend_from_within(from..from + chunk);
-            written += chunk;
-            pending -= chunk;
-        }
+        copy_lz4_match(&mut ring, &mut scratch, offset, match_len, &mut sink)?;
 
         token = match lz4_byte(&mut source)? {
             Some(byte) => byte,
             None => break,
         };
     }
-    if out.len() != expected {
+    if sink.position() != expected as u64 {
         return Err(damaged(format!(
             "an Unreal pak LZ4 block expanded to {} bytes, expected {expected}",
-            out.len()
+            sink.position()
         )));
     }
-    Ok(out)
+    sink.finish()
+}
+
+fn ring_write(ring: &mut [u8], position: u64, mut bytes: &[u8]) {
+    let mask = ring.len() - 1;
+    let mut index = (position as usize) & mask;
+    while !bytes.is_empty() {
+        let take = (ring.len() - index).min(bytes.len());
+        ring[index..index + take].copy_from_slice(&bytes[..take]);
+        bytes = &bytes[take..];
+        index = (index + take) & mask;
+    }
+}
+
+fn ring_read(ring: &[u8], position: u64, bytes: &mut [u8]) {
+    let mask = ring.len() - 1;
+    let mut index = (position as usize) & mask;
+    let mut written = 0;
+    while written < bytes.len() {
+        let take = (ring.len() - index).min(bytes.len() - written);
+        bytes[written..written + take].copy_from_slice(&ring[index..index + take]);
+        written += take;
+        index = (index + take) & mask;
+    }
+}
+
+fn copy_lz4_match(
+    ring: &mut [u8],
+    scratch: &mut [u8],
+    offset: usize,
+    mut length: usize,
+    sink: &mut Lz4Sink<'_>,
+) -> Result<()> {
+    while length > 0 {
+        let produced = sink.position();
+        let source = produced - offset as u64;
+        if offset < scratch.len() {
+            ring_read(ring, source, &mut scratch[..offset]);
+            let chunk_len = length.min(scratch.len());
+            let mut filled = offset;
+            while filled < chunk_len {
+                let copy = (chunk_len - filled).min(filled);
+                scratch.copy_within(0..copy, filled);
+                filled += copy;
+            }
+            ring_write(ring, produced, &scratch[..chunk_len]);
+            sink.push_slice(&scratch[..chunk_len])?;
+            length -= chunk_len;
+        } else {
+            let chunk_len = length.min(scratch.len());
+            ring_read(ring, source, &mut scratch[..chunk_len]);
+            ring_write(ring, produced, &scratch[..chunk_len]);
+            sink.push_slice(&scratch[..chunk_len])?;
+            length -= chunk_len;
+        }
+    }
+    Ok(())
 }
 
 fn lz4_byte<R: Read>(source: &mut R) -> Result<Option<u8>> {
@@ -1697,6 +1796,103 @@ fn pump<R: Read>(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+
+    fn encode_lz4_length(out: &mut Vec<u8>, value: usize) {
+        let mut extra = value;
+        while extra >= 255 {
+            out.push(255);
+            extra -= 255;
+        }
+        out.push(extra as u8);
+    }
+
+    fn lz4_literal_then_repeat(pattern: &[u8], match_len: usize, total: usize) -> (Vec<u8>, Vec<u8>) {
+        let lit = pattern.len();
+        let mut block = Vec::new();
+        let literal_nibble = lit.min(15);
+        let match_nibble = (match_len - 4).min(15);
+        block.push(((literal_nibble as u8) << 4) | match_nibble as u8);
+        if lit >= 15 {
+            encode_lz4_length(&mut block, lit - 15);
+        }
+        block.extend_from_slice(pattern);
+        let offset = lit as u16;
+        block.extend_from_slice(&offset.to_le_bytes());
+        if match_len - 4 >= 15 {
+            encode_lz4_length(&mut block, match_len - 4 - 15);
+        }
+        let mut expected = Vec::with_capacity(total);
+        while expected.len() < total {
+            if expected.len() < pattern.len() {
+                let take = (pattern.len() - expected.len()).min(total - expected.len());
+                expected.extend_from_slice(&pattern[expected.len()..expected.len() + take]);
+            } else {
+                expected.extend_from_slice(pattern);
+            }
+        }
+        expected.truncate(total);
+        (block, expected)
+    }
+
+    #[test]
+    fn lz4_ring_decodes_full_and_ranges_across_windows() {
+        let pattern: Vec<u8> = (0..5000usize).map(|index| (index * 31 % 251) as u8).collect();
+        let total = 200_000usize;
+        let (block, expected) = lz4_literal_then_repeat(&pattern, total - pattern.len(), total);
+
+        let mut full = Vec::new();
+        lz4_decompress_to(
+            std::io::Cursor::new(&block),
+            expected.len(),
+            0,
+            expected.len() as u64,
+            &mut full,
+        )
+        .expect("full decode");
+        assert_eq!(full, expected);
+
+        for (skip, take) in [
+            (0usize, 17usize),
+            (4095, 20),
+            (65_520, 40),
+            (130_000, 5000),
+            (expected.len() - 13, 100),
+        ] {
+            let mut range = Vec::new();
+            lz4_decompress_to(
+                std::io::Cursor::new(&block),
+                expected.len(),
+                skip as u64,
+                take as u64,
+                &mut range,
+            )
+            .expect("range decode");
+            let end = (skip + take).min(expected.len());
+            assert_eq!(range, &expected[skip..end], "range {skip}+{take}");
+        }
+    }
+
+    #[test]
+    fn lz4_ring_decodes_short_offset_overlap() {
+        let pattern = vec![b'a'];
+        let total = 70_000usize;
+        let (block, expected) = lz4_literal_then_repeat(&pattern, total - 1, total);
+        let mut range = Vec::new();
+        lz4_decompress_to(
+            std::io::Cursor::new(&block),
+            expected.len(),
+            60_000,
+            123,
+            &mut range,
+        )
+        .expect("range decode");
+        assert_eq!(range, expected[60_000..60_123]);
+    }
 }
 
 fn decode_error(error: io::Error) -> Error {

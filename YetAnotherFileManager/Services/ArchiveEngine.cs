@@ -371,7 +371,7 @@ internal static class ArchiveEngine
         ExtractMember(handle, entry.Index, destination, report, token, existed: false);
 
         if (entry.Modified is { } modified && modified > 0)
-            File.SetLastWriteTime(destination, DateTimeOffset.FromUnixTimeMilliseconds(modified).LocalDateTime);
+            File.SetLastWriteTimeUtc(destination, DateTimeOffset.FromUnixTimeMilliseconds(modified).UtcDateTime);
 
         return destination;
     }

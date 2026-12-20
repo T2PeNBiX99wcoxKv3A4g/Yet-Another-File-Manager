@@ -18,6 +18,8 @@
 //! compressor into the file as it arrives, instead of being held in memory until a block fills — and
 //! every member ends up readable on its own, which is what a file manager pages through.
 
+use std::collections::VecDeque;
+use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -52,6 +54,16 @@ const AES_BLOCK: usize = 16;
 /// The key rounds 7-Zip writes for a fresh archive (2^19) and the most its reader accepts.
 const AES_ROUNDS: u8 = 19;
 const AES_ROUNDS_LIMIT: u8 = 24;
+
+/// How much a streaming decode reads or writes at a time.
+const STREAM_BUFFER: usize = 64 * 1024;
+
+/// How much ciphertext the streaming AES reader decrypts at a time; a whole number of blocks.
+const AES_CHUNK: usize = 64 * 1024;
+
+/// The most decoded folder bytes kept for random access, and how many folders share that budget.
+const CACHE_MAX_BYTES: usize = 16 << 20;
+const CACHE_MAX_FOLDERS: usize = 4;
 
 /// The header section names.
 mod nid {
@@ -172,6 +184,55 @@ impl Folder {
 
     fn encrypted(&self) -> bool {
         self.coders.iter().any(|coder| coder.kind == CoderKind::Aes)
+    }
+
+    /// The coders in the order a linear folder runs them, from the packed stream to the main
+    /// output. Every coder here has one input and one output, so a folder that binds them cleanly
+    /// is one chain; anything else is left to the materialising walk, which can refuse it.
+    fn chain(&self) -> Option<Vec<usize>> {
+        let count = self.coders.len();
+        if count == 0
+            || self.packed_in >= count
+            || self.main >= count
+            || self.binds.len() != count - 1
+        {
+            return None;
+        }
+
+        let mut next = vec![None; count];
+        let mut has_input = vec![false; count];
+        for &(input, producer) in &self.binds {
+            if input >= count
+                || producer >= count
+                || has_input[input]
+                || next[producer].is_some()
+            {
+                return None;
+            }
+            has_input[input] = true;
+            next[producer] = Some(input);
+        }
+
+        if has_input[self.packed_in] || next[self.main].is_some() {
+            return None;
+        }
+
+        let mut order = Vec::with_capacity(count);
+        let mut seen = vec![false; count];
+        let mut current = self.packed_in;
+        loop {
+            if current >= count || seen[current] {
+                return None;
+            }
+            seen[current] = true;
+            order.push(current);
+            if current == self.main {
+                break;
+            }
+            current = next[current]?;
+        }
+
+        (order.len() == count).then_some(order)
     }
 
     fn method(&self) -> Method {
@@ -332,6 +393,337 @@ fn truncate(mut bytes: Vec<u8>, size: u64) -> Result<Vec<u8>> {
 
     bytes.truncate(size);
     Ok(bytes)
+}
+
+/// A failure raised inside a streaming reader, carried across codec `Read` implementations as an
+/// `io::Error` so the folder can apply its password and damage rules at the top.
+enum StreamFailure {
+    Damage(String),
+    File(io::Error),
+}
+
+impl fmt::Debug for StreamFailure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Damage(message) => formatter.debug_tuple("Damage").field(message).finish(),
+            Self::File(error) => formatter.debug_tuple("File").field(error).finish(),
+        }
+    }
+}
+
+impl fmt::Display for StreamFailure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Damage(message) => formatter.write_str(message),
+            Self::File(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for StreamFailure {}
+
+fn damage_error(message: impl Into<String>) -> io::Error {
+    io::Error::other(StreamFailure::Damage(message.into()))
+}
+
+fn file_error(error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), StreamFailure::File(error))
+}
+
+/// Separates a marked streaming failure from an error a decoder itself produced, and says whether
+/// the folder's password explanation still applies to it.
+fn classify_io_error(error: io::Error) -> (Error, bool) {
+    let marked = error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<StreamFailure>());
+    if !marked {
+        return (Error::Io(error), true);
+    }
+
+    let Some(inner) = error.into_inner() else {
+        return (
+            Error::Io(io::Error::other("a streaming error lost its detail")),
+            true,
+        );
+    };
+    match inner.downcast::<StreamFailure>() {
+        Ok(failure) => match *failure {
+            StreamFailure::Damage(message) => (Error::Damaged(message), true),
+            StreamFailure::File(error) => (Error::Io(error), false),
+        },
+        Err(other) => (Error::Io(io::Error::other(other)), true),
+    }
+}
+
+/// Reads once, retrying a stream that was interrupted.
+fn read_some(reader: &mut dyn Read, buffer: &mut [u8]) -> io::Result<usize> {
+    loop {
+        match reader.read(buffer) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            result => return result,
+        }
+    }
+}
+
+/// Reads exactly `remaining` bytes out of the archive, never past them, and reports a stream that
+/// ended early the way [`read_packed`] does.
+struct PackedReader {
+    file: File,
+    remaining: u64,
+}
+
+impl Read for PackedReader {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.remaining == 0 || buffer.is_empty() {
+            return Ok(0);
+        }
+
+        let want = usize::try_from(self.remaining)
+            .unwrap_or(usize::MAX)
+            .min(buffer.len());
+        loop {
+            match self.file.read(&mut buffer[..want]) {
+                Ok(0) => {
+                    return Err(damage_error(
+                        "a 7z packed stream runs past the end of the archive",
+                    ))
+                }
+                Ok(read) => {
+                    self.remaining -= read as u64;
+                    return Ok(read);
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(file_error(error)),
+            }
+        }
+    }
+}
+
+/// Caps a coder's output at its declared size and reports a stream shorter than declared.
+struct ExactSizeReader {
+    inner: codec::Reader,
+    expected: u64,
+    produced: u64,
+}
+
+impl ExactSizeReader {
+    fn new(inner: codec::Reader, expected: u64) -> Self {
+        Self {
+            inner,
+            expected,
+            produced: 0,
+        }
+    }
+}
+
+impl Read for ExactSizeReader {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.produced >= self.expected || buffer.is_empty() {
+            return Ok(0);
+        }
+
+        let remaining = self.expected - self.produced;
+        let want = usize::try_from(remaining)
+            .unwrap_or(usize::MAX)
+            .min(buffer.len());
+        let read = read_some(self.inner.as_mut(), &mut buffer[..want])?;
+        if read == 0 {
+            return Err(damage_error(format!(
+                "a 7z coder produced {} bytes where {} were declared",
+                self.produced, self.expected
+            )));
+        }
+
+        self.produced += read as u64;
+        Ok(read)
+    }
+}
+
+/// Decrypts a 7z AES-CBC stream block by block; [`ExactSizeReader`] around it is what trims the
+/// zero padding the writer added to the last block.
+struct AesCbcReader {
+    inner: codec::Reader,
+    cipher: Aes256CbcDecrypt,
+    data: Vec<u8>,
+    pos: usize,
+    tail: Vec<u8>,
+    scratch: Vec<u8>,
+    ended: bool,
+}
+
+impl AesCbcReader {
+    fn new(inner: codec::Reader, cipher: Aes256CbcDecrypt) -> Self {
+        Self {
+            inner,
+            cipher,
+            data: Vec::with_capacity(AES_CHUNK + AES_BLOCK),
+            pos: 0,
+            tail: Vec::with_capacity(AES_BLOCK),
+            scratch: vec![0u8; AES_CHUNK],
+            ended: false,
+        }
+    }
+
+    fn refill(&mut self) -> io::Result<()> {
+        self.data.clear();
+        self.pos = 0;
+
+        loop {
+            let read = read_some(self.inner.as_mut(), &mut self.scratch)?;
+            if read == 0 {
+                if !self.tail.is_empty() {
+                    return Err(damage_error(
+                        "a 7z AES stream is not a whole number of blocks",
+                    ));
+                }
+                self.ended = true;
+                return Ok(());
+            }
+
+            let tail_len = self.tail.len();
+            let total = tail_len + read;
+            let whole = total - total % AES_BLOCK;
+            if whole == 0 {
+                self.tail.extend_from_slice(&self.scratch[..read]);
+                continue;
+            }
+
+            self.data.clear();
+            self.data.extend_from_slice(&self.tail);
+            self.tail.clear();
+            let from_scratch = whole - tail_len;
+            self.data.extend_from_slice(&self.scratch[..from_scratch]);
+            if from_scratch < read {
+                self.tail.extend_from_slice(&self.scratch[from_scratch..read]);
+            }
+
+            let (blocks, _) = self.data.as_chunks_mut::<AES_BLOCK>();
+            for block in blocks {
+                self.cipher.decrypt_block(block.into());
+            }
+            return Ok(());
+        }
+    }
+}
+
+impl Read for AesCbcReader {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+
+        loop {
+            if self.pos < self.data.len() {
+                let take = (self.data.len() - self.pos).min(buffer.len());
+                buffer[..take].copy_from_slice(&self.data[self.pos..self.pos + take]);
+                self.pos += take;
+                return Ok(take);
+            }
+            if self.ended {
+                return Ok(0);
+            }
+            self.refill()?;
+        }
+    }
+}
+
+fn decode_coder_reader(
+    coder: &Coder,
+    input: codec::Reader,
+    size: u64,
+    input_size: u64,
+    password: Option<&[u8]>,
+    keys: &mut AesKeyCache,
+) -> Result<codec::Reader> {
+    match coder.kind {
+        CoderKind::Copy => Ok(input),
+        CoderKind::Lzma => codec::lzma::decoder_with_props(input, &coder.props, Some(size)),
+        CoderKind::Lzma2 => codec::lzma2::decoder_with_props(input, &coder.props, Some(size)),
+        CoderKind::Delta => {
+            let distance = coder.props.first().copied().unwrap_or(0).wrapping_add(1);
+            codec::filters::delta(input, distance)
+        }
+        CoderKind::BcjX86 => codec::filters::bcj_x86(input),
+        CoderKind::Aes => aes_reader(coder, input, input_size, password, keys),
+        other => Err(Error::Unsupported(format!(
+            "the 7z coder {other:?}, which this reader does not implement"
+        ))),
+    }
+}
+
+fn aes_reader(
+    coder: &Coder,
+    input: codec::Reader,
+    input_size: u64,
+    password: Option<&[u8]>,
+    keys: &mut AesKeyCache,
+) -> Result<codec::Reader> {
+    let password = password.ok_or(Error::PasswordRequired)?;
+    let (rounds, salt, iv) = aes_properties(&coder.props)?;
+    let key = keys.derive(password, rounds, &salt)?;
+
+    if input_size % AES_BLOCK as u64 != 0 {
+        return Err(Error::Damaged(
+            "a 7z AES stream is not a whole number of blocks".to_string(),
+        ));
+    }
+
+    let cipher = Aes256CbcDecrypt::new_from_slices(&key, &iv)
+        .map_err(|_| Error::Other("the AES key has the wrong length".to_string()))?;
+    Ok(Box::new(AesCbcReader::new(input, cipher)))
+}
+
+/// Opens a linear folder's decoder chain without loading either the packed or the decoded bytes.
+/// `Ok(None)` leaves a non-linear coder graph to the materialising walk.
+fn open_folder_stream(
+    folder: &Folder,
+    file: &mut File,
+    password: Option<&[u8]>,
+    keys: &mut AesKeyCache,
+) -> Result<Option<codec::Reader>> {
+    let Some(chain) = folder.chain() else {
+        return Ok(None);
+    };
+
+    if usize::try_from(folder.packed_size).is_err() {
+        return Err(Error::Damaged(
+            "a 7z packed stream is larger than this machine can address".to_string(),
+        ));
+    }
+    if folder.packed_size > 0 {
+        let end = folder
+            .offset
+            .checked_add(folder.packed_size)
+            .ok_or_else(|| {
+                Error::Damaged("a 7z packed stream runs past the end of the archive".to_string())
+            })?;
+        if file.metadata()?.len() < end {
+            return Err(Error::Damaged(
+                "a 7z packed stream runs past the end of the archive".to_string(),
+            ));
+        }
+    }
+
+    let mut handle = file.try_clone()?;
+    handle.seek(SeekFrom::Start(folder.offset))?;
+    let mut reader: codec::Reader = Box::new(PackedReader {
+        file: handle,
+        remaining: folder.packed_size,
+    });
+    let mut input_size = folder.packed_size;
+
+    for index in chain {
+        let coder = folder.coders.get(index).ok_or_else(|| {
+            Error::Damaged("a 7z folder names a coder it does not have".to_string())
+        })?;
+        let size = folder.unpack_sizes.get(index).copied().unwrap_or(0);
+        let decoded = decode_coder_reader(coder, reader, size, input_size, password, keys)
+            .map_err(|error| folder.explain(error, password.is_some()))?;
+        reader = Box::new(ExactSizeReader::new(decoded, size));
+        input_size = size;
+    }
+
+    Ok(Some(reader))
 }
 
 /// A cursor over the header bytes: every read is bounded, and running off the end is damage rather
@@ -1042,8 +1434,13 @@ pub struct SevenZipArchive {
     members: Vec<Option<Member>>,
     folders: Vec<Folder>,
     password: Option<String>,
-    /// The folder decoded last, so reading a solid block member by member decodes it once.
-    cache: Option<CachedFolder>,
+    /// Recently decoded folders, bounded by count and bytes, so solid members and ranges reuse them.
+    cache: FolderCache,
+    /// A large solid folder decoded from its start and left part-way through, so members read in
+    /// order do not decode the bytes before them again.
+    cursor: Option<FolderCursor>,
+    /// Reused read buffer for streaming extraction.
+    scratch: Vec<u8>,
     /// The last AES key derived for a salt and round count, since 7z folders usually share it.
     keys: AesKeyCache,
 }
@@ -1053,55 +1450,374 @@ struct CachedFolder {
     data: Vec<u8>,
 }
 
-impl SevenZipArchive {
-    /// Reads a folder, reusing the last one when it is the same.
-    fn folder_data(&mut self, index: usize) -> Result<&[u8]> {
-        let cached = matches!(&self.cache, Some(cache) if cache.index == index);
+#[derive(Default)]
+struct FolderCache {
+    entries: VecDeque<CachedFolder>,
+    bytes: usize,
+}
 
-        if !cached {
-            let folder = self
-                .folders
-                .get(index)
-                .ok_or_else(|| {
-                    Error::Damaged("a 7z member names a folder that is not there".to_string())
-                })?
-                .clone();
-
-            let packed = read_packed(&mut self.file, &folder)?;
-            let secret = self.password.as_deref().map(password_bytes);
-            let data = folder.decode(packed, secret.as_deref(), &mut self.keys)?;
-            self.cache = Some(CachedFolder { index, data });
-        }
-
-        Ok(&self.cache.as_ref().expect("the folder was just decoded").data)
+impl FolderCache {
+    fn contains(&self, index: usize) -> bool {
+        self.entries.iter().any(|entry| entry.index == index)
     }
 
-    /// The member's slice of its folder.
-    fn member_data(&mut self, index: usize) -> Result<&[u8]> {
-        let member = match self.members.get(index) {
-            Some(Some(member)) => *member,
-            Some(None) => {
-                return Err(Error::Other(
-                    "this 7z member holds no data of its own".to_string(),
-                ))
+    /// Hands back a cached folder and marks it most recently used.
+    fn get(&mut self, index: usize) -> Option<&[u8]> {
+        let position = self.entries.iter().position(|entry| entry.index == index)?;
+        if position + 1 != self.entries.len() {
+            let entry = self.entries.remove(position)?;
+            self.entries.push_back(entry);
+        }
+        self.entries.back().map(|entry| entry.data.as_slice())
+    }
+
+    /// Adds a folder, dropping the least recently used ones until both bounds are respected.
+    fn insert(&mut self, index: usize, data: Vec<u8>) {
+        if data.len() > CACHE_MAX_BYTES {
+            return;
+        }
+
+        if let Some(position) = self.entries.iter().position(|entry| entry.index == index) {
+            if let Some(old) = self.entries.remove(position) {
+                self.bytes = self.bytes.saturating_sub(old.data.len());
             }
-            None => return Err(Error::Damaged(format!("there is no member {index} in this archive"))),
-        };
+        }
 
-        let data = self.folder_data(member.folder)?;
-        let start = usize::try_from(member.offset).map_err(|_| {
-            Error::Damaged("a 7z member starts past the end of its folder".to_string())
-        })?;
-        let length = usize::try_from(member.size).map_err(|_| {
-            Error::Damaged("a 7z member is larger than this machine can address".to_string())
-        })?;
-        let end = start.checked_add(length).ok_or_else(|| {
-            Error::Damaged("a 7z member runs past the end of its folder".to_string())
-        })?;
+        while !self.entries.is_empty()
+            && (self.entries.len() >= CACHE_MAX_FOLDERS
+                || self.bytes.saturating_add(data.len()) > CACHE_MAX_BYTES)
+        {
+            if let Some(old) = self.entries.pop_front() {
+                self.bytes = self.bytes.saturating_sub(old.data.len());
+            }
+        }
 
-        data.get(start..end).ok_or_else(|| {
-            Error::Damaged("a 7z member runs past the end of its folder".to_string())
+        self.bytes = self.bytes.saturating_add(data.len());
+        self.entries.push_back(CachedFolder { index, data });
+    }
+}
+
+struct FolderCursor {
+    folder: usize,
+    reader: codec::Reader,
+    position: u64,
+}
+
+/// A streaming failure, kept distinct from an output write failure and from a decoder's own error
+/// so the folder's damage and wrong-password rules still apply to exactly the right cases.
+enum StreamStop {
+    Read(io::Error),
+    Write(io::Error),
+    Failed(Error),
+}
+
+fn stop_error(folder: &Folder, stop: StreamStop, password_given: bool) -> Error {
+    match stop {
+        StreamStop::Read(error) => {
+            let (error, explain) = classify_io_error(error);
+            if explain {
+                folder.explain(error, password_given)
+            } else {
+                error
+            }
+        }
+        StreamStop::Write(error) => Error::Io(error),
+        StreamStop::Failed(error) => error,
+    }
+}
+
+fn member_crc_error(name: &str, encrypted: bool, password_given: bool) -> Error {
+    if encrypted && password_given {
+        Error::WrongPassword
+    } else {
+        Error::Damaged(format!(
+            "{name} in this 7z archive does not match its checksum"
+        ))
+    }
+}
+
+fn member_bounds(member: Member, len: u64) -> Result<(usize, usize)> {
+    let start = usize::try_from(member.offset).map_err(|_| {
+        Error::Damaged("a 7z member starts past the end of its folder".to_string())
+    })?;
+    let length = usize::try_from(member.size).map_err(|_| {
+        Error::Damaged("a 7z member is larger than this machine can address".to_string())
+    })?;
+    let end = start.checked_add(length).ok_or_else(|| {
+        Error::Damaged("a 7z member runs past the end of its folder".to_string())
+    })?;
+    let available = usize::try_from(len).map_err(|_| {
+        Error::Damaged("a 7z folder is larger than this machine can address".to_string())
+    })?;
+    if end > available {
+        return Err(Error::Damaged(
+            "a 7z member runs past the end of its folder".to_string(),
+        ));
+    }
+    Ok((start, end))
+}
+
+fn member_slice<'a>(data: &'a [u8], member: &Member) -> Result<&'a [u8]> {
+    let (start, end) = member_bounds(*member, data.len() as u64)?;
+    data.get(start..end).ok_or_else(|| {
+        Error::Damaged("a 7z member runs past the end of its folder".to_string())
+    })
+}
+
+/// Hands over bytes already in hand in streaming-sized pieces so a progress reporter still sees
+/// a large cached member advance before it is finished.
+fn write_chunked(out: &mut dyn Write, data: &[u8]) -> Result<()> {
+    for chunk in data.chunks(STREAM_BUFFER) {
+        out.write_all(chunk)?;
+    }
+    Ok(())
+}
+
+struct FolderWindow {
+    folder_crc: Option<u32>,
+    window_crc: Option<u32>,
+}
+
+/// Streams a whole folder output, handing `[window_start, window_end)` to `out` as it arrives and
+/// hashing only what the caller needs: the folder checksum covers the whole stream, and the member
+/// checksum covers the member's slice, never both passes over the same whole substream.
+fn stream_folder_window(
+    reader: &mut codec::Reader,
+    window_start: u64,
+    window_end: u64,
+    folder_size: u64,
+    track_folder_crc: bool,
+    track_window_crc: bool,
+    mut collect: Option<&mut Vec<u8>>,
+    scratch: &mut [u8],
+    out: &mut dyn Write,
+) -> std::result::Result<FolderWindow, StreamStop> {
+    let mut folder_hasher = crc32fast::Hasher::new();
+    let mut window_hasher = crc32fast::Hasher::new();
+    let mut position = 0u64;
+
+    loop {
+        let read = read_some(reader.as_mut(), scratch).map_err(StreamStop::Read)?;
+        if read == 0 {
+            break;
+        }
+        let chunk = &scratch[..read];
+        if track_folder_crc {
+            folder_hasher.update(chunk);
+        }
+        if let Some(buffer) = collect.as_mut() {
+            buffer.extend_from_slice(chunk);
+        }
+
+        let chunk_start = position;
+        let chunk_end = position.saturating_add(read as u64);
+        let from = chunk_start.max(window_start);
+        let to = chunk_end.min(window_end);
+        if from < to {
+            let start = (from - chunk_start) as usize;
+            let end = (to - chunk_start) as usize;
+            let slice = &chunk[start..end];
+            if track_window_crc {
+                window_hasher.update(slice);
+            }
+            out.write_all(slice).map_err(StreamStop::Write)?;
+        }
+        position = chunk_end;
+    }
+
+    if position != folder_size {
+        return Err(StreamStop::Read(damage_error(format!(
+            "a 7z coder produced {} bytes where {folder_size} were declared",
+            position
+        ))));
+    }
+
+    Ok(FolderWindow {
+        folder_crc: track_folder_crc.then(|| folder_hasher.finalize()),
+        window_crc: track_window_crc.then(|| window_hasher.finalize()),
+    })
+}
+
+/// Consumes one member from a cursor part-way through a folder, stopping at the member's end so a
+/// large solid folder does not have to be decoded into memory or all the way through for an early
+/// member. Returns the member's checksum and advances the cursor.
+fn stream_member_cursor(
+    reader: &mut codec::Reader,
+    position: &mut u64,
+    member: Member,
+    track_crc: bool,
+    scratch: &mut [u8],
+    out: &mut dyn Write,
+) -> std::result::Result<u32, StreamStop> {
+    let mut current = *position;
+    let mut skip = member.offset.checked_sub(current).ok_or_else(|| {
+        StreamStop::Failed(Error::Damaged(
+            "a 7z member starts before its folder cursor".to_string(),
+        ))
+    })?;
+
+    while skip > 0 {
+        let want = scratch
+            .len()
+            .min(usize::try_from(skip).unwrap_or(usize::MAX));
+        let read = read_some(reader.as_mut(), &mut scratch[..want]).map_err(StreamStop::Read)?;
+        if read == 0 {
+            return Err(StreamStop::Failed(Error::Damaged(
+                "a 7z member runs past the end of its folder".to_string(),
+            )));
+        }
+        skip -= read as u64;
+        current += read as u64;
+    }
+
+    let mut remaining = member.size;
+    let mut hasher = crc32fast::Hasher::new();
+    while remaining > 0 {
+        let want = scratch
+            .len()
+            .min(usize::try_from(remaining).unwrap_or(usize::MAX));
+        let read = read_some(reader.as_mut(), &mut scratch[..want]).map_err(StreamStop::Read)?;
+        if read == 0 {
+            return Err(StreamStop::Failed(Error::Damaged(
+                "a 7z member runs past the end of its folder".to_string(),
+            )));
+        }
+        let chunk = &scratch[..read];
+        if track_crc {
+            hasher.update(chunk);
+        }
+        out.write_all(chunk).map_err(StreamStop::Write)?;
+        remaining -= read as u64;
+        current += read as u64;
+    }
+
+    *position = current;
+    Ok(hasher.finalize())
+}
+
+/// Streams just one range out of a large folder that carries no folder checksum, stopping once the
+/// last requested byte has been handed over.
+fn stream_range_prefix(
+    reader: &mut codec::Reader,
+    skip: u64,
+    take: u64,
+    scratch: &mut [u8],
+    out: &mut dyn Write,
+) -> std::result::Result<(), StreamStop> {
+    let mut skipping = skip;
+    while skipping > 0 {
+        let want = scratch
+            .len()
+            .min(usize::try_from(skipping).unwrap_or(usize::MAX));
+        let read = read_some(reader.as_mut(), &mut scratch[..want]).map_err(StreamStop::Read)?;
+        if read == 0 {
+            return Err(StreamStop::Failed(Error::Damaged(
+                "a 7z member runs past the end of its folder".to_string(),
+            )));
+        }
+        skipping -= read as u64;
+    }
+
+    let mut remaining = take;
+    while remaining > 0 {
+        let want = scratch
+            .len()
+            .min(usize::try_from(remaining).unwrap_or(usize::MAX));
+        let read = read_some(reader.as_mut(), &mut scratch[..want]).map_err(StreamStop::Read)?;
+        if read == 0 {
+            return Err(StreamStop::Failed(Error::Damaged(
+                "a 7z member runs past the end of its folder".to_string(),
+            )));
+        }
+        out.write_all(&scratch[..read]).map_err(StreamStop::Write)?;
+        remaining -= read as u64;
+    }
+    Ok(())
+}
+
+impl SevenZipArchive {
+    fn folder_ref(&self, index: usize) -> Result<&Folder> {
+        self.folders.get(index).ok_or_else(|| {
+            Error::Damaged("a 7z member names a folder that is not there".to_string())
         })
+    }
+
+    /// Opens the folder's decoder chain without materialising it, or answers `None` for a folder
+    /// whose coder graph is not a simple chain, which keeps the old walk as its fallback.
+    fn open_stream(&mut self, index: usize) -> Result<Option<codec::Reader>> {
+        let secret = self.password.as_deref().map(password_bytes);
+        let folder = self.folders.get(index).ok_or_else(|| {
+            Error::Damaged("a 7z member names a folder that is not there".to_string())
+        })?;
+        open_folder_stream(folder, &mut self.file, secret.as_deref(), &mut self.keys)
+    }
+
+    fn extract_cached(
+        &mut self,
+        member: Member,
+        covered: bool,
+        encrypted: bool,
+        password_given: bool,
+        name: &str,
+        out: &mut dyn Write,
+    ) -> Result<()> {
+        let data = self.cache.get(member.folder).ok_or_else(|| {
+            Error::Damaged("a 7z member names a folder that is not there".to_string())
+        })?;
+        let slice = member_slice(data, &member)?;
+        if let Some(expected) = member.crc {
+            if !covered && crc32fast::hash(slice) != expected {
+                return Err(member_crc_error(name, encrypted, password_given));
+            }
+        }
+        write_chunked(out, slice)
+    }
+
+    fn extract_fallback(
+        &mut self,
+        member: Member,
+        covered: bool,
+        encrypted: bool,
+        password_given: bool,
+        name: &str,
+        out: &mut dyn Write,
+    ) -> Result<()> {
+        let folder = self.folder_ref(member.folder)?.clone();
+        let packed = read_packed(&mut self.file, &folder)?;
+        let secret = self.password.as_deref().map(password_bytes);
+        let data = folder.decode(packed, secret.as_deref(), &mut self.keys)?;
+        let slice = member_slice(&data, &member)?;
+        if let Some(expected) = member.crc {
+            if !covered && crc32fast::hash(slice) != expected {
+                return Err(member_crc_error(name, encrypted, password_given));
+            }
+        }
+        write_chunked(out, slice)?;
+        if data.len() <= CACHE_MAX_BYTES {
+            self.cache.insert(member.folder, data);
+        }
+        Ok(())
+    }
+
+    fn extract_range_fallback(
+        &mut self,
+        member: Member,
+        offset: u64,
+        len: usize,
+        out: &mut dyn Write,
+    ) -> Result<()> {
+        let folder = self.folder_ref(member.folder)?.clone();
+        let packed = read_packed(&mut self.file, &folder)?;
+        let secret = self.password.as_deref().map(password_bytes);
+        let data = folder.decode(packed, secret.as_deref(), &mut self.keys)?;
+        let slice = member_slice(&data, &member)?;
+        let start = usize::try_from(offset).unwrap_or(usize::MAX).min(slice.len());
+        let stop = start.saturating_add(len).min(slice.len());
+        write_chunked(out, &slice[start..stop])?;
+        if data.len() <= CACHE_MAX_BYTES {
+            self.cache.insert(member.folder, data);
+        }
+        Ok(())
     }
 }
 
@@ -1140,14 +1856,18 @@ impl Archive for SevenZipArchive {
         let member = match self.members.get(index) {
             Some(Some(member)) => *member,
             Some(None) => return Ok(()),
-            None => return Err(Error::Damaged(format!("there is no member {index} in this archive"))),
+            None => {
+                return Err(Error::Damaged(format!(
+                    "there is no member {index} in this archive"
+                )))
+            }
         };
 
-        // Everything the checksum verdict needs is taken before the folder is borrowed for its bytes.
-        let encrypted = self
-            .folders
-            .get(member.folder)
-            .is_some_and(Folder::encrypted);
+        let folder = self.folder_ref(member.folder)?;
+        let folder_size = folder.unpack_size();
+        let folder_crc = folder.crc;
+        let covered = folder_crc.is_some() && folder.substreams.len() == 1;
+        let encrypted = folder.encrypted();
         let password_given = self.password.is_some();
         let name = self
             .entries
@@ -1155,41 +1875,275 @@ impl Archive for SevenZipArchive {
             .map(|entry| entry.name.clone())
             .unwrap_or_default();
 
-        let slice = self.member_data(index)?;
-        if let Some(expected) = member.crc {
-            if crc32fast::hash(slice) != expected {
-                return Err(if encrypted && password_given {
-                    Error::WrongPassword
-                } else {
-                    Error::Damaged(format!("{name} in this 7z archive does not match its checksum"))
+        if self.cache.contains(member.folder) {
+            return self.extract_cached(member, covered, encrypted, password_given, &name, out);
+        }
+
+        let cacheable = folder_size <= CACHE_MAX_BYTES as u64;
+
+        // A large solid folder without a folder checksum is decoded through a resumable cursor, so
+        // members read in order share one pass and memory stays bounded by the decoder state.
+        if folder_crc.is_none() && !cacheable {
+            let resume = matches!(
+                &self.cursor,
+                Some(cursor) if cursor.folder == member.folder && cursor.position <= member.offset
+            );
+            let (mut reader, mut position) = if resume {
+                let cursor = self
+                    .cursor
+                    .take()
+                    .expect("the matched folder cursor is still there");
+                (cursor.reader, cursor.position)
+            } else {
+                self.cursor = None;
+                let Some(reader) = self.open_stream(member.folder)? else {
+                    return self.extract_fallback(
+                        member,
+                        covered,
+                        encrypted,
+                        password_given,
+                        &name,
+                        out,
+                    );
+                };
+                (reader, 0)
+            };
+
+            let mut scratch = std::mem::take(&mut self.scratch);
+            if scratch.len() < STREAM_BUFFER {
+                scratch.resize(STREAM_BUFFER, 0);
+            }
+            let outcome = stream_member_cursor(
+                &mut reader,
+                &mut position,
+                member,
+                member.crc.is_some(),
+                &mut scratch,
+                out,
+            );
+            self.scratch = scratch;
+
+            let crc = match outcome {
+                Ok(crc) => crc,
+                Err(stop) => {
+                    let folder = self.folder_ref(member.folder)?;
+                    return Err(stop_error(folder, stop, password_given));
+                }
+            };
+
+            if let Some(expected) = member.crc {
+                if crc != expected {
+                    return Err(member_crc_error(&name, encrypted, password_given));
+                }
+            }
+
+            if position >= folder_size {
+                self.cursor = None;
+            } else {
+                self.cursor = Some(FolderCursor {
+                    folder: member.folder,
+                    reader,
+                    position,
                 });
+            }
+            return Ok(());
+        }
+
+        // Folders that fit the cache, and every folder that carries its own checksum, are decoded
+        // in one pass: the member window is written as it arrives and the folder is cached when it
+        // fits, while the output still streams to the caller instead of waiting for the whole block.
+        let Some(mut reader) = self.open_stream(member.folder)? else {
+            return self.extract_fallback(member, covered, encrypted, password_given, &name, out);
+        };
+
+        let track_member_crc = member.crc.is_some() && !covered;
+        let mut collected = if cacheable {
+            Vec::with_capacity(folder_size as usize)
+        } else {
+            Vec::new()
+        };
+        let window_end = member.offset.saturating_add(member.size);
+        let mut scratch = std::mem::take(&mut self.scratch);
+        if scratch.len() < STREAM_BUFFER {
+            scratch.resize(STREAM_BUFFER, 0);
+        }
+        let outcome = stream_folder_window(
+            &mut reader,
+            member.offset,
+            window_end,
+            folder_size,
+            folder_crc.is_some(),
+            track_member_crc,
+            cacheable.then_some(&mut collected),
+            &mut scratch,
+            out,
+        );
+        self.scratch = scratch;
+
+        let window = match outcome {
+            Ok(window) => window,
+            Err(stop) => {
+                let folder = self.folder_ref(member.folder)?;
+                return Err(stop_error(folder, stop, password_given));
+            }
+        };
+
+        if let Some(expected) = folder_crc {
+            if window.folder_crc != Some(expected) {
+                let folder = self.folder_ref(member.folder)?;
+                return Err(folder.explain(
+                    Error::Damaged("a 7z folder does not match its checksum".to_string()),
+                    password_given,
+                ));
             }
         }
 
-        out.write_all(slice)?;
+        if cacheable {
+            self.cache.insert(member.folder, collected);
+        }
+
+        member_bounds(member, folder_size)?;
+
+        if !covered {
+            if let Some(expected) = member.crc {
+                if window.window_crc != Some(expected) {
+                    return Err(member_crc_error(&name, encrypted, password_given));
+                }
+            }
+        }
+
         Ok(())
     }
 
-    fn extract_range(&mut self, index: usize, offset: u64, len: usize, out: &mut dyn Write) -> Result<()> {
+    fn extract_range(
+        &mut self,
+        index: usize,
+        offset: u64,
+        len: usize,
+        out: &mut dyn Write,
+    ) -> Result<()> {
         let member = match self.members.get(index) {
             Some(Some(member)) => *member,
             Some(None) => return Ok(()),
-            None => return Err(Error::Damaged(format!("there is no member {index} in this archive"))),
+            None => {
+                return Err(Error::Damaged(format!(
+                    "there is no member {index} in this archive"
+                )))
+            }
         };
+
+        let folder = self.folder_ref(member.folder)?;
+        let folder_size = folder.unpack_size();
+        let folder_crc = folder.crc;
+        let password_given = self.password.is_some();
 
         // A solid block can only be entered at its start; a member that begins at the start of its
         // folder can then be read from any offset, because the folder is decoded in full either way.
-        let cached = matches!(&self.cache, Some(cache) if cache.index == member.folder);
+        let cached = self.cache.contains(member.folder);
         if !cached && member.offset > 0 {
             return Err(Error::Unsupported(
                 "this 7z member starts in the middle of a solid block".to_string(),
             ));
         }
 
-        let slice = self.member_data(index)?;
-        let start = usize::try_from(offset).unwrap_or(usize::MAX).min(slice.len());
-        let stop = start.saturating_add(len).min(slice.len());
-        out.write_all(&slice[start..stop])?;
+        if cached {
+            let data = self.cache.get(member.folder).ok_or_else(|| {
+                Error::Damaged("a 7z member names a folder that is not there".to_string())
+            })?;
+            let slice = member_slice(data, &member)?;
+            let start = usize::try_from(offset).unwrap_or(usize::MAX).min(slice.len());
+            let stop = start.saturating_add(len).min(slice.len());
+            return write_chunked(out, &slice[start..stop]);
+        }
+
+        let cacheable = folder_size <= CACHE_MAX_BYTES as u64;
+
+        // A large folder without a folder checksum only has to decode as far as the range's end.
+        if folder_crc.is_none() && !cacheable {
+            let Some(mut reader) = self.open_stream(member.folder)? else {
+                return self.extract_range_fallback(member, offset, len, out);
+            };
+            member_bounds(member, folder_size)?;
+            let member_len = usize::try_from(member.size).unwrap_or(usize::MAX);
+            let start = usize::try_from(offset)
+                .unwrap_or(usize::MAX)
+                .min(member_len);
+            let stop = start.saturating_add(len).min(member_len);
+            let abs_start = member.offset.saturating_add(start as u64);
+            let take = stop.saturating_sub(start) as u64;
+
+            let mut scratch = std::mem::take(&mut self.scratch);
+            if scratch.len() < STREAM_BUFFER {
+                scratch.resize(STREAM_BUFFER, 0);
+            }
+            let outcome = stream_range_prefix(&mut reader, abs_start, take, &mut scratch, out);
+            self.scratch = scratch;
+            return match outcome {
+                Ok(()) => Ok(()),
+                Err(stop) => {
+                    let folder = self.folder_ref(member.folder)?;
+                    Err(stop_error(folder, stop, password_given))
+                }
+            };
+        }
+
+        let Some(mut reader) = self.open_stream(member.folder)? else {
+            return self.extract_range_fallback(member, offset, len, out);
+        };
+
+        let member_len = usize::try_from(member.size).unwrap_or(usize::MAX);
+        let start = usize::try_from(offset)
+            .unwrap_or(usize::MAX)
+            .min(member_len);
+        let stop = start.saturating_add(len).min(member_len);
+        let abs_start = member.offset.saturating_add(start as u64);
+        let abs_end = member.offset.saturating_add(stop as u64);
+        let mut collected = if cacheable {
+            Vec::with_capacity(folder_size as usize)
+        } else {
+            Vec::new()
+        };
+        let mut scratch = std::mem::take(&mut self.scratch);
+        if scratch.len() < STREAM_BUFFER {
+            scratch.resize(STREAM_BUFFER, 0);
+        }
+        let outcome = stream_folder_window(
+            &mut reader,
+            abs_start,
+            abs_end,
+            folder_size,
+            folder_crc.is_some(),
+            false,
+            cacheable.then_some(&mut collected),
+            &mut scratch,
+            out,
+        );
+        self.scratch = scratch;
+
+        let window = match outcome {
+            Ok(window) => window,
+            Err(stop) => {
+                let folder = self.folder_ref(member.folder)?;
+                return Err(stop_error(folder, stop, password_given));
+            }
+        };
+
+        if let Some(expected) = folder_crc {
+            if window.folder_crc != Some(expected) {
+                let folder = self.folder_ref(member.folder)?;
+                return Err(folder.explain(
+                    Error::Damaged("a 7z folder does not match its checksum".to_string()),
+                    password_given,
+                ));
+            }
+        }
+
+        if cacheable {
+            self.cache.insert(member.folder, collected);
+        }
+
+        member_bounds(member, folder_size)?;
+
         Ok(())
     }
 }
@@ -1334,7 +2288,9 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
         members,
         folders: streams.folders,
         password,
-        cache: None,
+        cache: FolderCache::default(),
+        cursor: None,
+        scratch: vec![0u8; STREAM_BUFFER],
         keys,
     }))
 }
@@ -2284,5 +3240,105 @@ mod tests {
     fn file_times_survive_the_round_trip() {
         let stamp = 1_700_000_000_123i64;
         assert_eq!(from_filetime(to_filetime(stamp)), stamp);
+    }
+
+    #[test]
+    fn a_folder_checksum_is_checked_once_and_still_serves_cached_reads() {
+        let body = b"folder crc covers this member".repeat(20);
+        let crc = crc32fast::hash(&body);
+        let mut header = Builder::default();
+        header.number(nid::HEADER);
+        header.number(nid::MAIN_STREAMS);
+        header.number(nid::PACK_INFO);
+        header.number(0);
+        header.number(1);
+        header.number(nid::SIZE);
+        header.number(body.len() as u64);
+        header.number(nid::END);
+        header.number(nid::UNPACK_INFO);
+        header.number(nid::FOLDER);
+        header.number(1);
+        header.byte(0);
+        header.number(1);
+        header.byte(0x01);
+        header.byte(coder_id::COPY as u8);
+        header.number(nid::CODERS_UNPACK_SIZE);
+        header.number(body.len() as u64);
+        header.number(nid::CRC);
+        header.byte(1);
+        header.bytes(&crc.to_le_bytes());
+        header.number(nid::END);
+        header.number(nid::SUBSTREAMS_INFO);
+        header.number(nid::END);
+        header.number(nid::END);
+        header.number(nid::FILES_INFO);
+        header.number(1);
+        header.number(nid::NAME);
+        let mut names = vec![0u8];
+        for unit in "data".encode_utf16() {
+            names.extend_from_slice(&unit.to_le_bytes());
+        }
+        names.extend_from_slice(&[0, 0]);
+        header.number(names.len() as u64);
+        header.bytes(&names);
+        header.number(nid::END);
+        header.number(nid::END);
+        let header = header.into_bytes();
+
+        let mut signature = [0u8; SIGNATURE_HEADER];
+        signature[..6].copy_from_slice(&SIGNATURE);
+        signature[7] = 4;
+        signature[12..20].copy_from_slice(&(body.len() as u64).to_le_bytes());
+        signature[20..28].copy_from_slice(&(header.len() as u64).to_le_bytes());
+        signature[28..32].copy_from_slice(&crc32fast::hash(&header).to_le_bytes());
+        let start = crc32fast::hash(&signature[12..32]);
+        signature[8..12].copy_from_slice(&start.to_le_bytes());
+
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let path = dir.path().join("folder-crc.7z");
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&signature);
+        bytes.extend_from_slice(&body);
+        bytes.extend_from_slice(&header);
+        std::fs::write(&path, &bytes).expect("the archive");
+
+        let options = OpenOptions {
+            password: None,
+            codepage: None,
+        };
+        let mut archive = open(&path, options.clone()).expect("the folder-crc archive opens");
+        let index = archive
+            .entries()
+            .iter()
+            .find(|entry| entry.name == "data")
+            .expect("the member")
+            .index;
+        let mut out = Vec::new();
+        archive.extract(index, &mut out).expect("the member");
+        assert_eq!(out, body);
+        let mut again = Vec::new();
+        archive.extract(index, &mut again).expect("the cached member");
+        assert_eq!(again, body, "the cached read still matches");
+
+        let mut slice = Vec::new();
+        archive
+            .extract_range(index, 10, 12, &mut slice)
+            .expect("a cached range");
+        assert_eq!(slice, &body[10..22]);
+
+        let damaged = dir.path().join("damaged.7z");
+        bytes[40] ^= 0xFF;
+        std::fs::write(&damaged, &bytes).expect("the damaged archive");
+        let mut archive = open(&damaged, options).expect("the header still parses");
+        let index = archive
+            .entries()
+            .iter()
+            .find(|entry| entry.name == "data")
+            .expect("the member")
+            .index;
+        match archive.extract(index, &mut Vec::new()) {
+            Err(Error::Damaged(message)) if message.contains("folder") => {}
+            other => panic!("expected a folder checksum failure, got {other:?}"),
+        }
     }
 }

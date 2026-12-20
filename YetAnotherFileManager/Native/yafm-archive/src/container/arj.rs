@@ -210,6 +210,7 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
         file,
         entries,
         members,
+        buffer: vec![0u8; 32 * 1024],
     }))
 }
 
@@ -240,6 +241,8 @@ struct Arj {
     file: File,
     entries: Vec<Entry>,
     members: Vec<Member>,
+    /// Scratch buffer reused for stored member reads.
+    buffer: Vec<u8>,
 }
 
 impl Archive for Arj {
@@ -252,7 +255,13 @@ impl Archive for Arj {
     }
 
     fn extract(&mut self, index: usize, out: &mut dyn Write) -> Result<()> {
-        let member = match self.members.get(index) {
+        let Arj {
+            file,
+            entries,
+            members,
+            buffer,
+        } = self;
+        let member = match members.get(index) {
             Some(member) => member,
             None => {
                 return Err(Error::Other(format!(
@@ -260,7 +269,7 @@ impl Archive for Arj {
                 )))
             }
         };
-        if self.entries[index].is_directory {
+        if entries[index].is_directory {
             return Ok(());
         }
 
@@ -270,15 +279,9 @@ impl Archive for Arj {
             return Ok(());
         }
 
-        self.file.seek(SeekFrom::Start(data))?;
-        let payload = Limited {
-            file: self.file.try_clone()?,
-            left: packed,
-        };
-
-        // The checksum covers the decompressed bytes, so it is only checked when the archive has
+        // The checksum covers the decompressed bytes, so it is only computed when the archive has
         // one: a stored member's header leaves the field at zero.
-        let mut check = crc32fast::Hasher::new();
+        let mut check = (crc != 0).then(crc32fast::Hasher::new);
         match codec {
             Codec::Stored => {
                 if packed != size {
@@ -286,18 +289,19 @@ impl Archive for Arj {
                         "a stored ARJ member is {packed} bytes on disk but claims {size}"
                     )));
                 }
-                let mut reader = payload;
-                let mut buffer = [0u8; 32 * 1024];
+                file.seek(SeekFrom::Start(data))?;
                 let mut left = size;
                 while left > 0 {
                     let want = usize::try_from(left.min(buffer.len() as u64)).expect("bounded");
-                    let read = reader.read(&mut buffer[..want])?;
+                    let read = file.read(&mut buffer[..want])?;
                     if read == 0 {
                         return Err(Error::Damaged(
                             "a stored ARJ member ends before its size does".to_string(),
                         ));
                     }
-                    check.update(&buffer[..read]);
+                    if let Some(check) = check.as_mut() {
+                        check.update(&buffer[..read]);
+                    }
                     out.write_all(&buffer[..read])?;
                     left -= read as u64;
                 }
@@ -305,22 +309,32 @@ impl Archive for Arj {
             Codec::Lha => {
                 // ARJ's own variant of the LHA coder keeps a 26 KiB window, which is the size whose
                 // offset codes are five bits wide — the shape `-lh6-` names.
+                file.seek(SeekFrom::Start(data))?;
+                let payload = Limited {
+                    file: file.try_clone()?,
+                    left: packed,
+                };
                 let mut reader = codec::lha::decoder("-lh6-", Box::new(payload), size)?;
                 copy_and_hash(&mut *reader, size, out, &mut check)?;
             }
             Codec::Lzss => {
+                file.seek(SeekFrom::Start(data))?;
+                let payload = Limited {
+                    file: file.try_clone()?,
+                    left: packed,
+                };
                 let mut reader = LzssReader::new(payload, size)?;
                 copy_and_hash(&mut reader, size, out, &mut check)?;
             }
             Codec::None => {}
         }
 
-        if crc != 0 {
+        if let Some(check) = check {
             let computed = check.finalize();
             if computed != crc {
                 return Err(Error::Damaged(format!(
                     "{} in this ARJ archive is checksummed {computed:08x} but claims {crc:08x}",
-                    self.entries[index].name
+                    entries[index].name
                 )));
             }
         }
@@ -334,7 +348,13 @@ impl Archive for Arj {
         len: usize,
         out: &mut dyn Write,
     ) -> Result<()> {
-        let member = match self.members.get(index) {
+        let Arj {
+            file,
+            entries,
+            members,
+            buffer,
+        } = self;
+        let member = match members.get(index) {
             Some(member) => member,
             None => {
                 return Err(Error::Other(format!(
@@ -343,19 +363,25 @@ impl Archive for Arj {
             }
         };
         let (data, packed, size, codec) = (member.data, member.packed, member.size, member.codec);
-        if offset >= size || self.entries[index].is_directory {
+        if offset >= size || entries[index].is_directory {
             return Ok(());
         }
         let wanted = (len as u64).min(size - offset);
 
         if codec == Codec::Stored {
-            // Stored bytes are where the header says they are, so the range is a read.
-            self.file.seek(SeekFrom::Start(data + offset))?;
-            let mut buffer = vec![0u8; usize::try_from(wanted).map_err(|_| {
-                Error::Damaged("the requested range is larger than this machine can address".to_string())
-            })?];
-            self.file.read_exact(&mut buffer)?;
-            out.write_all(&buffer)?;
+            // Stored bytes are where the header says they are, so the range is a plain read,
+            // streamed in bounded chunks through the archive's scratch buffer.
+            let at = data.checked_add(offset).ok_or_else(|| {
+                Error::Damaged("the requested range starts past the end of the file".to_string())
+            })?;
+            file.seek(SeekFrom::Start(at))?;
+            let mut left = wanted;
+            while left > 0 {
+                let want = usize::try_from(left.min(buffer.len() as u64)).expect("bounded");
+                file.read_exact(&mut buffer[..want])?;
+                out.write_all(&buffer[..want])?;
+                left -= want as u64;
+            }
             return Ok(());
         }
         if codec == Codec::None {
@@ -363,9 +389,9 @@ impl Archive for Arj {
         }
 
         // The other codecs are one stream, so the range is reached by decoding what precedes it.
-        self.file.seek(SeekFrom::Start(data))?;
+        file.seek(SeekFrom::Start(data))?;
         let payload = Limited {
-            file: self.file.try_clone()?,
+            file: file.try_clone()?,
             left: packed,
         };
         let mut reader: Box<dyn Read + Send> = match codec {
@@ -374,10 +400,10 @@ impl Archive for Arj {
         };
 
         let mut skip = offset;
-        let mut buffer = [0u8; 32 * 1024];
+        let mut scratch = [0u8; 32 * 1024];
         while skip > 0 {
-            let want = usize::try_from(skip.min(buffer.len() as u64)).expect("bounded");
-            let read = reader.read(&mut buffer[..want])?;
+            let want = usize::try_from(skip.min(scratch.len() as u64)).expect("bounded");
+            let read = reader.read(&mut scratch[..want])?;
             if read == 0 {
                 return Ok(());
             }
@@ -385,24 +411,24 @@ impl Archive for Arj {
         }
         let mut left = wanted;
         while left > 0 {
-            let want = usize::try_from(left.min(buffer.len() as u64)).expect("bounded");
-            let read = reader.read(&mut buffer[..want])?;
+            let want = usize::try_from(left.min(scratch.len() as u64)).expect("bounded");
+            let read = reader.read(&mut scratch[..want])?;
             if read == 0 {
                 break;
             }
-            out.write_all(&buffer[..read])?;
+            out.write_all(&scratch[..read])?;
             left -= read as u64;
         }
         Ok(())
     }
 }
 
-/// Copies exactly `size` bytes out of a decoder while hashing them.
+/// Copies exactly `size` bytes out of a decoder, hashing them only when a checksum is present.
 fn copy_and_hash(
     reader: &mut dyn Read,
     size: u64,
     out: &mut dyn Write,
-    check: &mut crc32fast::Hasher,
+    check: &mut Option<crc32fast::Hasher>,
 ) -> Result<()> {
     let mut left = size;
     let mut buffer = [0u8; 32 * 1024];
@@ -414,7 +440,9 @@ fn copy_and_hash(
                 "the ARJ member ends before its size does".to_string(),
             ));
         }
-        check.update(&buffer[..read]);
+        if let Some(check) = check.as_mut() {
+            check.update(&buffer[..read]);
+        }
         out.write_all(&buffer[..read])?;
         left -= read as u64;
     }

@@ -101,6 +101,7 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
         folders.push(Folder {
             compression: Compressor::read(compression)?,
             blocks: index_blocks(&mut file, start, blocks, reserve_data, length)?,
+            state: FolderState::new(),
         });
         cursor += (FOLDER_LEN + reserve_folder) as u64;
     }
@@ -196,6 +197,7 @@ impl Compressor {
 }
 
 /// One data block, as the folder's block chain describes it.
+#[derive(Clone, Copy)]
 struct Block {
     /// Where the block starts, at its checksum field.
     header: u64,
@@ -209,6 +211,54 @@ struct Block {
 struct Folder {
     compression: Compressor,
     blocks: Vec<Block>,
+    state: FolderState,
+}
+
+/// A folder's retained decode cursor, so sequential members continue instead of restarting.
+struct FolderState {
+    decoder: Option<Decoder>,
+    /// The next block the cursor has not decoded yet.
+    next_block: usize,
+    /// Bytes of the folder stream consumed before the next output byte.
+    position: u64,
+    /// Folder-stream position at which `buffer` begins.
+    buffer_start: u64,
+    /// How much of `buffer` has already been consumed.
+    buffer_at: usize,
+    /// The currently decoded block, retained across calls.
+    buffer: Vec<u8>,
+    /// Scratch for the compressed block's checksummed payload.
+    raw: Vec<u8>,
+}
+
+impl FolderState {
+    fn new() -> Self {
+        Self {
+            decoder: None,
+            next_block: 0,
+            position: 0,
+            buffer_start: 0,
+            buffer_at: 0,
+            buffer: Vec::new(),
+            raw: Vec::new(),
+        }
+    }
+
+    /// Drops decoder state so the next read restarts at the folder's first block.
+    fn invalidate(&mut self) {
+        self.decoder = None;
+        self.next_block = 0;
+        self.position = 0;
+        self.buffer_start = 0;
+        self.buffer_at = 0;
+        self.buffer.clear();
+    }
+}
+
+/// One folder's streaming decoder state.
+enum Decoder {
+    Mszip(Mszip),
+    Lzx(lzx::Frames),
 }
 
 struct Member {
@@ -274,23 +324,21 @@ impl Cabinet {
         }
         // The folders and the file handle are separate fields, so a folder can be read while the
         // handle stays borrowed.
-        let opening = self.folders.get(folder).ok_or_else(|| {
+        let file = &mut self.file;
+        let length = self.length;
+        let entry = self.folders.get_mut(folder).ok_or_else(|| {
             Error::Damaged(format!(
                 "a member points at folder {folder}, which is missing"
             ))
         })?;
-        let file = &mut self.file;
-        let length = self.length;
-        let compression = opening.compression;
-        let blocks = &opening.blocks;
 
-        let mut skip = start;
-        let mut remaining = len;
-
-        if let Compressor::None = compression {
+        if let Compressor::None = entry.compression {
             // Stored folders need no decoding, so the block holding the range is found by adding
             // up the sizes in front of it.
-            for block in blocks {
+            let mut skip = start;
+            let mut remaining = len;
+            for index in 0..entry.blocks.len() {
+                let block = entry.blocks[index];
                 let size = block.unpacked as u64;
                 if skip >= size {
                     skip -= size;
@@ -299,7 +347,8 @@ impl Cabinet {
                 if remaining == 0 {
                     break;
                 }
-                let data = read_block(file, block, length)?;
+                let payload_start = read_block_into(file, &block, length, &mut entry.state.raw)?;
+                let data = &entry.state.raw[payload_start..];
                 let from = skip as usize;
                 skip = 0;
                 if from >= data.len() {
@@ -309,58 +358,114 @@ impl Cabinet {
                 out.write_all(&data[from..from + take])?;
                 remaining -= take as u64;
             }
-        } else {
-            let mut lzx = match compression {
-                Compressor::Lzx(window) => Some(lzx::Frames::new(window)?),
+            if remaining != 0 {
+                return Err(Error::Damaged(format!(
+                    "folder {folder} ends {remaining} bytes before the member does"
+                )));
+            }
+            return Ok(());
+        }
+
+        if let Compressor::Quantum(level) = entry.compression {
+            return Err(Error::Unsupported(format!(
+                "the Quantum compressor (level {level}) is not implemented, so this cabinet \
+                 folder cannot be read"
+            )));
+        }
+
+        // Reuse the folder's decoded cursor when the request moves forward. A request inside the
+        // retained block can rewind to its start; anything earlier restarts at block zero.
+        let buffer_end = entry.state.buffer_start + entry.state.buffer.len() as u64;
+        let within_buffer = !entry.state.buffer.is_empty()
+            && start >= entry.state.buffer_start
+            && start <= buffer_end;
+        if within_buffer {
+            entry.state.buffer_at = (start - entry.state.buffer_start) as usize;
+            entry.state.position = start;
+        } else if start < entry.state.position {
+            entry.state.invalidate();
+        }
+
+        let mut skip = start.saturating_sub(entry.state.position);
+        let mut remaining = len;
+        while skip > 0 || remaining > 0 {
+            if entry.state.buffer_at >= entry.state.buffer.len() {
+                if entry.state.next_block >= entry.blocks.len() {
+                    return Err(Error::Damaged(format!(
+                        "folder {folder} ends {remaining} bytes before the member does"
+                    )));
+                }
+                entry.decode_next(file, length)?;
+                continue;
+            }
+            let available = (entry.state.buffer.len() - entry.state.buffer_at) as u64;
+            if skip > 0 {
+                let drop = skip.min(available) as usize;
+                entry.state.buffer_at += drop;
+                entry.state.position += drop as u64;
+                skip -= drop as u64;
+                continue;
+            }
+            let take = remaining.min(available) as usize;
+            out.write_all(&entry.state.buffer[entry.state.buffer_at..entry.state.buffer_at + take])?;
+            entry.state.buffer_at += take;
+            entry.state.position += take as u64;
+            remaining -= take as u64;
+        }
+        Ok(())
+    }
+}
+
+impl Folder {
+    /// Decodes the folder's next block into its retained buffer.
+    fn decode_next(&mut self, file: &mut File, length: u64) -> Result<()> {
+        let block = self.blocks[self.state.next_block];
+        let compression = self.compression;
+        let state = &mut self.state;
+        let payload_start = match read_block_into(file, &block, length, &mut state.raw) {
+            Ok(start) => start,
+            Err(error) => {
+                state.invalidate();
+                return Err(error);
+            }
+        };
+
+        let FolderState {
+            decoder,
+            buffer,
+            raw,
+            next_block,
+            ..
+        } = state;
+        if decoder.is_none() {
+            *decoder = Some(match compression {
+                Compressor::Mszip => Decoder::Mszip(Mszip::new()),
+                Compressor::Lzx(window) => Decoder::Lzx(lzx::Frames::new(window)?),
                 Compressor::Quantum(level) => {
                     return Err(Error::Unsupported(format!(
                         "the Quantum compressor (level {level}) is not implemented, so this \
                          cabinet folder cannot be read"
                     )))
                 }
-                _ => None,
-            };
-            let mut mszip = match compression {
-                Compressor::Mszip => Some(Mszip::new()),
-                _ => None,
-            };
-            let mut decoded = Vec::new();
+                Compressor::None => unreachable!("stored folders do not decode blocks"),
+            });
+        }
 
-            for block in blocks {
-                if remaining == 0 {
-                    break;
-                }
-                let data = read_block(file, block, length)?;
-                decoded.clear();
-                match (&mut mszip, &mut lzx) {
-                    (Some(mszip), _) => mszip.block(&data, block.unpacked, &mut decoded)?,
-                    (_, Some(lzx)) => {
-                        decoded.resize(block.unpacked, 0);
-                        lzx.frame(&data, &mut decoded)?;
-                    }
-                    _ => decoded.extend_from_slice(&data),
-                }
-
-                let mut chunk: &[u8] = &decoded;
-                if skip > 0 {
-                    let drop = (skip.min(chunk.len() as u64)) as usize;
-                    chunk = &chunk[drop..];
-                    skip -= drop as u64;
-                }
-                if chunk.is_empty() {
-                    continue;
-                }
-                let take = (remaining.min(chunk.len() as u64)) as usize;
-                out.write_all(&chunk[..take])?;
-                remaining -= take as u64;
+        let payload = &raw[payload_start..];
+        let result = match decoder.as_mut().expect("a decoder was installed") {
+            Decoder::Mszip(mszip) => mszip.block(payload, block.unpacked, buffer),
+            Decoder::Lzx(lzx) => {
+                buffer.resize(block.unpacked, 0);
+                lzx.frame(payload, buffer)
             }
+        };
+        if let Err(error) = result {
+            state.invalidate();
+            return Err(error);
         }
-
-        if remaining != 0 {
-            return Err(Error::Damaged(format!(
-                "folder {folder} ends {remaining} bytes before the member does"
-            )));
-        }
+        state.buffer_start = state.position;
+        state.buffer_at = 0;
+        state.next_block = *next_block + 1;
         Ok(())
     }
 }
@@ -395,7 +500,6 @@ impl Mszip {
                 .map_err(|error| Error::Damaged(format!("MSZIP dictionary: {error:?}")))?;
         }
 
-        out.clear();
         out.resize(unpacked, 0);
         let mut written = 0usize;
         let mut consumed = 0usize;
@@ -431,10 +535,18 @@ impl Mszip {
         }
 
         // The next block may point back into this one.
-        self.history.extend_from_slice(out);
-        if self.history.len() > MSZIP_HISTORY {
-            let excess = self.history.len() - MSZIP_HISTORY;
-            self.history.drain(..excess);
+        if out.len() >= MSZIP_HISTORY {
+            self.history.clear();
+            self.history
+                .extend_from_slice(&out[out.len() - MSZIP_HISTORY..]);
+        } else {
+            let keep = MSZIP_HISTORY - out.len();
+            if self.history.len() > keep {
+                let drop = self.history.len() - keep;
+                self.history.copy_within(drop.., 0);
+                self.history.truncate(keep);
+            }
+            self.history.extend_from_slice(out);
         }
         Ok(())
     }
@@ -467,25 +579,28 @@ fn index_blocks(
     Ok(blocks)
 }
 
-/// Reads one block's compressed bytes, checking the XOR checksum it carries.
-fn read_block(file: &mut File, block: &Block, length: u64) -> Result<Vec<u8>> {
+/// Reads one block's compressed bytes into `buffer`, checking the XOR checksum it carries, and
+/// returns where the payload begins inside the buffer.
+fn read_block_into(
+    file: &mut File,
+    block: &Block,
+    length: u64,
+    buffer: &mut Vec<u8>,
+) -> Result<usize> {
     // The checksum covers everything after its own field: the two size words, the reserved bytes
     // and the compressed data.
-    let mut payload = read_exact_at(
-        file,
-        block.header + 4,
-        4 + block.reserve + block.compressed,
-        length,
-    )?;
-    let computed = checksum(&payload);
+    let payload_start = 4 + block.reserve;
+    let total = payload_start + block.compressed;
+    buffer.resize(total, 0);
+    read_exact_at_into(file, block.header + 4, buffer, length)?;
+    let computed = checksum(buffer);
     if computed != block.checksum {
         return Err(Error::Damaged(format!(
             "the cabinet block at {} is checksummed {computed:08x} but claims {:08x}",
             block.header, block.checksum
         )));
     }
-    payload.drain(..4 + block.reserve);
-    Ok(payload)
+    Ok(payload_start)
 }
 
 /// The cabinet's checksum: every four bytes XORed together, with the tail handled the way cabinet
@@ -509,15 +624,27 @@ fn checksum(bytes: &[u8]) -> u32 {
 
 /// Reads exactly `len` bytes at `offset`, or says where the file ran out.
 fn read_exact_at(file: &mut File, offset: u64, len: usize, length: u64) -> Result<Vec<u8>> {
-    if offset.saturating_add(len as u64) > length {
+    let mut buffer = vec![0u8; len];
+    read_exact_at_into(file, offset, &mut buffer, length)?;
+    Ok(buffer)
+}
+
+/// Reads into an existing buffer at `offset`, or says where the file ran out.
+fn read_exact_at_into(
+    file: &mut File,
+    offset: u64,
+    buffer: &mut [u8],
+    length: u64,
+) -> Result<()> {
+    if offset.saturating_add(buffer.len() as u64) > length {
         return Err(Error::Damaged(format!(
-            "the cabinet ends at {length} bytes, before the {len} bytes it points at ({offset})"
+            "the cabinet ends at {length} bytes, before the {} bytes it points at ({offset})",
+            buffer.len()
         )));
     }
-    let mut buffer = vec![0u8; len];
     file.seek(SeekFrom::Start(offset))?;
-    file.read_exact(&mut buffer)?;
-    Ok(buffer)
+    file.read_exact(buffer)?;
+    Ok(())
 }
 
 /// Reads a NUL-terminated string, which is how every cabinet name is stored.

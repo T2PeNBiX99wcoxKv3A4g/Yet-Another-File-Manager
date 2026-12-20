@@ -240,10 +240,18 @@ impl Compound {
         want: u64,
         out: &mut dyn Write,
     ) -> Result<()> {
+        if want == 0 {
+            return Ok(());
+        }
         let sector_size = self.sector_size;
         let sector_size_u64 = sector_size as u64;
+        let fat_len = self.fat.len() as u64;
         let mut sector = start;
         let mut skip = offset / sector_size_u64;
+        let mut traversed = 0u64;
+        if skip > fat_len {
+            return Err(damaged("a FAT chain loops"));
+        }
         while skip > 0 {
             let next = self
                 .fat
@@ -255,11 +263,16 @@ impl Compound {
             }
             sector = next;
             skip -= 1;
+            traversed += 1;
+            if traversed > fat_len {
+                return Err(damaged("a FAT chain loops"));
+            }
         }
 
+        let run_sectors = (128 * 1024 / sector_size).max(1);
+        let mut buffer = vec![0u8; run_sectors * sector_size];
         let mut within = (offset % sector_size_u64) as usize;
         let mut remaining = want;
-        let mut buffer = vec![0u8; sector_size];
         while remaining > 0 {
             if sector >= MAXREGSECT
                 || u64::from(sector) >= self.data_sectors
@@ -269,18 +282,51 @@ impl Compound {
                     "a stream points at sector {sector:#x}, which is outside the file"
                 )));
             }
-            let take = remaining.min((sector_size - within) as u64) as usize;
+            let needed = ((within as u64 + remaining).div_ceil(sector_size_u64)) as usize;
+            let target = needed.min(run_sectors).max(1);
+            let mut run = 1usize;
+            let mut cursor = sector;
+            let mut next_after = None;
+            while run < target {
+                let next = self
+                    .fat
+                    .get(cursor as usize)
+                    .copied()
+                    .ok_or_else(|| damaged("a stream points outside the FAT"))?;
+                if next >= MAXREGSECT {
+                    return Err(damaged("a stream's FAT chain ends before its recorded size"));
+                }
+                if next == cursor + 1
+                    && u64::from(next) < self.data_sectors
+                    && (next as usize) < self.fat.len()
+                {
+                    cursor = next;
+                    run += 1;
+                } else {
+                    next_after = Some(next);
+                    break;
+                }
+            }
+            let span = run * sector_size - within;
+            let take = remaining.min(span as u64) as usize;
             let at = (u64::from(sector) + 1) * sector_size_u64 + within as u64;
             read_at(&mut self.file, at, &mut buffer[..take])?;
             out.write_all(&buffer[..take])?;
+            traversed += run as u64;
+            if traversed > fat_len {
+                return Err(damaged("a FAT chain loops"));
+            }
             remaining -= take as u64;
             within = 0;
             if remaining > 0 {
-                let next = self
-                    .fat
-                    .get(sector as usize)
-                    .copied()
-                    .ok_or_else(|| damaged("a stream points outside the FAT"))?;
+                let next = match next_after {
+                    Some(next) => next,
+                    None => self
+                        .fat
+                        .get(cursor as usize)
+                        .copied()
+                        .ok_or_else(|| damaged("a stream points outside the FAT"))?,
+                };
                 if next >= MAXREGSECT {
                     return Err(damaged("a stream's FAT chain ends before its recorded size"));
                 }
@@ -297,9 +343,19 @@ impl Compound {
         want: u64,
         out: &mut dyn Write,
     ) -> Result<()> {
+        if want == 0 {
+            return Ok(());
+        }
         let mini_size = MINI_SECTOR as u64;
+        let sector_size = self.sector_size;
+        let sector_size_u64 = sector_size as u64;
+        let mini_fat_len = self.mini_fat.len() as u64;
         let mut sector = start;
         let mut skip = offset / mini_size;
+        let mut traversed = 0u64;
+        if skip > mini_fat_len {
+            return Err(damaged("a mini FAT chain loops"));
+        }
         while skip > 0 {
             let next = self
                 .mini_fat
@@ -311,26 +367,59 @@ impl Compound {
             }
             sector = next;
             skip -= 1;
+            traversed += 1;
+            if traversed > mini_fat_len {
+                return Err(damaged("a mini FAT chain loops"));
+            }
         }
 
+        let mut buffer = vec![0u8; 128 * 1024];
         let mut within = (offset % mini_size) as usize;
         let mut remaining = want;
-        let mut buffer = [0u8; MINI_SECTOR];
         while remaining > 0 {
-            if sector >= MAXREGSECT
-                || u64::from(sector) >= self.mini_sector_count
-                || sector as usize >= self.mini_fat.len()
-            {
-                return Err(damaged(format!(
-                    "a mini stream points at mini sector {sector:#x}, which is outside the mini stream"
-                )));
-            }
-            let take = remaining.min((MINI_SECTOR - within) as u64) as usize;
-            self.read_mini_bytes(sector, within, &mut buffer[..take])?;
-            out.write_all(&buffer[..take])?;
-            remaining -= take as u64;
-            within = 0;
-            if remaining > 0 {
+            let mut file_at = None;
+            let mut filled = 0usize;
+            loop {
+                if remaining == 0 || filled == buffer.len() {
+                    break;
+                }
+                if sector >= MAXREGSECT
+                    || u64::from(sector) >= self.mini_sector_count
+                    || sector as usize >= self.mini_fat.len()
+                {
+                    return Err(damaged(format!(
+                        "a mini stream points at mini sector {sector:#x}, which is outside the mini stream"
+                    )));
+                }
+                let available = (MINI_SECTOR - within) as u64;
+                let take = remaining.min(available) as usize;
+                if filled + take > buffer.len() {
+                    break;
+                }
+                let at = u64::from(sector) * mini_size + within as u64;
+                let normal_index = at / sector_size_u64;
+                let normal_offset = (at % sector_size_u64) as usize;
+                if normal_offset + take > self.sector_size {
+                    return Err(damaged("a mini sector crosses a normal sector boundary"));
+                }
+                let normal = *self
+                    .mini_stream_sectors
+                    .get(normal_index as usize)
+                    .ok_or_else(|| damaged("a mini sector lies outside the root mini stream"))?;
+                let this_at = (u64::from(normal) + 1) * sector_size_u64 + normal_offset as u64;
+                if let Some(start) = file_at {
+                    if this_at != start + filled as u64 {
+                        break;
+                    }
+                } else {
+                    file_at = Some(this_at);
+                }
+                filled += take;
+                remaining -= take as u64;
+                within = 0;
+                if remaining == 0 || filled == buffer.len() {
+                    break;
+                }
                 let next = self
                     .mini_fat
                     .get(sector as usize)
@@ -340,25 +429,16 @@ impl Compound {
                     return Err(damaged("a mini stream's chain ends before its recorded size"));
                 }
                 sector = next;
+                traversed += 1;
+                if traversed > mini_fat_len {
+                    return Err(damaged("a mini FAT chain loops"));
+                }
             }
+            let start = file_at.ok_or_else(|| damaged("a mini sector lies outside the root mini stream"))?;
+            read_at(&mut self.file, start, &mut buffer[..filled])?;
+            out.write_all(&buffer[..filled])?;
         }
         Ok(())
-    }
-
-    fn read_mini_bytes(&mut self, mini_sector: u32, within: usize, out: &mut [u8]) -> Result<()> {
-        let at = u64::from(mini_sector) * MINI_SECTOR as u64 + within as u64;
-        let sector_size = self.sector_size as u64;
-        let normal_index = at / sector_size;
-        let normal_offset = (at % sector_size) as usize;
-        if normal_offset + out.len() > self.sector_size {
-            return Err(damaged("a mini sector crosses a normal sector boundary"));
-        }
-        let normal = *self
-            .mini_stream_sectors
-            .get(normal_index as usize)
-            .ok_or_else(|| damaged("a mini sector lies outside the root mini stream"))?;
-        let file_at = (u64::from(normal) + 1) * sector_size + normal_offset as u64;
-        read_at(&mut self.file, file_at, out)
     }
 }
 
@@ -464,12 +544,19 @@ fn read_fat(file: &mut File, header: &Header, data_sectors: u64) -> Result<Vec<u
         .checked_mul(entries_per_sector)
         .ok_or_else(|| damaged("the FAT is far too large"))?;
     let mut fat = Vec::with_capacity(capacity);
-    for sector in fat_sectors {
-        read_sector(file, sector, header.sector_size, &mut sector_bytes)?;
-        for entry in 0..entries_per_sector {
-            fat.push(le32(&sector_bytes, entry * 4));
-        }
-    }
+    let mut sector_bytes = Vec::new();
+    read_chain_runs(
+        file,
+        &fat_sectors,
+        header.sector_size,
+        &mut sector_bytes,
+        |bytes| {
+            for chunk in bytes.chunks_exact(4) {
+                fat.push(le32(chunk, 0));
+            }
+            Ok(())
+        },
+    )?;
     Ok(fat)
 }
 
@@ -499,13 +586,19 @@ fn read_minifat(file: &mut File, header: &Header, fat: &[u32], data_sectors: u64
         .checked_mul(entries_per_sector)
         .ok_or_else(|| damaged("the mini FAT is far too large"))?;
     let mut mini_fat = Vec::with_capacity(capacity);
-    let mut sector_bytes = vec![0u8; header.sector_size];
-    for &sector in &chain[..sectors] {
-        read_sector(file, sector, header.sector_size, &mut sector_bytes)?;
-        for entry in 0..entries_per_sector {
-            mini_fat.push(le32(&sector_bytes, entry * 4));
-        }
-    }
+    let mut sector_bytes = Vec::new();
+    read_chain_runs(
+        file,
+        &chain[..sectors],
+        header.sector_size,
+        &mut sector_bytes,
+        |bytes| {
+            for chunk in bytes.chunks_exact(4) {
+                mini_fat.push(le32(chunk, 0));
+            }
+            Ok(())
+        },
+    )?;
     Ok(mini_fat)
 }
 
@@ -518,13 +611,19 @@ fn read_directory(
 ) -> Result<Vec<DirectoryEntry>> {
     let chain = chain_sectors(fat, header.first_directory_sector, data_sectors)?;
     let mut entries = Vec::new();
-    let mut sector_bytes = vec![0u8; header.sector_size];
-    for &sector in &chain {
-        read_sector(file, sector, header.sector_size, &mut sector_bytes)?;
-        for chunk in sector_bytes.chunks_exact(128) {
-            entries.push(parse_directory_entry(chunk, header.major)?);
-        }
-    }
+    let mut sector_bytes = Vec::new();
+    read_chain_runs(
+        file,
+        &chain,
+        header.sector_size,
+        &mut sector_bytes,
+        |bytes| {
+            for chunk in bytes.chunks_exact(128) {
+                entries.push(parse_directory_entry(chunk, header.major)?);
+            }
+            Ok(())
+        },
+    )?;
     let root = entries
         .first()
         .ok_or_else(|| damaged("the compound document has an empty directory"))?;
@@ -907,6 +1006,42 @@ fn filetime(value: u64) -> Option<i64> {
 fn read_sector(file: &mut File, sector: u32, sector_size: usize, buffer: &mut [u8]) -> Result<()> {
     let at = (u64::from(sector) + 1) * sector_size as u64;
     read_at(file, at, buffer)
+}
+
+/// Reads sectors from a chain, coalescing physically contiguous ones into one seek and one read.
+fn read_chain_runs(
+    file: &mut File,
+    sectors: &[u32],
+    sector_size: usize,
+    scratch: &mut Vec<u8>,
+    mut visit: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<()> {
+    if sectors.is_empty() {
+        return Ok(());
+    }
+    let run_sectors = (128 * 1024 / sector_size).max(1);
+    let capacity = run_sectors * sector_size;
+    if scratch.len() < capacity {
+        scratch.resize(capacity, 0);
+    }
+    let mut index = 0usize;
+    while index < sectors.len() {
+        let first = sectors[index];
+        let start = index;
+        index += 1;
+        while index < sectors.len()
+            && index - start < run_sectors
+            && sectors[index] == sectors[index - 1].wrapping_add(1)
+        {
+            index += 1;
+        }
+        let count = index - start;
+        let bytes = count * sector_size;
+        let at = (u64::from(first) + 1) * sector_size as u64;
+        read_at(file, at, &mut scratch[..bytes])?;
+        visit(&scratch[..bytes])?;
+    }
+    Ok(())
 }
 
 /// Reads exactly `bytes.len()` bytes at `offset`, calling a file that ends early damaged.

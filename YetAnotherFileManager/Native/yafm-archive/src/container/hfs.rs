@@ -1437,6 +1437,8 @@ impl DecmpfsContent {
         &self,
         image: &mut Image,
         volume: &Volume,
+        member: usize,
+        cache: &mut Option<DecodedChunkCache>,
         start: u64,
         end: u64,
         out: &mut dyn Write,
@@ -1484,7 +1486,17 @@ impl DecmpfsContent {
                     image: &mut *image,
                     volume,
                 };
-                copy_resource_chunks(*codec, &mut source, blocks, self.size, start, end, out)
+                copy_resource_chunks(
+                    *codec,
+                    &mut source,
+                    blocks,
+                    self.size,
+                    start,
+                    end,
+                    member,
+                    cache,
+                    out,
+                )
             }
         }
     }
@@ -1536,23 +1548,73 @@ fn copy_zlib_window(
 }
 
 pub(crate) fn decode_zlib_exact(input: &[u8], expected: usize) -> Result<Vec<u8>> {
-    let mut decoder = ZlibDecoder::new(input);
-    let mut decoded = Vec::with_capacity(expected);
-    {
-        let mut limited = (&mut decoder).take(expected as u64 + 1);
-        limited
-            .read_to_end(&mut decoded)
+    let mut decoded = Vec::new();
+    decode_zlib_exact_into(input, expected, &mut decoded)?;
+    Ok(decoded)
+}
+
+fn decode_zlib_exact_into(input: &[u8], expected: usize, decoded: &mut Vec<u8>) -> Result<()> {
+    let mut state = flate2::Decompress::new(true);
+    decode_zlib_exact_into_with(input, expected, decoded, &mut state)
+}
+
+fn decode_zlib_exact_into_with(
+    input: &[u8],
+    expected: usize,
+    decoded: &mut Vec<u8>,
+    state: &mut flate2::Decompress,
+) -> Result<()> {
+    decoded.clear();
+    decoded.reserve(expected);
+    state.reset(true);
+    let mut buffer = [0u8; 32 * 1024];
+    let mut consumed = 0usize;
+    loop {
+        let before_in = state.total_in();
+        let before_out = state.total_out();
+        let status = state
+            .decompress(
+                &input[consumed..],
+                &mut buffer,
+                flate2::FlushDecompress::None,
+            )
             .map_err(|error| damaged(format!("decmpfs zlib data is invalid: {error}")))?;
+        let used = (state.total_in() - before_in) as usize;
+        let produced = (state.total_out() - before_out) as usize;
+        consumed = consumed
+            .checked_add(used)
+            .ok_or_else(|| damaged("decmpfs zlib data is invalid: input overflows"))?;
+        if decoded.len().saturating_add(produced) > expected {
+            return Err(damaged(
+                "decmpfs zlib data does not expand to its declared size",
+            ));
+        }
+        decoded.extend_from_slice(&buffer[..produced]);
+        match status {
+            flate2::Status::StreamEnd => break,
+            flate2::Status::Ok | flate2::Status::BufError => {
+                if used == 0 && produced == 0 {
+                    return Err(damaged(format!(
+                        "decmpfs zlib data is invalid: {}",
+                        if consumed >= input.len() {
+                            "unexpected end of stream"
+                        } else {
+                            "stream makes no progress"
+                        }
+                    )));
+                }
+            }
+        }
     }
     if decoded.len() != expected {
         return Err(damaged(
             "decmpfs zlib data does not expand to its declared size",
         ));
     }
-    if decoder.total_in() != input.len() as u64 {
+    if state.total_in() != input.len() as u64 {
         return Err(damaged("decmpfs zlib data has trailing bytes"));
     }
-    Ok(decoded)
+    Ok(())
 }
 
 /// A random-access byte source for compressed payloads and resource forks.
@@ -1647,8 +1709,15 @@ fn lzvn_kind(opc: u8) -> Option<LzvnKind> {
 /// Decodes one raw LZVN stream, requiring `expected` output bytes, an end marker and no trailing
 /// input bytes.
 pub(crate) fn decode_lzvn_exact(input: &[u8], expected: usize) -> Result<Vec<u8>> {
-    let mut src = 0usize;
     let mut dst = Vec::new();
+    decode_lzvn_exact_into(input, expected, &mut dst)?;
+    Ok(dst)
+}
+
+fn decode_lzvn_exact_into(input: &[u8], expected: usize, dst: &mut Vec<u8>) -> Result<()> {
+    let mut src = 0usize;
+    dst.clear();
+    dst.reserve(expected);
     let mut distance = 0usize;
     let mut ended = false;
     while !ended {
@@ -1794,7 +1863,7 @@ pub(crate) fn decode_lzvn_exact(input: &[u8], expected: usize) -> Result<Vec<u8>
     if src != input.len() {
         return Err(damaged("an LZVN stream has trailing bytes"));
     }
-    Ok(dst)
+    Ok(())
 }
 
 const LZFSE_ENDOFSTREAM: u32 = 0x2478_7662;
@@ -2417,6 +2486,13 @@ fn decode_lzfse_compressed_block(
 /// input bytes.
 pub(crate) fn decode_lzfse_exact(input: &[u8], expected: usize) -> Result<Vec<u8>> {
     let mut out = Vec::new();
+    decode_lzfse_exact_into(input, expected, &mut out)?;
+    Ok(out)
+}
+
+fn decode_lzfse_exact_into(input: &[u8], expected: usize, mut out: &mut Vec<u8>) -> Result<()> {
+    out.clear();
+    out.reserve(expected);
     let mut pos = 0usize;
     let mut ended = false;
     while pos < input.len() {
@@ -2471,7 +2547,7 @@ pub(crate) fn decode_lzfse_exact(input: &[u8], expected: usize) -> Result<Vec<u8
             "an LZFSE stream does not expand to its declared size",
         ));
     }
-    Ok(out)
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2636,6 +2712,13 @@ pub(crate) fn parse_absolute_resource_blocks_source(
     Ok(blocks)
 }
 
+/// The last decoded resource-fork chunk for one member, reused by repeated range reads.
+pub(crate) struct DecodedChunkCache {
+    member: usize,
+    chunk_index: u64,
+    data: Vec<u8>,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn copy_resource_chunks(
     codec: ResourceCodec,
@@ -2644,6 +2727,8 @@ pub(crate) fn copy_resource_chunks(
     size: u64,
     start: u64,
     end: u64,
+    member: usize,
+    cache: &mut Option<DecodedChunkCache>,
     out: &mut dyn Write,
 ) -> Result<()> {
     if start >= end {
@@ -2657,6 +2742,8 @@ pub(crate) fn copy_resource_chunks(
         ResourceCodec::Lzvn | ResourceCodec::Lzfse => DECMPFS_MAX_CODEC_INPUT,
     };
     let mut position = start;
+    let mut compressed = Vec::new();
+    let mut zlib_state = None;
     while position < end {
         let chunk_index = position / DECMPFS_CHUNK_SIZE;
         let chunk_start = chunk_index
@@ -2678,67 +2765,80 @@ pub(crate) fn copy_resource_chunks(
         if length_usize == 0 || length_usize > max_input {
             return Err(damaged("a decmpfs resource block has an invalid length"));
         }
-        let mut compressed = vec![0u8; length_usize];
+        let from = usize::try_from(position - chunk_start)
+            .map_err(|_| damaged("a decmpfs chunk offset overflows"))?;
+        let to = usize::try_from(intersection_end - chunk_start)
+            .map_err(|_| damaged("a decmpfs chunk offset overflows"))?;
+
+        if cache.as_ref().is_some_and(|cached| {
+            cached.member == member && cached.chunk_index == chunk_index
+        }) {
+            let decoded = &cache.as_ref().expect("the chunk cache was just checked").data;
+            let slice = decoded
+                .get(from..to)
+                .ok_or_else(|| damaged("a decmpfs block is shorter than its chunk"))?;
+            out.write_all(slice)?;
+            position = intersection_end;
+            continue;
+        }
+
+        if compressed.len() != length_usize {
+            compressed.resize(length_usize, 0);
+        }
         source.read_at(offset, &mut compressed)?;
-        let decoded = match codec {
-            ResourceCodec::Zlib => {
-                if compressed[0] & 0x0F == 0x0F {
-                    if length_usize != 1 + chunk_len {
-                        return Err(damaged(
-                            "a decmpfs stored block does not match its chunk size",
-                        ));
-                    }
-                    compressed[1..].to_vec()
-                } else {
-                    decode_zlib_exact(&compressed, chunk_len)?
-                }
-            }
-            ResourceCodec::Lzvn => {
-                if compressed[0] == 0x06 {
-                    if length_usize != 1 + chunk_len {
-                        return Err(damaged(
-                            "a decmpfs stored block does not match its chunk size",
-                        ));
-                    }
-                    compressed[1..].to_vec()
-                } else {
-                    decode_lzvn_exact(&compressed, chunk_len)?
-                }
-            }
-            ResourceCodec::Lzfse => {
-                if compressed[0] == 0xFF {
-                    if length_usize != 1 + chunk_len {
-                        return Err(damaged(
-                            "a decmpfs stored block does not match its chunk size",
-                        ));
-                    }
-                    compressed[1..].to_vec()
-                } else {
-                    decode_lzfse_exact(&compressed, chunk_len)?
-                }
-            }
+        let stored = match codec {
+            ResourceCodec::Zlib => compressed[0] & 0x0F == 0x0F,
+            ResourceCodec::Lzvn => compressed[0] == 0x06,
+            ResourceCodec::Lzfse => compressed[0] == 0xFF,
             ResourceCodec::RawMarked => {
                 if compressed[0] != 0xCC {
                     return Err(damaged(
                         "a decmpfs raw resource chunk is missing its marker",
                     ));
                 }
-                if length_usize != 1 + chunk_len {
-                    return Err(damaged(
-                        "a decmpfs stored block does not match its chunk size",
-                    ));
-                }
-                compressed[1..].to_vec()
+                true
             }
         };
-        let from = usize::try_from(position - chunk_start)
-            .map_err(|_| damaged("a decmpfs chunk offset overflows"))?;
-        let to = usize::try_from(intersection_end - chunk_start)
-            .map_err(|_| damaged("a decmpfs chunk offset overflows"))?;
-        let slice = decoded
-            .get(from..to)
-            .ok_or_else(|| damaged("a decmpfs block is shorter than its chunk"))?;
-        out.write_all(slice)?;
+        if stored {
+            if length_usize != 1 + chunk_len {
+                return Err(damaged(
+                    "a decmpfs stored block does not match its chunk size",
+                ));
+            }
+            let slice = compressed[1..]
+                .get(from..to)
+                .ok_or_else(|| damaged("a decmpfs block is shorter than its chunk"))?;
+            out.write_all(slice)?;
+        } else {
+            let mut decoded = cache.take().map_or_else(Vec::new, |cached| cached.data);
+            match codec {
+                ResourceCodec::Zlib => {
+                    let state = zlib_state
+                        .get_or_insert_with(|| flate2::Decompress::new(true));
+                    decode_zlib_exact_into_with(&compressed, chunk_len, &mut decoded, state)?
+                }
+                ResourceCodec::Lzvn => {
+                    decode_lzvn_exact_into(&compressed, chunk_len, &mut decoded)?
+                }
+                ResourceCodec::Lzfse => {
+                    decode_lzfse_exact_into(&compressed, chunk_len, &mut decoded)?
+                }
+                ResourceCodec::RawMarked => {
+                    return Err(damaged(
+                        "a decmpfs raw resource chunk is missing its marker",
+                    ))
+                }
+            }
+            let slice = decoded
+                .get(from..to)
+                .ok_or_else(|| damaged("a decmpfs block is shorter than its chunk"))?;
+            out.write_all(slice)?;
+            *cache = Some(DecodedChunkCache {
+                member,
+                chunk_index,
+                data: decoded,
+            });
+        }
         position = intersection_end;
     }
     Ok(())
@@ -4108,6 +4208,7 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
             volume,
             entries,
             members,
+            decmpfs_cache: None,
         }));
     }
     if &header[0..2] != b"BD" {
@@ -4140,6 +4241,7 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
             volume,
             entries,
             members,
+            decmpfs_cache: None,
         }));
     }
 
@@ -4149,6 +4251,7 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
         volume,
         entries,
         members,
+        decmpfs_cache: None,
     }))
 }
 
@@ -4158,6 +4261,7 @@ struct Hfs {
     volume: Volume,
     entries: Vec<Entry>,
     members: Vec<Member>,
+    decmpfs_cache: Option<DecodedChunkCache>,
 }
 
 impl Hfs {
@@ -4167,6 +4271,7 @@ impl Hfs {
             volume,
             entries,
             members,
+            decmpfs_cache,
         } = self;
         let entry = entries
             .get(index)
@@ -4190,7 +4295,7 @@ impl Hfs {
             Content::Fork(fork) => fork.copy_range(image, volume, start, end, out),
             Content::Blob(data) => data.copy_range(image, volume, start, end, out),
             Content::Decmpfs(decmpfs) => {
-                decmpfs.copy_range(image, volume, start, end, out)
+                decmpfs.copy_range(image, volume, index, decmpfs_cache, start, end, out)
             }
         }
     }
@@ -4217,5 +4322,37 @@ impl Archive for Hfs {
         out: &mut dyn Write,
     ) -> Result<()> {
         self.copy(index, offset, len as u64, out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::write::ZlibEncoder;
+    use flate2::Compression;
+
+    fn zlib(data: &[u8]) -> Vec<u8> {
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn reusable_zlib_state_decodes_and_validates_sizes() {
+        let input = zlib(b"hello reusable zlib state");
+        let mut decoded = Vec::new();
+        let mut state = flate2::Decompress::new(true);
+        decode_zlib_exact_into_with(&input, 25, &mut decoded, &mut state).unwrap();
+        assert_eq!(decoded.as_slice(), b"hello reusable zlib state");
+
+        assert!(decode_zlib_exact_into_with(&input, 24, &mut decoded, &mut state).is_err());
+        assert!(decode_zlib_exact_into_with(&input, 26, &mut decoded, &mut state).is_err());
+
+        let mut trailing = input.clone();
+        trailing.push(0);
+        assert!(decode_zlib_exact_into_with(&trailing, 25, &mut decoded, &mut state).is_err());
+
+        let truncated = &input[..input.len() - 1];
+        assert!(decode_zlib_exact_into_with(truncated, 25, &mut decoded, &mut state).is_err());
     }
 }

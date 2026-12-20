@@ -238,6 +238,9 @@ pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {
         entries: Vec::new(),
         members: Vec::new(),
         resources: HashMap::new(),
+        compressed_scratch: Vec::new(),
+        decoded_scratch: Vec::new(),
+        raw_scratch: Vec::new(),
     };
 
     let table = wim.unpack(&header.table, METADATA_LIMIT)?;
@@ -298,6 +301,9 @@ struct Wim {
     entries: Vec<Entry>,
     members: Vec<Member>,
     resources: HashMap<[u8; 20], Resource>,
+    compressed_scratch: Vec<u8>,
+    decoded_scratch: Vec<u8>,
+    raw_scratch: Vec<u8>,
 }
 
 impl Archive for Wim {
@@ -468,7 +474,12 @@ impl Wim {
             Ok(value)
         };
 
-        let mut decoded = Vec::new();
+        let mut cursor = None;
+        let file = &mut self.file;
+        let length = self.length;
+        let compressed = &mut self.compressed_scratch;
+        let decoded = &mut self.decoded_scratch;
+        let codec = self.codec;
         for index in first..=last {
             let begin = if index == 0 { 0 } else { end_of(index - 1)? };
             let end = end_of(index)?;
@@ -489,27 +500,23 @@ impl Wim {
                 continue;
             }
 
-            let mut compressed = vec![0u8; packed_size];
-            read_exact_at(
-                &mut self.file,
+            compressed.resize(packed_size, 0);
+            read_exact_at_cached(
+                file,
                 resource.offset + table + begin,
-                &mut compressed,
-                self.length,
+                &mut compressed[..packed_size],
+                length,
+                &mut cursor,
             )?;
 
             let piece: &[u8] = if packed_size == unpacked {
                 // A chunk that did not shrink is stored rather than compressed.
                 &compressed[from_chunk..to_chunk]
             } else {
-                if decoded.len() < unpacked {
+                if decoded.len() < chunk as usize {
                     decoded.resize(chunk as usize, 0);
                 }
-                decode(
-                    self.codec,
-                    &compressed,
-                    &mut decoded[..unpacked],
-                    chunk as usize,
-                )?;
+                decode(codec, compressed.as_slice(), &mut decoded[..unpacked], chunk as usize)?;
                 &decoded[from_chunk..to_chunk]
             };
             if let Some(digest) = digest.as_mut() {
@@ -528,12 +535,16 @@ impl Wim {
         digest: &mut Option<&mut Sha1>,
         out: &mut dyn Write,
     ) -> Result<()> {
-        self.file.seek(SeekFrom::Start(offset))?;
-        let mut buffer = vec![0u8; 64 << 10];
+        let file = &mut self.file;
+        let buffer = &mut self.raw_scratch;
+        if buffer.len() < 64 << 10 {
+            buffer.resize(64 << 10, 0);
+        }
+        file.seek(SeekFrom::Start(offset))?;
         let mut remaining = len;
         while remaining > 0 {
             let take = remaining.min(buffer.len() as u64) as usize;
-            let read = self.file.read(&mut buffer[..take])?;
+            let read = file.read(&mut buffer[..take])?;
             if read == 0 {
                 return Err(Error::Damaged(
                     "the WIM ends before the stream it describes".to_string(),
@@ -868,6 +879,18 @@ fn u64_at(bytes: &[u8], offset: usize) -> u64 {
 
 /// Reads `bytes.len()` bytes at `offset`, calling a file that ends early damaged.
 fn read_exact_at(file: &mut File, offset: u64, bytes: &mut [u8], length: u64) -> Result<()> {
+    let mut cursor = None;
+    read_exact_at_cached(file, offset, bytes, length, &mut cursor)
+}
+
+/// Reads `bytes.len()` bytes at `offset`, keeping the file cursor across contiguous reads.
+fn read_exact_at_cached(
+    file: &mut File,
+    offset: u64,
+    bytes: &mut [u8],
+    length: u64,
+    cursor: &mut Option<u64>,
+) -> Result<()> {
     if bytes.is_empty() {
         return Ok(());
     }
@@ -880,11 +903,21 @@ fn read_exact_at(file: &mut File, offset: u64, bytes: &mut [u8], length: u64) ->
             "the WIM ends before the stream it describes".to_string(),
         ));
     }
-    file.seek(SeekFrom::Start(offset))?;
-    file.read_exact(bytes).map_err(|error| match error.kind() {
+    if *cursor != Some(offset) {
+        file.seek(SeekFrom::Start(offset))?;
+        *cursor = None;
+    }
+    let result = file.read_exact(bytes).map_err(|error| match error.kind() {
         std::io::ErrorKind::UnexpectedEof => {
             Error::Damaged("the WIM ends before the stream it describes".to_string())
         }
         _ => Error::Io(error),
-    })
+    });
+    match result {
+        Ok(()) => {
+            *cursor = Some(offset + bytes.len() as u64);
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
 }

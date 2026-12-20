@@ -147,6 +147,9 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
         file: walker.file,
         entries: walker.entries,
         members: walker.members,
+        raw: Vec::new(),
+        page: Vec::new(),
+        inflate: flate2::Decompress::new(true),
     }))
 }
 
@@ -360,6 +363,12 @@ struct Cramfs {
     file: File,
     entries: Vec<Entry>,
     members: Vec<Member>,
+    /// Reused input buffer for one compressed page.
+    raw: Vec<u8>,
+    /// Reused decoded output buffer for one page.
+    page: Vec<u8>,
+    /// Reused zlib state, reset for every page.
+    inflate: flate2::Decompress,
 }
 
 impl Archive for Cramfs {
@@ -389,8 +398,15 @@ impl Archive for Cramfs {
 impl Cramfs {
     /// Streams a slice of one member. Only the pages the slice touches are read and inflated.
     fn copy(&mut self, index: usize, skip: u64, limit: u64, out: &mut dyn Write) -> Result<()> {
-        let member = self
-            .members
+        let Cramfs {
+            file,
+            members,
+            raw,
+            page,
+            inflate,
+            ..
+        } = self;
+        let member = members
             .get(index)
             .ok_or_else(|| Error::Damaged(format!("there is no member {index}")))?;
         let size = u64::from(member.size);
@@ -399,7 +415,11 @@ impl Cramfs {
         }
         let end = skip.saturating_add(limit).min(size);
 
-        for (number, block) in member.blocks.iter().enumerate() {
+        // Pages are a fixed size, so the first page a range touches is known without scanning
+        // every pointer before it.
+        let first = (skip / PAGE) as usize;
+        for (offset, block) in member.blocks.get(first..).unwrap_or(&[]).iter().enumerate() {
+            let number = first + offset;
             let base = number as u64 * PAGE;
             let length = (size - base).min(PAGE);
             if base >= end {
@@ -417,12 +437,15 @@ impl Cramfs {
                 continue;
             }
 
-            let mut raw = vec![0u8; block.stored as usize];
-            read_exact_at(&mut self.file, block.start, &mut raw)?;
+            raw.clear();
+            raw.resize(block.stored as usize, 0);
+            read_exact_at(file, block.start, raw)?;
+
             let page = if block.stored_raw {
-                raw
+                raw.as_slice()
             } else {
-                inflate(&raw, PAGE as usize)?
+                inflate_page(inflate, raw, PAGE as usize, page)?;
+                page.as_slice()
             };
 
             let start = below as usize;
@@ -438,17 +461,65 @@ impl Cramfs {
     }
 }
 
-/// Inflates one page, with a bound so a corrupt stream cannot expand without end.
-fn inflate(stored: &[u8], limit: usize) -> Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(limit);
-    let mut reader = flate2::read::ZlibDecoder::new(stored).take(limit as u64 + 1);
-    reader.read_to_end(&mut out)?;
-    if out.len() > limit {
-        return Err(Error::Damaged(
-            "a compressed page expands past the page it belongs to".to_string(),
-        ));
+/// Inflates one page into `out`, reusing the decoder state and buffers, with a bound so a corrupt
+/// stream cannot expand without end.
+fn inflate_page(
+    state: &mut flate2::Decompress,
+    stored: &[u8],
+    limit: usize,
+    out: &mut Vec<u8>,
+) -> Result<()> {
+    state.reset(true);
+    let capacity = limit + 1;
+    out.clear();
+    out.resize(capacity, 0);
+    let mut consumed = 0usize;
+    let mut written = 0usize;
+
+    loop {
+        let before_in = state.total_in();
+        let before_out = state.total_out();
+        let status = state
+            .decompress(
+                &stored[consumed..],
+                &mut out[written..capacity],
+                flate2::FlushDecompress::None,
+            )
+            .map_err(|error| {
+                Error::Io(std::io::Error::other(format!(
+                    "invalid zlib page: {error}"
+                )))
+            })?;
+        let used = (state.total_in() - before_in) as usize;
+        let produced = (state.total_out() - before_out) as usize;
+        consumed += used;
+        written += produced;
+
+        if written > limit {
+            return Err(Error::Damaged(
+                "a compressed page expands past the page it belongs to".to_string(),
+            ));
+        }
+        match status {
+            flate2::Status::StreamEnd => {
+                out.truncate(written);
+                return Ok(());
+            }
+            flate2::Status::Ok | flate2::Status::BufError => {
+                if used == 0 && produced == 0 {
+                    let message = if consumed >= stored.len() {
+                        "a compressed page ends before its stream is complete"
+                    } else {
+                        "a compressed page makes no progress"
+                    };
+                    return Err(Error::Io(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        message,
+                    )));
+                }
+            }
+        }
     }
-    Ok(out)
 }
 
 /// The name up to its first zero byte; the rest of the word is padding.

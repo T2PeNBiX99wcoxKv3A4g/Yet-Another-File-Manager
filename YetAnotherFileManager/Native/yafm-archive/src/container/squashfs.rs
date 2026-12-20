@@ -210,6 +210,9 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
         indexes,
         entries: walker.entries,
         bodies: walker.bodies,
+        fragments: walker.fragments,
+        fragment_cache: FragmentCache::new(),
+        scratch: Scratch::new(),
     }))
 }
 
@@ -260,6 +263,27 @@ struct FileData {
     offset: u32,
     /// One size word per block, in order; zero is a sparse block.
     blocks: Vec<u32>,
+    /// The stored-byte offset of each block from `start`, for direct range seeking.
+    offsets: Vec<u64>,
+}
+
+impl FileData {
+    fn new(start: u64, size: u64, fragment: u32, offset: u32, blocks: Vec<u32>) -> FileData {
+        let mut offsets = Vec::with_capacity(blocks.len());
+        let mut at = 0u64;
+        for block in &blocks {
+            offsets.push(at);
+            at += u64::from(block & BLOCK_MASK);
+        }
+        FileData {
+            start,
+            size,
+            fragment,
+            offset,
+            blocks,
+            offsets,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -497,13 +521,7 @@ fn parse_inode(
             let offset = meta.u32(file)?;
             let size = u64::from(meta.u32(file)?);
             let blocks = block_list(file, meta, size, fragment, superblock.block_size)?;
-            Body::File(FileData {
-                start,
-                size,
-                fragment,
-                offset,
-                blocks,
-            })
+            Body::File(FileData::new(start, size, fragment, offset, blocks))
         }
         // Extended file.
         9 => {
@@ -515,13 +533,7 @@ fn parse_inode(
             let offset = meta.u32(file)?;
             let _xattr = meta.u32(file)?;
             let blocks = block_list(file, meta, size, fragment, superblock.block_size)?;
-            Body::File(FileData {
-                start,
-                size,
-                fragment,
-                offset,
-                blocks,
-            })
+            Body::File(FileData::new(start, size, fragment, offset, blocks))
         }
         // Basic and extended symbolic link: the target sits in the inode, and the extended form adds
         // an xattr number after it that listing does not need.
@@ -650,6 +662,10 @@ struct Meta {
     next: u64,
     data: Vec<u8>,
     offset: usize,
+    /// Reused buffer for the compressed bytes of one metadata block.
+    raw: Vec<u8>,
+    /// Reused zlib state for metadata blocks.
+    inflate: flate2::Decompress,
 }
 
 impl Meta {
@@ -662,6 +678,8 @@ impl Meta {
             next: 0,
             data: Vec::new(),
             offset: 0,
+            raw: Vec::new(),
+            inflate: flate2::Decompress::new(true),
         }
     }
 
@@ -704,13 +722,22 @@ impl Meta {
             ));
         }
 
-        let mut raw = vec![0u8; size];
-        read_exact_at(file, self.block + 2, &mut raw)?;
-        self.data = if word & STORED_METADATA != 0 {
-            raw
+        self.raw.clear();
+        self.raw.resize(size, 0);
+        read_exact_at(file, self.block + 2, &mut self.raw)?;
+        if word & STORED_METADATA != 0 {
+            // Move the stored bytes into `data` and keep the previous buffer as scratch.
+            std::mem::swap(&mut self.data, &mut self.raw);
+            self.raw.clear();
         } else {
-            decompress(self.codec, &raw, METADATA)?
-        };
+            decompress(
+                self.codec,
+                &mut self.raw,
+                METADATA,
+                &mut self.data,
+                &mut self.inflate,
+            )?;
+        }
         self.next = self.block + 2 + size as u64;
         self.loaded = Some(self.block);
         Ok(())
@@ -797,21 +824,79 @@ fn fragment_entry(
 }
 
 /// Delegates a block to the codec that built it, with a hard bound on how much it may expand to.
-fn decompress(codec: Codec, stored: &[u8], limit: usize) -> Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(limit.min(METADATA));
-
+/// The output buffer is reused; `stored` is consumed for codecs that need an owned reader, while
+/// zlib decodes straight from the slice and keeps its buffer for the next block.
+fn decompress(
+    codec: Codec,
+    stored: &mut Vec<u8>,
+    limit: usize,
+    out: &mut Vec<u8>,
+    inflate: &mut flate2::Decompress,
+) -> Result<()> {
     match codec {
-        // The `gzip` id is a zlib stream, so it gets flate2's zlib reader rather than the raw
-        // deflate decoder the codec module exposes.
+        // The `gzip` id is a zlib stream, so it is inflated with flate2's zlib state rather than
+        // the raw deflate decoder the codec module exposes.
         Codec::Zlib => {
-            let mut reader = flate2::read::ZlibDecoder::new(stored).take(limit as u64 + 1);
-            reader.read_to_end(&mut out)?;
+            inflate.reset(true);
+            let capacity = limit + 1;
+            out.clear();
+            out.resize(capacity, 0);
+            let input = stored.as_slice();
+            let mut consumed = 0usize;
+            let mut written = 0usize;
+
+            loop {
+                let before_in = inflate.total_in();
+                let before_out = inflate.total_out();
+                let status = inflate
+                    .decompress(
+                        &input[consumed..],
+                        &mut out[written..capacity],
+                        flate2::FlushDecompress::None,
+                    )
+                    .map_err(|error| {
+                        Error::Io(std::io::Error::other(format!(
+                            "invalid zlib block: {error}"
+                        )))
+                    })?;
+                let used = (inflate.total_in() - before_in) as usize;
+                let produced = (inflate.total_out() - before_out) as usize;
+                consumed += used;
+                written += produced;
+
+                if written > limit {
+                    return Err(Error::Damaged(
+                        "a compressed block expands past the size it was bounded to".to_string(),
+                    ));
+                }
+                match status {
+                    flate2::Status::StreamEnd => {
+                        out.truncate(written);
+                        return Ok(());
+                    }
+                    flate2::Status::Ok | flate2::Status::BufError => {
+                        if used == 0 && produced == 0 {
+                            let message = if consumed >= input.len() {
+                                "a compressed block ends before its stream is complete"
+                            } else {
+                                "a compressed block makes no progress"
+                            };
+                            return Err(Error::Io(std::io::Error::new(
+                                std::io::ErrorKind::UnexpectedEof,
+                                message,
+                            )));
+                        }
+                    }
+                }
+            }
         }
         other => {
-            let input = std::io::Cursor::new(stored.to_vec());
+            out.clear();
+            out.reserve(limit.min(METADATA));
+            let input = std::io::Cursor::new(std::mem::take(stored));
             let mut reader = crate::codec::decoder(other.method(), Box::new(input), None)?
                 .take(limit as u64 + 1);
-            reader.read_to_end(&mut out)?;
+            reader.read_to_end(out)?;
         }
     }
 
@@ -820,7 +905,80 @@ fn decompress(codec: Codec, stored: &[u8], limit: usize) -> Result<Vec<u8>> {
             "a compressed block expands past the size it was bounded to".to_string(),
         ));
     }
-    Ok(out)
+    Ok(())
+}
+
+/// How many decoded fragment blocks the reader keeps at once.
+const FRAGMENT_CACHE_LIMIT: usize = 4;
+
+/// A small LRU of decoded fragment blocks, so sibling files sharing a fragment do not decompress
+/// the same block over and over.
+struct FragmentCache {
+    entries: Vec<(u32, Vec<u8>)>,
+}
+
+impl FragmentCache {
+    fn new() -> FragmentCache {
+        FragmentCache {
+            entries: Vec::new(),
+        }
+    }
+
+    /// Looks up a fragment, making it the most recently used one.
+    fn touch(&mut self, index: u32) -> bool {
+        match self.entries.iter().position(|(entry, _)| *entry == index) {
+            Some(at) => {
+                if at + 1 != self.entries.len() {
+                    let entry = self.entries.remove(at);
+                    self.entries.push(entry);
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn get(&self, index: u32) -> Option<&[u8]> {
+        self.entries
+            .iter()
+            .find(|(entry, _)| *entry == index)
+            .map(|(_, bytes)| bytes.as_slice())
+    }
+
+    /// Takes a buffer for a new fragment, reusing the least recently used one once full.
+    fn take_slot(&mut self) -> Vec<u8> {
+        if self.entries.len() >= FRAGMENT_CACHE_LIMIT {
+            let (_, mut bytes) = self.entries.remove(0);
+            bytes.clear();
+            bytes
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn push(&mut self, index: u32, bytes: Vec<u8>) {
+        if self.entries.len() >= FRAGMENT_CACHE_LIMIT {
+            self.entries.remove(0);
+        }
+        self.entries.push((index, bytes));
+    }
+}
+
+/// Reused scratch buffers for file-block and fragment decompression.
+struct Scratch {
+    raw: Vec<u8>,
+    block: Vec<u8>,
+    inflate: flate2::Decompress,
+}
+
+impl Scratch {
+    fn new() -> Scratch {
+        Scratch {
+            raw: Vec::new(),
+            block: Vec::new(),
+            inflate: flate2::Decompress::new(true),
+        }
+    }
 }
 
 /// The opened image: an index, the file it points into, and the fragment table.
@@ -830,6 +988,12 @@ struct Squashfs {
     indexes: Vec<u64>,
     entries: Vec<Entry>,
     bodies: Vec<Body>,
+    /// A persistent cursor over the fragment table, also used while extracting tails.
+    fragments: Meta,
+    /// A bounded cache of decoded fragment blocks.
+    fragment_cache: FragmentCache,
+    /// Reused buffers and decoder state for file blocks.
+    scratch: Scratch,
 }
 
 impl Archive for Squashfs {
@@ -858,10 +1022,19 @@ impl Archive for Squashfs {
 
 impl Squashfs {
     /// Streams a slice of one member. Blocks are addressed one at a time, so a range costs only the
-    /// blocks it touches — except the fragment tail, which has to be decompressed as a whole.
+    /// blocks it touches — except the fragment tail, which is decompressed as a whole and cached.
     fn copy(&mut self, index: usize, skip: u64, limit: u64, out: &mut dyn Write) -> Result<()> {
-        let body = self
-            .bodies
+        let Squashfs {
+            file,
+            superblock,
+            indexes,
+            bodies,
+            fragments,
+            fragment_cache,
+            scratch,
+            ..
+        } = self;
+        let body = bodies
             .get(index)
             .ok_or_else(|| Error::Damaged(format!("there is no member {index}")))?;
 
@@ -876,103 +1049,192 @@ impl Squashfs {
                 out.write_all(&target[start..end])?;
                 Ok(())
             }
-            Body::File(data) => copy_file(
-                &mut self.file,
-                &self.superblock,
-                &self.indexes,
-                data,
-                skip,
-                limit,
-                out,
-            ),
+            Body::File(data) => {
+                let mut unpack = Unpack {
+                    file,
+                    superblock: &*superblock,
+                    indexes: indexes.as_slice(),
+                    fragments,
+                    cache: fragment_cache,
+                    scratch,
+                };
+                unpack.copy_file(data, skip, limit, out)
+            }
             Body::Directory(_) | Body::Special => Ok(()),
         }
     }
 }
 
-/// Copies the part of a file that falls in `[skip, skip + limit)`.
-fn copy_file(
-    file: &mut File,
-    superblock: &Superblock,
-    indexes: &[u64],
-    data: &FileData,
-    skip: u64,
-    limit: u64,
-    out: &mut dyn Write,
-) -> Result<()> {
-    let size = data.size;
-    if skip >= size {
-        return Ok(());
-    }
-    let end = skip.saturating_add(limit).min(size);
-    let block_size = u64::from(superblock.block_size);
+/// The state extracting a file needs, without borrowing the entry bodies.
+struct Unpack<'a> {
+    file: &'a mut File,
+    superblock: &'a Superblock,
+    indexes: &'a [u64],
+    fragments: &'a mut Meta,
+    cache: &'a mut FragmentCache,
+    scratch: &'a mut Scratch,
+}
 
-    let mut position = 0u64;
-    let mut at = data.start;
-    for block in &data.blocks {
-        if position >= size {
-            break;
-        }
-        let length = block_size.min(size - position);
-
-        if position + length > skip && position < end {
-            let chunk = Chunk {
-                at,
-                stored: block & BLOCK_MASK,
-                uncompressed: block & STORED_BLOCK != 0,
-                length,
-                below: skip.saturating_sub(position),
-                above: (end - position).min(length),
-            };
-            copy_chunk(file, superblock, chunk, out)?;
-        }
-
-        at += u64::from(block & BLOCK_MASK);
-        position += length;
-        if position >= end {
+impl Unpack<'_> {
+    /// Copies the part of a file that falls in `[skip, skip + limit)`.
+    fn copy_file(
+        &mut self,
+        data: &FileData,
+        skip: u64,
+        limit: u64,
+        out: &mut dyn Write,
+    ) -> Result<()> {
+        let size = data.size;
+        if skip >= size {
             return Ok(());
         }
+        let end = skip.saturating_add(limit).min(size);
+        let block_size = u64::from(self.superblock.block_size);
+
+        // Whole blocks are fixed-size, so the first block a range touches is known from the offset.
+        let first = skip / block_size;
+        let block_count = data.blocks.len();
+        let (mut position, mut at, start_index) = if first < block_count as u64 {
+            let start_index = first as usize;
+            (
+                first * block_size,
+                data.start + data.offsets[start_index],
+                start_index,
+            )
+        } else {
+            (
+                (block_count as u64).saturating_mul(block_size).min(size),
+                data.start,
+                block_count,
+            )
+        };
+
+        for block in &data.blocks[start_index..] {
+            if position >= size {
+                break;
+            }
+            let length = block_size.min(size - position);
+
+            if position + length > skip && position < end {
+                let chunk = Chunk {
+                    at,
+                    stored: block & BLOCK_MASK,
+                    uncompressed: block & STORED_BLOCK != 0,
+                    length,
+                    below: skip.saturating_sub(position),
+                    above: (end - position).min(length),
+                };
+                self.copy_chunk(chunk, out)?;
+            }
+
+            at += u64::from(block & BLOCK_MASK);
+            position += length;
+            if position >= end {
+                return Ok(());
+            }
+        }
+
+        // Whatever is left over is the tail that lives in a shared fragment block.
+        let tail = size - position;
+        if tail == 0 || position >= end {
+            return Ok(());
+        }
+        if data.fragment == NO_FRAGMENT {
+            return Err(Error::Damaged(
+                "a file ends before its block table says it does".to_string(),
+            ));
+        }
+
+        let fragment = self.fragment(data.fragment)?;
+        let from = u64::from(data.offset);
+        if from + tail > fragment.len() as u64 {
+            return Err(Error::Damaged(
+                "a fragment block is shorter than the file tail it holds".to_string(),
+            ));
+        }
+        let below = skip.saturating_sub(position);
+        let above = (end - position).min(tail);
+        let start = (from + below) as usize;
+        let stop = (from + above) as usize;
+        out.write_all(&fragment[start..stop])?;
+        Ok(())
     }
 
-    // Whatever is left over is the tail that lives in a shared fragment block.
-    let tail = size - position;
-    if tail == 0 || position >= end {
-        return Ok(());
-    }
-    if data.fragment == NO_FRAGMENT {
-        return Err(Error::Damaged(
-            "a file ends before its block table says it does".to_string(),
-        ));
+    /// Returns a fragment block's decoded bytes, decompressing it into the cache on a miss.
+    fn fragment(&mut self, index: u32) -> Result<&[u8]> {
+        if !self.cache.touch(index) {
+            self.load_fragment(index)?;
+        }
+        self.cache.get(index).ok_or_else(|| {
+            Error::Damaged("a fragment block was not kept in the cache".to_string())
+        })
     }
 
-    let (start, word) = fragment_entry(
-        file,
-        superblock,
-        indexes,
-        &mut Meta::new(superblock.bytes_used, superblock.codec),
-        data.fragment,
-    )?;
+    fn load_fragment(&mut self, index: u32) -> Result<()> {
+        let file = &mut *self.file;
+        let superblock = self.superblock;
+        let indexes = self.indexes;
+        let fragments = &mut *self.fragments;
+        let cache = &mut *self.cache;
+        let scratch = &mut *self.scratch;
 
-    let mut raw = vec![0u8; (word & BLOCK_MASK) as usize];
-    read_exact_at(file, start, &mut raw)?;
-    let fragment = if word & STORED_BLOCK != 0 {
-        raw
-    } else {
-        decompress(superblock.codec, &raw, superblock.block_size as usize)?
-    };
+        let (start, word) = fragment_entry(file, superblock, indexes, fragments, index)?;
+        scratch.raw.clear();
+        scratch.raw.resize((word & BLOCK_MASK) as usize, 0);
+        read_exact_at(file, start, &mut scratch.raw)?;
 
-    let from = u64::from(data.offset);
-    if from + tail > fragment.len() as u64 {
-        return Err(Error::Damaged(
-            "a fragment block is shorter than the file tail it holds".to_string(),
-        ));
+        let mut decoded = cache.take_slot();
+        if word & STORED_BLOCK != 0 {
+            std::mem::swap(&mut decoded, &mut scratch.raw);
+        } else {
+            decompress(
+                superblock.codec,
+                &mut scratch.raw,
+                superblock.block_size as usize,
+                &mut decoded,
+                &mut scratch.inflate,
+            )?;
+        }
+        cache.push(index, decoded);
+        Ok(())
     }
-    let below = skip.saturating_sub(position);
-    let above = (end - position).min(tail);
-    let start = (from + below) as usize;
-    let stop = (from + above) as usize;
-    out.write_all(&fragment[start..stop])?;
-    Ok(())
+
+    /// Writes the wanted slice of one file block.
+    fn copy_chunk(&mut self, chunk: Chunk, out: &mut dyn Write) -> Result<()> {
+        if chunk.stored == 0 {
+            // A sparse block: the table has no bytes for it and the file reads back as zeroes.
+            return write_zeros(out, chunk.above - chunk.below);
+        }
+
+        let file = &mut *self.file;
+        let superblock = self.superblock;
+        let scratch = &mut *self.scratch;
+        scratch.raw.clear();
+        scratch.raw.resize(chunk.stored as usize, 0);
+        read_exact_at(file, chunk.at, &mut scratch.raw)?;
+        let block = if chunk.uncompressed {
+            scratch.raw.as_slice()
+        } else {
+            decompress(
+                superblock.codec,
+                &mut scratch.raw,
+                chunk.length as usize,
+                &mut scratch.block,
+                &mut scratch.inflate,
+            )?;
+            scratch.block.as_slice()
+        };
+
+        let start = chunk.below as usize;
+        let stop = (chunk.above as usize).min(block.len());
+        if start >= stop {
+            return Err(Error::Damaged(
+                "a block decompresses to less than the file needs".to_string(),
+            ));
+        }
+        out.write_all(&block[start..stop])?;
+        Ok(())
+    }
 }
 
 /// One file block and the slice of it a range wants.
@@ -986,37 +1248,6 @@ struct Chunk {
     below: u64,
     /// Where it ends.
     above: u64,
-}
-
-/// Writes the wanted slice of one file block.
-fn copy_chunk(
-    file: &mut File,
-    superblock: &Superblock,
-    chunk: Chunk,
-    out: &mut dyn Write,
-) -> Result<()> {
-    if chunk.stored == 0 {
-        // A sparse block: the table has no bytes for it and the file reads back as zeroes.
-        return write_zeros(out, chunk.above - chunk.below);
-    }
-
-    let mut raw = vec![0u8; chunk.stored as usize];
-    read_exact_at(file, chunk.at, &mut raw)?;
-    let block = if chunk.uncompressed {
-        raw
-    } else {
-        decompress(superblock.codec, &raw, chunk.length as usize)?
-    };
-
-    let start = chunk.below as usize;
-    let stop = (chunk.above as usize).min(block.len());
-    if start >= stop {
-        return Err(Error::Damaged(
-            "a block decompresses to less than the file needs".to_string(),
-        ));
-    }
-    out.write_all(&block[start..stop])?;
-    Ok(())
 }
 
 /// Writes `len` zero bytes without allocating them all.

@@ -1562,11 +1562,20 @@ fn build_stream_content(
     ))
 }
 
+/// The last compressed NTFS unit decoded for a member, reused by repeated range reads.
+struct CompressedUnitCache {
+    member: usize,
+    unit_start: u64,
+    written: usize,
+    data: Vec<u8>,
+}
+
 /// An opened NTFS image: its index and the file its clusters live in.
 struct Ntfs {
     fs: Fs,
     entries: Vec<Entry>,
     members: Vec<Member>,
+    unit_cache: Option<CompressedUnitCache>,
 }
 
 impl Archive for Ntfs {
@@ -1599,6 +1608,7 @@ impl Ntfs {
             fs,
             entries,
             members,
+            unit_cache,
         } = self;
         let entry = entries
             .get(index)
@@ -1646,8 +1656,10 @@ impl Ntfs {
                         geo.cluster_size,
                         *compression_unit,
                         *initialized_size,
+                        index,
                         start,
                         end,
+                        unit_cache,
                         out,
                     )
                 } else {
@@ -1816,8 +1828,10 @@ fn copy_compressed(
     cluster_size: u64,
     compression_unit: u16,
     initialized_size: u64,
+    member_index: usize,
     start: u64,
     end: u64,
+    cache: &mut Option<CompressedUnitCache>,
     out: &mut dyn Write,
 ) -> Result<()> {
     let unit_clusters = 1u64
@@ -1836,6 +1850,7 @@ fn copy_compressed(
 
     let mut position = start;
     let mut unit_index = start / unit_bytes;
+    let mut input = Vec::new();
     while position < end {
         let unit_start = unit_index
             .checked_mul(unit_bytes)
@@ -1889,27 +1904,7 @@ fn copy_compressed(
                         let physical = lcn
                             .checked_mul(cluster_size)
                             .ok_or_else(|| damaged("a compressed unit offset overflows"))?;
-                        let mut input = vec![0u8; compressed_len];
-                        read_physical(
-                            file,
-                            image_length,
-                            geo.volume_bytes,
-                            physical,
-                            &mut input,
-                        )?;
-                        let mut decoded = vec![0u8; unit_bytes_usize];
-                        let (written, _) = decompress_storage_unit(&input, &mut decoded)
-                            .map_err(|error| {
-                                damaged(format!(
-                                    "compressed NTFS data is invalid: {error:?}"
-                                ))
-                            })?;
                         let required = initialized_size.saturating_sub(unit_start).min(unit_bytes);
-                        if (written as u64) < required {
-                            return Err(damaged(
-                                "compressed NTFS data is shorter than its size",
-                            ));
-                        }
                         let from = usize::try_from(intersection_start - unit_start)
                             .map_err(|_| damaged("a compression unit offset overflows"))?;
                         let to = from
@@ -1917,10 +1912,54 @@ fn copy_compressed(
                                 damaged("a compression unit slice overflows")
                             })?)
                             .ok_or_else(|| damaged("a compression unit slice overflows"))?;
-                        let source = decoded.get(from..to).ok_or_else(|| {
-                            damaged("compressed NTFS data is shorter than its size")
-                        })?;
-                        out.write_all(source)?;
+                        let hit = cache.as_ref().filter(|cached| {
+                            cached.member == member_index
+                                && cached.unit_start == unit_start
+                                && cached.written as u64 >= required
+                        });
+                        if let Some(cached) = hit {
+                            let source = cached.data.get(from..to).ok_or_else(|| {
+                                damaged("compressed NTFS data is shorter than its size")
+                            })?;
+                            out.write_all(source)?;
+                        } else {
+                            if input.len() != compressed_len {
+                                input.resize(compressed_len, 0);
+                            }
+                            read_physical(
+                                file,
+                                image_length,
+                                geo.volume_bytes,
+                                physical,
+                                &mut input,
+                            )?;
+                            let mut decoded = cache.take().map_or_else(Vec::new, |cached| {
+                                cached.data
+                            });
+                            decoded.clear();
+                            decoded.resize(unit_bytes_usize, 0);
+                            let (written, _) = decompress_storage_unit(&input, &mut decoded)
+                                .map_err(|error| {
+                                    damaged(format!(
+                                        "compressed NTFS data is invalid: {error:?}"
+                                    ))
+                                })?;
+                            if (written as u64) < required {
+                                return Err(damaged(
+                                    "compressed NTFS data is shorter than its size",
+                                ));
+                            }
+                            let source = decoded.get(from..to).ok_or_else(|| {
+                                damaged("compressed NTFS data is shorter than its size")
+                            })?;
+                            out.write_all(source)?;
+                            *cache = Some(CompressedUnitCache {
+                                member: member_index,
+                                unit_start,
+                                written,
+                                data: decoded,
+                            });
+                        }
                     }
                     _ => write_zeros(out, copy_len)?,
                 }
@@ -2167,5 +2206,6 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
         fs,
         entries,
         members,
+        unit_cache: None,
     }))
 }

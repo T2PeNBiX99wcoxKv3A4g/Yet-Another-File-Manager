@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.IO.Compression;
 using System.Security.Cryptography;
@@ -748,8 +749,19 @@ internal static class Archives
 
         Directory.CreateDirectory(root);
         var written = new List<string>();
-        var total = items.Sum(item => item.IsDirectory ? 0 : Math.Max(item.Size, 0));
+        var total = 0L;
+
+        foreach (var item in items)
+        {
+            if (item.IsDirectory)
+                continue;
+
+            var size = Math.Max(item.Size, 0);
+            total = total > long.MaxValue - size ? long.MaxValue : total + size;
+        }
+
         var done = 0L;
+        progress?.Invoke(0, total, "");
 
         foreach (var item in items)
         {
@@ -764,9 +776,11 @@ internal static class Archives
                 continue;
             }
 
+            var size = Math.Max(item.Size, 0);
+
             if (File.Exists(destination) || Directory.Exists(destination))
             {
-                done += Math.Max(item.Size, 0);
+                done = done > long.MaxValue - size ? long.MaxValue : done + size;
                 progress?.Invoke(done, total, destination);
                 continue;
             }
@@ -776,15 +790,48 @@ internal static class Archives
             if (Path.GetDirectoryName(destination) is { Length: > 0 } parent)
                 Directory.CreateDirectory(parent);
 
-            using (var input = new FileStream(extracted, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-            using (var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                input.CopyTo(output);
+            try
+            {
+                var copied = 0L;
+                var buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
 
-            if (item.Modified > 0)
-                File.SetLastWriteTime(destination, DateTimeOffset.FromUnixTimeMilliseconds(item.Modified).LocalDateTime);
+                try
+                {
+                    using var input = new FileStream(extracted, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+
+                    int read;
+                    while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        output.Write(buffer, 0, read);
+                        copied += read;
+
+                        if (progress is not null && size > 0)
+                        {
+                            var current = done + Math.Min(copied, size);
+                            progress(Math.Min(total, current), total, destination);
+                        }
+                    }
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(buffer);
+                }
+
+                if (item.Modified > 0)
+                    File.SetLastWriteTimeUtc(destination, DateTimeOffset.FromUnixTimeMilliseconds(item.Modified).UtcDateTime);
+            }
+            catch
+            {
+                // A stopped or failed copy must not leave a partial destination that a retry would
+                // mistake for a finished file.
+                Try.Run(() => File.Delete(destination));
+                throw;
+            }
 
             written.Add(destination);
-            done += Math.Max(item.Size, 0);
+            done = done > long.MaxValue - size ? long.MaxValue : done + size;
             progress?.Invoke(done, total, destination);
         }
 
