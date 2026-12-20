@@ -1251,5 +1251,8 @@
   "used_by_1_archive": "1 個のアーカイブで使用中",
   "used_by_count_archives": "{count} 個のアーカイブで使用中",
   "saved_passwords_click_to_fill": "入力済みのパスワード — クリックで入力",
-  "could_not_update_saved_archive_passwords": "保存されたアーカイブパスワードを更新できませんでした。"
+  "could_not_update_saved_archive_passwords": "保存されたアーカイブパスワードを更新できませんでした。",
+  "show_saved_password": "保存されたパスワードを表示",
+  "hide_saved_password": "保存されたパスワードを隠す",
+  "fill_saved_password": "この保存済みパスワードを使う"
 }

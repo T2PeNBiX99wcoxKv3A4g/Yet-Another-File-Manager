@@ -1251,5 +1251,8 @@
   "used_by_1_archive": "用于 1 个压缩包",
   "used_by_count_archives": "用于 {count} 个压缩包",
   "saved_passwords_click_to_fill": "输入过的密码（点击填入）",
-  "could_not_update_saved_archive_passwords": "无法更新已保存的压缩包密码。"
+  "could_not_update_saved_archive_passwords": "无法更新已保存的压缩包密码。",
+  "show_saved_password": "显示已保存的密码",
+  "hide_saved_password": "隐藏已保存的密码",
+  "fill_saved_password": "使用这组已保存的密码"
 }

@@ -1251,5 +1251,8 @@
   "used_by_1_archive": "用於 1 個壓縮檔",
   "used_by_count_archives": "用於 {count} 個壓縮檔",
   "saved_passwords_click_to_fill": "輸入過的密碼（點選填入）",
-  "could_not_update_saved_archive_passwords": "無法更新已儲存的壓縮檔密碼。"
+  "could_not_update_saved_archive_passwords": "無法更新已儲存的壓縮檔密碼。",
+  "show_saved_password": "顯示已儲存的密碼",
+  "hide_saved_password": "隱藏已儲存的密碼",
+  "fill_saved_password": "使用這組已儲存的密碼"
 }
