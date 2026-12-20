@@ -1528,19 +1528,26 @@ impl ApfsDecmpfs {
             ApfsDecmpfsStorage::InlineZlib(payload)
             | ApfsDecmpfsStorage::InlineLzvn(payload)
             | ApfsDecmpfsStorage::InlineLzfse(payload) => {
+                if let Some(decoded) = hfs::inline_cache_get(cache, member) {
+                    return write_decoded_window(decoded, start, end, out);
+                }
+
                 let expected = usize::try_from(self.size).map_err(|_| {
                     Error::Damaged("an APFS compressed size overflows".to_string())
                 })?;
-                let decoded = match &self.storage {
+                let mut decoded = cache.take().map_or_else(Vec::new, |cached| cached.data);
+                match &self.storage {
                     ApfsDecmpfsStorage::InlineZlib(_) => {
-                        hfs::decode_zlib_exact(payload, expected)?
+                        hfs::decode_zlib_exact_into(payload, expected, &mut decoded)?
                     }
                     ApfsDecmpfsStorage::InlineLzvn(_) => {
-                        hfs::decode_lzvn_exact(payload, expected)?
+                        hfs::decode_lzvn_exact_into(payload, expected, &mut decoded)?
                     }
-                    _ => hfs::decode_lzfse_exact(payload, expected)?,
+                    _ => hfs::decode_lzfse_exact_into(payload, expected, &mut decoded)?,
                 };
-                write_decoded_window(&decoded, start, end, out)
+                write_decoded_window(&decoded, start, end, out)?;
+                hfs::inline_cache_put(cache, member, decoded);
+                Ok(())
             }
             ApfsDecmpfsStorage::Resource {
                 codec,

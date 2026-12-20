@@ -23,6 +23,8 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
+use lzma_rust2::LzmaReader;
+
 use super::{Archive, Entry, Method, OpenOptions};
 use crate::error::{Error, Result};
 use crate::format::Format;
@@ -824,8 +826,8 @@ fn fragment_entry(
 }
 
 /// Delegates a block to the codec that built it, with a hard bound on how much it may expand to.
-/// The output buffer is reused; `stored` is consumed for codecs that need an owned reader, while
-/// zlib decodes straight from the slice and keeps its buffer for the next block.
+/// The output and input buffers are reused: zlib keeps a flate2 state and the other codecs decode
+/// straight from the stored slice, so the raw buffer is not consumed per block.
 fn decompress(
     codec: Codec,
     stored: &mut Vec<u8>,
@@ -893,10 +895,32 @@ fn decompress(
         other => {
             out.clear();
             out.reserve(limit.min(METADATA));
-            let input = std::io::Cursor::new(std::mem::take(stored));
-            let mut reader = crate::codec::decoder(other.method(), Box::new(input), None)?
-                .take(limit as u64 + 1);
-            reader.read_to_end(out)?;
+            let limited = limit as u64 + 1;
+
+            match other {
+                Codec::Lzma => {
+                    let mut input = stored.as_slice();
+                    let mut header = [0u8; 13];
+                    input.read_exact(&mut header)?;
+                    let uncompressed =
+                        u64::from_le_bytes(header[5..13].try_into().expect("eight size bytes"));
+                    let dictionary =
+                        u32::from_le_bytes(header[1..5].try_into().expect("four dictionary bytes"));
+                    let reader =
+                        LzmaReader::new_with_props(input, uncompressed, header[0], dictionary, None)
+                            .map_err(Error::Io)?;
+                    reader.take(limited).read_to_end(out)?;
+                }
+                Codec::Xz => {
+                    let reader = xz2::read::XzDecoder::new(stored.as_slice());
+                    reader.take(limited).read_to_end(out)?;
+                }
+                Codec::Zstd => {
+                    let reader = zstd::stream::read::Decoder::new(stored.as_slice())?;
+                    reader.take(limited).read_to_end(out)?;
+                }
+                Codec::Zlib => unreachable!(),
+            }
         }
     }
 

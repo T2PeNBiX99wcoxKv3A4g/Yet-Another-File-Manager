@@ -1501,6 +1501,8 @@ struct FolderCursor {
     folder: usize,
     reader: codec::Reader,
     position: u64,
+    /// Running folder checksum for the bytes the cursor has consumed, when the folder has one.
+    folder_hasher: Option<crc32fast::Hasher>,
 }
 
 /// A streaming failure, kept distinct from an output write failure and from a decoder's own error
@@ -1646,6 +1648,7 @@ fn stream_member_cursor(
     position: &mut u64,
     member: Member,
     track_crc: bool,
+    mut folder_hasher: Option<&mut crc32fast::Hasher>,
     scratch: &mut [u8],
     out: &mut dyn Write,
 ) -> std::result::Result<u32, StreamStop> {
@@ -1666,6 +1669,9 @@ fn stream_member_cursor(
                 "a 7z member runs past the end of its folder".to_string(),
             )));
         }
+        if let Some(hasher) = folder_hasher.as_deref_mut() {
+            hasher.update(&scratch[..read]);
+        }
         skip -= read as u64;
         current += read as u64;
     }
@@ -1683,6 +1689,9 @@ fn stream_member_cursor(
             )));
         }
         let chunk = &scratch[..read];
+        if let Some(hasher) = folder_hasher.as_deref_mut() {
+            hasher.update(chunk);
+        }
         if track_crc {
             hasher.update(chunk);
         }
@@ -1881,19 +1890,20 @@ impl Archive for SevenZipArchive {
 
         let cacheable = folder_size <= CACHE_MAX_BYTES as u64;
 
-        // A large solid folder without a folder checksum is decoded through a resumable cursor, so
-        // members read in order share one pass and memory stays bounded by the decoder state.
-        if folder_crc.is_none() && !cacheable {
+        // A large solid folder is decoded through a resumable cursor, so members read in order
+        // share one pass and memory stays bounded by the decoder state. An explicit folder
+        // checksum is folded across the cursor's bytes and checked when the folder ends.
+        if !cacheable {
             let resume = matches!(
                 &self.cursor,
                 Some(cursor) if cursor.folder == member.folder && cursor.position <= member.offset
             );
-            let (mut reader, mut position) = if resume {
+            let (mut reader, mut position, mut folder_hasher) = if resume {
                 let cursor = self
                     .cursor
                     .take()
                     .expect("the matched folder cursor is still there");
-                (cursor.reader, cursor.position)
+                (cursor.reader, cursor.position, cursor.folder_hasher)
             } else {
                 self.cursor = None;
                 let Some(reader) = self.open_stream(member.folder)? else {
@@ -1906,7 +1916,7 @@ impl Archive for SevenZipArchive {
                         out,
                     );
                 };
-                (reader, 0)
+                (reader, 0, folder_crc.map(|_| crc32fast::Hasher::new()))
             };
 
             let mut scratch = std::mem::take(&mut self.scratch);
@@ -1917,7 +1927,8 @@ impl Archive for SevenZipArchive {
                 &mut reader,
                 &mut position,
                 member,
-                member.crc.is_some(),
+                member.crc.is_some() && !covered,
+                folder_hasher.as_mut(),
                 &mut scratch,
                 out,
             );
@@ -1931,19 +1942,31 @@ impl Archive for SevenZipArchive {
                 }
             };
 
-            if let Some(expected) = member.crc {
-                if crc != expected {
-                    return Err(member_crc_error(&name, encrypted, password_given));
+            if !covered {
+                if let Some(expected) = member.crc {
+                    if crc != expected {
+                        return Err(member_crc_error(&name, encrypted, password_given));
+                    }
                 }
             }
 
             if position >= folder_size {
+                if let (Some(expected), Some(hasher)) = (folder_crc, folder_hasher) {
+                    if hasher.finalize() != expected {
+                        let folder = self.folder_ref(member.folder)?;
+                        return Err(folder.explain(
+                            Error::Damaged("a 7z folder does not match its checksum".to_string()),
+                            password_given,
+                        ));
+                    }
+                }
                 self.cursor = None;
             } else {
                 self.cursor = Some(FolderCursor {
                     folder: member.folder,
                     reader,
                     position,
+                    folder_hasher,
                 });
             }
             return Ok(());
@@ -3337,6 +3360,107 @@ mod tests {
             .expect("the member")
             .index;
         match archive.extract(index, &mut Vec::new()) {
+            Err(Error::Damaged(message)) if message.contains("folder") => {}
+            other => panic!("expected a folder checksum failure, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_large_folder_crc_resumes_between_members_and_checks_at_the_end() {
+        const A_LEN: usize = 8_500_000;
+        const B_LEN: usize = 8_500_000;
+        let mut a = vec![0x5Au8; A_LEN];
+        let mut b = vec![0xA5u8; B_LEN];
+        a[1_000_000] = 7;
+        b[2_000_000] = 11;
+
+        let mut body = Vec::with_capacity(A_LEN + B_LEN);
+        body.extend_from_slice(&a);
+        body.extend_from_slice(&b);
+        let crc = crc32fast::hash(&body);
+
+        let mut header = Builder::default();
+        header.number(nid::HEADER);
+        header.number(nid::MAIN_STREAMS);
+        header.number(nid::PACK_INFO);
+        header.number(0);
+        header.number(1);
+        header.number(nid::SIZE);
+        header.number(body.len() as u64);
+        header.number(nid::END);
+        header.number(nid::UNPACK_INFO);
+        header.number(nid::FOLDER);
+        header.number(1);
+        header.byte(0);
+        header.number(1);
+        header.byte(0x01);
+        header.byte(coder_id::COPY as u8);
+        header.number(nid::CODERS_UNPACK_SIZE);
+        header.number(body.len() as u64);
+        header.number(nid::CRC);
+        header.byte(1);
+        header.bytes(&crc.to_le_bytes());
+        header.number(nid::END);
+        header.number(nid::SUBSTREAMS_INFO);
+        header.number(nid::NUM_UNPACK_STREAM);
+        header.number(2);
+        header.number(nid::SIZE);
+        header.number(A_LEN as u64);
+        header.number(nid::END);
+        header.number(nid::END);
+        header.number(nid::FILES_INFO);
+        header.number(2);
+        header.number(nid::NAME);
+        let mut names = vec![0u8];
+        for name in ["a", "b"] {
+            for unit in name.encode_utf16() {
+                names.extend_from_slice(&unit.to_le_bytes());
+            }
+            names.extend_from_slice(&[0, 0]);
+        }
+        header.number(names.len() as u64);
+        header.bytes(&names);
+        header.number(nid::END);
+        header.number(nid::END);
+        let header = header.into_bytes();
+
+        let mut signature = [0u8; SIGNATURE_HEADER];
+        signature[..6].copy_from_slice(&SIGNATURE);
+        signature[7] = 4;
+        signature[12..20].copy_from_slice(&(body.len() as u64).to_le_bytes());
+        signature[20..28].copy_from_slice(&(header.len() as u64).to_le_bytes());
+        signature[28..32].copy_from_slice(&crc32fast::hash(&header).to_le_bytes());
+        let start = crc32fast::hash(&signature[12..32]);
+        signature[8..12].copy_from_slice(&start.to_le_bytes());
+
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let path = dir.path().join("large-folder-crc.7z");
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&signature);
+        bytes.extend_from_slice(&body);
+        bytes.extend_from_slice(&header);
+        std::fs::write(&path, &bytes).expect("the archive");
+
+        let options = OpenOptions {
+            password: None,
+            codepage: None,
+        };
+        let mut archive = open(&path, options.clone()).expect("the folder-crc archive opens");
+        assert_eq!(archive.entries().len(), 2);
+        let mut first = Vec::new();
+        archive.extract(0, &mut first).expect("the first member");
+        assert_eq!(first, a);
+        let mut second = Vec::new();
+        archive.extract(1, &mut second).expect("the second member");
+        assert_eq!(second, b);
+
+        // Damage one byte in the folder body: the last member reaches the end and rejects it.
+        bytes[200] ^= 0xFF;
+        let damaged = dir.path().join("damaged-large.7z");
+        std::fs::write(&damaged, &bytes).expect("the damaged archive");
+        let mut archive = open(&damaged, options).expect("the header still parses");
+        archive.extract(0, &mut Vec::new()).expect("the first member streams");
+        match archive.extract(1, &mut Vec::new()) {
             Err(Error::Damaged(message)) if message.contains("folder") => {}
             other => panic!("expected a folder checksum failure, got {other:?}"),
         }

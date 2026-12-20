@@ -1460,21 +1460,50 @@ impl DecmpfsContent {
                 data.copy_range(image, volume, from, to, out)
             }
             DecmpfsStorage::InlineZlib { payload } => {
-                copy_zlib_window(payload, self.size, start, end, out)
+                if let Some(decoded) = inline_cache_get(cache, member) {
+                    return copy_decoded_window(decoded, start, end, out);
+                }
+
+                if self.size <= INLINE_CACHE_LIMIT as u64 {
+                    let expected = usize::try_from(self.size).map_err(|_| {
+                        damaged("a decmpfs inline size does not fit this machine")
+                    })?;
+                    let mut decoded = cache.take().map_or_else(Vec::new, |cached| cached.data);
+                    decode_zlib_exact_into(payload, expected, &mut decoded)?;
+                    copy_decoded_window(&decoded, start, end, out)?;
+                    inline_cache_put(cache, member, decoded);
+                    Ok(())
+                } else {
+                    copy_zlib_window(payload, self.size, start, end, out)
+                }
             }
             DecmpfsStorage::InlineLzvn {
                 payload,
                 decoded_size,
             } => {
-                let decoded = decode_lzvn_exact(payload, *decoded_size)?;
-                copy_decoded_window(&decoded, start, end, out)
+                if let Some(decoded) = inline_cache_get(cache, member) {
+                    return copy_decoded_window(decoded, start, end, out);
+                }
+
+                let mut decoded = cache.take().map_or_else(Vec::new, |cached| cached.data);
+                decode_lzvn_exact_into(payload, *decoded_size, &mut decoded)?;
+                copy_decoded_window(&decoded, start, end, out)?;
+                inline_cache_put(cache, member, decoded);
+                Ok(())
             }
             DecmpfsStorage::InlineLzfse {
                 payload,
                 decoded_size,
             } => {
-                let decoded = decode_lzfse_exact(payload, *decoded_size)?;
-                copy_decoded_window(&decoded, start, end, out)
+                if let Some(decoded) = inline_cache_get(cache, member) {
+                    return copy_decoded_window(decoded, start, end, out);
+                }
+
+                let mut decoded = cache.take().map_or_else(Vec::new, |cached| cached.data);
+                decode_lzfse_exact_into(payload, *decoded_size, &mut decoded)?;
+                copy_decoded_window(&decoded, start, end, out)?;
+                inline_cache_put(cache, member, decoded);
+                Ok(())
             }
             DecmpfsStorage::Resource {
                 codec,
@@ -1547,13 +1576,7 @@ fn copy_zlib_window(
     Ok(())
 }
 
-pub(crate) fn decode_zlib_exact(input: &[u8], expected: usize) -> Result<Vec<u8>> {
-    let mut decoded = Vec::new();
-    decode_zlib_exact_into(input, expected, &mut decoded)?;
-    Ok(decoded)
-}
-
-fn decode_zlib_exact_into(input: &[u8], expected: usize, decoded: &mut Vec<u8>) -> Result<()> {
+pub(crate) fn decode_zlib_exact_into(input: &[u8], expected: usize, decoded: &mut Vec<u8>) -> Result<()> {
     let mut state = flate2::Decompress::new(true);
     decode_zlib_exact_into_with(input, expected, decoded, &mut state)
 }
@@ -1714,7 +1737,7 @@ pub(crate) fn decode_lzvn_exact(input: &[u8], expected: usize) -> Result<Vec<u8>
     Ok(dst)
 }
 
-fn decode_lzvn_exact_into(input: &[u8], expected: usize, dst: &mut Vec<u8>) -> Result<()> {
+pub(crate) fn decode_lzvn_exact_into(input: &[u8], expected: usize, dst: &mut Vec<u8>) -> Result<()> {
     let mut src = 0usize;
     dst.clear();
     dst.reserve(expected);
@@ -2484,13 +2507,7 @@ fn decode_lzfse_compressed_block(
 
 /// Decodes one LZFSE stream, requiring `expected` output bytes, an end marker and no trailing
 /// input bytes.
-pub(crate) fn decode_lzfse_exact(input: &[u8], expected: usize) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    decode_lzfse_exact_into(input, expected, &mut out)?;
-    Ok(out)
-}
-
-fn decode_lzfse_exact_into(input: &[u8], expected: usize, mut out: &mut Vec<u8>) -> Result<()> {
+pub(crate) fn decode_lzfse_exact_into(input: &[u8], expected: usize, mut out: &mut Vec<u8>) -> Result<()> {
     out.clear();
     out.reserve(expected);
     let mut pos = 0usize;
@@ -2714,9 +2731,40 @@ pub(crate) fn parse_absolute_resource_blocks_source(
 
 /// The last decoded resource-fork chunk for one member, reused by repeated range reads.
 pub(crate) struct DecodedChunkCache {
+    pub(crate) member: usize,
+    pub(crate) chunk_index: u64,
+    pub(crate) data: Vec<u8>,
+}
+
+/// Largest decoded inline payload kept in the one-entry cache.
+pub(crate) const INLINE_CACHE_LIMIT: usize = 16 << 20;
+/// Chunk key reserved for an inline payload, away from resource-fork chunk indices.
+const INLINE_CACHE_KEY: u64 = u64::MAX;
+
+/// Returns the cached inline payload for a member, when one was small enough to keep.
+pub(crate) fn inline_cache_get<'a>(
+    cache: &'a Option<DecodedChunkCache>,
     member: usize,
-    chunk_index: u64,
+) -> Option<&'a [u8]> {
+    cache
+        .as_ref()
+        .filter(|cached| cached.member == member && cached.chunk_index == INLINE_CACHE_KEY)
+        .map(|cached| cached.data.as_slice())
+}
+
+/// Keeps the decoded inline payload for the next range read, reusing its buffer.
+pub(crate) fn inline_cache_put(
+    cache: &mut Option<DecodedChunkCache>,
+    member: usize,
     data: Vec<u8>,
+) {
+    if data.len() <= INLINE_CACHE_LIMIT {
+        *cache = Some(DecodedChunkCache {
+            member,
+            chunk_index: INLINE_CACHE_KEY,
+            data,
+        });
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4354,5 +4402,18 @@ mod tests {
 
         let truncated = &input[..input.len() - 1];
         assert!(decode_zlib_exact_into_with(truncated, 25, &mut decoded, &mut state).is_err());
+    }
+
+    #[test]
+    fn inline_cache_reuses_payloads_only_within_its_bound() {
+        let mut cache = None;
+        inline_cache_put(&mut cache, 1, b"inline".to_vec());
+        assert_eq!(inline_cache_get(&cache, 1), Some(b"inline".as_slice()));
+        assert_eq!(inline_cache_get(&cache, 2), None);
+
+        let huge = vec![0u8; INLINE_CACHE_LIMIT + 1];
+        inline_cache_put(&mut cache, 2, huge);
+        assert_eq!(inline_cache_get(&cache, 2), None);
+        assert_eq!(inline_cache_get(&cache, 1), Some(b"inline".as_slice()));
     }
 }
