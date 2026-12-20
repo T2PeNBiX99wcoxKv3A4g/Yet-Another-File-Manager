@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.97.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.96.0..v0.97.0) - 2026-12-20
+
+### ⛰️  Features
+
+- *(archive)* Stream extraction progress and speed up extraction - ([32df6fc](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/32df6fccb142067ced81cad596be2c76f83371ab))
+- *(archive)* Remember safely decrypted passwords - ([ec938d8](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/ec938d8b1ad840727f220b1e348233e5a565c1ca))
+- *(ui)* Preview first password character and hover full saved password - ([04258af](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/04258af0cdf41ed760054e7cfd8fb6e9249deae7))
+- *(ui)* Mask saved archive password suggestions - ([2959319](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/2959319362a58d4dc74a4414d2e0a01a5eed9a67))
+
+### 🐛 Bug Fixes
+
+- *(archive)* Prompt for passwords in every language - ([de2fe53](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/de2fe53567da1f9a67cf7c83b462d9e22cd1b311))
+
+### 🚜 Refactor
+
+- *(archive)* Use engine status for password prompts - ([a11cf04](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/a11cf046fb0e314b0461e3780f593a6670202c2f))
+
+### ⚡ Performance
+
+- *(archive)* Resolve remaining 7z, inline decmpfs and squashfs limits - ([4e1fc31](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/4e1fc3192eb973ac88f690bcbd26183ef0873846))
+- *(archive)* Optimize extraction across remaining formats - ([72bb759](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/72bb759798083f2b78a4c962f7cc97bc1354833b))
+- *(archive)* Buffer other codecs and fix extraction bottlenecks - ([857fc2b](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/857fc2b61992a6d67cb28c783fc41fa986de3228))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([a30614f](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/a30614f331a504e886f6e83359d21d4c387f2d28))
+
+
 ## [0.96.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.95.0..v0.96.0) - 2026-12-19
 
 ### ⛰️  Features
