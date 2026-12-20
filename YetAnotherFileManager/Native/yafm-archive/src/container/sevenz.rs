@@ -2276,6 +2276,125 @@ fn parse_body(field: &mut Bytes) -> Result<(FileList, Streams)> {
     Ok((files, streams))
 }
 
+/// Skips the FilesInfo section without decoding names, times or attributes: whether a member is
+/// encrypted is decided by the streams' coders.
+fn skip_files(field: &mut Bytes) -> Result<()> {
+    let count = field.number()?;
+    if count > ITEM_LIMIT {
+        return Err(Error::Damaged(
+            "a 7z archive claims too many files".to_string(),
+        ));
+    }
+
+    loop {
+        let id = field.number()?;
+        if id == nid::END {
+            break;
+        }
+
+        let size = field.number()?;
+        if size > HEADER_LIMIT {
+            return Err(Error::Damaged(
+                "a 7z file property claims to be huge".to_string(),
+            ));
+        }
+        field.skip(size as usize)?;
+    }
+
+    Ok(())
+}
+
+/// Whether a header stores any stream through the AES coder, decoding an encoded header first.
+fn header_encrypted(
+    file: &mut File,
+    data: &[u8],
+    password: Option<&[u8]>,
+    keys: &mut AesKeyCache,
+    depth: usize,
+) -> Result<bool> {
+    if depth > 2 {
+        return Err(Error::Damaged(
+            "the 7z headers are nested too deeply".to_string(),
+        ));
+    }
+
+    let mut field = Bytes::new(data);
+    match field.number()? {
+        nid::HEADER => loop {
+            match field.number()? {
+                nid::END => return Ok(false),
+                nid::ARCHIVE_PROPERTIES => skip_properties(&mut field)?,
+                nid::ADDITIONAL_STREAMS => {
+                    return Err(Error::Unsupported(
+                        "a 7z archive with additional streams".to_string(),
+                    ))
+                }
+                nid::MAIN_STREAMS => {
+                    let streams = parse_streams(&mut field, SIGNATURE_HEADER as u64)?;
+                    if streams.folders.iter().any(Folder::encrypted) {
+                        return Ok(true);
+                    }
+                }
+                nid::FILES_INFO => skip_files(&mut field)?,
+                _ => {
+                    return Err(Error::Damaged(
+                        "unknown section in the 7z header".to_string(),
+                    ))
+                }
+            }
+        },
+        nid::ENCODED_HEADER => {
+            let streams = parse_streams(&mut field, SIGNATURE_HEADER as u64)?;
+            let folder = streams
+                .folders
+                .first()
+                .ok_or_else(|| {
+                    Error::Damaged("the 7z header stream has no folder".to_string())
+                })?
+                .clone();
+
+            // An encrypted header is protected wherever its AES coder sits in the chain.
+            if folder.encrypted() {
+                return Ok(true);
+            }
+
+            let packed = read_packed(file, &folder)?;
+            let decoded = folder.decode(packed, password, keys)?;
+            header_encrypted(file, &decoded, password, keys, depth + 1)
+        }
+        _ => Err(Error::Damaged(
+            "the 7z header does not start with a header marker".to_string(),
+        )),
+    }
+}
+
+/// Whether the archive needs a password, from its header alone without building the file index.
+pub fn probe_encryption(path: &Path, options: OpenOptions) -> Result<bool> {
+    let mut file = File::open(path)?;
+    let (offset, size, crc) = read_signature(&mut file)?;
+
+    if size == 0 {
+        if offset != 0 || crc != 0 {
+            return Err(Error::Damaged(
+                "the 7z signature header points at a header that is not there".to_string(),
+            ));
+        }
+        return Ok(false);
+    }
+
+    let header = read_next_header(&mut file, offset, size)?;
+    if crc32fast::hash(&header) != crc {
+        return Err(Error::Damaged(
+            "the 7z header does not match its checksum".to_string(),
+        ));
+    }
+
+    let password = options.password;
+    let secret = password.as_deref().map(password_bytes);
+    let mut keys = AesKeyCache::default();
+    header_encrypted(&mut file, &header, secret.as_deref(), &mut keys, 0)
+}
+
 /// Opens a 7z archive.
 pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
     let mut file = File::open(path)?;

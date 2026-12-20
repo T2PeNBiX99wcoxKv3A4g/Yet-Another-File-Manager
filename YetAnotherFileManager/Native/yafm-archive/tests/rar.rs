@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 
-use yafm_archive::{open, Archive, Error, Format, Method, OpenOptions};
+use yafm_archive::{open, probe_encryption, Archive, Error, Format, Method, OpenOptions};
 
 /// RAR 4: `first.txt` (`the first member\n`), the folder `docs`, and `second.bin`
 /// (eight binary bytes followed by ` tail\n`).
@@ -532,4 +532,16 @@ fn a_fixture_that_is_not_a_rar_is_damaged_rather_than_a_panic() {
     std::fs::write(path, b"Rar!\x1A\x07\x00 and then nothing a header could use").expect("a file");
 
     assert!(matches!(open(path, options(None)), Err(Error::Damaged(_))));
+}
+
+#[test]
+fn probe_encryption_reads_only_the_rar_headers() {
+    let (_directory, plain) = fixture("plain.rar", RAR4);
+    assert!(!probe_encryption(&plain, options(None)).expect("a plain probe"));
+
+    let (_directory, member_encrypted) = fixture("member-encrypted.rar", RAR4_ENCRYPTED);
+    assert!(probe_encryption(&member_encrypted, options(None)).expect("a member probe"));
+
+    let (_directory, headers_encrypted) = fixture("headers-encrypted.rar", RAR5_HEADERS_ENCRYPTED);
+    assert!(probe_encryption(&headers_encrypted, options(None)).expect("a header probe"));
 }

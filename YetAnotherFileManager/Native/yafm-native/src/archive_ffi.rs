@@ -401,6 +401,17 @@ pub unsafe extern "C" fn yafm_archive_capabilities(path: *const u8, path_len: us
     caught(std::ptr::null_mut(), || string(capabilities_json(path, path_len)))
 }
 
+/// Whether the archive at `path` needs a password, using a metadata-only probe where the format
+/// allows one. Returns 1 when encrypted and 0 when not, unreadable or unsupported. A password
+/// refusal counts as encrypted, matching what the full listing reports.
+#[no_mangle]
+pub unsafe extern "C" fn yafm_archive_is_encrypted(path: *const u8, path_len: usize) -> i32 {
+    caught(0, || match probe(path, path_len) {
+        Ok(true) | Err(Error::PasswordRequired) | Err(Error::WrongPassword) => 1,
+        _ => 0,
+    })
+}
+
 // ---------------------------------------------------------------------------------------------
 // Capabilities
 // ---------------------------------------------------------------------------------------------
@@ -435,6 +446,12 @@ unsafe fn capabilities_json(path: *const u8, path_len: usize) -> Result<String> 
     let capabilities = yafm_archive::format::capabilities(Path::new(path));
     serde_json::to_string(&CapabilitiesJson::from(capabilities))
         .map_err(|error| Error::Other(error.to_string()))
+}
+
+/// Metadata-only encryption probe for the window's folder badge.
+unsafe fn probe(path: *const u8, path_len: usize) -> Result<bool> {
+    let path = text(path, path_len)?;
+    yafm_archive::probe_encryption(Path::new(path), OpenOptions::default())
 }
 
 // ---------------------------------------------------------------------------------------------

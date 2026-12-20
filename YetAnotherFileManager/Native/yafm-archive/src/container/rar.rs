@@ -54,6 +54,34 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
     Ok(Box::new(archive))
 }
 
+/// Whether the archive needs a password, reading only headers in UnRAR's list mode and stopping
+/// at the first encrypted header or member.
+pub fn probe_encryption(path: &Path, options: OpenOptions) -> Result<bool> {
+    refuse_later_part(path)?;
+
+    let (handle, flags) = Handle::open(path, options.password.as_deref(), raw::RAR_OM_LIST)?;
+    if flags & raw::ROADF_ENCHEADERS != 0 {
+        return Ok(true);
+    }
+
+    let mut reader = Reader {
+        handle,
+        encrypted_headers: false,
+        password: options.password,
+        pending: None,
+        position: 0,
+    };
+
+    while let Some(header) = reader.header()? {
+        if header.encrypted {
+            return Ok(true);
+        }
+        reader.skip()?;
+    }
+
+    Ok(false)
+}
+
 /// The archive as the window sees it, plus the handle the members are read through.
 struct RarArchive {
     path: PathBuf,

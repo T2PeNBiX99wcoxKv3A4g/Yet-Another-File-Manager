@@ -34,6 +34,7 @@ pub use container::{
     InPlaceOptions,
     Method,
     OpenOptions,
+    probe_encryption,
 };
 pub use error::{Error, Result};
 pub use format::Format;

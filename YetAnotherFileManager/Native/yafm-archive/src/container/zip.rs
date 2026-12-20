@@ -83,6 +83,31 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
     Ok(Box::new(index_of(bytes, options)?))
 }
 
+/// Whether the archive has an encrypted member, reading only the central directory flags instead
+/// of building the whole index.
+pub fn probe_encryption(path: &Path, options: OpenOptions) -> Result<bool> {
+    let bytes = match set_bytes(path)? {
+        Some(bytes) => bytes,
+        None => Bytes::single(path)?,
+    };
+
+    let archive = ZipArchive {
+        bytes,
+        entries: Vec::new(),
+        records: Vec::new(),
+        comment: None,
+        password: None,
+        codepage: options.codepage,
+        scratch: Vec::new(),
+    };
+
+    match archive.directory_encrypted() {
+        Ok(Some(found)) => Ok(found),
+        // No usable directory: the full open walks the local headers, which still carry the flags.
+        _ => Ok(open(path, options)?.entries().iter().any(|entry| entry.encrypted)),
+    }
+}
+
 /// Opens a ZIP so its members can be taken out of the file itself: the same index as [`open`], over a
 /// handle that may also cut the file.
 ///
@@ -786,6 +811,58 @@ impl ZipArchive {
         self.password.as_deref().ok_or(Error::PasswordRequired)
     }
 
+    /// Whether any central directory record marks its member as encrypted, without building the
+    /// entries the index normally keeps.
+    fn directory_encrypted(&self) -> Result<Option<bool>> {
+        let end = self.find_end()?;
+        let start = self.bytes.global_offset(
+            end.directory_disk,
+            end.directory_offset,
+            CENTRAL,
+            "the central directory",
+        )?;
+
+        let mut file = BufReader::new(self.bytes.reader(start)?);
+        let mut extra = Vec::new();
+        let mut read = 0u64;
+
+        while read < end.count {
+            let mut header = [0u8; 46];
+            match file.read_exact(&mut header) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+                Err(error) => return Err(Error::Io(error)),
+            }
+
+            if read_u32(&header, 0) != CENTRAL {
+                return Ok(None);
+            }
+
+            let flags = read_u16(&header, 8);
+            if flags & FLAG_ENCRYPTED != 0 {
+                return Ok(Some(true));
+            }
+
+            let name_length = usize::from(read_u16(&header, 28));
+            let extra_length = usize::from(read_u16(&header, 30));
+            let comment_length = usize::from(read_u16(&header, 32));
+
+            skip_exact(&mut file, name_length)?;
+            extra.clear();
+            extra.resize(extra_length, 0);
+            file.read_exact(&mut extra)?;
+            skip_exact(&mut file, comment_length)?;
+
+            if extra_has_aes(&extra) {
+                return Ok(Some(true));
+            }
+
+            read += 1;
+        }
+
+        Ok(Some(false))
+    }
+
     /// Reads the central directory, which is the whole index.
     fn read_directory(&mut self) -> Result<()> {
         let end = self.find_end()?;
@@ -1426,6 +1503,52 @@ impl AesExtra {
     }
 }
 
+/// Skips a fixed number of bytes on a reader that cannot seek.
+fn skip_exact(reader: &mut impl Read, mut count: usize) -> Result<()> {
+    let mut buffer = [0u8; 1024];
+    while count > 0 {
+        let want = count.min(buffer.len());
+        reader.read_exact(&mut buffer[..want])?;
+        count -= want;
+    }
+    Ok(())
+}
+
+/// Reads WinZip's 0x9901 AES extra field, when `field` is one.
+fn parse_aes_extra(field: &[u8]) -> Option<AesExtra> {
+    if field.len() >= 7 && &field[2..4] == b"AE" {
+        let version = read_u16(field, 0);
+        if version == 1 || version == 2 {
+            return Some(AesExtra {
+                strength: field[4],
+                method: read_u16(field, 5),
+            });
+        }
+    }
+    None
+}
+
+/// Whether an extra-field block holds a WinZip AES record.
+fn extra_has_aes(extra: &[u8]) -> bool {
+    let mut at = 0;
+    while at + 4 <= extra.len() {
+        let id = read_u16(extra, at);
+        let length = usize::from(read_u16(extra, at + 2));
+        let start = at + 4;
+        let Some(end) = start.checked_add(length) else {
+            break;
+        };
+        if end > extra.len() {
+            break;
+        }
+        if id == EXTRA_AES && parse_aes_extra(&extra[start..end]).is_some() {
+            return true;
+        }
+        at = end;
+    }
+    false
+}
+
 fn parse_extra(extra: &[u8], name: &[u8], size: u64, compressed: u64, offset: u64, disk: u32) -> Extras {
     let mut extras = Extras {
         size,
@@ -1475,14 +1598,8 @@ fn parse_extra(extra: &[u8], name: &[u8], size: u64, compressed: u64, offset: u6
                 }
             }
 
-            EXTRA_AES if field.len() >= 7 && &field[2..4] == b"AE" => {
-                let version = read_u16(field, 0);
-                if version == 1 || version == 2 {
-                    extras.aes = Some(AesExtra {
-                        strength: field[4],
-                        method: read_u16(field, 5),
-                    });
-                }
+            EXTRA_AES => {
+                extras.aes = parse_aes_extra(field);
             }
 
             // A UTF-8 name for a member whose own name field is in some code page. The CRC guards

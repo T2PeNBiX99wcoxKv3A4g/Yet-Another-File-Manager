@@ -145,12 +145,19 @@ public sealed class ArchiveEngineWriteTests : IDisposable
     public void An_encrypted_7z_is_recognised_before_it_is_opened()
     {
         var archive = Path.Combine(_root, "sealed.7z");
+        var plain = Path.Combine(_root, "plain.7z");
+        var source = Path.Combine(_source, "readme.txt");
 
         ArchiveEngine.Create(archive, ArchiveFormat.SevenZip, new("lzma2", 0, "aes256", "open sesame"),
-            [ArchiveMember.File("readme.txt", Path.Combine(_source, "readme.txt"))]);
+            [ArchiveMember.File("readme.txt", source)]);
+        ArchiveEngine.Create(plain, ArchiveFormat.SevenZip, new("lzma2", 0, "none", null),
+            [ArchiveMember.File("readme.txt", source)]);
 
         Assert.True(ArchiveEngine.List(archive).Encrypted);
+        Assert.True(ArchiveEngine.IsEncrypted(archive));
         Assert.True(Archives.IsEncrypted(archive));
+        Assert.False(ArchiveEngine.IsEncrypted(plain));
+        Assert.False(Archives.IsEncrypted(plain));
         Assert.True(Archives.ShouldCheckEncryption(archive, Archives.MaxEncryptionCheckSize + 1));
     }
 

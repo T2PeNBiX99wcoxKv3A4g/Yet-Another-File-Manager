@@ -255,6 +255,21 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
     }
 }
 
+/// Whether the archive at `path` needs a password, from a format-specific metadata probe rather
+/// than building the whole index. Formats without a dedicated probe fall back to opening and
+/// checking the entries.
+pub fn probe_encryption(path: &Path, options: OpenOptions) -> Result<bool> {
+    match crate::format::detect(path)? {
+        Format::Zip => zip::probe_encryption(path, options),
+        Format::SevenZip => sevenz::probe_encryption(path, options),
+        Format::Rar => rar::probe_encryption(path, options),
+        _ => {
+            let archive = open(path, options)?;
+            Ok(archive.entries().iter().any(|entry| entry.encrypted))
+        }
+    }
+}
+
 /// Starts a new archive of `format`.
 pub fn create(format: Format, path: &Path, options: CreateOptions) -> Result<Box<dyn ArchiveWriter>> {
     match format {

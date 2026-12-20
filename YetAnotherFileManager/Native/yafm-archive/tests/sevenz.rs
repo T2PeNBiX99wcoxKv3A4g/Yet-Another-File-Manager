@@ -8,7 +8,8 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use yafm_archive::{
-    create, open, Archive, CreateOptions, Encryption, Entry, Error, Format, Method, OpenOptions,
+    create, open, probe_encryption, Archive, CreateOptions, Encryption, Entry, Error, Format,
+    Method, OpenOptions,
 };
 
 /// A timestamp with milliseconds, so a writer that rounds them away is caught.
@@ -394,7 +395,18 @@ fn a_sealed_header_asks_for_the_password_before_it_lists_anything() {
         Ok(_) => panic!("expected WrongPassword, but the sealed archive opened"),
     }
 
+    assert!(matches!(probe_encryption(&path, opening(None)), Ok(true)));
     assert_eq!(unpacked("sealed", &path, Some("Secret 123")), expected);
+}
+
+#[test]
+fn probe_encryption_reads_only_the_seven_zip_header() {
+    let plain = Sample::write(Method::Lzma2, None);
+    assert!(!probe_encryption(&plain.path, opening(None)).expect("a plain probe"));
+    assert!(open(&plain.path, opening(None)).is_ok());
+
+    let encrypted = Sample::write(Method::Lzma2, Some("secret"));
+    assert!(probe_encryption(&encrypted.path, opening(None)).expect("an encrypted probe"));
 }
 
 /// 7-Zip on this machine, when there is one, so a reader-only test cannot pass on a private format.

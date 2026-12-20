@@ -222,9 +222,12 @@ internal static class Archives
         try
         {
             // The engine's index already says whether a member is protected, so a lock costs one
-            // index read instead of a decompression attempt.
+            // index read instead of a decompression attempt. Header-indexed formats go through
+            // the engine's metadata probe; a split set still needs its parts joined first.
             return (ArchiveEngine.IsSupported(archivePath) || IsForced(archivePath))
-                   && ArchiveEngine.List(archivePath).Encrypted;
+                   && (ArchiveEngine.IsSplitSet(archivePath)
+                       ? ArchiveEngine.List(archivePath).Encrypted
+                       : ArchiveEngine.IsEncrypted(archivePath));
         }
         catch (ArchiveEngineException fault)
         {

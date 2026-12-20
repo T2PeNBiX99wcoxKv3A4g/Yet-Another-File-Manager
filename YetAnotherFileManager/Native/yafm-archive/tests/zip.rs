@@ -4,7 +4,7 @@ use std::io::Cursor;
 use std::path::Path;
 
 use yafm_archive::{
-    create, open, CreateOptions, Encryption, Error, Format, Method, OpenOptions,
+    create, open, probe_encryption, CreateOptions, Encryption, Error, Format, Method, OpenOptions,
 };
 
 /// A member as the fixtures see it.
@@ -915,5 +915,26 @@ fn a_single_archive_renamed_as_a_part_still_opens() {
     let mut out = Vec::new();
     archive.extract(0, &mut out).expect("a member");
     assert_eq!(out, members()[0].bytes);
+}
+
+#[test]
+fn probe_encryption_reads_only_the_zip_directory_flags() {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+
+    let plain = archive_file(&folder, "plain.zip");
+    build(&plain, options(Method::Deflate, Encryption::None, None));
+    assert!(!probe_encryption(&plain, OpenOptions::default()).expect("a plain probe"));
+
+    for (encryption, label) in [
+        (Encryption::ZipCrypto, "zipcrypto"),
+        (Encryption::Aes256, "aes-256"),
+    ] {
+        let encrypted = archive_file(&folder, &format!("{label}.zip"));
+        build(&encrypted, options(Method::Deflate, encryption, Some("secret")));
+        assert!(
+            probe_encryption(&encrypted, OpenOptions::default()).expect("an encrypted probe"),
+            "{label} flagged"
+        );
+    }
 }
 

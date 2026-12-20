@@ -153,6 +153,15 @@ internal static class ArchiveEngine
             Flag(root, "supportsInPlace"));
     }
 
+    /// <summary>
+    ///     Whether the archive at <paramref name="path" /> needs a password, from the engine's
+    ///     metadata probe instead of opening and listing the whole container.
+    /// </summary>
+    public static bool IsEncrypted(string path) => ArchiveNative.IsEncrypted(path);
+
+    /// <summary>Whether the path is the first part of a numbered set that holds more parts.</summary>
+    public static bool IsSplitSet(string path) => Parts(path).Count > 1;
+
     /// <summary>The archive's index, in the order the container holds it.</summary>
     public static ArchiveListing List(string path, string? password = null, int codePage = 0)
     {

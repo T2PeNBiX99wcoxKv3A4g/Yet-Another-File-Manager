@@ -71,6 +71,7 @@ internal static unsafe class ArchiveNative
     private static readonly delegate* unmanaged[Cdecl]<nint> LastErrorNative;
     private static readonly delegate* unmanaged[Cdecl]<nint, void> FreeStringNative;
     private static readonly delegate* unmanaged[Cdecl]<byte*, nuint, nint> CapabilitiesNative;
+    private static readonly delegate* unmanaged[Cdecl]<byte*, nuint, int> IsEncryptedNative;
 
     /// <summary>The engine reports on the thread that called it, so one extraction runs at a time.</summary>
     private static Action<long, long, string>? _report;
@@ -119,6 +120,8 @@ internal static unsafe class ArchiveNative
             NativeLibrary.GetExport(handle, "yafm_archive_free_string");
         CapabilitiesNative = (delegate* unmanaged[Cdecl]<byte*, nuint, nint>)
             NativeLibrary.GetExport(handle, "yafm_archive_capabilities");
+        IsEncryptedNative = (delegate* unmanaged[Cdecl]<byte*, nuint, int>)
+            NativeLibrary.GetExport(handle, "yafm_archive_is_encrypted");
 
         Log.Information("The Rust archive engine is ready");
     }
@@ -171,6 +174,24 @@ internal static unsafe class ArchiveNative
         {
             FreeStringNative(pointer);
         }
+    }
+
+    /// <summary>
+    ///     Whether the archive at <paramref name="path" /> needs a password, from the engine's
+    ///     metadata probe. Unreadable or unsupported files answer false.
+    /// </summary>
+    public static bool IsEncrypted(string path)
+    {
+        Span<byte> scratch = stackalloc byte[Utf8Scratch.StackLimit];
+        using var pathBytes = new Utf8Scratch(path, scratch);
+        nint result;
+
+        fixed (byte* pathPointer = pathBytes.Bytes)
+        {
+            result = IsEncryptedNative(pathPointer, (nuint)pathBytes.Length);
+        }
+
+        return result != 0;
     }
 
     /// <summary>The open archive's index as the engine's JSON, which the caller parses.</summary>
