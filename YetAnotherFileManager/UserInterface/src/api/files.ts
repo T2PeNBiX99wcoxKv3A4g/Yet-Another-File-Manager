@@ -765,6 +765,8 @@ export async function extractArchive(path: string, target: string, codePage = 0,
     cancelled?: boolean;
     /** Inner archives the nested pass left alone, one line each. */
     nestedSkipped?: string[] | null;
+    /** How many files the extraction wrote; 0 means every file it held was already there. */
+    written: number;
     /** How many inner archives the nested pass extracted. */
     nestedExtracted?: number;
 }> {
@@ -773,6 +775,7 @@ export async function extractArchive(path: string, target: string, codePage = 0,
         error: string | null;
         nestedSkipped?: string[] | null;
         nestedExtracted?: number;
+        written?: number;
     };
 
     // Extracting writes into the target, so a protected folder asks first.
@@ -790,7 +793,7 @@ export async function extractArchive(path: string, target: string, codePage = 0,
         });
 
         if (!allowed)
-            return {ok: false, error: null, cancelled: true};
+            return {ok: false, error: null, cancelled: true, written: 0};
 
         result = await Native.request<Reply>(
             "fs.archive.extract",
@@ -803,6 +806,7 @@ export async function extractArchive(path: string, target: string, codePage = 0,
         cancelled: result.cancelled === true,
         nestedSkipped: result.nestedSkipped ?? [],
         nestedExtracted: result.nestedExtracted ?? 0,
+        written: result.written ?? 0,
     };
 }
 
@@ -812,11 +816,13 @@ export async function extractArchiveEntries(paths: string[], target: string, cod
     ok: boolean;
     error: string | null;
     cancelled?: boolean;
+    written: number;
 }> {
     type Reply = GuardedChange & {
         ok: boolean;
         error: string | null;
         cancelled?: boolean;
+        written?: number;
     };
 
     // Extracting writes into the target, so a protected folder asks first.
@@ -834,7 +840,7 @@ export async function extractArchiveEntries(paths: string[], target: string, cod
         });
 
         if (!allowed)
-            return {ok: false, error: null, cancelled: true};
+            return {ok: false, error: null, cancelled: true, written: 0};
 
         result = await Native.request<Reply>(
             "fs.archive.extractEntries",
@@ -845,6 +851,7 @@ export async function extractArchiveEntries(paths: string[], target: string, cod
         ok: result.ok,
         error: result.error,
         cancelled: result.cancelled === true,
+        written: result.written ?? 0,
     };
 }
 

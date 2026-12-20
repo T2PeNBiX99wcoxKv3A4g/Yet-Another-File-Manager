@@ -123,6 +123,22 @@ public sealed class ArchiveEngineWriteTests : IDisposable
             ArchiveEngine.Extract(archive, null, Path.Combine(_root, "wrong"), "not the password"));
     }
 
+    [Fact]
+    public async Task A_wrong_password_does_not_leave_a_file_for_the_retry_to_skip()
+    {
+        const string password = "open sesame";
+
+        var archive = Written(await FileOperations.CompressAsync(
+            Request("zip", method: "deflate", encryption: "aes256", password: password)));
+        var target = Path.Combine(_root, "retry");
+
+        Assert.ThrowsAny<Exception>(() => Archives.Extract(archive, target, 0, "not the password"));
+        Assert.False(File.Exists(Path.Combine(target, "data", "readme.txt")));
+
+        Archives.Extract(archive, target, 0, password);
+        Assert.Equal(Text, File.ReadAllText(Path.Combine(target, "data", "readme.txt")));
+    }
+
     [Theory]
     [InlineData("store")]
     [InlineData("deflate")]

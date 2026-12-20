@@ -330,6 +330,7 @@ internal static partial class Program
             _ = BootstrapService.Instance;
             _ = FileSystemService.Instance;
             _ = StartupService.Instance;
+            _ = ArchivePasswordService.Instance;
 
             // Constructed here so its handlers answer immediately; the work itself starts once the
             // window exists.

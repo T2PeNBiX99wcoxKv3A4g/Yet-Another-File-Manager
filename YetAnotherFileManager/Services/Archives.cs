@@ -426,9 +426,25 @@ internal static class Archives
     private static string Combine(string folder, string name) =>
         folder.Length == 0 ? name : $"{folder}/{name}";
 
+    /// <summary>
+    ///     Uses the caller's password, or the one saved for this archive when automatic decryption is
+    ///     enabled. A saved password is only offered after it actually decrypted the archive before.
+    /// </summary>
+    internal static string? ResolvePassword(string archivePath, string? password)
+    {
+        if (!string.IsNullOrEmpty(password))
+            return password;
+
+        if (!SettingsService.Instance.Current.AutoDecryptsArchives)
+            return null;
+
+        return ArchivePasswordStore.Instance.FindAutoDecrypt(archivePath);
+    }
+
     /// <summary>The listing of one folder inside an archive, shaped like a directory listing.</summary>
     public static FsListPayload List(string archivePath, string inner, int codePage = 0, string? password = null)
     {
+        password = ResolvePassword(archivePath, password);
         SelectedCodePages[Path.GetFullPath(archivePath)] = codePage;
         var resolved = ResolveNested(archivePath, inner, codePage, password);
 
@@ -611,6 +627,7 @@ internal static class Archives
     public static IReadOnlyList<string> Extract(string archivePath, string target, int codePage = 0,
         string? password = null, CancellationToken cancellationToken = default)
     {
+        password = ResolvePassword(archivePath, password);
         var root = Path.GetFullPath(target).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         Directory.CreateDirectory(root);
 
@@ -629,6 +646,7 @@ internal static class Archives
         string target, int codePage = 0, string? password = null,
         Action<long, long, string>? progress = null, CancellationToken cancellationToken = default)
     {
+        password = ResolvePassword(archivePath, password);
         var archive = Path.GetFullPath(archivePath);
         var root = Path.GetFullPath(target).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
 
@@ -800,6 +818,7 @@ internal static class Archives
         string? password = null, Action<ArchiveProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
+        password = ResolvePassword(archivePath, password);
         var root = Path.GetFullPath(target).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
 
         EnsureReadable(archivePath);
@@ -864,6 +883,8 @@ internal static class Archives
     {
         if (!TrySplit(virtualPath, out var archivePath, out var inner) || inner.Length == 0)
             throw new FileNotFoundException(Localization.Get("the_path_does_not_name_a_file_inside_an_archive"));
+
+        password = ResolvePassword(archivePath, password);
 
         if (TryGetWorkspacePath(virtualPath, out var edited) && File.Exists(edited))
             return edited;

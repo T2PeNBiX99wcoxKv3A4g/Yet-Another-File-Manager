@@ -67,6 +67,8 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "archive_encoding": true;
         "archive_name": true;
         "archive_password": true;
+        "archive_password_manager": true;
+        "archive_password_manager_note": true;
         "ascending": true;
         "asks_before_moving_items_to_the_recycle_bin_shift_del_always_asks_because_that_deletes_permanently": true;
         "ask_for_administrator_rights_and_list_every_profile_s_leftovers": true;
@@ -85,6 +87,9 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "automatic_trim": true;
         "autoplay_audio_previews": true;
         "autoplay_video_previews": true;
+        "auto_decrypt": true;
+        "auto_decrypt_saved_archives": true;
+        "auto_decrypt_saved_archives_note": true;
         "auto_extract_and_delete_archive": true;
         "auto_extract_to_the_current_folder": true;
         "auto_name": true;
@@ -234,6 +239,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "could_not_open_this_folder": true;
         "could_not_read_this_file": true;
         "could_not_rename_the_entry": true;
+        "could_not_update_saved_archive_passwords": true;
         "count_columns": true;
         "count_files_and_folders": true;
         "count_indexing_tasks": true;
@@ -400,6 +406,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "font": true;
         "fonts": true;
         "forget_host_key": true;
+        "forget_saved_archive": true;
         "format": true;
         "forward": true;
         "free_free_of_total": true;
@@ -545,6 +552,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "makes_a_copy_of_the_selection_in_this_folder_with_a_new_name": true;
         "managed_heap": true;
         "manage_ssh_keys": true;
+        "manual_password": true;
         "markdown_file": true;
         "match_case": true;
         "maximize": true;
@@ -839,6 +847,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "remove_panel": true;
         "remove_preset": true;
         "remove_saved_color": true;
+        "remove_saved_password": true;
         "remove_the_leftover_record": true;
         "remove_this_rule": true;
         "rename": true;
@@ -883,8 +892,15 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "saturation": true;
         "save": true;
         "saved": true;
+        "saved_archive_auto_decrypt": true;
+        "saved_archive_auto_decrypt_empty": true;
+        "saved_archive_auto_decrypt_note": true;
+        "saved_archive_passwords": true;
+        "saved_archive_passwords_empty": true;
+        "saved_archive_passwords_note": true;
         "saved_colors": true;
         "saved_groups": true;
+        "saved_passwords_click_to_fill": true;
         "save_as": true;
         "save_color": true;
         "save_group": true;
@@ -1189,6 +1205,8 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "update_available": true;
         "update_cancelled": true;
         "up_one_level": true;
+        "used_by_1_archive": true;
+        "used_by_count_archives": true;
         "used_in_1_folder_renaming_or_removing_it_updates_that_folder_s_index": true;
         "used_in_count_folders_renaming_or_removing_it_updates_those_folders_indexes": true;
         "username": true;

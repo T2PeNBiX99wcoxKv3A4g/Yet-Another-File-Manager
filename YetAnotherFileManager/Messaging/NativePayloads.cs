@@ -539,7 +539,7 @@ internal sealed record ArchiveExtractRequest(string Path, string Target, int? Co
 internal sealed record ArchiveExtractPayload(bool Ok, string? Error = null,
     bool Required = false, string? Token = null, IReadOnlyList<ProtectedHit>? Protected = null,
     int DelaySeconds = 0, bool Cancelled = false, IReadOnlyList<string>? NestedSkipped = null,
-    int NestedExtracted = 0);
+    int NestedExtracted = 0, int Written = 0);
 
 /// <summary>Payload for <c>fs.archive.extractEntries</c>: the selected virtual entries and the real target folder.</summary>
 internal sealed record ArchiveExtractEntriesRequest(IReadOnlyList<string> Paths, string Target, int? CodePage = null,
@@ -548,10 +548,22 @@ internal sealed record ArchiveExtractEntriesRequest(IReadOnlyList<string> Paths,
 /// <summary>Body for <c>fs.archive.extractEntries</c>.</summary>
 internal sealed record ArchiveExtractEntriesPayload(bool Ok, string? Error = null,
     bool Required = false, string? Token = null, IReadOnlyList<ProtectedHit>? Protected = null,
-    int DelaySeconds = 0, bool Cancelled = false);
+    int DelaySeconds = 0, bool Cancelled = false, int Written = 0);
 
 /// <summary>Payload for opening one file or applying edits to an archive.</summary>
 internal sealed record ArchivePathRequest(string Path, int? CodePage = null, string? Password = null);
+
+/// <summary>Body for <c>archive.password.remember</c>: the archive and the password that opened it.</summary>
+internal sealed record ArchivePasswordRememberRequest(string? Path, string? Password);
+
+/// <summary>Body for <c>archive.password.auto</c>: one remembered archive and its automatic choice.</summary>
+internal sealed record ArchivePasswordAutoRequest(string? Path, bool? AutoDecrypt);
+
+/// <summary>Body for <c>archive.password.forget</c>: one remembered archive to forget.</summary>
+internal sealed record ArchivePasswordPathRequest(string? Path);
+
+/// <summary>Body for <c>archive.password.remove</c>: one saved password to remove.</summary>
+internal sealed record ArchivePasswordRemoveRequest(string? Password);
 
 [JsonSerializable(typeof(ArchiveCapabilities))]
 [JsonSerializable(typeof(ArchiveCapabilitiesRequest))]

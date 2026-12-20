@@ -107,9 +107,10 @@ import {requestFolder} from "./folder-picker";
 import {clearIconCache, refreshIconCache} from "./api/icons";
 import {
     clearArchivePassword,
+    clearArchivePasswordSession,
     getArchivePassword,
     isArchivePasswordError,
-    setArchivePassword
+    rememberArchivePassword
 } from "./api/archivePassword";
 import type {PageFind} from "./ui/textSearch";
 import {FindBar} from "./components/FindBar";
@@ -992,6 +993,13 @@ export default function App() {
         applyFonts(settings?.fonts);
     }, [settings?.fonts]);
 
+    // Turning automatic decryption off also drops the passwords this session was reusing, so the
+    // next archive open asks for a password instead of silently bypassing the setting.
+    useEffect(() => {
+        if (settings && !(settings.archivePasswordAutoDecrypt ?? configDefaults().archivePasswordAutoDecrypt))
+            clearArchivePasswordSession();
+    }, [settings?.archivePasswordAutoDecrypt]);
+
     // Dates are formatted by a tiny shared module, so it has to follow the settings before render.
     useEffect(() => {
         applyTimeFormat(settings?.timeFormat, settings?.timeFormatPattern);
@@ -1522,7 +1530,8 @@ export default function App() {
     const reads = useRef(new Map<string, Promise<void>>());
 
     /** Opens a folder in a tab, recording it in that tab's history. */
-    const readTab = useCallback(async (id: string, path?: string, keepFresh = false) => {
+    const readTab = useCallback(async (id: string, path?: string, keepFresh = false,
+                                         remember?: {archive: string; password: string}) => {
         const trace = perfBeginFolderOpen(path ?? "");
         const current = beginLoad(id);
 
@@ -1582,8 +1591,13 @@ export default function App() {
                         ? stateRef.current.tabs.find((tab) => tab.id === id)?.listing?.signature ?? 0
                         : 0)
                     : await listDirectory(path, true, includeLinksRef.current, archiveEncodingRef.current,
-                        path ? archivePasswordFor(path) : undefined, id, keepFresh, trace);
+                        path ? remember?.password ?? archivePasswordFor(path) : undefined, id, keepFresh, trace);
             if (!current()) return;
+
+            // Only a retry that actually listed the archive reaches here, so a wrong password is
+            // never saved as the one that opens this archive.
+            if (remember)
+                void rememberArchivePassword(remember.archive, remember.password).catch(() => undefined);
 
             // The share still holds what the tab already shows.
             if (listing.unchanged) {
@@ -1633,14 +1647,15 @@ export default function App() {
             if (requested && !isShareLocation(requested) && !isSshLocation(requested)
                 && isArchivePasswordError(failure)) {
                 const archive = archiveFile(requested);
-                const typed = await requestArchivePassword(archive, !!getArchivePassword(archive));
+                const stored = getArchivePassword(archive);
+                if (stored) clearArchivePassword(archive);
+                const typed = await requestArchivePassword(archive, !!stored || !!remember);
 
                 // The prompt may have been open while the tab moved somewhere else.
                 if (!current()) return;
 
                 if (typed) {
-                    setArchivePassword(archive, typed);
-                    void load(id, path, keepFresh);
+                    void load(id, path, keepFresh, {archive, password: typed});
                     return;
                 }
             }
@@ -1677,8 +1692,9 @@ export default function App() {
      * The same read, kept per tab. A change that arrives while a folder is still being read has to
      * be painted after that read, or the read's older answer would land on top of it.
      */
-    const load = useCallback((id: string, path?: string, keepFresh = false): Promise<void> => {
-        const read: Promise<void> = readTab(id, path, keepFresh).finally(() => {
+    const load = useCallback((id: string, path?: string, keepFresh = false,
+                              remember?: {archive: string; password: string}): Promise<void> => {
+        const read: Promise<void> = readTab(id, path, keepFresh, remember).finally(() => {
             if (reads.current.get(id) === read)
                 reads.current.delete(id);
         });
@@ -1951,7 +1967,8 @@ export default function App() {
     }, [beginLoad, load, patch, resetFind]);
 
     /** Shows a location already in the tab's history, without adding it again. */
-    const goTo = useCallback(async (id: string, target: string, index: number) => {
+    const goTo = useCallback(async (id: string, target: string, index: number,
+                                    remember?: {archive: string; password: string}) => {
         const trace = perfBeginFolderOpen(target);
         resetFind();
 
@@ -1980,8 +1997,11 @@ export default function App() {
                 : isSshLocation(target)
                     ? await listSshDirectory(target)
                     : await listDirectory(target, true, includeLinksRef.current, archiveEncodingRef.current,
-                        archivePasswordFor(target), id, false, trace);
+                        remember?.password ?? archivePasswordFor(target), id, false, trace);
             if (!current()) return;
+
+            if (remember)
+                void rememberArchivePassword(remember.archive, remember.password).catch(() => undefined);
 
             // Walking Back/Forward is a real visit just like opening the folder from a list.
             rememberVisit(listing.path);
@@ -2012,15 +2032,16 @@ export default function App() {
 
             if (!isShareLocation(target) && !isSshLocation(target) && isArchivePasswordError(failure)) {
                 const archive = archiveFile(target);
-                const typed = await requestArchivePassword(archive, !!getArchivePassword(archive));
+                const stored = getArchivePassword(archive);
+                if (stored) clearArchivePassword(archive);
+                const typed = await requestArchivePassword(archive, !!stored || !!remember);
 
                 // The prompt may have been open while the user moved on; never paint its result
                 // or its failure onto whatever the tab shows now.
                 if (!current()) return;
 
                 if (typed) {
-                    setArchivePassword(archive, typed);
-                    void goTo(id, target, index);
+                    void goTo(id, target, index, {archive, password: typed});
                     return;
                 }
             }
@@ -4736,8 +4757,9 @@ export default function App() {
                                 const typed = await requestArchivePassword(archive, !!stored);
 
                                 if (typed) {
-                                    setArchivePassword(archive, typed);
                                     result = await extractArchiveEntry(file, archiveEncodingRef.current, typed);
+                                    if (result.path)
+                                        void rememberArchivePassword(archive, typed).catch(() => undefined);
                                 }
                             }
 
@@ -4839,9 +4861,10 @@ export default function App() {
             const typed = await requestArchivePassword(archive, !!stored);
 
             if (typed) {
-                setArchivePassword(archive, typed);
                 result = await extractArchive(archive, target, archiveEncodingRef.current, typed,
                     run.deleteAfter, run);
+                if (result.ok && result.written > 0)
+                    void rememberArchivePassword(archive, typed).catch(() => undefined);
             }
         }
 
@@ -4875,8 +4898,9 @@ export default function App() {
             const typed = await requestArchivePassword(archive, !!stored);
 
             if (typed) {
-                setArchivePassword(archive, typed);
                 result = await extractArchiveEntries(paths, target, archiveEncodingRef.current, typed);
+                if (result.ok && result.written > 0)
+                    void rememberArchivePassword(archive, typed).catch(() => undefined);
             }
         }
 

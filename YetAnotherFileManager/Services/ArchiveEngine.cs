@@ -326,13 +326,27 @@ internal static class ArchiveEngine
     private static void ExtractMember(ArchiveHandle handle, int index, string destination,
         Action<long, long, string>? report, CancellationToken token)
     {
+        var existed = File.Exists(destination);
+
         try
         {
             ArchiveNative.Extract(handle, index, destination, report, token);
         }
         catch (ArchiveEngineException fault) when (fault.Cancelled)
         {
+            if (!existed)
+                Try.Run(() => File.Delete(destination));
+
             throw new OperationCanceledException(token);
+        }
+        catch
+        {
+            // A failed member (a wrong password, a damaged stream or a full disk) must not leave a
+            // partial file behind: a retry would skip an existing destination and claim success.
+            if (!existed)
+                Try.Run(() => File.Delete(destination));
+
+            throw;
         }
     }
 

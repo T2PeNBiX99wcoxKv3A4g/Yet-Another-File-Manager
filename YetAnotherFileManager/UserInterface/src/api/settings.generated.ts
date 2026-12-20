@@ -182,4 +182,6 @@ export interface AppSettingsGenerated {
     sshKeys: unknown[] | null;
     /** Treat files and folders whose names start with '.' as hidden (Windows only). */
     hideDotfiles: boolean | null;
+    /** Open archives that were decrypted before with their saved password without asking. */
+    archivePasswordAutoDecrypt: boolean | null;
 }

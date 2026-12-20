@@ -188,7 +188,9 @@ public sealed record AppSettings(
     [property: Setting(Comment = "Managed private key files for the built-in SSH client; paths only, no secrets.")]
     List<SshKey>? SshKeys = null,
     [property: Setting(Comment = "Treat files and folders whose names start with '.' as hidden (Windows only).")]
-    bool? HideDotfiles = null)
+    bool? HideDotfiles = null,
+    [property: Setting(Comment = "Open archives that were decrypted before with their saved password without asking.")]
+    bool? ArchivePasswordAutoDecrypt = null)
 {
     /// <summary>
     ///     The banner a fresh install starts with. It uses the ridgeline concept in the default blue
@@ -288,6 +290,7 @@ public sealed record AppSettings(
             SshConnections = [],
             SshKeys = [],
             HideDotfiles = false,
+            ArchivePasswordAutoDecrypt = true,
             OverviewBanner = DefaultOverviewBanner
         };
 
@@ -446,4 +449,8 @@ public sealed record AppSettings(
     /// </summary>
     [JsonIgnore]
     public bool ExtractsInPlace => ExtractInPlace ?? false;
+
+    /// <summary>Whether a remembered archive password is used without asking.</summary>
+    [JsonIgnore]
+    public bool AutoDecryptsArchives => ArchivePasswordAutoDecrypt ?? true;
 }

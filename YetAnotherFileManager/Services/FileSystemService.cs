@@ -877,7 +877,7 @@ internal partial class FileSystemService : INativeMessageHandler
 
                 try
                 {
-                    await Task.Run(() => Archives.ExtractEntries(archive, paths, target,
+                    var written = await Task.Run(() => Archives.ExtractEntries(archive, paths, target,
                         request.CodePage ?? 0, request.Password, (done, total, _) =>
                         {
                             TaskCenter.Instance.UpdateTotal(taskId, 0, Math.Max(total, 0));
@@ -885,7 +885,7 @@ internal partial class FileSystemService : INativeMessageHandler
                         }, token), token);
                     TaskCenter.Instance.Complete(taskId);
                     return context.Reply("fs.archive.extractEntries.result",
-                        new ArchiveExtractEntriesPayload(true));
+                        new ArchiveExtractEntriesPayload(true, Written: written.Count));
                 }
                 catch (OperationCanceledException)
                 {
@@ -2833,6 +2833,8 @@ internal partial class FileSystemService : INativeMessageHandler
     private static async Task<ArchiveExtractPayload> ExtractAsync(string archive, string target, int codePage,
         string? password, ExtractRun run, string taskId, CancellationToken cancellationToken)
     {
+        password = Archives.ResolvePassword(archive, password);
+
         try
         {
             var written = await Task.Run(
@@ -2841,7 +2843,8 @@ internal partial class FileSystemService : INativeMessageHandler
             var nested = await RunNestedAsync(archive, target, written, codePage, password, run.Nested, taskId,
                 cancellationToken);
             TaskCenter.Instance.Complete(taskId);
-            return new(true, NestedSkipped: nested.Skipped, NestedExtracted: nested.Extracted.Count);
+            return new(true, NestedSkipped: nested.Skipped, NestedExtracted: nested.Extracted.Count,
+                Written: written.Count);
         }
         catch (OperationCanceledException)
         {

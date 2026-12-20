@@ -64,6 +64,13 @@ import {
     type UpdateCheck
 } from "../api/system";
 import {requestFile, requestFolder} from "../folder-picker";
+import {
+    forgetArchivePassword,
+    getArchivePasswordState,
+    removeSavedArchivePassword,
+    type ArchivePasswordState,
+    setArchiveAutoDecrypt,
+} from "../api/archivePassword";
 import {knownLocales} from "../Localization";
 import {SelectMenu} from "./SelectMenu";
 import {ConfirmDialog} from "./ConfirmDialog";
@@ -303,6 +310,7 @@ const SettingSections: { id: string; label: LocalizationKey }[] = [
     {id: "safety", label: "safety"},
     {id: "tags", label: "tags"},
     {id: "files-view", label: "files_view"},
+    {id: "archive-passwords", label: "archive_password_manager"},
     {id: "context-menu", label: "context_menu"},
     {id: "shortcuts", label: "shortcuts"},
     {id: "memory", label: "memory"},
@@ -333,6 +341,7 @@ const SectionGlyphs: Partial<Record<LocalizationKey, ReactNode>> = {
     safety: <LockIcon size={13}/>,
     tags: <TagIcon size={13}/>,
     files_view: <ListIcon size={13}/>,
+    archive_password_manager: <LockIcon size={13}/>,
     context_menu: <MenuIcon size={13}/>,
     shortcuts: <KeyboardIcon size={13}/>,
     memory: <DatabaseIcon size={13}/>,
@@ -364,6 +373,7 @@ const SectionSettings: Partial<Record<string, (keyof AppSettings)[]>> = {
         "previewVideoAudio", "previewVideoAutoplay", "previewAudioAutoplay", "trayAutoShow",
         "conflictNameStyle", "conflictDefaultAction", "conflictRememberChoice",
         "extractNestedArchives", "deleteNestedArchives", "extractInPlace"],
+    "archive-passwords": ["archivePasswordAutoDecrypt"],
     "context-menu": ["contextMenuHidden"],
     shortcuts: ["shortcuts", "globalHotkey"],
     overview: ["recentLimit", "overviewBanner", "overviewBannerHeight", "overviewBannerOffset"],
@@ -438,6 +448,9 @@ export function SettingsView({
     const [certificatePath, setCertificatePath] = useState<string | null>(null);
     const [certificatePassword, setCertificatePassword] = useState("");
     const [certificateError, setCertificateError] = useState<string | null>(null);
+    const [archivePasswordBusy, setArchivePasswordBusy] = useState(false);
+    const [archivePasswordError, setArchivePasswordError] = useState<string | null>(null);
+    const [archivePasswords, setArchivePasswords] = useState<ArchivePasswordState | null>(null);
     const [startup, setStartup] = useState<StartupStatus | null>(null);
     const [startupError, setStartupError] = useState<string | null>(null);
     const [startupBusy, setStartupBusy] = useState(false);
@@ -791,6 +804,7 @@ export function SettingsView({
         void getArchiveStatus().then(setArchiveStatus, () => setArchiveStatus(null));
         void getDefaultManagerStatus().then(setDefaultManagerStatus, () => setDefaultManagerStatus(null));
         void listTags().then(setTags, () => setTags([]));
+        void getArchivePasswordState().then(setArchivePasswords, () => setArchivePasswords(null));
     }, []);
 
     // Usage changes while the page is open, so the numbers refresh themselves.
@@ -1400,6 +1414,21 @@ export function SettingsView({
                 : "The request failed. Try again.");
         } finally {
             setArchiveBusy(false);
+        }
+    };
+
+    const changeArchivePasswords = async (work: () => Promise<ArchivePasswordState>) => {
+        if (archivePasswordBusy) return;
+
+        setArchivePasswordBusy(true);
+        setArchivePasswordError(null);
+
+        try {
+            setArchivePasswords(await work());
+        } catch {
+            setArchivePasswordError(t("could_not_update_saved_archive_passwords"));
+        } finally {
+            setArchivePasswordBusy(false);
         }
     };
 
@@ -3409,6 +3438,119 @@ export function SettingsView({
                     </Footnote>
                 </Section>
 
+                <Section ref={anchor("archive-passwords")}>
+                    <Head
+                        note="archive_password_manager_note"
+                        title="archive_password_manager"
+                        onReset={() => setResetAsk({id: "archive-passwords", label: "archive_password_manager"})}
+                    />
+                    <Rows>
+                        <Row>
+                            <RowText>
+                                <LabelRow>
+                                    <Label>{t("auto_decrypt_saved_archives")}</Label>
+                                    <GlobalTag/>
+                                </LabelRow>
+                                <Note>{t("auto_decrypt_saved_archives_note")}</Note>
+                            </RowText>
+                            <Toggle
+                                $on={settings?.archivePasswordAutoDecrypt ?? configDefaults().archivePasswordAutoDecrypt}
+                                disabled={!settings}
+                                onClick={() => void update({
+                                    archivePasswordAutoDecrypt:
+                                        !(settings?.archivePasswordAutoDecrypt ?? configDefaults().archivePasswordAutoDecrypt),
+                                })}
+                                title={t("auto_decrypt_saved_archives")}
+                                type="button"
+                            >
+                                <Knob/>
+                            </Toggle>
+                        </Row>
+
+                        <SavedGroup>
+                            <SavedGroupHead>
+                                <SavedGroupTitle>{t("saved_archive_passwords")}</SavedGroupTitle>
+                                <SavedGroupNote>{t("saved_archive_passwords_note")}</SavedGroupNote>
+                            </SavedGroupHead>
+                            {(archivePasswords?.passwords ?? []).length === 0
+                                ? <SavedEmpty>{t("saved_archive_passwords_empty")}</SavedEmpty>
+                                : (archivePasswords?.passwords ?? []).map((entry) => {
+                                    const count = (archivePasswords?.archives ?? [])
+                                        .filter((archive) => archive.password === entry.password).length;
+                                    return (
+                                        <SavedPasswordRow key={entry.password}>
+                                            <SavedPasswordInfo>
+                                                <SavedPasswordValue title={entry.password}>
+                                                    {entry.password}
+                                                </SavedPasswordValue>
+                                                <SavedPasswordMeta>
+                                                    {plural(t, count, "used_by_1_archive", "used_by_count_archives")}
+                                                </SavedPasswordMeta>
+                                            </SavedPasswordInfo>
+                                            <SavedPasswordRemove
+                                                aria-label={t("remove_saved_password")}
+                                                disabled={archivePasswordBusy}
+                                                onClick={() => void changeArchivePasswords(
+                                                    () => removeSavedArchivePassword(entry.password))}
+                                                title={t("remove_saved_password")}
+                                                type="button"
+                                            >
+                                                <TrashIcon size={12}/>
+                                            </SavedPasswordRemove>
+                                        </SavedPasswordRow>
+                                    );
+                                })}
+                        </SavedGroup>
+
+                        <SavedGroup>
+                            <SavedGroupHead>
+                                <SavedGroupTitle>{t("saved_archive_auto_decrypt")}</SavedGroupTitle>
+                                <SavedGroupNote>{t("saved_archive_auto_decrypt_note")}</SavedGroupNote>
+                            </SavedGroupHead>
+                            {(archivePasswords?.archives ?? []).length === 0
+                                ? <SavedEmpty>{t("saved_archive_auto_decrypt_empty")}</SavedEmpty>
+                                : (archivePasswords?.archives ?? []).map((entry) => (
+                                    <SavedPasswordRow key={entry.path}>
+                                        <SavedPasswordInfo>
+                                            <SavedPasswordValue title={entry.path}>
+                                                {entry.path}
+                                            </SavedPasswordValue>
+                                            <SavedPasswordMeta>
+                                                {entry.autoDecrypt ? t("auto_decrypt") : t("manual_password")}
+                                            </SavedPasswordMeta>
+                                        </SavedPasswordInfo>
+                                        <RowEnd>
+                                            <Toggle
+                                                $on={entry.autoDecrypt}
+                                                disabled={archivePasswordBusy}
+                                                onClick={() => void changeArchivePasswords(
+                                                    () => setArchiveAutoDecrypt(entry.path, !entry.autoDecrypt))}
+                                                title={t("auto_decrypt")}
+                                                type="button"
+                                            >
+                                                <Knob/>
+                                            </Toggle>
+                                            <SavedPasswordRemove
+                                                aria-label={t("forget_saved_archive")}
+                                                disabled={archivePasswordBusy}
+                                                onClick={() => void changeArchivePasswords(
+                                                    () => forgetArchivePassword(entry.path))}
+                                                title={t("forget_saved_archive")}
+                                                type="button"
+                                            >
+                                                <TrashIcon size={12}/>
+                                            </SavedPasswordRemove>
+                                        </RowEnd>
+                                    </SavedPasswordRow>
+                                ))}
+                        </SavedGroup>
+
+                        {archivePasswordError && (
+                            <SavedErrorRow><TagError>{archivePasswordError}</TagError></SavedErrorRow>
+                        )}
+                    </Rows>
+                </Section>
+
                 <Section ref={anchor("context-menu")}>
                     <Head
                         note="the_entries_you_hide_here_leave_the_right_click_menu_of_the_file_list_copy_cut_paste_delete_rename_and_properties_always_stay_and_everything_else_keeps_its_place"
@@ -5316,6 +5458,89 @@ const PasswordInput = styled(InlineInput)`
     height: 32px;
     padding: 0 9px;
     font-size: 11px;
+`;
+
+const SavedGroup = styled.div`
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 12px 16px;
+    border-top: 1px solid var(--border-color);
+`;
+
+const SavedGroupHead = styled.div`
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+`;
+
+const SavedGroupTitle = styled.span`
+    font-size: 12.5px;
+    color: var(--text-secondary);
+`;
+
+const SavedGroupNote = styled.span`
+    font-size: 10.5px;
+    line-height: 1.5;
+    color: var(--text-muted);
+`;
+
+const SavedEmpty = styled.span`
+    padding: 4px 0;
+    color: var(--text-muted);
+    font-size: 10.5px;
+`;
+
+const SavedPasswordRow = styled.div`
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 10px;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    background: rgba(var(--bg-rgb), 0.35);
+`;
+
+const SavedPasswordInfo = styled.div`
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    gap: 2px;
+    min-width: 0;
+`;
+
+const SavedPasswordValue = styled.span`
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    overflow-wrap: anywhere;
+`;
+
+const SavedPasswordMeta = styled.span`
+    color: var(--text-muted);
+    font-size: 10px;
+`;
+
+const SavedPasswordRemove = styled(RemoveButton)`
+    width: 26px;
+    height: 26px;
+    border: 1px solid rgba(248, 113, 113, 0.35);
+    color: #fca5a5;
+
+    &:hover:not(:disabled) {
+        color: #fecaca;
+    }
+
+    &:disabled {
+        opacity: 0.45;
+        cursor: default;
+    }
+`;
+
+const SavedErrorRow = styled.div`
+    padding: 8px 16px;
+    border-top: 1px solid var(--border-color);
 `;
 
 const Row = styled.div`

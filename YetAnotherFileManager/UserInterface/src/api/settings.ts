@@ -208,6 +208,8 @@ export interface AppSettings {
     sshKeys: SshKey[] | null;
     /** Windows only: treat files and folders whose names start with '.' as hidden. */
     hideDotfiles: boolean;
+    /** Open archives that were decrypted before with their saved password without asking. */
+    archivePasswordAutoDecrypt: boolean;
 }
 
 export type SshClientKind = "builtin" | "system";

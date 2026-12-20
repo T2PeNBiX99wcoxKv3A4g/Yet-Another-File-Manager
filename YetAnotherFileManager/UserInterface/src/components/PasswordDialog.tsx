@@ -1,6 +1,10 @@
 import {useEffect, useRef, useState} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
+import {
+    getArchivePasswordState,
+    type SavedArchivePassword,
+} from "../api/archivePassword";
 import {setPasswordAsker} from "../api/dialogs";
 import {PrimaryButton, TextButton} from "../ui/buttons";
 import {DialogActions, DialogCard, DialogOverlay, DialogTitle} from "../ui/dialog";
@@ -18,23 +22,34 @@ export function PasswordDialog() {
     const t = useTranslation();
     const [prompt, setPrompt] = useState<Prompt | null>(null);
     const [value, setValue] = useState("");
+    const [savedPasswords, setSavedPasswords] = useState<SavedArchivePassword[]>([]);
     const resolve = useRef<((password: string | null) => void) | null>(null);
     const input = useRef<HTMLInputElement | null>(null);
+    const generation = useRef(0);
 
     useEffect(() => {
         setPasswordAsker((archive, wrong) => new Promise<string | null>((done) => {
+            const token = ++generation.current;
             resolve.current = done;
             setValue("");
+            setSavedPasswords([]);
             setPrompt({archive, wrong});
+
+            void getArchivePasswordState().then((state) => {
+                if (generation.current === token)
+                    setSavedPasswords(state.passwords);
+            }, () => undefined);
         }));
 
         return () => setPasswordAsker(null);
     }, []);
 
     const close = (password: string | null) => {
+        generation.current++;
         const done = resolve.current;
         resolve.current = null;
         setPrompt(null);
+        setSavedPasswords([]);
         done?.(password);
     };
 
@@ -77,6 +92,26 @@ export function PasswordDialog() {
                     type="password"
                     value={value}
                 />
+                {savedPasswords.length > 0 && (
+                    <>
+                        <SavedLabel>{t("saved_passwords_click_to_fill")}</SavedLabel>
+                        <SavedList>
+                            {savedPasswords.map((entry) => (
+                                <SavedPassword
+                                    key={entry.password}
+                                    onClick={() => {
+                                        setValue(entry.password);
+                                        input.current?.focus();
+                                    }}
+                                    title={entry.password}
+                                    type="button"
+                                >
+                                    {entry.password}
+                                </SavedPassword>
+                            ))}
+                        </SavedList>
+                    </>
+                )}
                 <Actions>
                     <TextButton onClick={() => close(null)} type="button">{t("cancel")}</TextButton>
                     <PrimaryButton disabled={value.length === 0} onClick={submit} type="button">
@@ -115,6 +150,44 @@ const Input = styled(Field)`
     height: 32px;
     padding: 0 9px;
     font-size: 12px;
+`;
+
+const SavedLabel = styled.div`
+    margin: 12px 0 6px;
+    color: var(--text-muted);
+    font-size: 10px;
+`;
+
+const SavedList = styled.div`
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-height: 112px;
+    overflow: auto;
+`;
+
+const SavedPassword = styled.button`
+    padding: 5px 8px;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    background: var(--bg-input);
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    text-align: left;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+
+    &:hover {
+        border-color: var(--border-color-hover);
+        background: var(--bg-card-hover);
+        color: var(--text-primary);
+    }
+
+    &:focus-visible {
+        outline: 2px solid var(--border-color-focus);
+        outline-offset: 1px;
+    }
 `;
 
 const Actions = styled(DialogActions)`

@@ -710,6 +710,13 @@
         "null"
       ],
       "description": "Treat files and folders whose names start with '.' as hidden (Windows only)."
+    },
+    "archivePasswordAutoDecrypt": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "Open archives that were decrypted before with their saved password without asking."
     }
   },
   "additionalProperties": false
