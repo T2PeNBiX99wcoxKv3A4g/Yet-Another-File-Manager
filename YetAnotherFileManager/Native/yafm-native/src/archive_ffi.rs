@@ -117,7 +117,7 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, BufWriter, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 
@@ -660,7 +660,7 @@ unsafe fn in_place(
 
 /// Where an extraction writes: the file, plus the byte count the progress callback is fed.
 struct Sink {
-    file: File,
+    file: BufWriter<File>,
     name: String,
     callback: Option<ProgressCallback>,
     user: *mut c_void,
@@ -669,6 +669,9 @@ struct Sink {
     next: u64,
     cancelled: bool,
 }
+
+/// How much a member's writes are buffered before reaching the file.
+const SINK_BUFFER: usize = 128 * 1024;
 
 impl Sink {
     /// Creates the folders on the way and the file itself. A directory member makes its directory
@@ -694,7 +697,7 @@ impl Sink {
         }
 
         let mut sink = Self {
-            file: File::create(path).map_err(Error::Io)?,
+            file: BufWriter::with_capacity(SINK_BUFFER, File::create(path).map_err(Error::Io)?),
             name: entry.name.clone(),
             callback,
             user,
@@ -720,6 +723,7 @@ impl Sink {
         }
 
         result?;
+        self.file.flush().map_err(Error::Io)?;
         self.next = 0;
 
         match self.tick() {

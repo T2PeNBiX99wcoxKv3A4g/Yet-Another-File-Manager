@@ -53,6 +53,7 @@ pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {
             members,
             source: Source::Plain(source),
             scratch: vec![0u8; WINDOW],
+            stream: None,
         }));
     };
 
@@ -74,6 +75,7 @@ pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {
                 path: path.to_path_buf(),
             },
             scratch: vec![0u8; WINDOW],
+            stream: None,
         }));
     }
 
@@ -107,6 +109,7 @@ pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {
             path: path.to_path_buf(),
         },
         scratch: vec![0u8; WINDOW],
+        stream: None,
     }))
 }
 
@@ -138,6 +141,7 @@ pub(crate) fn open_for_drain(path: &Path, _options: OpenOptions) -> Result<Box<d
         members,
         source: Source::Plain(source),
         scratch: vec![0u8; WINDOW],
+        stream: None,
     }))
 }
 
@@ -164,6 +168,15 @@ struct TarArchive {
     /// The streaming buffer, kept across members so a many-file archive does not allocate and
     /// zero one per member.
     scratch: Vec<u8>,
+    /// The open compressed stream and how far it has been read, so sequential members of a
+    /// compressed TAR share one decompression pass instead of reopening from the start.
+    stream: Option<StreamCursor>,
+}
+
+/// One compressed source stream, read forward from its start.
+struct StreamCursor {
+    input: Reader,
+    position: u64,
 }
 
 /// Where one member's bytes start, and why this reader refuses them when it does.
@@ -207,15 +220,19 @@ impl Archive for TarArchive {
             return Err(Error::Unsupported(reason.to_string()));
         }
 
-        match &mut self.source {
-            Source::Plain(file) => {
+        match (&mut self.source, &mut self.stream, &mut self.scratch) {
+            (Source::Plain(file), _, window) => {
                 file.seek(SeekFrom::Start(spot.data))?;
-                stream_exact(file, size, out, &mut self.scratch)
+                stream_exact(file, size, out, window)
             }
-            Source::Stream { kind, path } => {
-                let mut input = kind.open(path)?;
-                skip(&mut input, spot.data)?;
-                stream_exact(&mut input, size, out, &mut self.scratch)
+            (Source::Stream { kind, path }, cursor, window) => {
+                let result = extract_stream(*kind, path, cursor, spot.data, size, out, window);
+
+                if result.is_err() {
+                    *cursor = None;
+                }
+
+                result
             }
         }
     }
@@ -937,6 +954,58 @@ fn skip(input: &mut dyn Read, bytes: u64) -> Result<()> {
             "the archive ends inside a member".to_string(),
         ));
     }
+    Ok(())
+}
+
+/// Extracts one member from the shared compressed stream, reopening it only when a caller asks
+/// for an offset before the current position.
+fn extract_stream(
+    kind: Kind,
+    path: &Path,
+    cursor: &mut Option<StreamCursor>,
+    offset: u64,
+    size: u64,
+    out: &mut dyn Write,
+    window: &mut [u8],
+) -> Result<()> {
+    if cursor.as_ref().is_none_or(|state| state.position > offset) {
+        *cursor = Some(StreamCursor {
+            input: kind.open(path)?,
+            position: 0,
+        });
+    }
+
+    let current = cursor.as_mut().expect("the stream cursor was just opened");
+    let gap = offset - current.position;
+
+    if gap > 0 {
+        skip_exact(&mut *current.input, gap, window)?;
+    }
+
+    stream_exact(&mut *current.input, size, out, window)?;
+    current.position = offset
+        .checked_add(size)
+        .ok_or_else(|| Error::Other("a TAR member offset overflows".to_string()))?;
+    Ok(())
+}
+
+/// Moves a stream past exactly `bytes`, using the archive's reusable window.
+fn skip_exact(input: &mut dyn Read, bytes: u64, window: &mut [u8]) -> Result<()> {
+    let mut left = bytes;
+
+    while left > 0 {
+        let ask = window.len().min(left as usize);
+        let read = input.read(&mut window[..ask]).map_err(io_error)?;
+
+        if read == 0 {
+            return Err(Error::Damaged(
+                "the archive ends inside a member".to_string(),
+            ));
+        }
+
+        left -= read as u64;
+    }
+
     Ok(())
 }
 

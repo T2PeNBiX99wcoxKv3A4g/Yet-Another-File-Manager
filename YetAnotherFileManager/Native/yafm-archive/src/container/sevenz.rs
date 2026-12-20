@@ -188,14 +188,19 @@ impl Folder {
     }
 
     /// Decodes the whole folder, checking its CRC and naming the failure the way a caller can act on.
-    fn decode(&self, packed: Vec<u8>, password: Option<&[u8]>) -> Result<Vec<u8>> {
+    fn decode(
+        &self,
+        packed: Vec<u8>,
+        password: Option<&[u8]>,
+        keys: &mut AesKeyCache,
+    ) -> Result<Vec<u8>> {
         let mut sources: Vec<Option<Vec<u8>>> = (0..self.coders.len()).map(|_| None).collect();
         if let Some(slot) = sources.get_mut(self.packed_in) {
             *slot = Some(packed);
         }
 
         let mut busy = vec![false; self.coders.len()];
-        let data = match self.pull(self.main, &mut sources, &mut busy, password) {
+        let data = match self.pull(self.main, &mut sources, &mut busy, password, keys) {
             Ok(data) => data,
             Err(error) => return Err(self.explain(error, password.is_some())),
         };
@@ -233,6 +238,7 @@ impl Folder {
         sources: &mut [Option<Vec<u8>>],
         busy: &mut [bool],
         password: Option<&[u8]>,
+        keys: &mut AesKeyCache,
     ) -> Result<Vec<u8>> {
         if busy.get(coder).copied().unwrap_or(true) {
             return Err(Error::Damaged(
@@ -249,19 +255,25 @@ impl Folder {
         })?;
 
         let input = match self.binds.iter().find(|(input, _)| *input == coder) {
-            Some((_, producer)) => self.pull(*producer, sources, busy, password)?,
+            Some((_, producer)) => self.pull(*producer, sources, busy, password, keys)?,
             None => sources.get_mut(coder).and_then(Option::take).ok_or_else(|| {
                 Error::Damaged("a 7z folder has no packed stream for one of its coders".to_string())
             })?,
         };
 
         let size = self.unpack_sizes.get(coder).copied().unwrap_or(0);
-        run_coder(info, input, size, password)
+        run_coder(info, input, size, password, keys)
     }
 }
 
 /// Runs one coder over the bytes its input stream holds.
-fn run_coder(coder: &Coder, input: Vec<u8>, size: u64, password: Option<&[u8]>) -> Result<Vec<u8>> {
+fn run_coder(
+    coder: &Coder,
+    input: Vec<u8>,
+    size: u64,
+    password: Option<&[u8]>,
+    keys: &mut AesKeyCache,
+) -> Result<Vec<u8>> {
     let bytes = match coder.kind {
         CoderKind::Copy => input,
         CoderKind::Lzma => {
@@ -286,7 +298,7 @@ fn run_coder(coder: &Coder, input: Vec<u8>, size: u64, password: Option<&[u8]>) 
             let reader = codec::filters::bcj_x86(Box::new(io::Cursor::new(input)))?;
             read_all(reader, size)?
         }
-        CoderKind::Aes => decrypt_aes(&coder.props, input, password)?,
+        CoderKind::Aes => decrypt_aes(&coder.props, input, password, keys)?,
         other => {
             return Err(Error::Unsupported(format!(
                 "the 7z coder {other:?}, which this reader does not implement"
@@ -1032,6 +1044,8 @@ pub struct SevenZipArchive {
     password: Option<String>,
     /// The folder decoded last, so reading a solid block member by member decodes it once.
     cache: Option<CachedFolder>,
+    /// The last AES key derived for a salt and round count, since 7z folders usually share it.
+    keys: AesKeyCache,
 }
 
 struct CachedFolder {
@@ -1055,7 +1069,7 @@ impl SevenZipArchive {
 
             let packed = read_packed(&mut self.file, &folder)?;
             let secret = self.password.as_deref().map(password_bytes);
-            let data = folder.decode(packed, secret.as_deref())?;
+            let data = folder.decode(packed, secret.as_deref(), &mut self.keys)?;
             self.cache = Some(CachedFolder { index, data });
         }
 
@@ -1235,6 +1249,7 @@ fn parse_header(
     file: &mut File,
     data: &[u8],
     password: Option<&[u8]>,
+    keys: &mut AesKeyCache,
     depth: usize,
 ) -> Result<(FileList, Streams)> {
     if depth > 2 {
@@ -1255,8 +1270,8 @@ fn parse_header(
                 .clone();
 
             let packed = read_packed(file, &folder)?;
-            let decoded = folder.decode(packed, password)?;
-            parse_header(file, &decoded, password, depth + 1)
+            let decoded = folder.decode(packed, password, keys)?;
+            parse_header(file, &decoded, password, keys, depth + 1)
         }
         _ => Err(Error::Damaged(
             "the 7z header does not start with a header marker".to_string(),
@@ -1290,6 +1305,8 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
     let (offset, size, crc) = read_signature(&mut file)?;
     let password = options.password;
 
+    let mut keys = AesKeyCache::default();
+
     let (files, streams) = if size == 0 {
         if offset != 0 || crc != 0 {
             return Err(Error::Damaged(
@@ -1306,7 +1323,7 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
         }
 
         let secret = password.as_deref().map(password_bytes);
-        parse_header(&mut file, &header, secret.as_deref(), 0)?
+        parse_header(&mut file, &header, secret.as_deref(), &mut keys, 0)?
     };
 
     let (entries, members) = assemble(&files, &streams)?;
@@ -1318,6 +1335,7 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
         folders: streams.folders,
         password,
         cache: None,
+        keys,
     }))
 }
 
@@ -1372,6 +1390,31 @@ fn aes_properties(props: &[u8]) -> Result<(u8, Vec<u8>, [u8; AES_BLOCK])> {
     Ok((rounds, salt, iv))
 }
 
+/// The last derived 7z AES key, kept while the salt and round count stay the same. Default
+/// archives carry no salt, so every folder would otherwise run the full SHA-256 chain again.
+#[derive(Default)]
+struct AesKeyCache {
+    rounds: u8,
+    salt: Vec<u8>,
+    key: Option<[u8; 32]>,
+}
+
+impl AesKeyCache {
+    fn derive(&mut self, password: &[u8], rounds: u8, salt: &[u8]) -> Result<[u8; 32]> {
+        if let Some(key) = self.key {
+            if self.rounds == rounds && self.salt == salt {
+                return Ok(key);
+            }
+        }
+
+        let key = aes_key(password, salt, rounds)?;
+        self.rounds = rounds;
+        self.salt = salt.to_vec();
+        self.key = Some(key);
+        Ok(key)
+    }
+}
+
 /// The properties 7-Zip's writer produces: 2^19 rounds, no salt, a random initialisation vector.
 fn aes_write_properties(iv: &[u8; AES_BLOCK]) -> Vec<u8> {
     let mut props = Vec::with_capacity(2 + AES_BLOCK);
@@ -1416,10 +1459,15 @@ fn aes_key(password: &[u8], salt: &[u8], rounds: u8) -> Result<[u8; 32]> {
     Ok(hasher.finalize().into())
 }
 
-fn decrypt_aes(props: &[u8], input: Vec<u8>, password: Option<&[u8]>) -> Result<Vec<u8>> {
+fn decrypt_aes(
+    props: &[u8],
+    input: Vec<u8>,
+    password: Option<&[u8]>,
+    keys: &mut AesKeyCache,
+) -> Result<Vec<u8>> {
     let password = password.ok_or(Error::PasswordRequired)?;
     let (rounds, salt, iv) = aes_properties(props)?;
-    let key = aes_key(password, &salt, rounds)?;
+    let key = keys.derive(password, rounds, &salt)?;
 
     if !input.len().is_multiple_of(AES_BLOCK) {
         return Err(Error::Damaged(

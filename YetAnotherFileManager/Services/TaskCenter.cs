@@ -137,6 +137,36 @@ internal partial class TaskCenter
         ScheduleNotify();
     }
 
+    /// <summary>
+    ///     Updates the counts and totals together, so a progress tick takes the lock once and an
+    ///     unchanged repeat does not wake the window.
+    /// </summary>
+    public void Report(string id, int done, int total, long bytesDone, long bytesTotal)
+    {
+        lock (_gate)
+        {
+            var index = _tasks.FindIndex(task => task.Id == id);
+            if (index < 0)
+                return;
+
+            var task = _tasks[index];
+            var next = task with
+            {
+                Done = Math.Max(done, 0),
+                Total = Math.Max(total, 0),
+                BytesDone = Math.Max(bytesDone, 0),
+                BytesTotal = Math.Max(bytesTotal, 0)
+            };
+
+            if (next == task)
+                return;
+
+            _tasks[index] = next;
+        }
+
+        ScheduleNotify();
+    }
+
     public void Complete(string id) => Finish(id, "done", null);
 
     public void Fail(string id, string error) => Finish(id, "failed", error);

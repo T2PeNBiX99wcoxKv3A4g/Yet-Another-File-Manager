@@ -20,7 +20,7 @@
 
 use std::cmp::Reverse;
 use std::fs::{File, OpenOptions as FileOptions};
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use super::{Archive, Entry, OpenOptions};
@@ -99,6 +99,8 @@ fn open(path: &Path, options: &InPlaceOptions) -> Result<Box<dyn Drain>> {
 
 /// How often a streaming member reports progress, in bytes.
 const STEP: u64 = 1024 * 1024;
+/// How much a member's writes are buffered before reaching the file.
+const BUFFER: usize = 128 * 1024;
 
 /// The extraction itself, which is the same walk for every container that knows how to be cut.
 fn drain_into(
@@ -131,7 +133,7 @@ fn drain_into(
         }
 
         let entry = &entries[index];
-        let written = write_member(
+        let written = match write_member(
             archive,
             index,
             entry,
@@ -139,9 +141,14 @@ fn drain_into(
             done_bytes,
             total_bytes,
             progress,
-        )?;
+        ) {
+            Ok(written) => written,
+            Err(error) => return Err(closed_after(archive, archive_path, cut, error)),
+        };
 
-        archive.cut(offsets[index])?;
+        if let Err(error) = archive.cut(offsets[index]) {
+            return Err(closed_after(archive, archive_path, cut, error));
+        }
         cut = Some(offsets[index]);
 
         done_bytes = done_bytes.saturating_add(written);
@@ -161,22 +168,33 @@ fn drain_into(
 /// A rebuild that fails is the more urgent news and replaces the cancellation, because the file may
 /// no longer open and only the caller can say what to do about that.
 fn stop(archive: &mut dyn Drain, archive_path: &Path, cut: Option<u64>) -> Error {
+    closed_after(archive, archive_path, cut, Error::Cancelled)
+}
+
+/// Closes what is left of an archive after a failure or cancellation, keeping `error` unless the
+/// file can no longer be sealed, in which case that harder failure is the news.
+fn closed_after(
+    archive: &mut dyn Drain,
+    archive_path: &Path,
+    cut: Option<u64>,
+    error: Error,
+) -> Error {
     // Nothing was taken out, so the archive is untouched and still whole.
     let Some(length) = cut else {
-        return Error::Cancelled;
+        return error;
     };
 
     // A cut at the very first byte leaves nothing to close, so there is no archive to keep.
     if length == 0 {
         return match std::fs::remove_file(archive_path) {
-            Ok(()) => Error::Cancelled,
-            Err(error) => Error::Io(error),
+            Ok(()) => error,
+            Err(seal_error) => Error::Io(seal_error),
         };
     }
 
     match archive.seal(length) {
-        Ok(()) => Error::Cancelled,
-        Err(error) => error,
+        Ok(()) => error,
+        Err(seal_error) => seal_error,
     }
 }
 
@@ -219,9 +237,9 @@ fn write_member(
         Err(error) => return Err(Error::Io(error)),
     };
 
-    let (result, written) = {
+    let (result, finished) = {
         let mut writer = ProgressWriter {
-            file: &mut file,
+            file: BufWriter::with_capacity(BUFFER, &mut file),
             name: &entry.name,
             progress,
             total,
@@ -230,12 +248,17 @@ fn write_member(
             written: 0,
         };
         let result = archive.extract(index, &mut writer);
-        (result, writer.written)
+        let finished = writer.finish();
+        (result, finished)
     };
-    let result = result.and_then(|()| file.flush().map_err(Error::Io));
+    let result = match (result, finished) {
+        (Err(error), _) => Err(error),
+        (Ok(()), Ok(written)) => Ok(written),
+        (Ok(()), Err(error)) => Err(Error::Io(error)),
+    };
 
     match result {
-        Ok(()) => Ok(written),
+        Ok(written) => Ok(written),
         Err(error) => {
             // A member that failed is not a member that came out: the half-written file goes, so the
             // name is free for the attempt the caller will make again.
@@ -248,13 +271,22 @@ fn write_member(
 
 /// The file a streaming member writes into, reporting progress as bytes cross a step.
 struct ProgressWriter<'a> {
-    file: &'a mut File,
+    file: BufWriter<&'a mut File>,
     name: &'a str,
     progress: &'a mut dyn FnMut(u64, u64, &str),
     total: u64,
     done: u64,
     next: u64,
     written: u64,
+}
+
+impl ProgressWriter<'_> {
+    /// Flushes the buffered tail and answers the bytes accepted for the member.
+    fn finish(mut self) -> std::io::Result<u64> {
+        let written = self.written;
+        self.file.flush()?;
+        Ok(written)
+    }
 }
 
 impl std::io::Write for ProgressWriter<'_> {

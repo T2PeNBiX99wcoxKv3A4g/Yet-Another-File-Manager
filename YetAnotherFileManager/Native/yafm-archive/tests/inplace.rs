@@ -227,6 +227,34 @@ fn a_cancelled_tar_still_opens_with_what_is_left() {
 }
 
 #[test]
+fn a_failure_after_a_cut_still_leaves_a_readable_archive() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let archive = folder.path().join("members.zip");
+    let out = folder.path().join("out");
+    let members = build(&archive, Format::Zip);
+
+    // The back-to-front drain takes the folder first, then second.bin, whose destination is occupied.
+    fs::create_dir_all(&out).expect("the destination");
+    fs::write(out.join("second.bin"), b"the user's file").expect("the occupied destination");
+
+    let result = extract_in_place(
+        &archive,
+        &out,
+        &InPlaceOptions::default(),
+        &mut |_, _, _| {},
+        &|| false,
+    );
+
+    assert!(matches!(result, Err(Error::Other(_))), "{result:?}");
+
+    // The folder was already cut away, but the remaining prefix was closed again so it still opens.
+    assert_eq!(["first.txt", "second.bin"], names(&archive).as_slice());
+    assert_eq!(members[0].1, contents(&archive, "first.txt"));
+    assert_eq!(members[1].1, contents(&archive, "second.bin"));
+    assert_eq!(b"the user's file".to_vec(), fs::read(out.join("second.bin")).expect("the occupied file"));
+}
+
+#[test]
 fn a_failed_member_leaves_the_archive_alone() {
     let folder = tempfile::tempdir().expect("a folder");
     let archive = folder.path().join("damaged.zip");

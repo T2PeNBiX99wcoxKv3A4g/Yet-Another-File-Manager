@@ -1958,7 +1958,10 @@ struct Dmg {
 struct DmgChunk {
     /// The image offset the chunk starts at.
     start: u64,
+    /// The number of image bytes the chunk decodes to.
     len: u64,
+    /// How many bytes the chunk occupies in the file.
+    stored: u64,
     kind: DmgKind,
     /// Where the chunk's bytes are in the file.
     file: u64,
@@ -2040,6 +2043,7 @@ impl Dmg {
                 chunks.push(DmgChunk {
                     start,
                     len: run.length,
+                    stored: run.len,
                     kind: run.kind,
                     file: file_at,
                 });
@@ -2118,18 +2122,26 @@ impl Dmg {
                 }
             };
 
-            let chunk = &self.chunks[index];
-            let from = at - chunk.start;
-            let count = usize::try_from((chunk.len - from).min((out.len() - written) as u64))
+            let chunk_start = self.chunks[index].start;
+            let chunk_len = self.chunks[index].len;
+            let chunk_file = self.chunks[index].file;
+            let kind = self.chunks[index].kind;
+            let from = at - chunk_start;
+            let count = usize::try_from((chunk_len - from).min((out.len() - written) as u64))
                 .expect("bounded");
-            match chunk.kind {
+            match kind {
                 DmgKind::Zero => out[written..written + count].fill(0),
                 DmgKind::Raw => {
-                    file.seek(SeekFrom::Start(chunk.file + from))?;
+                    file.seek(SeekFrom::Start(chunk_file + from))?;
                     file.read_exact(&mut out[written..written + count])?;
                 }
                 _ => {
-                    let data = self.unpacked(file, length, index)?;
+                    self.unpacked(file, length, index)?;
+                    let data = &self
+                        .packed
+                        .as_ref()
+                        .expect("the compressed chunk was just cached")
+                        .1;
                     let from = usize::try_from(from).expect("bounded");
                     if from >= data.len() {
                         return Err(Error::Damaged(format!(
@@ -2150,11 +2162,13 @@ impl Dmg {
     }
 
     /// One compressed chunk, decompressed in full and kept for the next read inside it.
-    fn unpacked(&mut self, file: &mut File, length: u64, index: usize) -> Result<Vec<u8>> {
-        if let Some((cached, data)) = &self.packed {
-            if *cached == index {
-                return Ok(data.clone());
-            }
+    fn unpacked(&mut self, file: &mut File, length: u64, index: usize) -> Result<()> {
+        if self
+            .packed
+            .as_ref()
+            .is_some_and(|(cached, _)| *cached == index)
+        {
+            return Ok(());
         }
 
         let chunk = &self.chunks[index];
@@ -2164,7 +2178,11 @@ impl Dmg {
                 chunk.len
             )));
         }
-        let payload = read_at(file, chunk.file, chunk.len as usize, length)?;
+
+        let stored = usize::try_from(chunk.stored).map_err(|_| {
+            Error::Damaged("a DMG chunk's compressed size does not fit this machine".to_string())
+        })?;
+        let payload = read_at(file, chunk.file, stored, length)?;
         let want = usize::try_from(chunk.len).expect("bounded");
         let mut data = Vec::with_capacity(want);
 
@@ -2182,7 +2200,8 @@ impl Dmg {
                 })?;
             }
             DmgKind::Xz => {
-                let mut decoder = codec::xz::decoder(Box::new(Cursor::new(payload)), Some(chunk.len))?;
+                let mut decoder =
+                    codec::xz::decoder(Box::new(Cursor::new(payload)), Some(chunk.len))?;
                 decoder.read_to_end(&mut data).map_err(|error| {
                     Error::Damaged(format!("an xz DMG chunk does not unpack: {error}"))
                 })?;
@@ -2191,8 +2210,8 @@ impl Dmg {
         }
 
         data.truncate(want);
-        self.packed = Some((index, data.clone()));
-        Ok(data)
+        self.packed = Some((index, data));
+        Ok(())
     }
 }
 

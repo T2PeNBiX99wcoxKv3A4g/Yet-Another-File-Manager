@@ -15,7 +15,7 @@
 //! (`.utoc`/`.ucas`) is not implemented yet.
 
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use aes::cipher::{BlockCipherDecrypt, KeyInit};
@@ -1493,6 +1493,7 @@ fn decode_block<R: Read>(
         Codec::Lz4 => {
             let expected = usize::try_from(full)
                 .map_err(|_| damaged("an Unreal pak LZ4 block is too large"))?;
+            let source = BufReader::with_capacity(crate::codec::BUFFER, source);
             let decoded = lz4_decompress(source, expected)?;
             let start = usize::try_from(skip)
                 .map_err(|_| damaged("an Unreal pak LZ4 block offset is too large"))?;
@@ -1574,9 +1575,19 @@ fn lz4_decompress<R: Read>(mut source: R, expected: usize) -> Result<Vec<u8>> {
                 "an Unreal pak LZ4 block expands past its declared size",
             ));
         }
-        for _ in 0..match_len {
-            let byte = out[out.len() - offset];
-            out.push(byte);
+        let start = out.len() - offset;
+        let initial = match_len.min(offset);
+        out.extend_from_within(start..start + initial);
+
+        let mut written = initial;
+        let mut pending = match_len - initial;
+
+        while pending > 0 {
+            let chunk = pending.min(written);
+            let from = out.len() - written;
+            out.extend_from_within(from..from + chunk);
+            written += chunk;
+            pending -= chunk;
         }
 
         token = match lz4_byte(&mut source)? {

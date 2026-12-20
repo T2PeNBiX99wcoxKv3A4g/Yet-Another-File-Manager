@@ -828,13 +828,29 @@ internal static class Archives
         var page = EngineCodePage(archivePath, codePage, password);
         var entries = ArchiveEngine.List(archivePath, password, page).Entries;
 
+        if (progress is not null)
+        {
+            var totalBytes = 0L;
+
+            foreach (var entry in entries)
+            {
+                if (entry.IsDirectory)
+                    continue;
+
+                var size = Math.Max(entry.Size, 0);
+                totalBytes = totalBytes > long.MaxValue - size ? long.MaxValue : totalBytes + size;
+            }
+
+            progress(new(0, totalBytes, ""));
+        }
+
         try
         {
             ArchiveEngine.ExtractInPlace(archivePath, root, password, page, progress, cancellationToken);
         }
         catch (ArchiveEngineException fault) when (fault.Unsupported && Written(root, entries).Count == 0)
         {
-            return Extract(archivePath, root, codePage, password, cancellationToken, progress);
+            return Extract(archivePath, root, page, password, cancellationToken, progress);
         }
 
         return Written(root, entries);

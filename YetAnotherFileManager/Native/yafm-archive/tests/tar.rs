@@ -144,6 +144,8 @@ fn every_stream_format_round_trips_a_tar() {
             contents(&mut archive, "one/second.bin"),
             [0u8, 1, 2, 3, 4, 5]
         );
+        // Going back to an earlier member reopens the stream at its start.
+        assert_eq!(contents(&mut archive, "one/first.txt"), b"the first member");
     }
 }
 

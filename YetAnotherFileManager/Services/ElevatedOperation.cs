@@ -403,9 +403,27 @@ internal static class ElevatedOperation
 
             case "extractArchive":
             {
-                Archives.Extract(request.Paths[0], request.Target!, request.CodePage ?? 0, request.Password,
-                    token);
-                return new(true, null, [], null);
+                var taskId = TaskCenter.Instance.Start("extract",
+                    string.Format(Localization.Get("extract_named_item"), Path.GetFileName(request.Paths[0])));
+
+                try
+                {
+                    Archives.Extract(request.Paths[0], request.Target!, request.CodePage ?? 0,
+                        request.Password, token,
+                        progress => TaskCenter.Instance.Report(taskId, 0, 0, progress.Done, progress.Total));
+                    TaskCenter.Instance.Complete(taskId);
+                    return new(true, null, [], null);
+                }
+                catch (OperationCanceledException)
+                {
+                    TaskCenter.Instance.Dismiss(taskId);
+                    throw;
+                }
+                catch (Exception)
+                {
+                    TaskCenter.Instance.Fail(taskId, Localization.Get("could_not_extract_the_archive"));
+                    throw;
+                }
             }
 
             default:
@@ -419,10 +437,15 @@ internal static class ElevatedOperation
     {
         var running = TaskCenter.Instance.Snapshot().FirstOrDefault(task => task.State == "running");
 
-        var progress = running is null
-            ? new ElevatedOperationProgress(0, 0, 0, 0, null)
-            : new ElevatedOperationProgress(running.Done, running.Total, running.BytesDone, running.BytesTotal,
-                running.Label);
+        // Nothing running (or nothing measured yet) means there is no progress to report; writing
+        // zeros would wipe the totals the waiting window already holds.
+        if (running is null
+            || running.Done == 0 && running.Total == 0
+            && running.BytesDone == 0 && running.BytesTotal == 0)
+            return;
+
+        var progress = new ElevatedOperationProgress(running.Done, running.Total, running.BytesDone,
+            running.BytesTotal, running.Label);
 
         Try.Run(() => File.WriteAllText(path,
             JsonSerializer.Serialize(progress, AppJsonContext.Default.ElevatedOperationProgress)));

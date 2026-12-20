@@ -2880,10 +2880,8 @@ internal partial class FileSystemService : INativeMessageHandler
             // create folders beside them with the same rights, so it stays out of this path.
             var elevated = await ElevatedOperation.ExtractArchiveAsync(archive, target, codePage, password,
                 progress =>
-                {
-                    TaskCenter.Instance.UpdateTotal(taskId, progress.Total, progress.BytesTotal);
-                    TaskCenter.Instance.Progress(taskId, progress.Done, progress.BytesDone);
-                }, cancellationToken);
+                    TaskCenter.Instance.Report(taskId, progress.Done, progress.Total, progress.BytesDone,
+                        progress.BytesTotal), cancellationToken);
 
             if (elevated.Ok)
             {
@@ -2915,10 +2913,7 @@ internal partial class FileSystemService : INativeMessageHandler
         // Every extraction path reports bytes written across the archive, so one large member keeps
         // the status bar moving instead of leaving the row indeterminate or counting only members.
         Action<ArchiveProgress> report = progress =>
-        {
-            TaskCenter.Instance.UpdateTotal(taskId, 0, progress.Total);
-            TaskCenter.Instance.Progress(taskId, 0, progress.Done);
-        };
+            TaskCenter.Instance.Report(taskId, 0, 0, progress.Done, progress.Total);
 
         if (!run.DeleteAfter)
             return Archives.Extract(archive, target, codePage, password, cancellationToken, report);

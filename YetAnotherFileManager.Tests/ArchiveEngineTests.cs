@@ -103,6 +103,26 @@ public sealed class ArchiveEngineTests : IDisposable
     }
 
     [Fact]
+    public void An_existing_directory_at_a_file_member_s_name_is_left_alone()
+    {
+        var source = Path.Combine(_root, "source", "payload.txt");
+        File.WriteAllText(source, "payload");
+        var archive = Path.Combine(_root, "conflict.zip");
+
+        ArchiveEngine.Create(archive, ArchiveFormat.Zip, new("store", 5, "none", null),
+            [ArchiveMember.File("docs", source)]);
+
+        var target = Path.Combine(_root, "conflict-out");
+        Directory.CreateDirectory(Path.Combine(target, "docs"));
+        File.WriteAllText(Path.Combine(target, "docs", "keep.txt"), "keep");
+
+        var written = Archives.Extract(archive, target);
+
+        Assert.Empty(written);
+        Assert.Equal("keep", File.ReadAllText(Path.Combine(target, "docs", "keep.txt")));
+    }
+
+    [Fact]
     public void The_extraction_reports_overall_bytes_across_the_members()
     {
         var target = Path.Combine(_root, "overall");

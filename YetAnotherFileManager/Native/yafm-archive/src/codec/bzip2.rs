@@ -2,15 +2,18 @@
 
 
 
-use bzip2::read::BzDecoder;
+use std::io::BufReader;
+
+use bzip2::bufread::BzDecoder;
 use bzip2::write::BzEncoder;
 use bzip2::Compression;
 
-use super::{Reader, Writer};
+use super::{Reader, Writer, BUFFER};
 use crate::error::Result;
 
 pub fn decoder(input: Reader, _size: Option<u64>) -> Result<Reader> {
-    Ok(Box::new(BzDecoder::new(input)))
+    let source = BufReader::with_capacity(BUFFER, input);
+    Ok(Box::new(BzDecoder::new(source)))
 }
 
 pub fn encoder(level: u8, out: Writer) -> Result<Writer> {

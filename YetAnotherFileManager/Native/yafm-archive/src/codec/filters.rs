@@ -181,11 +181,13 @@ const MASK_TO_BIT_NUMBER: [u8; 8] = [0, 1, 2, 2, 3, 3, 3, 3];
 struct BcjReader<R> {
     inner: R,
     state: BcjState,
-    /// Bytes read from `inner` but not converted yet.
-    tail: Vec<u8>,
-    /// Converted bytes waiting for the caller.
-    ready: Vec<u8>,
-    ready_pos: usize,
+    /// Bytes read from `inner`: the decoded prefix waiting to be handed out, then the small tail
+    /// not converted yet.
+    data: Vec<u8>,
+    pos: usize,
+    ready_end: usize,
+    /// One reusable input buffer, instead of zeroing a fresh 64 KiB chunk on every refill.
+    scratch: Vec<u8>,
     ended: bool,
 }
 
@@ -194,33 +196,36 @@ impl<R: Read> BcjReader<R> {
         Self {
             inner,
             state: BcjState::new(encode),
-            tail: Vec::with_capacity(CHUNK + WINDOW),
-            ready: Vec::new(),
-            ready_pos: 0,
+            data: Vec::with_capacity(CHUNK + WINDOW),
+            pos: 0,
+            ready_end: 0,
+            scratch: vec![0u8; CHUNK],
             ended: false,
         }
     }
 
     /// Pulls one chunk and converts what that makes decidable.
     fn refill(&mut self) -> io::Result<()> {
-        let mut chunk = [0u8; CHUNK];
-        let read = self.inner.read(&mut chunk)?;
+        // The caller consumed the decoded prefix, so only the undecided tail needs keeping.
+        if self.ready_end > 0 {
+            self.data.drain(..self.ready_end);
+            self.pos = 0;
+            self.ready_end = 0;
+        }
+
+        let read = self.inner.read(&mut self.scratch)?;
 
         if read == 0 {
             self.ended = true;
-            self.ready = std::mem::take(&mut self.tail);
-            self.ready_pos = 0;
+            self.ready_end = self.data.len();
+            self.pos = 0;
             return Ok(());
         }
 
-        self.tail.extend_from_slice(&chunk[..read]);
-
-        let done = self.state.code(&mut self.tail);
-        self.ready.clear();
-        self.ready.extend_from_slice(&self.tail[..done]);
-        self.tail.drain(..done);
-        self.ready_pos = 0;
-
+        self.data.extend_from_slice(&self.scratch[..read]);
+        let done = self.state.code(&mut self.data);
+        self.ready_end = done;
+        self.pos = 0;
         Ok(())
     }
 }
@@ -228,11 +233,11 @@ impl<R: Read> BcjReader<R> {
 impl<R: Read> Read for BcjReader<R> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         loop {
-            let waiting = &self.ready[self.ready_pos..];
-            if !waiting.is_empty() {
-                let take = waiting.len().min(out.len());
-                out[..take].copy_from_slice(&waiting[..take]);
-                self.ready_pos += take;
+            if self.pos < self.ready_end {
+                let ready = &self.data[self.pos..self.ready_end];
+                let take = ready.len().min(out.len());
+                out[..take].copy_from_slice(&ready[..take]);
+                self.pos += take;
                 return Ok(take);
             }
 

@@ -7,11 +7,11 @@
 //! in the reduced form XZ uses for the same purpose; a container that stores nothing gets the
 //! folder's unpack size, which is the tightest bound a solid block offers.
 
-use std::io::{self, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 
 use lzma_rust2::{Lzma2Options, Lzma2Reader, Lzma2Writer};
 
-use super::{Reader, Writer};
+use super::{Reader, Writer, BUFFER};
 use crate::error::{Error, Result};
 
 /// The smallest dictionary LZMA2 allows.
@@ -28,6 +28,7 @@ const DICT_CODE_LIMIT: u8 = 40;
 /// Wraps `input` in an LZMA2 decoder whose dictionary follows the stream's unpack size.
 pub fn decoder(input: Reader, size: Option<u64>) -> Result<Reader> {
     let dictionary = dictionary(size);
+    let input: Reader = Box::new(BufReader::with_capacity(BUFFER, input));
     Ok(Box::new(Lzma2Reader::new(input, dictionary, None)))
 }
 
@@ -40,6 +41,7 @@ pub fn decoder_with_props(input: Reader, props: &[u8], size: Option<u64>) -> Res
         _ => dictionary(size),
     };
 
+    let input: Reader = Box::new(BufReader::with_capacity(BUFFER, input));
     Ok(Box::new(Lzma2Reader::new(input, dictionary, None)))
 }
 

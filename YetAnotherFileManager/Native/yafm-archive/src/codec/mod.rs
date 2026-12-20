@@ -30,6 +30,9 @@ pub type Reader = Box<dyn Read + Send>;
 /// What a compressor takes: a stream the container writes into.
 pub type Writer = Box<dyn Write + Send>;
 
+/// Input buffer for streaming decoders, so small codec reads do not become syscalls per byte.
+pub(crate) const BUFFER: usize = 64 * 1024;
+
 /// Wraps `input` in the decoder for `method`. `size` is the member's uncompressed size when the
 /// container knows it, which some codecs need to set up their state.
 pub fn decoder(method: Method, input: Reader, size: Option<u64>) -> Result<Reader> {

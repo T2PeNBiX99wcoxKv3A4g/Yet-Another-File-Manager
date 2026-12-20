@@ -5,9 +5,9 @@
 //! no-new-dependencies rule. Blocks are decoded one at a time into a bounded buffer, so a large
 //! stream never has to fit in memory.
 
-use std::io::{self, Read};
+use std::io::{self, BufReader, Read};
 
-use super::Reader;
+use super::{Reader, BUFFER};
 use crate::error::{Error, Result};
 
 /// The standard frame magic, little endian: `04 22 4D 18`.
@@ -21,6 +21,7 @@ const MAX_BLOCK: usize = 4 * 1024 * 1024;
 const WINDOW: usize = 64 * 1024;
 
 pub fn decoder(input: Reader, _size: Option<u64>) -> Result<Reader> {
+    let input: Reader = Box::new(BufReader::with_capacity(BUFFER, input));
     let mut reader = FrameReader::new(input);
     // A missing or malformed first frame should be a container error, not a surprise mid-read.
     reader.begin().map_err(stream_error)?;
@@ -253,8 +254,11 @@ impl FrameReader {
                     if size > self.block_max || size > MAX_BLOCK {
                         return Err(damaged("lz4: a block is larger than the frame's maximum"));
                     }
-                    self.raw.clear();
-                    self.raw.resize(size, 0);
+                    if self.raw.len() < size {
+                        self.raw.resize(size, 0);
+                    } else {
+                        self.raw.truncate(size);
+                    }
                     if size > 0 {
                         exact(&mut *self.input, &mut self.raw, "a data block")?;
                     }
@@ -442,19 +446,35 @@ fn decode_block(
 
         // A match may start in the previous block's window, and may overlap its own output.
         let mut left = matched;
-        while left > 0 {
-            if offset > out.len() {
-                let back = offset - out.len();
-                if back > history.len() {
-                    return Err(damaged("lz4: a match offset points before the data"));
-                }
-                out.push(history[history.len() - back]);
-                left -= 1;
-            } else {
-                let start = out.len() - offset;
-                let chunk = left.min(offset);
-                out.extend_from_within(start..start + chunk);
-                left -= chunk;
+
+        if offset > out.len() {
+            let back = offset - out.len();
+            if back > history.len() {
+                return Err(damaged("lz4: a match offset points before the data"));
+            }
+
+            let from_history = left.min(back);
+            let start = history.len() - back;
+            out.extend_from_slice(&history[start..start + from_history]);
+            left -= from_history;
+        }
+
+        if left > 0 {
+            let start = out.len() - offset;
+            let initial = left.min(offset);
+            out.extend_from_within(start..start + initial);
+
+            // Once one copy is in place, the appended pattern can double itself, so a long match
+            // with a small offset copies logarithmically instead of byte by byte.
+            let mut written = initial;
+            let mut pending = left - initial;
+
+            while pending > 0 {
+                let chunk = pending.min(written);
+                let from = out.len() - written;
+                out.extend_from_within(from..from + chunk);
+                written += chunk;
+                pending -= chunk;
             }
         }
     }

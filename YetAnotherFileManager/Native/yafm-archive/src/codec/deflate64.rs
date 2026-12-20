@@ -3,13 +3,14 @@
 //! There is no encoder in the wild — 7-Zip is the only tool that writes it — so this codec only
 //! decompresses, which is exactly what reading such an archive needs.
 
+use std::io::BufReader;
+
 use deflate64::Deflate64Decoder;
 
-use super::Reader;
+use super::{Reader, BUFFER};
 use crate::error::Result;
 
 pub fn decoder(input: Reader, _size: Option<u64>) -> Result<Reader> {
-    // The crate buffers its input itself; the stream ends at the final block, so the container can
-    // hand over everything from the member's first byte to the end of the file.
-    Ok(Box::new(Deflate64Decoder::new(input)))
+    let source = BufReader::with_capacity(BUFFER, input);
+    Ok(Box::new(Deflate64Decoder::with_buffer(source)))
 }

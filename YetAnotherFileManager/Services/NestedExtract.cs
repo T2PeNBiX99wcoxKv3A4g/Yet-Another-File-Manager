@@ -84,7 +84,8 @@ internal static class NestedExtract
         var bytesDone = 0L;
         var done = 0;
 
-        progress?.Invoke(new(0, archives.Count, 0, totalBytes, label));
+        if (archives.Count > 0)
+            progress?.Invoke(new(0, archives.Count, 0, totalBytes, label));
 
         foreach (var (file, size) in archives)
         {
@@ -100,7 +101,11 @@ internal static class NestedExtract
 
             try
             {
-                Archives.Extract(file, folder, codePage, password, cancellationToken);
+                Archives.Extract(file, folder, codePage, password, cancellationToken,
+                    progress: progress is null
+                        ? null
+                        : inner => progress(new(done, archives.Count,
+                            Math.Min(totalBytes, bytesDone + Math.Max(inner.Done, 0)), totalBytes, label)));
             }
             catch (OperationCanceledException)
             {
@@ -113,6 +118,9 @@ internal static class NestedExtract
                 // reported and the pass carries on with the next.
                 RemoveFolder(folder);
                 skipped.Add(Report(root, file, ex.Message));
+                bytesDone += size;
+                done++;
+                progress?.Invoke(new(done, archives.Count, bytesDone, totalBytes, label));
                 continue;
             }
 
@@ -159,7 +167,8 @@ internal static class NestedExtract
 
         try
         {
-            var listing = ArchiveEngine.List(file, password, codePage);
+            var listing = ArchiveEngine.List(file, password,
+                Archives.EngineCodePage(file, codePage, password));
 
             // This pass has only the password the outer extraction worked with. A container that
             // asks for another one is left for the user instead of stopping the whole result.

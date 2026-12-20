@@ -88,6 +88,21 @@ public sealed class InPlaceExtractTests : IDisposable
     }
 
     [Fact]
+    public void An_in_place_archive_reports_its_total_before_the_first_member()
+    {
+        var archive = Zip();
+        var target = Path.Combine(_root, "zip-total-out");
+        var reports = new List<ArchiveProgress>();
+
+        Archives.ExtractInPlace(archive, target, progress: reports.Add);
+
+        Assert.NotEmpty(reports);
+        Assert.Equal(0, reports[0].Done);
+        Assert.Equal(Encoding.UTF8.GetByteCount(Text) + Encoding.UTF8.GetByteCount(Note),
+            reports[0].Total);
+    }
+
+    [Fact]
     public void A_plain_tar_is_emptied_the_same_way()
     {
         var archive = Tar();

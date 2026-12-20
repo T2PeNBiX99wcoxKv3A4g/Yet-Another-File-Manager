@@ -25,13 +25,13 @@
 //! requested slice.
 
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use flate2::read::ZlibDecoder;
 
 use super::{Archive, Entry, Method, OpenOptions};
-use crate::codec::lz4;
+use crate::codec::{lz4, BUFFER};
 use crate::error::{Error, Result};
 use crate::format::Format;
 
@@ -1595,7 +1595,7 @@ fn decode_lz4_block(
     out: &mut dyn Write,
 ) -> Result<()> {
     file.seek(SeekFrom::Start(offset))?;
-    let limited = (&mut *file).take(packed);
+    let limited = BufReader::with_capacity(BUFFER, (&mut *file).take(packed));
     let mut reader = Lz4BlockReader::new(limited);
     decode_stream(&mut reader, unpacked, skip, take, out)
 }

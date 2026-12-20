@@ -2,15 +2,18 @@
 
 
 
-use flate2::read::DeflateDecoder;
+use std::io::BufReader;
+
+use flate2::bufread::DeflateDecoder;
 use flate2::write::DeflateEncoder;
 use flate2::Compression;
 
-use super::{Reader, Writer};
+use super::{Reader, Writer, BUFFER};
 use crate::error::Result;
 
 pub fn decoder(input: Reader, _size: Option<u64>) -> Result<Reader> {
-    Ok(Box::new(DeflateDecoder::new(input)))
+    let source = BufReader::with_capacity(BUFFER, input);
+    Ok(Box::new(DeflateDecoder::new(source)))
 }
 
 pub fn encoder(level: u8, out: Writer) -> Result<Writer> {

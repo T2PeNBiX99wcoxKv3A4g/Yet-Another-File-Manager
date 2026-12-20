@@ -363,8 +363,9 @@ internal static class ArchiveEngine
         if (Path.GetDirectoryName(destination) is { Length: > 0 } parent && parents.Add(parent))
             Directory.CreateDirectory(parent);
 
-        // A second extraction must never replace a file the user already has there.
-        if (File.Exists(destination))
+        // A second extraction must never replace a file the user already has there, and a folder
+        // occupying the name is somebody's too: leave it alone rather than failing the member.
+        if (File.Exists(destination) || Directory.Exists(destination))
             return null;
 
         ExtractMember(handle, entry.Index, destination, report, token, existed: false);

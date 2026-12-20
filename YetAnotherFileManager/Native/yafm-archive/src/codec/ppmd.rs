@@ -11,14 +11,14 @@
 //! implies; a container that keeps its own properties calls [`decoder_with_props`] or the PPMd7
 //! pair.
 
-use std::io::{self, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 
 use ppmd_rust::{
     Ppmd7Decoder, Ppmd7Encoder, Ppmd8Decoder, Ppmd8Encoder, RestoreMethod, PPMD8_MAX_ORDER,
     PPMD8_MIN_ORDER,
 };
 
-use super::{Reader, Writer};
+use super::{Reader, Writer, BUFFER};
 use crate::error::{Error, Result};
 
 /// The order each compression level asks for, the way 7-Zip's ZIP writer picks it. Level 0 is store
@@ -56,14 +56,21 @@ fn decode_props(props: [u8; 2]) -> (u32, u32, RestoreMethod) {
 }
 
 /// Decodes a ZIP method 98 stream, whose parameters are the first two bytes.
-pub fn decoder(mut input: Reader, size: Option<u64>) -> Result<Reader> {
+pub fn decoder(input: Reader, size: Option<u64>) -> Result<Reader> {
+    let mut input: Reader = Box::new(BufReader::with_capacity(BUFFER, input));
     let mut props = [0u8; 2];
     input.read_exact(&mut props)?;
-    decoder_with_props(input, props, size)
+    build_decoder(input, props, size)
 }
 
 /// Decodes a PPMd8 stream whose two property bytes the container already read.
-pub fn decoder_with_props(input: Reader, props: [u8; 2], _size: Option<u64>) -> Result<Reader> {
+pub fn decoder_with_props(input: Reader, props: [u8; 2], size: Option<u64>) -> Result<Reader> {
+    let input: Reader = Box::new(BufReader::with_capacity(BUFFER, input));
+    build_decoder(input, props, size)
+}
+
+/// Builds the PPMd8 decoder over an input already buffered for its single-byte range coder reads.
+fn build_decoder(input: Reader, props: [u8; 2], _size: Option<u64>) -> Result<Reader> {
     let (order, memory, restore) = decode_props(props);
 
     let decoder = Ppmd8Decoder::new(input, order, memory, restore).map_err(ppmd_error)?;
@@ -81,6 +88,7 @@ pub fn encoder(level: u8, mut out: Writer) -> Result<Writer> {
 
 /// Decodes a PPMd7 stream whose order and memory 7z carried in the coder definition.
 pub fn decoder7(input: Reader, order: u32, memory: u32, _size: Option<u64>) -> Result<Reader> {
+    let input: Reader = Box::new(BufReader::with_capacity(BUFFER, input));
     let decoder = Ppmd7Decoder::new(input, order, memory).map_err(ppmd_error)?;
     Ok(Box::new(decoder))
 }
