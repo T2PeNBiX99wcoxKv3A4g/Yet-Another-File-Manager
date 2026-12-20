@@ -895,10 +895,10 @@ internal partial class FileSystemService : INativeMessageHandler
                 }
                 catch (Exception ex)
                 {
-                    var passwordFailure = Archives.IsPasswordFailure(ex);
-                    FailExtraction(taskId, ex.Message, passwordFailure);
+                    var status = Archives.StatusOf(ex);
+                    FailExtraction(taskId, ex.Message, status);
                     return context.Reply("fs.archive.extractEntries.result",
-                        new ArchiveExtractEntriesPayload(false, ex.Message, PasswordRequired: passwordFailure));
+                        new ArchiveExtractEntriesPayload(false, ex.Message, ErrorStatus: status));
                 }
             }
 
@@ -925,7 +925,7 @@ internal partial class FileSystemService : INativeMessageHandler
                 catch (Exception ex)
                 {
                     return context.Reply("fs.archive.extractEntry.result",
-                        new ArchiveOpenPayload(null, ex.Message, Archives.IsPasswordFailure(ex)));
+                        new ArchiveOpenPayload(null, ex.Message, Archives.StatusOf(ex)));
                 }
             }
 
@@ -2137,9 +2137,19 @@ internal partial class FileSystemService : INativeMessageHandler
 
         try
         {
-            return context.Reply("fs.list.result", await ListAsync(request?.Path, request?.Sizes ?? true,
+            return context.Reply("fs.list.result", await ListAsync(request?.Path ?? "", request?.Sizes ?? true,
                 request?.IncludeLinks ?? false, request?.CodePage ?? 0, request?.Password,
                 cancellation?.Token ?? CancellationToken.None));
+        }
+        catch (ArchiveEngineException ex) when (Archives.TrySplit(request?.Path ?? "", out _, out _))
+        {
+            return context.Reply("fs.list.result",
+                ArchiveListFailure(request?.Path ?? "", ex.Status, ex.Message));
+        }
+        catch (NotSupportedException ex) when (Archives.TrySplit(request?.Path ?? "", out _, out _))
+        {
+            return context.Reply("fs.list.result",
+                ArchiveListFailure(request?.Path ?? "", "Unsupported", ex.Message));
         }
         finally
         {
@@ -2385,7 +2395,17 @@ internal partial class FileSystemService : INativeMessageHandler
         return new IOException(LocalizedFailure(key, detail), cause);
     }
 
-    /// <summary>The failure an archive inside the window reports when the engine has not worded it already.</summary>
+    /// <summary>
+    ///     A failed archive listing still answers with the structured engine status, so the window
+    ///     asks for a password from PasswordRequired/WrongPassword alone instead of reading the
+    ///     translated message text. Every other failure travels as its own status.
+    /// </summary>
+    private static FsListPayload ArchiveListFailure(string path, string? status, string error) =>
+        new(path, null, [], new(), null, new(), new(), [], new(), null, null, status, error);
+
+    /// <summary>
+    ///     The failure an archive inside the window reports when the engine has not worded it already.
+    /// </summary>
     private static Exception ArchiveFailure(Exception cause, string archivePath)
     {
         var (key, detail) = cause switch
@@ -2871,17 +2891,15 @@ internal partial class FileSystemService : INativeMessageHandler
                 return new(true);
             }
 
-            var passwordFailure = Archives.IsPasswordFailure(ex)
-                                  || Archives.IsPasswordFailure(elevated.Error);
-            FailExtraction(taskId, elevated.Error ?? ex.Message, passwordFailure);
-            return new ArchiveExtractPayload(false, elevated.Error ?? ex.Message,
-                PasswordRequired: passwordFailure);
+            var status = elevated.ErrorStatus ?? Archives.StatusOf(ex);
+            FailExtraction(taskId, elevated.Error ?? ex.Message, status);
+            return new ArchiveExtractPayload(false, elevated.Error ?? ex.Message, ErrorStatus: status);
         }
         catch (Exception ex)
         {
-            var passwordFailure = Archives.IsPasswordFailure(ex);
-            FailExtraction(taskId, ex.Message, passwordFailure);
-            return new ArchiveExtractPayload(false, ex.Message, PasswordRequired: passwordFailure);
+            var status = Archives.StatusOf(ex);
+            FailExtraction(taskId, ex.Message, status);
+            return new ArchiveExtractPayload(false, ex.Message, ErrorStatus: status);
         }
     }
 
@@ -2943,9 +2961,9 @@ internal partial class FileSystemService : INativeMessageHandler
     ///     asks for it and sends the extraction again, so the row that already errored would sit
     ///     beside the successful one.
     /// </summary>
-    private static void FailExtraction(string taskId, string error, bool? passwordFailure = null)
+    private static void FailExtraction(string taskId, string error, string? status)
     {
-        if (passwordFailure ?? Archives.IsPasswordFailure(error))
+        if (Archives.IsPasswordStatus(status))
             TaskCenter.Instance.Dismiss(taskId);
         else
             TaskCenter.Instance.Fail(taskId, error);

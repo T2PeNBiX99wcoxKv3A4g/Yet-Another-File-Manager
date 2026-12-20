@@ -692,8 +692,8 @@ internal static unsafe class ArchiveNative
     {
         var message = status switch
         {
-            // The interface looks for these two in the text before it asks for the password, so a
-            // translated message that says nothing about it would hide the prompt.
+            // The interface decides whether to ask for a password from the status code, not from
+            // this translated text, so the same prompt works in every language.
             Served.PasswordRequired => Localization.Get("this_archive_is_encrypted_enter_its_password"),
             Served.WrongPassword => Localization.Get("that_password_did_not_open_the_archive_try_again"),
             Served.Unsupported => UnsupportedMessage(detail),

@@ -170,7 +170,7 @@ internal static class NestedExtract
 
             return true;
         }
-        catch (Exception ex) when (Archives.IsPasswordFailure(ex))
+        catch (Exception ex) when (Archives.NeedsPassword(ex))
         {
             // A container the password does not open is an archive that was left alone, not a file
             // that only looks like one.

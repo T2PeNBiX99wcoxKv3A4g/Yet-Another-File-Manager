@@ -109,9 +109,13 @@ import {
     clearArchivePassword,
     clearArchivePasswordSession,
     getArchivePassword,
-    isArchivePasswordError,
     rememberArchivePassword
 } from "./api/archivePassword";
+import {
+    archiveErrorStatus,
+    archiveHasWrongPassword,
+    archiveNeedsPassword
+} from "./api/archiveStatus";
 import type {PageFind} from "./ui/textSearch";
 import {FindBar} from "./components/FindBar";
 import {EmptyFind, type FindState} from "./find";
@@ -1645,11 +1649,13 @@ export default function App() {
             const failure = errorText(cause);
 
             if (requested && !isShareLocation(requested) && !isSshLocation(requested)
-                && isArchivePasswordError(failure)) {
+                && archiveNeedsPassword(archiveErrorStatus(cause))) {
                 const archive = archiveFile(requested);
+                const status = archiveErrorStatus(cause);
                 const stored = getArchivePassword(archive);
                 if (stored) clearArchivePassword(archive);
-                const typed = await requestArchivePassword(archive, !!stored || !!remember);
+                const typed = await requestArchivePassword(archive,
+                    !!stored || archiveHasWrongPassword(status) || !!remember);
 
                 // The prompt may have been open while the tab moved somewhere else.
                 if (!current()) return;
@@ -2030,11 +2036,14 @@ export default function App() {
 
             const failure = errorText(cause);
 
-            if (!isShareLocation(target) && !isSshLocation(target) && isArchivePasswordError(failure)) {
+            if (!isShareLocation(target) && !isSshLocation(target)
+                && archiveNeedsPassword(archiveErrorStatus(cause))) {
                 const archive = archiveFile(target);
+                const status = archiveErrorStatus(cause);
                 const stored = getArchivePassword(archive);
                 if (stored) clearArchivePassword(archive);
-                const typed = await requestArchivePassword(archive, !!stored || !!remember);
+                const typed = await requestArchivePassword(archive,
+                    !!stored || archiveHasWrongPassword(status) || !!remember);
 
                 // The prompt may have been open while the user moved on; never paint its result
                 // or its failure onto whatever the tab shows now.
@@ -4750,7 +4759,7 @@ export default function App() {
                             let result = await extractArchiveEntry(file, archiveEncodingRef.current,
                                 archivePasswordFor(file));
 
-                            if (!result.path && result.passwordRequired) {
+                            if (!result.path && archiveNeedsPassword(result.errorStatus)) {
                                 const archive = archiveFile(file);
                                 const stored = getArchivePassword(archive);
                                 if (stored) clearArchivePassword(archive);
@@ -4855,10 +4864,11 @@ export default function App() {
         let result = await extractArchive(archive, target, archiveEncodingRef.current,
             archivePasswordFor(archive), run.deleteAfter, run);
 
-        if (!result.ok && result.passwordRequired) {
+        if (!result.ok && archiveNeedsPassword(result.errorStatus)) {
             const stored = getArchivePassword(archive);
             if (stored) clearArchivePassword(archive);
-            const typed = await requestArchivePassword(archive, !!stored);
+            const typed = await requestArchivePassword(archive,
+                !!stored || archiveHasWrongPassword(result.errorStatus));
 
             if (typed) {
                 result = await extractArchive(archive, target, archiveEncodingRef.current, typed,
@@ -4892,10 +4902,11 @@ export default function App() {
         let result = await extractArchiveEntries(paths, target, archiveEncodingRef.current,
             archivePasswordFor(archive));
 
-        if (!result.ok && result.passwordRequired) {
+        if (!result.ok && archiveNeedsPassword(result.errorStatus)) {
             const stored = getArchivePassword(archive);
             if (stored) clearArchivePassword(archive);
-            const typed = await requestArchivePassword(archive, !!stored);
+            const typed = await requestArchivePassword(archive,
+                !!stored || archiveHasWrongPassword(result.errorStatus));
 
             if (typed) {
                 result = await extractArchiveEntries(paths, target, archiveEncodingRef.current, typed);
@@ -4937,12 +4948,14 @@ export default function App() {
                 try {
                     entries = await read(archivePasswordFor(archive));
                 } catch (cause) {
-                    if (!isArchivePasswordError(errorText(cause)))
+                    const status = archiveErrorStatus(cause);
+                    if (!archiveNeedsPassword(status))
                         throw cause;
 
                     const stored = getArchivePassword(archive);
                     if (stored) clearArchivePassword(archive);
-                    const typed = await requestArchivePassword(archive, !!stored);
+                    const typed = await requestArchivePassword(archive,
+                        !!stored || archiveHasWrongPassword(status));
                     if (!typed) return null;
 
                     try {

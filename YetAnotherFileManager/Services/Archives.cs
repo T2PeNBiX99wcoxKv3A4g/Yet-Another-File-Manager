@@ -201,7 +201,7 @@ internal static class Archives
         {
             // Only a password refusal is encryption. A later volume of a set, an unsupported
             // format or a damaged file is a plain failure and must not get the lock badge.
-            return fault.Status is "PasswordRequired" or "WrongPassword";
+            return IsPasswordStatus(fault.Status);
         }
         catch (CryptographicException)
         {
@@ -864,38 +864,22 @@ internal static class Archives
     }
 
     /// <summary>
-    ///     Whether a failure means the archive wanted a password that was wrong or missing. The
-    ///     interface asks for one and sends the extraction again, so this attempt is not reported as
-    ///     a finished failure.
+    ///     Whether this engine status means the archive needs a password or a different one. Only the
+    ///     engine's own status is judged; localized message text is never inspected.
     /// </summary>
-    public static bool IsPasswordFailure(string? message)
-    {
-        if (message is not { Length: > 0 }
-            || message.Contains("not supported", StringComparison.OrdinalIgnoreCase)
-            || message.Contains("unsupported", StringComparison.OrdinalIgnoreCase)
-            || message.Contains("不支援", StringComparison.Ordinal)
-            || message.Contains("不支持", StringComparison.Ordinal)
-            || message.Contains("サポートされていません", StringComparison.Ordinal))
-            return false;
+    public static bool IsPasswordStatus(string? status) =>
+        status is "PasswordRequired" or "WrongPassword";
 
-        return message.Contains("password", StringComparison.OrdinalIgnoreCase)
-               || message.Contains("encrypt", StringComparison.OrdinalIgnoreCase)
-               || message.Contains("cryptographic", StringComparison.OrdinalIgnoreCase)
-               || message.Contains('密')
-               || message.Contains('パ')
-               || message.Contains("暗号", StringComparison.OrdinalIgnoreCase)
-               || message.Contains("加密", StringComparison.OrdinalIgnoreCase)
-               || message.Contains("암호", StringComparison.Ordinal);
-    }
+    /// <summary>The same answer for the exception before it crosses the bridge as text.</summary>
+    public static bool NeedsPassword(Exception error) =>
+        IsPasswordStatus(StatusOf(error));
 
-    /// <summary>
-    ///     The same answer when the engine's exception is still at hand: its status does not depend
-    ///     on the translated wording, so every interface language asks for the password alike.
-    /// </summary>
-    public static bool IsPasswordFailure(Exception error) => error switch
+    /// <summary>The engine's independent status for an exception, or null when it has none.</summary>
+    public static string? StatusOf(Exception error) => error switch
     {
-        ArchiveEngineException engine => engine.Status is "PasswordRequired" or "WrongPassword",
-        _ => IsPasswordFailure(error.Message)
+        ArchiveEngineException engine => engine.Status,
+        _ when error.InnerException is not null => StatusOf(error.InnerException),
+        _ => null
     };
 
     /// <summary>Drops a cached encryption answer, so a moved or replaced archive is checked again.</summary>

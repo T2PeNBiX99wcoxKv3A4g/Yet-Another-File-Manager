@@ -1,6 +1,6 @@
 import {Native} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {askProtected, type GuardedChange} from "./safety";
-import {isArchivePasswordError} from "./archivePassword";
+import {ArchiveFailure} from "./archiveStatus";
 import {fetchListing, forgetListingPages} from "./listing";
 import {type FolderOpenTrace, perfMarkFolderMeta, perfMarkFolderPage} from "./perf";
 import {configDefaults} from "./settings";
@@ -316,6 +316,10 @@ export interface DirectoryMeta {
     archiveEncrypted?: boolean | null;
     /** The archive capabilities of this folder, or null/absent outside an archive. */
     archive?: ArchiveCapabilities | null;
+    /** The engine's status when the archive could not be listed; null on ordinary folders. */
+    errorStatus?: string | null;
+    /** The human-readable failure paired with {@link errorStatus}. */
+    error?: string | null;
     /** Direct child folders that are git repository roots, by name. */
     repositories?: string[] | null;
     /** The repository around this folder; absent outside one and while git is unavailable. */
@@ -521,6 +525,9 @@ async function readDirectory(path: string | undefined, sizes: boolean, includeLi
             id: id ?? null,
             refresh
         });
+
+        if (listing.errorStatus)
+            throw new ArchiveFailure(listing.error ?? "", listing.errorStatus);
 
         perfMarkFolderMeta(trace, listing.path, listing.total);
         perfMarkFolderPage(trace, listing.path, listing.entries.length, listing.total);
@@ -768,8 +775,8 @@ export async function extractArchive(path: string, target: string, codePage = 0,
     nestedSkipped?: string[] | null;
     /** How many files the extraction wrote; 0 means every file it held was already there. */
     written: number;
-    /** The failure needs a password, independent of the interface language. */
-    passwordRequired: boolean;
+    /** The engine's status when it failed (PasswordRequired, WrongPassword, Unsupported, ...). */
+    errorStatus: string | null;
     /** How many inner archives the nested pass extracted. */
     nestedExtracted?: number;
 }> {
@@ -779,7 +786,7 @@ export async function extractArchive(path: string, target: string, codePage = 0,
         nestedSkipped?: string[] | null;
         nestedExtracted?: number;
         written?: number;
-        passwordRequired?: boolean;
+        errorStatus?: string | null;
     };
 
     // Extracting writes into the target, so a protected folder asks first.
@@ -797,7 +804,7 @@ export async function extractArchive(path: string, target: string, codePage = 0,
         });
 
         if (!allowed)
-            return {ok: false, error: null, cancelled: true, written: 0, passwordRequired: false};
+            return {ok: false, error: null, cancelled: true, written: 0, errorStatus: null};
 
         result = await Native.request<Reply>(
             "fs.archive.extract",
@@ -811,7 +818,7 @@ export async function extractArchive(path: string, target: string, codePage = 0,
         nestedSkipped: result.nestedSkipped ?? [],
         nestedExtracted: result.nestedExtracted ?? 0,
         written: result.written ?? 0,
-        passwordRequired: result.passwordRequired === true || isArchivePasswordError(result.error),
+        errorStatus: result.errorStatus ?? null,
     };
 }
 
@@ -822,14 +829,14 @@ export async function extractArchiveEntries(paths: string[], target: string, cod
     error: string | null;
     cancelled?: boolean;
     written: number;
-    passwordRequired: boolean;
+    errorStatus: string | null;
 }> {
     type Reply = GuardedChange & {
         ok: boolean;
         error: string | null;
         cancelled?: boolean;
         written?: number;
-        passwordRequired?: boolean;
+        errorStatus?: string | null;
     };
 
     // Extracting writes into the target, so a protected folder asks first.
@@ -847,7 +854,7 @@ export async function extractArchiveEntries(paths: string[], target: string, cod
         });
 
         if (!allowed)
-            return {ok: false, error: null, cancelled: true, written: 0, passwordRequired: false};
+            return {ok: false, error: null, cancelled: true, written: 0, errorStatus: null};
 
         result = await Native.request<Reply>(
             "fs.archive.extractEntries",
@@ -859,7 +866,7 @@ export async function extractArchiveEntries(paths: string[], target: string, cod
         error: result.error,
         cancelled: result.cancelled === true,
         written: result.written ?? 0,
-        passwordRequired: result.passwordRequired === true || isArchivePasswordError(result.error),
+        errorStatus: result.errorStatus ?? null,
     };
 }
 
@@ -868,14 +875,14 @@ export async function extractArchiveEntry(path: string, codePage = 0,
                                           password?: string): Promise<{
     path: string | null;
     error: string | null;
-    passwordRequired: boolean;
+    errorStatus: string | null;
 }> {
-    const data = await Native.request<{path: string | null; error: string | null; passwordRequired?: boolean}>(
+    const data = await Native.request<{path: string | null; error: string | null; errorStatus?: string | null}>(
         "fs.archive.extractEntry", {path, codePage, password});
     return {
         path: data.path,
         error: data.error,
-        passwordRequired: data.passwordRequired === true || isArchivePasswordError(data.error),
+        errorStatus: data.errorStatus ?? null,
     };
 }
 
