@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
 use yafm_archive::container::mpq;
-use yafm_archive::{detect, open, Archive, Error, Format, Method, OpenOptions};
+use yafm_archive::{detect, open, probe_encryption, Archive, Error, Format, Method, OpenOptions};
 
 const FLAG_IMPLODE: u32 = 0x0000_0100;
 const FLAG_COMPRESS: u32 = 0x0000_0200;
@@ -867,6 +867,7 @@ fn encrypted_files_fix_key_and_unknown_name() {
     );
     let dir = tempfile::tempdir().expect("a temporary folder");
     let path = write(&dir, "encrypted.mpq", &image.bytes);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("probe") == true);
 
     // The classic MPQ encryption key is derived from the file name, not from a password.
     let mut archive = open(

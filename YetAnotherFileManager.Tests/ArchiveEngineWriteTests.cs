@@ -76,6 +76,44 @@ public sealed class ArchiveEngineWriteTests : IDisposable
         Assert.True(Directory.Exists(Path.Combine(target, "data", "empty")));
     }
 
+    [Fact]
+    public async Task An_encrypted_7z_round_trips_with_its_password()
+    {
+        const string password = "open sesame";
+        var archive = Written(await FileOperations.CompressAsync(
+            Request("7z", level: 0, encryption: "aes256", password: password)));
+
+        Assert.EndsWith(".7z", archive, StringComparison.OrdinalIgnoreCase);
+        Assert.True(ArchiveEngine.List(archive).Encrypted);
+        Assert.True(Archives.IsEncrypted(archive));
+
+        var target = Path.Combine(_root, "sealed-7z-out");
+        Archives.Extract(archive, target, 0, password);
+
+        Assert.Equal(Text, File.ReadAllText(Path.Combine(target, "data", "readme.txt")));
+        Assert.ThrowsAny<Exception>(() => Archives.Extract(archive, Path.Combine(_root, "bad"), 0, "wrong"));
+    }
+
+    [Theory]
+    [InlineData("7z", "zipcrypto", "secret")]
+    [InlineData("7z", "aes128", "secret")]
+    [InlineData("7z", "aes192", "secret")]
+    [InlineData("7z", "aes256", null)]
+    [InlineData("7z", "unknown", "secret")]
+    [InlineData("tar", "aes256", "secret")]
+    [InlineData("tar.gz", "zipcrypto", "secret")]
+    public async Task Compression_refuses_encryption_the_format_or_request_cannot_honour(
+        string format, string encryption, string? password)
+    {
+        var before = Directory.GetFiles(_root).Length;
+        var result = await FileOperations.CompressAsync(
+            Request(format, method: "lzma2", encryption: encryption, password: password));
+
+        Assert.False(result.Ok);
+        Assert.False(string.IsNullOrEmpty(result.Error));
+        Assert.Equal(before, Directory.GetFiles(_root).Length);
+    }
+
     [Theory]
     [InlineData("zip")]
     [InlineData("tar")]

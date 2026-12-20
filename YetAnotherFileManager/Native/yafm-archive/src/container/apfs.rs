@@ -2802,6 +2802,113 @@ fn mount_volume(
     })
 }
 
+/// Whether any volume superblock in the container marks its filesystem encrypted, without
+/// mounting the volumes or walking any filesystem trees.
+pub fn probe_encryption(path: &Path, _options: OpenOptions) -> Result<bool> {
+    let mut file = File::open(path)?;
+    let length = file.metadata()?.len();
+    if length < MIN_BLOCK_SIZE {
+        return Err(Error::Damaged(
+            "the APFS image is shorter than one block".to_string(),
+        ));
+    }
+    let mut head = vec![0u8; MIN_BLOCK_SIZE as usize];
+    read_exact_at(&mut file, length, 0, &mut head)?;
+    let block_size = u64::from(le32(&head, 36));
+    if !(MIN_BLOCK_SIZE..=MAX_BLOCK_SIZE).contains(&block_size)
+        || !block_size.is_power_of_two()
+    {
+        return Err(Error::Damaged(format!(
+            "the APFS block size {block_size} is invalid"
+        )));
+    }
+    let mut block0 = vec![0u8; block_size as usize];
+    if block_size as usize == head.len() {
+        block0 = head;
+    } else {
+        read_exact_at(&mut file, length, 0, &mut block0)?;
+    }
+    verify_object(&block0)?;
+    let first = NxSuperblock::parse(&block0)?;
+    let container_bytes = first
+        .block_count
+        .checked_mul(block_size)
+        .ok_or_else(|| Error::Damaged("the APFS container size overflows".to_string()))?;
+    if container_bytes > length {
+        return Err(Error::Damaged(
+            "the image is shorter than its APFS container".to_string(),
+        ));
+    }
+    let mut disk = Disk {
+        file,
+        length,
+        block_size,
+        block_count: first.block_count,
+    };
+
+    let mut latest = first.clone();
+    if latest.xp_desc_blocks > 0 {
+        let count = u64::from(latest.xp_desc_blocks);
+        let end = latest.xp_desc_base.checked_add(count).ok_or_else(|| {
+            Error::Damaged("the APFS checkpoint descriptor area overflows".to_string())
+        })?;
+        if end > latest.block_count {
+            return Err(Error::Damaged(
+                "the APFS checkpoint descriptor area lies outside the container".to_string(),
+            ));
+        }
+        for paddr in latest.xp_desc_base..end {
+            let block = disk.read_block(paddr)?;
+            if verify_object(&block).is_err() {
+                continue;
+            }
+            if le32(&block, 32) != NX_MAGIC {
+                continue;
+            }
+            let Ok(parsed) = NxSuperblock::parse(&block) else {
+                continue;
+            };
+            if parsed.block_size != latest.block_size || parsed.block_count != latest.block_count
+            {
+                continue;
+            }
+            if parsed.xid > latest.xid {
+                latest = parsed;
+            }
+        }
+    }
+
+    if latest.incompat & NX_INCOMPAT_FUSION != 0 {
+        return Err(Error::Unsupported(
+            "a Fusion Drive APFS container".to_string(),
+        ));
+    }
+    let unknown = latest.incompat & !NX_SUPPORTED_INCOMPAT;
+    if unknown != 0 {
+        return Err(Error::Unsupported(format!(
+            "APFS container incompatible features {unknown:#x}"
+        )));
+    }
+    if latest.fs_oids.is_empty() {
+        return Err(Error::Unsupported(
+            "an APFS container with no volumes".to_string(),
+        ));
+    }
+    let container_omap = open_omap(&mut disk, latest.omap_oid, latest.xid, "container")?;
+    for &volume_oid in &latest.fs_oids {
+        match read_volume_superblock(&mut disk, &container_omap, volume_oid) {
+            Ok(volume_block) => {
+                if le64(&volume_block, 264) & 0x03 != APFS_FS_UNENCRYPTED {
+                    return Ok(true);
+                }
+            }
+            Err(Error::Unsupported(reason)) if reason.contains("encrypt") => return Ok(true),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(false)
+}
+
 /// Opens an APFS container image and walks its volumes' file-system trees.
 pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {
     let mut file = File::open(path)?;
@@ -2966,6 +3073,7 @@ pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {
             VolumeMount::Unsupported { reason } => {
                 unsupported_reasons.push(format!("{prefix}: {reason}"));
                 let index = entries.len();
+                let encrypted = reason.contains("encrypt");
                 entries.push(Entry {
                     index,
                     name: prefix,
@@ -2974,7 +3082,7 @@ pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {
                     compressed: 0,
                     crc32: 0,
                     method: Method::Unknown(0),
-                    encrypted: false,
+                    encrypted,
                     modified: None,
                     attributes: 0,
                 });

@@ -13,7 +13,7 @@ use flate2::write::{GzEncoder, ZlibEncoder};
 use flate2::Compression;
 use tempfile::TempDir;
 use yafm_archive::container::iostore::signature;
-use yafm_archive::{detect, open, Archive, Error, Format, Method, OpenOptions};
+use yafm_archive::{detect, open, probe_encryption, Archive, Error, Format, Method, OpenOptions};
 
 const INVALID: u32 = u32::MAX;
 
@@ -687,11 +687,19 @@ fn rejects_unsupported_versions_and_encryption() {
     let mut config = Config::new(8);
     config.encrypted = true;
     let (toc, ucas) = build_fixture(&files, &config);
-    let (_dir, path, _) = write_pair("Encrypted", &toc, &ucas);
+    let (_dir, path, ucas_path) = write_pair("Encrypted", &toc, &ucas);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("probe") == true);
+    assert!(probe_encryption(&ucas_path, OpenOptions::default()).expect("probe") == true);
     assert!(matches!(
         open(&path, OpenOptions::default()),
         Err(Error::Unsupported(_))
     ));
+
+    let plain_files = vec![file("Game/B.bin", b"plain payload", Codec::Store)];
+    let plain_config = Config::new(8);
+    let (plain_toc, plain_ucas) = build_fixture(&plain_files, &plain_config);
+    let (_dir, plain_path, _) = write_pair("Plain", &plain_toc, &plain_ucas);
+    assert!(probe_encryption(&plain_path, OpenOptions::default()).expect("probe") == false);
 }
 
 #[test]

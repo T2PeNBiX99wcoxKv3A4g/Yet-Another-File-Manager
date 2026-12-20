@@ -10,7 +10,7 @@ use flate2::write::{DeflateEncoder, ZlibEncoder};
 use flate2::Compression;
 use tempfile::TempDir;
 use yafm_archive::container::rpf;
-use yafm_archive::{detect, open, Archive, Error, Format, Method, OpenOptions};
+use yafm_archive::{detect, open, probe_encryption, Archive, Error, Format, Method, OpenOptions};
 
 fn write_into(directory: &Path, name: &str, bytes: &[u8]) -> PathBuf {
     let path = directory.join(name);
@@ -714,7 +714,11 @@ fn rpf7_aes_table_and_entries_need_the_key() {
     let (_directory, path) = fixture("aes.rpf", &bytes);
 
     assert_eq!(detect(&path).expect("a format"), Format::Rpf);
-    assert_unsupported(&path);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("the AES TOC is reported encrypted before any key is needed") == true);
+    assert!(matches!(
+        open(&path, OpenOptions::default()),
+        Err(Error::PasswordRequired)
+    ));
     assert!(matches!(
         open(
             &path,
@@ -723,7 +727,7 @@ fn rpf7_aes_table_and_entries_need_the_key() {
                 ..OpenOptions::default()
             }
         ),
-        Err(Error::Unsupported(_))
+        Err(Error::WrongPassword)
     ));
     assert!(open(
         &path,
@@ -767,6 +771,9 @@ fn rpf7_ng_ciphers_unknown_ciphers_and_ng_entries_are_refused() {
         let bytes = build_v7(&base_nodes, b"7FPR", cipher, None);
         let (_directory, path) = fixture("cipher.rpf", &bytes);
         assert_unsupported(&path);
+        if cipher != 0x1234_5678 {
+            assert!(probe_encryption(&path, OpenOptions::default()).expect("probe") == true);
+        }
     }
 
     // A clear archive whose binary entry is marked NG-encrypted cannot be read.
@@ -774,6 +781,7 @@ fn rpf7_ng_ciphers_unknown_ciphers_and_ng_entries_are_refused() {
     let entry_offset = 16 + 16;
     bytes[entry_offset + 12..entry_offset + 16].copy_from_slice(&1u32.to_le_bytes());
     let (_directory, path) = fixture("ng_entry.rpf", &bytes);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("probe") == true);
     assert_unsupported(&path);
 }
 
@@ -1103,7 +1111,11 @@ fn legacy_encrypted_toc_needs_the_key_and_rejects_the_wrong_one() {
     let (_directory, path) = fixture("encrypted.rpf", &bytes);
 
     assert_eq!(detect(&path).expect("a format"), Format::Rpf);
-    assert_unsupported(&path);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("the encrypted legacy TOC is reported without a key") == true);
+    assert!(matches!(
+        open(&path, OpenOptions::default()),
+        Err(Error::PasswordRequired)
+    ));
     assert!(matches!(
         open(
             &path,
@@ -1112,7 +1124,7 @@ fn legacy_encrypted_toc_needs_the_key_and_rejects_the_wrong_one() {
                 ..OpenOptions::default()
             }
         ),
-        Err(Error::Unsupported(_))
+        Err(Error::WrongPassword)
     ));
     assert!(open(
         &path,

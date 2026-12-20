@@ -38,6 +38,8 @@ const Encryptions = [
     {value: "aes256", label: "aes_256"},
 ];
 
+const SevenZipEncryptions = Encryptions.filter((item) => item.value === "none" || item.value === "aes256");
+
 const Splits = [
     {value: "0", label: "No split"},
     {value: String(10 * 1024 * 1024), label: "10 MB"},
@@ -83,8 +85,9 @@ export function CompressDialog({initialDirectory, initialName, onCancel, onCompr
 
     const chosenFormat = Formats.find((item) => item.value === format) ?? Formats[0];
     const zipFormat = format === "zip" || format === "zipx";
-    const encrypted = encryption !== "none";
     const canEncrypt = zipFormat || format === "7z";
+    const encryptions = format === "7z" ? SevenZipEncryptions : Encryptions;
+    const encrypted = canEncrypt && encryption !== "none";
     const canSplit = format === "zip" || format === "7z";
     const submit = async () => {
         if (busy || !name.trim() || !directory) return;
@@ -131,7 +134,16 @@ export function CompressDialog({initialDirectory, initialName, onCancel, onCompr
                 <Field>
                     <Label>{t("format")}</Label>
                     <SelectMenu
-                        onChange={(value) => setFormat(value as CompressOptions["format"])}
+                        onChange={(value) => {
+                            const next = value as CompressOptions["format"];
+                            setFormat(next);
+                            if (next !== "zip" && next !== "zipx" && next !== "7z") {
+                                setEncryption("none");
+                                setPassword("");
+                            } else if (next === "7z" && encryption !== "none" && encryption !== "aes256") {
+                                setEncryption("aes256");
+                            }
+                        }}
                         options={Formats.map((item) => ({value: item.value, label: t(item.label as LocalizationKey)}))}
                         value={format}
                         width={236}
@@ -157,7 +169,7 @@ export function CompressDialog({initialDirectory, initialName, onCancel, onCompr
                             setEncryption(value);
                             if (value === "none") setPassword("");
                         }}
-                        options={Encryptions.map((item) => ({...item, label: t(item.label as LocalizationKey)}))}
+                        options={encryptions.map((item) => ({...item, label: t(item.label as LocalizationKey)}))}
                         value={canEncrypt ? encryption : "none"}
                         width={236}
                         zIndex={3700}

@@ -93,6 +93,50 @@ pub fn signature(_path: &Path, head: &[u8]) -> Option<Format> {
     (head.len() as u64 >= header_len).then_some(Format::GodotPck)
 }
 
+/// Whether the pack header flags the encrypted directory, or a member flag marks encryption.
+/// The directory-encryption bit needs only the fixed header; member-only encryption falls back to
+/// the normal open because its directory must be read to see the member flags.
+pub fn probe_encryption(path: &Path, options: OpenOptions) -> Result<bool> {
+    let mut file = File::open(path)?;
+    let file_len = file.metadata()?.len();
+    let (pck_start, pck_end) = locate_pack(&mut file, file_len)?;
+    if pck_start
+        .checked_add(V2_HEADER)
+        .is_none_or(|end| end > pck_end)
+    {
+        return Err(Error::Damaged(
+            "the Godot PCK header is truncated".to_string(),
+        ));
+    }
+    file.seek(SeekFrom::Start(pck_start))?;
+    let mut magic = [0u8; 4];
+    read_exact_damaged(&mut file, &mut magic, "the Godot PCK header is truncated")?;
+    if magic != MAGIC {
+        return Err(Error::Damaged(
+            "the file does not start with a Godot PCK signature".to_string(),
+        ));
+    }
+    let version = read_u32(&mut file, "the Godot PCK header is truncated")?;
+    if version == 1 {
+        return Ok(false);
+    }
+    if version != 2 {
+        return Err(Error::Unsupported(format!(
+            "Godot PCK format version {version}"
+        )));
+    }
+    let _major = read_u32(&mut file, "the Godot PCK header is truncated")?;
+    let _minor = read_u32(&mut file, "the Godot PCK header is truncated")?;
+    let _patch = read_u32(&mut file, "the Godot PCK header is truncated")?;
+    let pack_flags = read_u32(&mut file, "the Godot PCK header is truncated")?;
+    if pack_flags & PACK_DIR_ENCRYPTED != 0 {
+        return Ok(true);
+    }
+
+    let archive = open(path, options)?;
+    Ok(archive.entries().iter().any(|entry| entry.encrypted))
+}
+
 pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
     let mut file = File::open(path)?;
     let file_len = file.metadata()?.len();

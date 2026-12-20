@@ -144,10 +144,8 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
 
         let data = skip_extended(&mut file, block.end, length)?;
         let is_directory = kind == file_type::DIRECTORY || name.ends_with('/');
+        let encrypted = member_flags & flags::GARBLED != 0;
 
-        if member_flags & flags::GARBLED != 0 {
-            return Err(Error::PasswordRequired);
-        }
         if member_flags & (flags::VOLUME | flags::EXTENDED) != 0 {
             return Err(Error::Unsupported(format!(
                 "{name} is one part of a split ARJ member; the other parts are in volumes this \
@@ -191,7 +189,7 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
                 // number is what a visitor sees.
                 _ => Method::Unknown(u16::from(member_method)),
             },
-            encrypted: false,
+            encrypted,
             modified: dos_time(stamp),
             attributes: u32::from(attributes),
         });
@@ -201,6 +199,7 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
             size,
             crc,
             codec,
+            encrypted,
         });
 
         at = data + packed;
@@ -212,6 +211,42 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
         members,
         buffer: vec![0u8; 32 * 1024],
     }))
+}
+
+/// Whether any member header carries ARJ's garbled (encrypted) flag, walking only header blocks.
+pub fn probe_encryption(path: &Path, _options: OpenOptions) -> Result<bool> {
+    let mut file = File::open(path)?;
+    let length = file.metadata()?.len();
+    let main = read_block(&mut file, 0, length)?;
+    if main.bytes[6] != 2 {
+        return Err(Error::Damaged(
+            "this is not an ARJ archive: its first header is not an archive header".to_string(),
+        ));
+    }
+    let mut at = skip_extended(&mut file, main.end, length)?;
+    while at + 4 <= length {
+        let block = read_block(&mut file, at, length)?;
+        if block.bytes.is_empty() {
+            break;
+        }
+        if block.bytes.len() < usize::from(FIXED_HEADER) {
+            return Err(Error::Damaged(format!(
+                "the ARJ header at {at} is shorter than the {FIXED_HEADER} its format needs"
+            )));
+        }
+        if block.bytes[4] & flags::GARBLED != 0 {
+            return Ok(true);
+        }
+        let packed = u64::from(read_u32(&block.bytes, 12).unwrap_or(0));
+        let data = skip_extended(&mut file, block.end, length)?;
+        if data.saturating_add(packed) > length {
+            return Err(Error::Damaged(format!(
+                "an ARJ member says its {packed} bytes start at {data}, but the archive ends at {length}"
+            )));
+        }
+        at = data + packed;
+    }
+    Ok(false)
 }
 
 /// How a member's bytes were folded.
@@ -234,6 +269,8 @@ struct Member {
     size: u64,
     crc: u32,
     codec: Codec,
+    /// ARJ's garbled flag: the data needs a password this reader cannot apply.
+    encrypted: bool,
 }
 
 /// An opened ARJ archive.
@@ -271,6 +308,11 @@ impl Archive for Arj {
         };
         if entries[index].is_directory {
             return Ok(());
+        }
+        if member.encrypted {
+            return Err(Error::Unsupported(
+                "encrypted ARJ members are not supported".to_string(),
+            ));
         }
 
         let (data, packed, size, crc, codec) =
@@ -365,6 +407,11 @@ impl Archive for Arj {
         let (data, packed, size, codec) = (member.data, member.packed, member.size, member.codec);
         if offset >= size || entries[index].is_directory {
             return Ok(());
+        }
+        if member.encrypted {
+            return Err(Error::Unsupported(
+                "encrypted ARJ members are not supported".to_string(),
+            ));
         }
         let wanted = (len as u64).min(size - offset);
 

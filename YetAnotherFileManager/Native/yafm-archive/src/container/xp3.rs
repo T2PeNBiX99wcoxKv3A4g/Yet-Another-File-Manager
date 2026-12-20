@@ -61,6 +61,14 @@ pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {
     }))
 }
 
+/// Whether any decoded member info section carries a non-zero encryption flag.
+pub fn probe_encryption(path: &Path, _options: OpenOptions) -> Result<bool> {
+    let mut file = File::open(path)?;
+    let length = file.metadata()?.len();
+    let (entries, _members) = parse_archive(&mut file, length)?;
+    Ok(entries.iter().any(|entry| entry.encrypted))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SegmentMethod {
     Store,

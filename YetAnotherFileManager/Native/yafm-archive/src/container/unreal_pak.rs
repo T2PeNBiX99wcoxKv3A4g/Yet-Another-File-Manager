@@ -122,6 +122,24 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
     }))
 }
 
+/// Whether the footer marks the index encrypted from metadata alone; a plain footer may still
+/// carry encrypted members, which the normal index walk discovers.
+pub fn probe_encryption(path: &Path, options: OpenOptions) -> Result<bool> {
+    let mut file = File::open(path)?;
+    let length = file.metadata()?.len();
+    let footer = read_footer(&mut file, length)?
+        .ok_or_else(|| Error::Damaged("not an Unreal pak file".to_string()))?;
+    if footer.frozen {
+        return Err(Error::Unsupported("frozen Unreal pak index".to_string()));
+    }
+    if footer.encrypted {
+        return Ok(true);
+    }
+
+    let archive = open(path, options)?;
+    Ok(archive.entries().iter().any(|entry| entry.encrypted))
+}
+
 /// What the caller supplied as the pak AES key.
 #[derive(Clone)]
 enum Key {

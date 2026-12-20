@@ -13,7 +13,7 @@ use flate2::write::{GzEncoder, ZlibEncoder};
 use flate2::Compression;
 use tempfile::TempDir;
 use yafm_archive::container::unreal_pak::signature;
-use yafm_archive::{detect, open, Archive, Error, Format, Method, OpenOptions};
+use yafm_archive::{detect, open, probe_encryption, Archive, Error, Format, Method, OpenOptions};
 
 const MAGIC: u32 = 0x5A6F12E1;
 
@@ -938,6 +938,7 @@ fn encrypted_index_requires_key_and_decrypts_members() {
     let bytes = build_legacy(8, false, "../../../", &entries, true, false);
     let (_dir, path) = write("encrypted-index.pak", &bytes);
     assert_eq!(detect(&path).expect("format"), Format::UnrealPak);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("probe") == true);
 
     assert!(matches!(
         open_with(&path, None),
@@ -1040,6 +1041,7 @@ fn encrypted_members_without_encrypted_index_use_the_same_key() {
     ];
     let bytes = build_pak(8, false, "../../../", &entries);
     let (_dir, path) = write("encrypted-members.pak", &bytes);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("probe") == true);
 
     let mut archive = open_with(&path, None).expect("listed encrypted members");
     let secret = entry(&*archive, "secret.txt");

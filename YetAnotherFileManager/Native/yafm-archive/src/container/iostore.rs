@@ -65,6 +65,29 @@ pub fn signature(path: &Path, head: &[u8]) -> Option<Format> {
     None
 }
 
+/// Whether the fixed TOC header marks the container encrypted, from the first 81 bytes alone.
+pub fn probe_encryption(path: &Path, _options: OpenOptions) -> Result<bool> {
+    let toc_path = if extension_lower(path) == "ucas" {
+        find_toc_for_ucas(path).ok_or_else(|| {
+            damaged(format!(
+                "the Unreal IoStore TOC for {} is missing",
+                path.display()
+            ))
+        })?
+    } else {
+        path.to_path_buf()
+    };
+
+    let mut file = File::open(&toc_path)?;
+    let mut head = [0u8; 0x51];
+    file.read_exact(&mut head)?;
+    if &head[..MAGIC.len()] != MAGIC {
+        return Err(damaged("this is not an Unreal IoStore TOC"));
+    }
+
+    Ok(head[0x50] & FLAG_ENCRYPTED != 0)
+}
+
 /// Opens a `.utoc` (or its paired `.ucas`) and builds the member index without decompressing
 /// any chunk.
 pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {

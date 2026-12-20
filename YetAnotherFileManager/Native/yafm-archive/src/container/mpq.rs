@@ -163,6 +163,38 @@ pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {
     Ok(Box::new(archive))
 }
 
+/// Whether any block table entry marks its data encrypted, without reading names or the listfile.
+pub fn probe_encryption(path: &Path, _options: OpenOptions) -> Result<bool> {
+    let mut file = File::open(path)?;
+    let file_len = file.metadata()?.len();
+    let base = locate_header(&mut file, file_len)?;
+    let header = read_header(&mut file, file_len, base)?;
+    let block_key = hash_string(b"(block table)", HASH_FILE_KEY);
+    let mut block_table = if header.block_table_count != 0 {
+        read_block_table(&mut file, file_len, base, &header, block_key)?
+    } else {
+        Vec::new()
+    };
+    if header.het_table_pos != 0 || header.bet_table_pos != 0 {
+        if header.het_table_pos == 0
+            || header.het_table_size == 0
+            || header.bet_table_pos == 0
+            || header.bet_table_size == 0
+        {
+            return Err(Error::Damaged(
+                "the MPQ HET and BET tables must both be present".to_string(),
+            ));
+        }
+        let het = read_het_table(&mut file, file_len, base, &header)?;
+        let bet = read_bet_table(&mut file, file_len, base, &header, &het)?;
+        block_table = bet.blocks;
+    }
+
+    Ok(block_table
+        .iter()
+        .any(|block| block.flags & FILE_ENCRYPTED != 0))
+}
+
 struct Header {
     sector_size: u64,
     hash_table_pos: u64,

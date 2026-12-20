@@ -8,7 +8,7 @@ use flate2::write::ZlibEncoder;
 use flate2::Compression;
 use tempfile::TempDir;
 use yafm_archive::container::xp3;
-use yafm_archive::{detect, open, Archive, Error, Format, Method, OpenOptions};
+use yafm_archive::{detect, open, probe_encryption, Archive, Error, Format, Method, OpenOptions};
 
 const MAGIC: &[u8; 11] = b"XP3\r\n \n\x1A\x8B\x67\x01";
 
@@ -519,6 +519,7 @@ fn encrypted_entries_unknown_codecs_and_index_methods_are_unsupported() {
     ];
     let bytes = build_file(&entries, false, false, Obfuscation::None);
     let (_dir, path) = write("unsupported.xp3", &bytes);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("probe") == true);
     let mut archive = open(&path, OpenOptions::default()).expect("unsupported members still list");
     assert_eq!(names(&*archive), ["secret.txt", "mystery.bin"]);
 

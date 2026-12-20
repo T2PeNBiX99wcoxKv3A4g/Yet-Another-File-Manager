@@ -841,7 +841,32 @@ internal static partial class FileOperations
         if (!Directory.Exists(request.Directory))
             return new(false, null, Localization.Get("the_destination_folder_is_no_longer_there"));
 
+        if (EncryptionError(request) is { } encryptionError)
+            return new(false, null, encryptionError);
+
         return await CompressArchiveAsync(request, entries);
+    }
+
+    /// <summary>
+    ///     Refuses encryption requests the chosen format or the request cannot honour. A file written
+    ///     without the protection the user asked for would be worse than a clear failure.
+    /// </summary>
+    private static string? EncryptionError(CompressRequest request)
+    {
+        var format = request.Format.ToLowerInvariant();
+        var encryption = (request.Encryption ?? "none").ToLowerInvariant();
+        var password = string.IsNullOrEmpty(request.Password) ? null : request.Password;
+
+        if (encryption is not ("none" or "zipcrypto" or "aes128" or "aes192" or "aes256"))
+            return Localization.Get("that_format_cannot_be_encrypted_or_split");
+
+        if (encryption == "none")
+            return null;
+
+        if (format is not ("zip" or "zipx" or "7z") || format == "7z" && encryption != "aes256")
+            return Localization.Get("that_format_cannot_be_encrypted_or_split");
+
+        return password is null ? Localization.Get("password_required") : null;
     }
 
     /// <summary>The extension the window's format names, or an empty string when it is not one it offers.</summary>
@@ -888,7 +913,7 @@ internal static partial class FileOperations
             // 7-Zip has one encryption and one compressor here, so the window's choice only decides
             // whether the archive is protected at all.
             "7z" => (ArchiveFormat.SevenZip,
-                new("lzma2", preset, password is null ? "none" : "aes256", password)),
+                new("lzma2", preset, encryption == "none" ? "none" : "aes256", password)),
 
             // A tar compresses the stream rather than the members, so the format itself is the
             // method and there is nothing inside it to protect.

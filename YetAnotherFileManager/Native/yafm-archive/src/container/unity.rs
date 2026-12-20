@@ -93,6 +93,67 @@ pub fn signature(head: &[u8]) -> Option<Format> {
     }
 }
 
+/// Whether the archive header carries a UnityCN encryption flag, or a storage block is marked
+/// encrypted; the header flags are read before any key or block data is touched.
+pub fn probe_encryption(path: &Path, options: OpenOptions) -> Result<bool> {
+    let mut file = File::open(path)?;
+    let length = file.metadata()?.len();
+    if length < 8 {
+        return Err(damaged(
+            "the file is too short to hold a Unity bundle header",
+        ));
+    }
+
+    let header_encrypted = {
+        let mut source = Source {
+            file: &mut file,
+            length,
+            pos: 0,
+        };
+        let signature = source.cstr(32)?;
+        if signature == "UnityArchive" {
+            None
+        } else if signature != "UnityFS" && signature != "UnityWeb" && signature != "UnityRaw" {
+            return Err(damaged(
+                "the file does not start with a Unity bundle signature",
+            ));
+        } else {
+            let version = source.u32()?;
+            let unity_version = source.cstr(MAX_HEADER_STRING)?;
+            let unity_revision = source.cstr(MAX_HEADER_STRING)?;
+            let legacy_extra = (signature == "UnityWeb" || signature == "UnityRaw") && version == 6;
+            let uses_fs = signature == "UnityFS" || legacy_extra;
+            if uses_fs && (6..=9).contains(&version) {
+                let _bundle_size = source.i64()?;
+                let _compressed_info_size = source.u32()?;
+                let _uncompressed_info_size = source.u32()?;
+                let flags = source.u32()?;
+                let old = bundle_version_is_old(&unity_revision)
+                    .or_else(|| bundle_version_is_old(&unity_version))
+                    .unwrap_or(false);
+                Some(if old {
+                    flags & ENCRYPTION_FLAG_V1 != 0
+                } else {
+                    flags & ENCRYPTION_FLAGS != 0
+                })
+            } else {
+                None
+            }
+        }
+    };
+
+    if header_encrypted == Some(true) {
+        return Ok(true);
+    }
+
+    let parsed = parse(&mut file, length, options.password.as_deref())?;
+    Ok(parsed
+        .entries
+        .iter()
+        .any(|entry| entry.encrypted)
+        || parsed.blocks.iter().any(|block| block.encrypted))
+}
+
 pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
     let mut file = File::open(path)?;
     let length = file.metadata()?.len();

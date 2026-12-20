@@ -400,6 +400,38 @@ fn a_sealed_header_asks_for_the_password_before_it_lists_anything() {
 }
 
 #[test]
+fn unsupported_encryption_choices_are_refused_before_a_file_is_created() {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+
+    for (name, encryption, password) in [
+        ("zipcrypto", Encryption::ZipCrypto, Some("secret")),
+        ("aes128", Encryption::Aes128, Some("secret")),
+        ("aes192", Encryption::Aes192, Some("secret")),
+        ("missing", Encryption::Aes256, None),
+        ("empty", Encryption::Aes256, Some("")),
+    ] {
+        let path = folder.path().join(format!("{name}.7z"));
+        let options = CreateOptions {
+            method: Method::Lzma2,
+            level: 5,
+            encryption,
+            password: password.map(str::to_string),
+            threads: 0,
+        };
+        let unsupported = !matches!(encryption, Encryption::Aes256);
+
+        match create(Format::SevenZip, &path, options) {
+            Err(Error::Unsupported(_)) if unsupported => {}
+            Err(Error::Other(_)) if !unsupported => {}
+            Err(other) => panic!("expected a refused {name} encryption, got {other:?}"),
+            Ok(_) => panic!("wrote a {name} archive without the requested protection"),
+        }
+
+        assert!(!path.exists(), "{name} left an archive behind");
+    }
+}
+
+#[test]
 fn probe_encryption_reads_only_the_seven_zip_header() {
     let plain = Sample::write(Method::Lzma2, None);
     assert!(!probe_encryption(&plain.path, opening(None)).expect("a plain probe"));

@@ -94,6 +94,28 @@ pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {
     }))
 }
 
+/// Whether a QCOW2 header names an encryption method, from its first 128 bytes alone.
+pub fn probe_encryption(path: &Path, _options: OpenOptions) -> Result<bool> {
+    let mut file = File::open(path)?;
+    let length = file.metadata()?.len();
+    if length < 0x24 {
+        return Ok(false);
+    }
+    let want = usize::try_from(length.min(128)).map_err(|_| {
+        Error::Damaged("the disk image header length does not fit this machine".to_string())
+    })?;
+    let head = read_at(&mut file, 0, want, length)?;
+    if !head.starts_with(b"QFI\xFB") {
+        return Ok(false);
+    }
+    let version = read_u32_be(&head, 4);
+    if version != 2 && version != 3 {
+        return Ok(false);
+    }
+
+    Ok(read_u32_be(&head, 0x20) != 0)
+}
+
 /// An opened disk image.
 struct Disk {
     file: File,

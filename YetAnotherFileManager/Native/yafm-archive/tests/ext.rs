@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use tempfile::TempDir;
 use yafm_archive::container::ext::looks_like;
-use yafm_archive::{detect, open, Archive, Entry, Error, Format, Method, OpenOptions};
+use yafm_archive::{detect, open, probe_encryption, Archive, Entry, Error, Format, Method, OpenOptions};
 
 fn write(name: &str, bytes: &[u8]) -> (TempDir, PathBuf) {
     let dir = tempfile::tempdir().expect("a temporary folder");
@@ -647,6 +647,18 @@ fn ext2_image() -> Vec<u8> {
     );
 
     image.finish()
+}
+
+#[test]
+fn probe_encryption_reads_the_ext_superblock_feature() {
+    let plain = ext2_image();
+    let (_dir, path) = write("plain.ext2", &plain);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("probe") == false);
+
+    let mut encrypted = plain.clone();
+    put_u32(&mut encrypted, 1024 + 96, 0x10000);
+    let (_dir, path) = write("encrypted.ext4", &encrypted);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("probe") == true);
 }
 
 #[test]

@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use aes::cipher::{BlockCipherEncrypt, KeyInit};
 use tempfile::TempDir;
-use yafm_archive::{detect, open, Archive, Error, Format, Method, OpenOptions};
+use yafm_archive::{detect, open, probe_encryption, Archive, Error, Format, Method, OpenOptions};
 
 const KEY: [u8; 32] = *b"0123456789abcdef0123456789abcdef";
 const KEY_HEX: &str = "3031323334353637383961626364656630313233343536373839616263646566";
@@ -302,6 +302,7 @@ fn godot_encrypted_directory_accepts_hex_and_raw_keys_and_embedded_packs() {
     );
     let (_dir, path) = write("game.pck", &pack);
     assert_eq!(detect(&path).expect("a format"), Format::GodotPck);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("probe") == true);
 
     for password in [KEY_HEX, &KEY_HEX.to_uppercase(), "0123456789abcdef0123456789abcdef"] {
         let mut archive = open(&path, with_password(Some(password))).expect("an encrypted directory");
@@ -367,6 +368,7 @@ fn godot_encrypted_members_without_directory_encryption() {
     );
     let (_dir, path) = write("members.pck", &pack);
 
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("probe") == true);
     let mut archive = open(&path, OpenOptions::default()).expect("encrypted members still list");
     assert_eq!(archive.entries().len(), 5);
     assert!(!archive.entries()[0].encrypted);
@@ -606,6 +608,7 @@ fn godot_unencrypted_packs_ignore_password_and_keep_working() {
         false,
     );
     let (_dir, path) = write("plain.pck", &pack);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("probe") == false);
     for password in [None, Some("garbage"), Some(KEY_HEX)] {
         let mut archive = open(&path, with_password(password)).expect("a plain PCK");
         assert_eq!(names(archive.as_ref()), vec!["plain.txt".to_string()]);

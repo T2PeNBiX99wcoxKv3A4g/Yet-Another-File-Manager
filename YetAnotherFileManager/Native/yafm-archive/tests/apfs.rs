@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use yafm_archive::container::apfs;
-use yafm_archive::{detect, open, Archive, Error, Format, Method, OpenOptions};
+use yafm_archive::{detect, open, probe_encryption, Archive, Error, Format, Method, OpenOptions};
 
 const BLOCK: usize = 4096;
 const BLOCK_COUNT: usize = 32;
@@ -1075,6 +1075,7 @@ fn rejects_encrypted_unsupported_truncated_and_damaged_images() {
         ..BuildOptions::default()
     });
     let (_dir, path) = write("encrypted.apfs", &encrypted);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("probe") == true);
     match open(&path, OpenOptions::default()) {
         Err(Error::Unsupported(message)) => assert!(message.contains("encrypt")),
         Err(other) => panic!("expected an unsupported error, got {other:?}"),
@@ -1380,6 +1381,7 @@ fn mixed_supported_and_unsupported_volumes_keep_clear_placeholders() {
         },
     ]);
     let (_dir, path) = write("mixed.apfs", &image);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("probe") == true);
     let mut archive = open(&path, OpenOptions::default()).expect("a mixed APFS archive");
     assert_eq!(
         names(archive.as_ref()),
@@ -1393,6 +1395,7 @@ fn mixed_supported_and_unsupported_volumes_keep_clear_placeholders() {
     assert_eq!(read_all(archive.as_mut(), plain), b"plain-data");
     let secret = find(archive.as_ref(), "Secret");
     assert!(!archive.entries()[secret].is_directory);
+    assert!(archive.entries()[secret].encrypted);
     assert_eq!(archive.entries()[secret].method, Method::Unknown(0));
     match read_all_result(archive.as_mut(), secret) {
         Err(Error::Unsupported(reason)) => assert!(reason.contains("encrypt")),

@@ -85,6 +85,93 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
     Ok(Box::new(archive))
 }
 
+/// Whether the RPF header or entry table carries an encryption marker, from metadata alone.
+pub fn probe_encryption(path: &Path, _options: OpenOptions) -> Result<bool> {
+    let mut file = File::open(path)?;
+    let file_len = file.metadata()?.len();
+    if file_len < 4 {
+        return Err(Error::Damaged(
+            "the file is shorter than an RPF magic".to_string(),
+        ));
+    }
+    let mut magic = [0u8; 4];
+    read_exact_at(&mut file, 0, &mut magic)?;
+    let Some(version) = magic_version(&magic) else {
+        return Err(Error::Damaged(
+            "the file does not start with an RPF magic".to_string(),
+        ));
+    };
+    match version {
+        2 | 3 => {
+            if file_len < 20 {
+                return Err(truncated());
+            }
+            let len = usize::try_from(file_len.min(24)).map_err(|_| overflow())?;
+            let mut header = [0u8; 24];
+            read_exact_at(&mut file, 0, &mut header[..len])?;
+            if len >= 24 && le_u32(&header[20..24]) != 0 {
+                return Ok(true);
+            }
+            Ok(le_u32(&header[16..20]) != 0)
+        }
+        7 => {
+            if file_len < 16 {
+                return Err(truncated());
+            }
+            let mut header = [0u8; 16];
+            read_exact_at(&mut file, 0, &mut header)?;
+            let cipher = le_u32(&header[12..16]);
+            match cipher {
+                0 | 0x4E45_504F => {}
+                0x0FFF_FFF9 | 0x0FEF_FFFF | 0x0FFF_FFFF | 0x0FFF_FFFE => return Ok(true),
+                other => {
+                    return Err(Error::Unsupported(format!(
+                        "unknown RPF7 table-of-contents cipher {other:#010x}"
+                    )))
+                }
+            }
+            let count = u64::from(le_u32(&header[4..8]));
+            if count == 0 {
+                return Err(Error::Damaged(
+                    "the RPF7 header lists no root directory".to_string(),
+                ));
+            }
+            if count > MAX_ENTRIES {
+                return Err(Error::Damaged(format!(
+                    "the RPF7 lists more than {MAX_ENTRIES} entries"
+                )));
+            }
+            let entries_end = count
+                .checked_mul(16)
+                .and_then(|len| 16u64.checked_add(len))
+                .ok_or_else(overflow)?;
+            if entries_end > file_len {
+                return Err(Error::Damaged(
+                    "the RPF7 table of contents is truncated".to_string(),
+                ));
+            }
+            let mut entry = [0u8; 16];
+            for index in 0..count {
+                read_exact_at(&mut file, 16 + index * 16, &mut entry)?;
+                let second = le_u32(&entry[4..8]);
+                if second != 0x7FFF_FF00 && second & 0x8000_0000 == 0 {
+                    let flag = le_u32(&entry[12..16]);
+                    if flag > 1 {
+                        return Err(Error::Damaged(format!(
+                            "RPF7 entry {index} has an invalid encryption flag {flag}"
+                        )));
+                    }
+                    if flag == 1 {
+                        return Ok(true);
+                    }
+                }
+            }
+            Ok(false)
+        }
+        _ => Ok(false),
+    }
+}
+
 fn magic_version(magic: &[u8; 4]) -> Option<u8> {
     if magic[0] == b'R' && magic[1] == b'P' && magic[2] == b'F' && magic[3].is_ascii_digit() {
         return Some(magic[3] - b'0');
@@ -445,12 +532,7 @@ fn open_legacy(
     let mut toc = vec![0u8; toc_len];
     read_exact_at(&mut file, LEGACY_TOC, &mut toc)?;
     if encrypted {
-        let key = parse_key(options.password.as_deref()).ok_or_else(|| {
-            Error::Unsupported(
-                "an encrypted GTA IV RPF table of contents needs a 32-byte (64 hex digit) AES-256 key in the password"
-                    .to_string(),
-            )
-        })?;
+        let key = required_key(options.password.as_deref())?;
         aes_decrypt_ecb(&mut toc, &key, 16);
     }
 
@@ -575,12 +657,7 @@ fn open_v7(mut file: File, file_len: u64, options: &OpenOptions) -> Result<RpfAr
     let aes_key = match cipher {
         0 | 0x4E45_504F => None,
         0x0FFF_FFF9 => {
-            let key = parse_key(options.password.as_deref()).ok_or_else(|| {
-                Error::Unsupported(
-                    "an AES-encrypted RPF7 table of contents needs a 32-byte (64 hex digit) AES-256 key in the password"
-                        .to_string(),
-                )
-            })?;
+            let key = required_key(options.password.as_deref())?;
             aes_decrypt_ecb(&mut entries_data, &key, 1);
             aes_decrypt_ecb(&mut names_data, &key, 1);
             Some(key)
@@ -928,8 +1005,15 @@ fn read_legacy_name(
     Ok(decoded)
 }
 
-fn parse_key(password: Option<&str>) -> Option<[u8; 32]> {
-    let text = password?.trim();
+/// The 32-byte key a password must carry, separating a missing password from a malformed one.
+fn required_key(password: Option<&str>) -> Result<[u8; 32]> {
+    let Some(password) = password else {
+        return Err(Error::PasswordRequired);
+    };
+    parse_key(Some(password)).ok_or_else(|| Error::WrongPassword)
+}
+
+fn parse_key(password: Option<&str>) -> Option<[u8; 32]> {    let text = password?.trim();
     if text.len() != 64 {
         return None;
     }

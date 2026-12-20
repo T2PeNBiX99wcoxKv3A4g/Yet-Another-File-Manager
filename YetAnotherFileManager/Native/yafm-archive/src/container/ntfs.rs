@@ -2141,6 +2141,11 @@ fn write_zeros(out: &mut dyn Write, mut len: u64) -> Result<()> {
 }
 
 /// Opens an NTFS image: parse the boot sector and MFT, walk the tree, keep the file for extracting.
+pub fn probe_encryption(path: &Path, options: OpenOptions) -> Result<bool> {
+    let archive = open(path, options)?;
+    Ok(archive.entries().iter().any(|entry| entry.encrypted))
+}
+
 pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
     let mut file = File::open(path)?;
     let length = file.metadata()?.len();

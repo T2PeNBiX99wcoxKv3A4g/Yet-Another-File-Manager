@@ -263,10 +263,22 @@ pub fn probe_encryption(path: &Path, options: OpenOptions) -> Result<bool> {
         Format::Zip => zip::probe_encryption(path, options),
         Format::SevenZip => sevenz::probe_encryption(path, options),
         Format::Rar => rar::probe_encryption(path, options),
-        _ => {
-            let archive = open(path, options)?;
-            Ok(archive.entries().iter().any(|entry| entry.encrypted))
+        Format::Arj => arj::probe_encryption(path, options),
+        Format::GodotPck => godot::probe_encryption(path, options),
+        Format::UnrealPak => unreal_pak::probe_encryption(path, options),
+        Format::IoStore => iostore::probe_encryption(path, options),
+        Format::Rpf => rpf::probe_encryption(path, options),
+        Format::UnityBundle => unity::probe_encryption(path, options),
+        Format::Mpq => mpq::probe_encryption(path, options),
+        Format::Xp3 => xp3::probe_encryption(path, options),
+        Format::Ext => ext::probe_encryption(path, options),
+        Format::Ntfs => ntfs::probe_encryption(path, options),
+        Format::Apfs => apfs::probe_encryption(path, options),
+        Format::Dmg | Format::Vhd | Format::Vhdx | Format::Vmdk | Format::Qcow2 | Format::Vdi => {
+            disk::probe_encryption(path, options)
         }
+        Format::Compound => compound::probe_encryption(path, options),
+        _ => Ok(false),
     }
 }
 

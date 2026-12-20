@@ -1261,6 +1261,21 @@ fn read_exact_at(file: &mut File, length: u64, offset: u64, bytes: &mut [u8]) ->
     })
 }
 
+/// Whether the superblock marks the filesystem encrypted without walking any directories.
+pub fn probe_encryption(path: &Path, _options: OpenOptions) -> Result<bool> {
+    let mut file = File::open(path)?;
+    let length = file.metadata()?.len();
+    let mut superblock = [0u8; SUPERBLOCK_SIZE];
+    read_exact_at(&mut file, length, SUPERBLOCK_OFFSET, &mut superblock)?;
+    if le16(&superblock, 56) != MAGIC {
+        return Err(Error::Damaged(
+            "an ext filesystem superblock has the wrong magic".to_string(),
+        ));
+    }
+
+    Ok(le32(&superblock, 96) & INCOMPAT_ENCRYPT != 0)
+}
+
 /// Opens an ext image: read the superblock, walk the tree, keep the file for extracting.
 pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
     let mut file = File::open(path)?;

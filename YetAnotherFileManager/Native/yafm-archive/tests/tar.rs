@@ -4,7 +4,8 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 use yafm_archive::{
-    create, open, Archive, ArchiveWriter, CreateOptions, Entry, Error, Format, OpenOptions,
+    create, open, Archive, ArchiveWriter, CreateOptions, Encryption, Entry, Error, Format,
+    OpenOptions,
 };
 
 /// A writer for `format`, with the options a new archive gets from the window.
@@ -33,6 +34,39 @@ fn contents(archive: &mut Box<dyn Archive>, name: &str) -> Vec<u8> {
     let mut bytes = Vec::new();
     archive.extract(index, &mut bytes).expect("the member");
     bytes
+}
+
+#[test]
+fn stream_formats_refuse_encryption_options() {
+    let folder = tempfile::tempdir().expect("a folder");
+
+    for (name, format) in [
+        ("plain.tar", Format::Tar),
+        ("stream.tar.gz", Format::Gzip),
+        ("stream.tar.bz2", Format::Bzip2),
+        ("stream.tar.xz", Format::Xz),
+        ("stream.tar.zst", Format::Zstd),
+    ] {
+        for (prefix, encryption, password) in [
+            ("password", Encryption::None, Some("secret")),
+            ("encrypted", Encryption::Aes256, Some("secret")),
+        ] {
+            let path = folder.path().join(format!("{prefix}-{name}"));
+            let options = CreateOptions {
+                encryption,
+                password: password.map(str::to_string),
+                ..CreateOptions::default()
+            };
+
+            match create(format.clone(), &path, options) {
+                Err(Error::Unsupported(_)) => {}
+                Err(other) => panic!("expected Unsupported for {prefix}-{name}, got {other:?}"),
+                Ok(_) => panic!("{prefix}-{name} accepted encryption options"),
+            }
+
+            assert!(!path.exists(), "{prefix}-{name} was created");
+        }
+    }
 }
 
 #[test]

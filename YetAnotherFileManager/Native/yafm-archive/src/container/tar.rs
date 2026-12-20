@@ -21,7 +21,7 @@ use flate2::write::DeflateEncoder;
 use flate2::Compression;
 
 use super::inplace::Drain;
-use super::{Archive, ArchiveWriter, CreateOptions, Entry, Method, OpenOptions};
+use super::{Archive, ArchiveWriter, CreateOptions, Encryption, Entry, Method, OpenOptions};
 use crate::codec::{self, Reader};
 use crate::error::{Error, Result};
 use crate::format::Format;
@@ -147,6 +147,13 @@ pub(crate) fn open_for_drain(path: &Path, _options: OpenOptions) -> Result<Box<d
 
 /// Starts a TAR, or one of the streams it travels in.
 pub fn create(format: Format, path: &Path, options: CreateOptions) -> Result<Box<dyn ArchiveWriter>> {
+    if options.encryption != Encryption::None || options.password.is_some() {
+        return Err(Error::Unsupported(format!(
+            "{} archives cannot be encrypted",
+            format.id()
+        )));
+    }
+
     let file = BufWriter::with_capacity(WINDOW, File::create(path)?);
     let out = match format {
         Format::Tar => Sink::Plain(file),

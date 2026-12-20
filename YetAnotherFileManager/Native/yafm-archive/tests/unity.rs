@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use tempfile::TempDir;
-use yafm_archive::{detect, open, Archive, Error, Format, Method, OpenOptions};
+use yafm_archive::{detect, open, probe_encryption, Archive, Error, Format, Method, OpenOptions};
 
 fn write(name: &str, bytes: &[u8]) -> (TempDir, PathBuf) {
     let dir = tempfile::tempdir().expect("a temporary folder");
@@ -940,6 +940,7 @@ fn damaged_truncated_and_unsupported_unity_bundles_are_rejected() {
 
     let encrypted = build_fs(7, 0x440, &[block(data, 0)], &[("a.bin", 0, 8, 0)]);
     let (_dir, path) = write("encrypted.unity3d", &encrypted);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("probe") == true);
     assert!(matches!(
         open(&path, OpenOptions::default()),
         Err(Error::PasswordRequired)
@@ -1034,6 +1035,7 @@ fn unitycn_encrypted_bundle_decrypts_with_supplied_key() {
         let bytes = unity_cn_fixture(flags, revision, old_flags, key);
         let (_dir, path) = write(&format!("unitycn-{index}.unity3d"), &bytes);
         assert_eq!(detect(&path).expect("a format"), Format::UnityBundle);
+        assert!(probe_encryption(&path, OpenOptions::default()).expect("probe") == true);
 
         for password in [raw_key.to_string(), hex.clone(), hex.to_uppercase()] {
             let mut archive =

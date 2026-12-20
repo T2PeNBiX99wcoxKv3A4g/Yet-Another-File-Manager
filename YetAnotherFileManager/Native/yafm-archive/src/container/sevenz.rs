@@ -2655,15 +2655,25 @@ pub struct SevenZipWriter {
 
 /// Starts a 7z archive, leaving room for the signature header the writer fills in at the end.
 pub fn create(path: &Path, options: CreateOptions) -> Result<Box<dyn ArchiveWriter>> {
-    let mut file = File::create(path)?;
-    file.write_all(&[0u8; SIGNATURE_HEADER])?;
-
     let key = match (&options.password, options.encryption) {
-        (Some(password), Encryption::Aes256) => {
+        (_, Encryption::None) => None,
+        (Some(password), Encryption::Aes256) if !password.is_empty() => {
             Some(aes_key(&password_bytes(password), &[], AES_ROUNDS)?)
         }
-        _ => None,
+        (_, Encryption::Aes256) => {
+            return Err(Error::Other(
+                "an encrypted 7z archive needs a password".to_string(),
+            ))
+        }
+        _ => {
+            return Err(Error::Unsupported(
+                "7z archives can only be encrypted with AES-256".to_string(),
+            ))
+        }
     };
+
+    let mut file = File::create(path)?;
+    file.write_all(&[0u8; SIGNATURE_HEADER])?;
 
     Ok(Box::new(SevenZipWriter {
         file,
