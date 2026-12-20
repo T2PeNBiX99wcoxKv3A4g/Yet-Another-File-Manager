@@ -2215,7 +2215,7 @@ internal partial class FileSystemService : INativeMessageHandler
             {
                 if (Archives.KnownEncryption(entry.FullPath, entry.Size, listed.ModifiedTicks) is { } known)
                     entry = entry with { IsEncrypted = known };
-                else if (entry.Size <= Archives.MaxEncryptionCheckSize)
+                else if (Archives.ShouldCheckEncryption(entry.FullPath, entry.Size))
                     uncheckedArchives.Add((entry.Name, entry.FullPath, entry.Size));
             }
 

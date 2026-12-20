@@ -123,6 +123,37 @@ public sealed class ArchiveEngineWriteTests : IDisposable
             ArchiveEngine.Extract(archive, null, Path.Combine(_root, "wrong"), "not the password"));
     }
 
+    [Theory]
+    [InlineData("sample.7z", true)]
+    [InlineData("sample.zip", true)]
+    [InlineData("sample.zipx", true)]
+    [InlineData("sample.rar", true)]
+    [InlineData("sample.7z.001", true)]
+    [InlineData("sample.tar", false)]
+    [InlineData("sample.tar.gz", false)]
+    [InlineData("sample.tgz", false)]
+    [InlineData("sample.gz", false)]
+    public void Large_archives_are_checked_when_their_index_is_in_a_header_or_trailer(string name, bool expected)
+    {
+        var path = Path.Combine(_root, name);
+
+        Assert.Equal(expected, Archives.ShouldCheckEncryption(path, Archives.MaxEncryptionCheckSize + 1));
+        Assert.True(Archives.ShouldCheckEncryption(path, Archives.MaxEncryptionCheckSize));
+    }
+
+    [Fact]
+    public void An_encrypted_7z_is_recognised_before_it_is_opened()
+    {
+        var archive = Path.Combine(_root, "sealed.7z");
+
+        ArchiveEngine.Create(archive, ArchiveFormat.SevenZip, new("lzma2", 0, "aes256", "open sesame"),
+            [ArchiveMember.File("readme.txt", Path.Combine(_source, "readme.txt"))]);
+
+        Assert.True(ArchiveEngine.List(archive).Encrypted);
+        Assert.True(Archives.IsEncrypted(archive));
+        Assert.True(Archives.ShouldCheckEncryption(archive, Archives.MaxEncryptionCheckSize + 1));
+    }
+
     [Fact]
     public async Task A_wrong_password_does_not_leave_a_file_for_the_retry_to_skip()
     {

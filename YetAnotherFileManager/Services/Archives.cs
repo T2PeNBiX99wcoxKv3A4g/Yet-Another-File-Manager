@@ -141,10 +141,38 @@ internal static class Archives
         EncryptionCache = new(PathComparison.Comparer);
 
     /// <summary>
-    ///     Larger archives are not opened just to draw a lock. Reading a multi-gigabyte container can
-    ///     take seconds on a slow disk, and the answer only matters when the archive is opened anyway.
+    ///     Formats whose index is a header or trailer the engine reads directly, so asking whether a
+    ///     password is needed costs one metadata read whatever the archive's size.
+    /// </summary>
+    private static readonly HashSet<string> HeaderIndexedExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".7z", ".zip", ".zipx", ".jar", ".war", ".apk", ".xpi", ".ipa", ".rar"
+    };
+
+    /// <summary>
+    ///     Stream formats above this size are not opened just to draw a lock: building their index
+    ///     walks the whole payload, and the answer only matters when the archive is opened anyway.
     /// </summary>
     internal const long MaxEncryptionCheckSize = 512L * 1024 * 1024;
+
+    /// <summary>
+    ///     Whether the folder listing should ask the engine whether this archive needs a password.
+    ///     Header-indexed containers (7z, ZIP, RAR and their variants) always qualify, because a
+    ///     multi-gigabyte 7z still costs only a header read; stream formats keep the size cap.
+    /// </summary>
+    internal static bool ShouldCheckEncryption(string archivePath, long size)
+    {
+        if (size <= MaxEncryptionCheckSize)
+            return true;
+
+        var extension = Path.GetExtension(archivePath);
+
+        // A split set's first part is named `name.7z.001`; the inner extension names the format.
+        if (extension.Equals(".001", StringComparison.OrdinalIgnoreCase))
+            extension = Path.GetExtension(Path.GetFileNameWithoutExtension(archivePath));
+
+        return HeaderIndexedExtensions.Contains(extension);
+    }
 
     static Archives()
     {

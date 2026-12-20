@@ -258,7 +258,7 @@ internal static class FileTransfer
 
         var size = Try.Run(() => new FileInfo(path).Length).GetOrElse(_ => long.MaxValue);
 
-        if (size > Archives.MaxEncryptionCheckSize)
+        if (!Archives.ShouldCheckEncryption(path, size))
             return;
 
         // A name that was used before may still carry an answer from the older file.
