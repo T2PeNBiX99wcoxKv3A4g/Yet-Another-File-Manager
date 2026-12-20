@@ -106,6 +106,8 @@ pub struct CreateOptions {
     pub level: u8,
     pub encryption: Encryption,
     pub password: Option<String>,
+    /// Whether a 7z archive seals its header and member names behind its AES-256 key.
+    pub encrypt_header: bool,
     /// How many cores a parallel compressor may use; 0 asks for the machine's own count.
     pub threads: usize,
 }
@@ -117,6 +119,7 @@ impl Default for CreateOptions {
             level: 6,
             encryption: Encryption::None,
             password: None,
+            encrypt_header: false,
             threads: 0,
         }
     }
@@ -223,6 +226,9 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<Box<dyn Archive>> {
         Format::Hfs => hfs::open(path, options),
         Format::Ntfs => ntfs::open(path, options),
         Format::Apfs => apfs::open(path, options),
+        Format::BitLocker | Format::Luks | Format::VeraCrypt => Err(Error::Unsupported(
+            "this is an encrypted volume, which this reader cannot decrypt".to_string(),
+        )),
         Format::Compound => compound::open(path, options),
         Format::Elf | Format::Pe | Format::Coff | Format::Te => executable::open(path, options),
         Format::MachO | Format::Mub => macho::open(path, options),
@@ -277,6 +283,7 @@ pub fn probe_encryption(path: &Path, options: OpenOptions) -> Result<bool> {
         Format::Dmg | Format::Vhd | Format::Vhdx | Format::Vmdk | Format::Qcow2 | Format::Vdi => {
             disk::probe_encryption(path, options)
         }
+        Format::BitLocker | Format::Luks | Format::VeraCrypt => Ok(true),
         Format::Compound => compound::probe_encryption(path, options),
         _ => Ok(false),
     }

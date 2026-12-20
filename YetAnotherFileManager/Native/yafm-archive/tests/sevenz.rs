@@ -24,6 +24,7 @@ fn options(method: Method, password: Option<&str>) -> CreateOptions {
             None => Encryption::None,
         },
         password: password.map(str::to_string),
+        encrypt_header: false,
         threads: 0,
     }
 }
@@ -256,6 +257,123 @@ fn a_wrong_password_is_named_as_such() {
     }
 }
 
+/// The same options with the header sealed as well.
+fn sealed_options(method: Method, password: &str) -> CreateOptions {
+    CreateOptions {
+        encrypt_header: true,
+        ..options(method, Some(password))
+    }
+}
+
+#[test]
+fn a_sealed_header_hides_names_and_needs_the_right_password() {
+    for (method, password) in [
+        (Method::Lzma2, "correct horse battery staple"),
+        (Method::Store, "Sealed Header 123"),
+    ] {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let path = dir.path().join("sealed.7z");
+        let notes = b"the names are inside the encrypted header\n".repeat(8);
+
+        let mut writer =
+            create(Format::SevenZip, &path, sealed_options(method, password)).expect("a writer");
+        writer.add_directory("docs").expect("a folder");
+        writer
+            .add_file("docs/notes.txt", &mut notes.as_slice(), notes.len() as u64, Some(TIME))
+            .expect("a member");
+        writer.finish().expect("a finished archive");
+
+        let bytes = std::fs::read(&path).expect("the archive");
+        let offset = u64::from_le_bytes(bytes[12..20].try_into().expect("eight bytes")) as usize;
+        let size = u64::from_le_bytes(bytes[20..28].try_into().expect("eight bytes")) as usize;
+        let header = &bytes[32 + offset..32 + offset + size];
+        assert_eq!(header[0], 0x17, "the next header is an encoded header");
+        let name: Vec<u8> = "notes.txt"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert!(
+            !bytes.windows(name.len()).any(|window| window == name.as_slice()),
+            "the member name leaked into the plain archive"
+        );
+
+        match open(&path, opening(None)) {
+            Err(Error::PasswordRequired) => {}
+            Err(other) => panic!("expected PasswordRequired, got {other:?}"),
+            Ok(_) => panic!("the sealed archive listed without a password"),
+        }
+        match open(&path, opening(Some("not the password"))) {
+            Err(Error::WrongPassword) => {}
+            Err(other) => panic!("expected WrongPassword, got {other:?}"),
+            Ok(_) => panic!("the sealed archive opened with a wrong password"),
+        }
+        assert!(probe_encryption(&path, opening(None)).expect("probe"));
+
+        let mut archive = open(&path, opening(Some(password))).expect("the archive opens");
+        let entries = archive.entries().to_vec();
+        assert_eq!(entries.len(), 2);
+        assert!(entries[find(&entries, "docs")].is_directory);
+        let notes_entry = entries[find(&entries, "docs/notes.txt")].clone();
+        assert!(notes_entry.encrypted);
+        assert_eq!(extract_all(&mut archive, notes_entry.index), notes);
+    }
+}
+
+#[test]
+fn header_encryption_without_aes_256_and_a_password_is_refused_before_a_file_is_created() {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+
+    for (name, encryption, password) in [
+        ("none", Encryption::None, Some("secret")),
+        ("no-password", Encryption::None, None),
+        ("zipcrypto", Encryption::ZipCrypto, Some("secret")),
+        ("aes128", Encryption::Aes128, Some("secret")),
+        ("aes192", Encryption::Aes192, Some("secret")),
+        ("missing", Encryption::Aes256, None),
+        ("empty", Encryption::Aes256, Some("")),
+    ] {
+        let path = folder.path().join(format!("{name}.7z"));
+        let options = CreateOptions {
+            method: Method::Lzma2,
+            level: 5,
+            encryption,
+            password: password.map(str::to_string),
+            encrypt_header: true,
+            threads: 0,
+        };
+
+        assert!(
+            create(Format::SevenZip, &path, options).is_err(),
+            "{name} header encryption was not refused"
+        );
+        assert!(!path.exists(), "{name} left an archive behind");
+    }
+}
+
+#[test]
+fn zip_and_tar_refuse_header_encryption_before_a_file_is_created() {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+
+    for (format, name) in [(Format::Zip, "sealed.zip"), (Format::Tar, "sealed.tar")] {
+        let path = folder.path().join(name);
+        let options = CreateOptions {
+            method: Method::Store,
+            level: 5,
+            encryption: Encryption::None,
+            password: None,
+            encrypt_header: true,
+            threads: 0,
+        };
+
+        match create(format, &path, options) {
+            Err(Error::Unsupported(_)) => {}
+            Err(other) => panic!("expected Unsupported for {name}, got {other:?}"),
+            Ok(_) => panic!("{name} accepted header encryption"),
+        }
+        assert!(!path.exists(), "{name} left an archive behind");
+    }
+}
+
 #[test]
 fn a_range_from_the_start_of_a_folder_matches_the_whole_member() {
     let sample = Sample::write(Method::Lzma2, None);
@@ -416,6 +534,7 @@ fn unsupported_encryption_choices_are_refused_before_a_file_is_created() {
             level: 5,
             encryption,
             password: password.map(str::to_string),
+            encrypt_header: false,
             threads: 0,
         };
         let unsupported = !matches!(encryption, Encryption::Aes256);
@@ -495,6 +614,34 @@ fn seven_zip_itself_can_read_what_this_writer_makes() {
 
         let _ = sample.dir;
     }
+}
+
+#[test]
+fn seven_zip_itself_can_read_a_sealed_header_we_write() {
+    let Some(tool) = seven_zip() else {
+        eprintln!("no 7z binary on this machine, so our sealed header is not checked against it");
+        return;
+    };
+
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let path = dir.path().join("sealed-by-us.7z");
+    let body = b"7-Zip has to decrypt this header before it can name the member\n".repeat(4);
+
+    let mut writer = create(
+        Format::SevenZip,
+        &path,
+        sealed_options(Method::Lzma2, "Secret 123"),
+    )
+    .expect("a writer");
+    writer
+        .add_file("inside.txt", &mut body.as_slice(), body.len() as u64, Some(TIME))
+        .expect("a member");
+    writer.finish().expect("a finished archive");
+
+    let (ok, report) = seven_zip_test(&tool, &path, Some("Secret 123"));
+    assert!(ok, "{tool} could not read our sealed header:\n{report}");
+    let (wrong_ok, _) = seven_zip_test(&tool, &path, Some("not the password"));
+    assert!(!wrong_ok, "{tool} opened our sealed header with a wrong password");
 }
 
 /// Every member that holds data, in name order, so two archives can be compared by what they carry.

@@ -147,6 +147,13 @@ pub(crate) fn open_for_drain(path: &Path, _options: OpenOptions) -> Result<Box<d
 
 /// Starts a TAR, or one of the streams it travels in.
 pub fn create(format: Format, path: &Path, options: CreateOptions) -> Result<Box<dyn ArchiveWriter>> {
+    if options.encrypt_header {
+        return Err(Error::Unsupported(format!(
+            "{} archives cannot encrypt their header",
+            format.id()
+        )));
+    }
+
     if options.encryption != Encryption::None || options.password.is_some() {
         return Err(Error::Unsupported(format!(
             "{} archives cannot be encrypted",

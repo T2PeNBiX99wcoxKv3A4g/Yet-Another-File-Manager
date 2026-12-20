@@ -771,7 +771,7 @@ internal partial class FileSystemService : INativeMessageHandler
             case "fs.clipboard.paste":
             {
                 var request = context.Payload<PasteRequest>();
-                var directory = await MapWorkspacePathAsync(request?.Directory ?? "", true);
+                var directory = await MapWorkspacePathAsync(request?.Directory ?? "", true, request?.Password);
 
                 // A paste writes into the folder; a cut also takes the entries out of theirs.
                 var clipboard = await ClipboardService.ReadPayloadAsync();
@@ -788,7 +788,7 @@ internal partial class FileSystemService : INativeMessageHandler
                             blocked.DelaySeconds));
 
                 var (created, pasteCancelled) = await FileOperations.PasteAsync(directory,
-                    await MapDecisionsAsync(request?.Decisions));
+                    await MapDecisionsAsync(request?.Decisions, request?.Password));
                 if (created.Count > 0) await ApplyArchiveChangesAsync([directory]);
                 return context.Reply("fs.clipboard.paste.result",
                     new ClipboardPastePayload(created.Count > 0, created, Cancelled: pasteCancelled));
@@ -803,7 +803,7 @@ internal partial class FileSystemService : INativeMessageHandler
                 if (GuardDelete(request?.Confirm, DeleteGuard.KeyForDelete(paths, permanent), paths) is { } blocked)
                     return context.Reply("fs.operation.delete.result", blocked);
 
-                paths = await MapWorkspacePathsAsync(paths);
+                paths = await MapWorkspacePathsAsync(paths, request?.Password);
                 var deleted = await FileOperations.DeleteAsync(paths, permanent, request?.RunningConfirmed ?? false);
                 if (deleted.Ok) await ApplyArchiveChangesAsync(paths);
                 return context.Reply("fs.operation.delete.result", deleted);
@@ -940,7 +940,8 @@ internal partial class FileSystemService : INativeMessageHandler
                 var request = context.Payload<ArchivePathRequest>();
                 var changed = Archives.HasWorkspace(request?.Path ?? "");
                 var taskId = TaskCenter.Instance.Start("archive", Localization.Get("rebuilding_the_archive"));
-                var result = await Task.Run(() => Archives.ApplyChanges(request?.Path ?? "", out var error)
+                var result = await Task.Run(() => Archives.ApplyChanges(request?.Path ?? "", out var error,
+                        request?.Password)
                     ? new(true, changed)
                     : new ArchiveApplyPayload(false, false, error));
 
@@ -955,7 +956,7 @@ internal partial class FileSystemService : INativeMessageHandler
             case "fs.operation.rename":
             {
                 var request = context.Payload<RenamePathRequest>();
-                var path = await MapWorkspacePathAsync(request?.Path ?? "");
+                var path = await MapWorkspacePathAsync(request?.Path ?? "", false, request?.Password);
 
                 // Renaming rewrites a name inside the folder that holds it.
                 if (GuardChange(request?.Confirm, DeleteGuard.KeyFor("rename", [path]), [path])
@@ -976,7 +977,7 @@ internal partial class FileSystemService : INativeMessageHandler
             case "fs.operation.newFolder":
             {
                 var request = context.Payload<NewFolderRequest>();
-                var directory = await MapWorkspacePathAsync(request?.Directory ?? "", true);
+                var directory = await MapWorkspacePathAsync(request?.Directory ?? "", true, request?.Password);
                 var result = await FileOperations.NewFolderAsync(directory, request?.CaseSensitive ?? false);
                 var virtualPath = result.Path is null ? null : Archives.ToVirtualPath(result.Path);
                 if (result.Ok) await ApplyArchiveChangesAsync([directory]);
@@ -989,7 +990,7 @@ internal partial class FileSystemService : INativeMessageHandler
             case "fs.operation.newFile":
             {
                 var request = context.Payload<NewFileRequest>();
-                var directory = await MapWorkspacePathAsync(request?.Directory ?? "", true);
+                var directory = await MapWorkspacePathAsync(request?.Directory ?? "", true, request?.Password);
                 var result = await FileOperations.NewFileAsync(directory, request?.Extension);
                 var virtualPath = result.Path is null ? null : Archives.ToVirtualPath(result.Path);
                 if (result.Ok) await ApplyArchiveChangesAsync([directory]);
@@ -1006,9 +1007,9 @@ internal partial class FileSystemService : INativeMessageHandler
                         new PathOperationPayload(false, null, "Shortcuts are only available on Windows."));
 
                 var request = context.Payload<ShortcutRequest>();
-                var target = await MapWorkspacePathAsync(request?.Target ?? "");
+                var target = await MapWorkspacePathAsync(request?.Target ?? "", false, request?.Password);
                 var folder = request?.Directory is { Length: > 0 } directory
-                    ? await MapWorkspacePathAsync(directory, true)
+                    ? await MapWorkspacePathAsync(directory, true, request?.Password)
                     : null;
                 var result = await FileOperations.NewShortcutAsync(target, folder);
                 return context.Reply("fs.operation.shortcut.result", result with
@@ -1061,8 +1062,8 @@ internal partial class FileSystemService : INativeMessageHandler
                 if (request is null)
                     return context.Reply("fs.operation.transfer.conflicts.result", new TransferConflictsPayload([]));
 
-                var paths = await MapTransferSourcesAsync(request.Paths, request.Target);
-                var target = await MapWorkspacePathAsync(request.Target, true);
+                var paths = await MapTransferSourcesAsync(request.Paths, request.Target, request.Password);
+                var target = await MapWorkspacePathAsync(request.Target, true, request.Password);
                 var move = request.Move && CanMoveOut(request.Paths, request.Target);
 
                 return context.Reply("fs.operation.transfer.conflicts.result",
@@ -1077,8 +1078,8 @@ internal partial class FileSystemService : INativeMessageHandler
                     return context.Reply("fs.operation.transfer.result",
                         new TransferResultPayload(false, Localization.Get("nothing_to_transfer"), []));
 
-                var paths = await MapTransferSourcesAsync(request.Paths, request.Target);
-                var target = await MapWorkspacePathAsync(request.Target, true);
+                var paths = await MapTransferSourcesAsync(request.Paths, request.Target, request.Password);
+                var target = await MapWorkspacePathAsync(request.Target, true, request.Password);
                 var move = request.Move && CanMoveOut(request.Paths, request.Target);
 
                 // A move changes both ends: it takes the entries out of their folder and writes them
@@ -1097,7 +1098,7 @@ internal partial class FileSystemService : INativeMessageHandler
                     Paths = paths,
                     Target = target,
                     Move = move,
-                    Decisions = await MapDecisionsAsync(request.Decisions)
+                    Decisions = await MapDecisionsAsync(request.Decisions, request.Password)
                 });
                 var created = result.Created.Select(Archives.ToVirtualPath).ToList();
                 if (result.Ok) await ApplyArchiveChangesAsync([target]);
@@ -1465,7 +1466,8 @@ internal partial class FileSystemService : INativeMessageHandler
     }
 
     /// <summary>The conflict choices name workspace paths, so they are mapped like the sources.</summary>
-    private static async Task<List<TransferDecision>?> MapDecisionsAsync(List<TransferDecision>? decisions)
+    private static async Task<List<TransferDecision>?> MapDecisionsAsync(List<TransferDecision>? decisions,
+        string? password = null)
     {
         if (decisions is null)
             return null;
@@ -1473,7 +1475,10 @@ internal partial class FileSystemService : INativeMessageHandler
         var mapped = new List<TransferDecision>(decisions.Count);
 
         foreach (var decision in decisions)
-            mapped.Add(decision with { Source = await MapWorkspacePathAsync(decision.Source) });
+            mapped.Add(decision with
+            {
+                Source = await MapWorkspacePathAsync(decision.Source, false, password)
+            });
 
         return mapped;
     }

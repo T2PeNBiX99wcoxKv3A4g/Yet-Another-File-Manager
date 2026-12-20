@@ -170,6 +170,7 @@
   "method": "Method",
   "encryption": "Encryption",
   "password": "Password",
+  "encrypt_file_names": "Encrypt file names",
   "split_volumes": "Split volumes",
   "zipx_archive": "ZIPX archive",
   "zip_crypto": "ZipCrypto",

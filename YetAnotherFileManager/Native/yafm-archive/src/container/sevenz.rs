@@ -12,11 +12,13 @@
 //!
 //! Only the last decoded folder is kept, because consecutive members almost always share one.
 //!
-//! Writing produces a plain (unencoded) header with one folder per member, Copy or LZMA2, and the
-//! AES-256 coder 7-Zip defines when a password is asked for. A folder per member is not as compact as
-//! one block for a whole tree, but it is what keeps the writer streaming — a member goes through the
-//! compressor into the file as it arrives, instead of being held in memory until a block fills — and
-//! every member ends up readable on its own, which is what a file manager pages through.
+//! Writing produces a header with one folder per member, Copy or LZMA2, and the AES-256 coder
+//! 7-Zip defines when a password is asked for. The header itself is plain unless header encryption is
+//! requested, in which case it lives in an encoded stream behind the same cipher. A folder per member
+//! is not as compact as one block for a whole tree, but it is what keeps the writer streaming — a
+//! member goes through the compressor into the file as it arrives, instead of being held in memory
+//! until a block fills — and every member ends up readable on its own, which is what a file manager
+//! pages through.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -2642,6 +2644,8 @@ pub struct SevenZipWriter {
     key: Option<[u8; 32]>,
     level: u8,
     store: bool,
+    /// Whether the header is written as an encrypted encoded stream rather than in plain text.
+    encrypt_header: bool,
     /// Where the next folder's bytes go, counted from the start of the file.
     position: u64,
     files: Vec<WrittenFile>,
@@ -2672,6 +2676,12 @@ pub fn create(path: &Path, options: CreateOptions) -> Result<Box<dyn ArchiveWrit
         }
     };
 
+    if options.encrypt_header && key.is_none() {
+        return Err(Error::Unsupported(
+            "an encrypted 7z header needs AES-256 with a password".to_string(),
+        ));
+    }
+
     let mut file = File::create(path)?;
     file.write_all(&[0u8; SIGNATURE_HEADER])?;
 
@@ -2680,6 +2690,7 @@ pub fn create(path: &Path, options: CreateOptions) -> Result<Box<dyn ArchiveWrit
         key,
         level: options.level.min(9),
         store: options.method == Method::Store,
+        encrypt_header: options.encrypt_header,
         position: SIGNATURE_HEADER as u64,
         files: Vec::new(),
         folders: Vec::new(),
@@ -2937,6 +2948,70 @@ impl SevenZipWriter {
         header.into_bytes()
     }
 
+    /// Encodes the header through the archive's own cipher and compressor, writing the packed stream
+    /// at the current position. Returns the encoded-header descriptor and where it starts.
+    fn encode_header(&mut self, plain: &[u8]) -> Result<(Vec<u8>, u64)> {
+        let key = self
+            .key
+            .ok_or_else(|| Error::Other("an encrypted 7z header needs a password".to_string()))?;
+        let iv = random_iv();
+        let packed_start = self.position;
+
+        let mut handle = self.file.try_clone()?;
+        handle.seek(SeekFrom::Start(packed_start))?;
+        let sink = FolderSink::new(handle, Some((key, iv)))?;
+        let mut stream = if self.store {
+            FolderStream::Stored(Box::new(sink))
+        } else {
+            FolderStream::Lzma2(Box::new(codec::lzma2::Stream::new(self.level, sink)))
+        };
+        stream.write_all(plain)?;
+        let (packed, inner) = stream.finish()?;
+
+        self.position = packed_start + packed;
+        let folder = WrittenFolder {
+            pack_size: packed,
+            inner_size: inner,
+            unpack_size: plain.len() as u64,
+            members: vec![(plain.len() as u64, crc32fast::hash(plain))],
+            iv: Some(iv),
+        };
+        let descriptor = self.encoded_header(&folder, packed_start - SIGNATURE_HEADER as u64);
+        Ok((descriptor, self.position))
+    }
+
+    /// The StreamsInfo describing the sealed header stream, marked as an encoded header.
+    fn encoded_header(&self, folder: &WrittenFolder, pack_pos: u64) -> Vec<u8> {
+        let mut header = Builder::default();
+        header.number(nid::ENCODED_HEADER);
+
+        header.number(nid::PACK_INFO);
+        header.number(pack_pos);
+        header.number(1);
+        header.number(nid::SIZE);
+        header.number(folder.pack_size);
+        header.number(nid::END);
+
+        header.number(nid::UNPACK_INFO);
+        header.number(nid::FOLDER);
+        header.number(1);
+        header.byte(0);
+        self.define_folder(folder, &mut header);
+        header.number(nid::CODERS_UNPACK_SIZE);
+        for size in folder.coder_sizes() {
+            header.number(size);
+        }
+        if let Some((_, crc)) = folder.members.first() {
+            header.number(nid::CRC);
+            header.byte(1);
+            header.bytes(&crc.to_le_bytes());
+        }
+        header.number(nid::END);
+
+        header.number(nid::END);
+        header.into_bytes()
+    }
+
     /// One folder definition: its coders, in the order the reader has to run them backwards.
     fn define_folder(&self, folder: &WrittenFolder, header: &mut Builder) {
         match folder.iv {
@@ -3028,12 +3103,17 @@ impl ArchiveWriter for SevenZipWriter {
         // The last block of the archive ends here.
         self.close_folder()?;
 
-        let header = self.header();
-        let offset = self.position - SIGNATURE_HEADER as u64;
+        let plain = self.header();
+        let (header, offset) = if self.encrypt_header {
+            let (descriptor, position) = self.encode_header(&plain)?;
+            (descriptor, position - SIGNATURE_HEADER as u64)
+        } else {
+            (plain, self.position - SIGNATURE_HEADER as u64)
+        };
 
         // The blocks were written through their own handle on the file, so the header starts where
         // the writer says it does rather than wherever that handle left the cursor.
-        self.file.seek(SeekFrom::Start(self.position))?;
+        self.file.seek(SeekFrom::Start(SIGNATURE_HEADER as u64 + offset))?;
         self.file.write_all(&header)?;
 
         let mut signature = [0u8; SIGNATURE_HEADER];

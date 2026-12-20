@@ -860,6 +860,16 @@ internal static partial class FileOperations
         if (encryption is not ("none" or "zipcrypto" or "aes128" or "aes192" or "aes256"))
             return Localization.Get("that_format_cannot_be_encrypted_or_split");
 
+        // A sealed header is only part of 7z's AES-256 protection, so it cannot stand without one.
+        if (request.EncryptHeader)
+        {
+            if (format != "7z" || encryption != "aes256")
+                return Localization.Get("that_format_cannot_be_encrypted_or_split");
+
+            if (password is null)
+                return Localization.Get("password_required");
+        }
+
         if (encryption == "none")
             return null;
 
@@ -913,7 +923,8 @@ internal static partial class FileOperations
             // 7-Zip has one encryption and one compressor here, so the window's choice only decides
             // whether the archive is protected at all.
             "7z" => (ArchiveFormat.SevenZip,
-                new("lzma2", preset, encryption == "none" ? "none" : "aes256", password)),
+                new("lzma2", preset, encryption == "none" ? "none" : "aes256", password,
+                    request.EncryptHeader && encryption != "none")),
 
             // A tar compresses the stream rather than the members, so the format itself is the
             // method and there is nothing inside it to protect.

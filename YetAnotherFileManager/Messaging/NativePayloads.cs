@@ -176,7 +176,10 @@ internal sealed record FsListPayload(
     // The engine's independent status when the archive could not be listed (PasswordRequired,
     // WrongPassword, Unsupported, Damaged, ...); null on success and for non-archive failures.
     string? ErrorStatus = null,
-    string? Error = null);
+    string? Error = null,
+    // True when the password supplied for this listing was needed to read the protected index
+    // itself. A listing that succeeds for member-encrypted ZIP or plaintext-header 7z is not proof.
+    bool? PasswordVerified = null);
 
 /// <summary>Payload for <c>fs.view.set</c>: how one directory is shown.</summary>
 internal sealed record ViewRequest(string Directory, DirectoryView View);
@@ -495,7 +498,8 @@ internal sealed record PropertiesPayload(
     bool CanUseSystemSheet = false);
 
 /// <summary>Payload for <c>fs.operation.delete</c>: the paths and whether they bypass the recycle bin.</summary>
-internal sealed record DeleteRequest(List<string> Paths, bool Permanent, string? Confirm = null, bool RunningConfirmed = false);
+internal sealed record DeleteRequest(List<string> Paths, bool Permanent, string? Confirm = null,
+    bool RunningConfirmed = false, string? Password = null);
 
 /// <summary>
 ///     Answer for <c>fs.operation.delete</c>. <c>NeedsPermanent</c> says the volume's recycle bin is
@@ -612,6 +616,7 @@ internal sealed record ArchiveCapabilityEntry(
 internal sealed record ArchiveCapabilitiesPayload(IReadOnlyList<ArchiveCapabilityEntry> Entries);
 
 /// <summary>Selected paths and output options for <c>fs.operation.compress</c>.</summary>
+/// <param name="EncryptHeader">Whether a 7z archive should seal its header and member names as well.</param>
 internal sealed record CompressRequest(
     List<string> Paths,
     string Directory,
@@ -621,25 +626,27 @@ internal sealed record CompressRequest(
     string? Method = null,
     string? Encryption = null,
     string? Password = null,
-    long? SplitSize = null);
+    long? SplitSize = null,
+    bool EncryptHeader = false);
 
 /// <summary>Payload for <c>fs.operation.rename</c>: the entry and its new name.</summary>
-internal sealed record RenamePathRequest(string Path, string Name, string? Confirm = null);
+internal sealed record RenamePathRequest(string Path, string Name, string? Confirm = null,
+    string? Password = null);
 
 /// <summary>Payload for <c>fs.operation.newFolder</c> and <c>fs.clipboard.paste</c>.</summary>
 internal sealed record DirectoryRequest(string Directory);
 
 /// <summary>Body for <c>fs.operation.newFile</c>: the folder and an optional file extension.</summary>
-internal sealed record NewFileRequest(string Directory, string? Extension);
+internal sealed record NewFileRequest(string Directory, string? Extension, string? Password = null);
 
 /// <summary>
 ///     Body for <c>fs.operation.shortcut</c>: what the shortcut points at, and the folder it goes in.
 ///     A null folder puts it next to the target, which is what a right-click on that entry means.
 /// </summary>
-internal sealed record ShortcutRequest(string Target, string? Directory = null);
+internal sealed record ShortcutRequest(string Target, string? Directory = null, string? Password = null);
 
 /// <summary>Body for <c>fs.operation.newFolder</c>; case-sensitive folders need an empty folder.</summary>
-internal sealed record NewFolderRequest(string Directory, bool? CaseSensitive = false);
+internal sealed record NewFolderRequest(string Directory, bool? CaseSensitive = false, string? Password = null);
 
 /// <summary>Body for <c>fs.caseSensitive.set</c>: the folder and the state to switch to.</summary>
 internal sealed record CaseSensitiveRequest(string Path, bool Enabled);
@@ -768,7 +775,8 @@ internal sealed record TransferRequest(
     string Target,
     bool Move,
     string? Confirm = null,
-    List<TransferDecision>? Decisions = null);
+    List<TransferDecision>? Decisions = null,
+    string? Password = null);
 
 /// <summary>One conflict the copy would run into, with both sides' figures.</summary>
 internal sealed record TransferConflict(
@@ -786,7 +794,7 @@ internal sealed record TransferConflict(
     string SuggestedName);
 
 /// <summary>Body for <c>fs.operation.transfer.conflicts</c>.</summary>
-internal sealed record TransferConflictRequest(List<string> Paths, string Target, bool Move);
+internal sealed record TransferConflictRequest(List<string> Paths, string Target, bool Move, string? Password = null);
 
 internal sealed record TransferConflictsPayload(List<TransferConflict> Conflicts);
 
@@ -822,7 +830,8 @@ internal sealed record ClipboardPastePayload(bool Ok, List<string> Created,
 internal sealed record PasteRequest(
     string Directory,
     string? Confirm = null,
-    List<TransferDecision>? Decisions = null);
+    List<TransferDecision>? Decisions = null,
+    string? Password = null);
 
 /// <summary>Payload for <c>fs.paths.info</c>: what the given paths are, for the tray's drop handler.</summary>
 internal sealed record PathsInfoPayload(List<ClipboardEntry> Entries);

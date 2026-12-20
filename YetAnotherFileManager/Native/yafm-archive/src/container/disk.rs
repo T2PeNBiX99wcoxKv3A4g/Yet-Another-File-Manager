@@ -56,6 +56,8 @@ const TABLE_LIMIT: u64 = 1 << 24;
 const CHUNK_LIMIT: u64 = 512 << 20;
 /// The largest property list a DMG may carry.
 const XML_LIMIT: u64 = 64 << 20;
+/// The largest VMDK descriptor this reader scans for encryption keys.
+const DESCRIPTOR_LIMIT: u64 = 1 << 20;
 
 /// Opens a disk image and exposes it as one raw member.
 pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {
@@ -94,26 +96,223 @@ pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {
     }))
 }
 
-/// Whether a QCOW2 header names an encryption method, from its first 128 bytes alone.
+/// Whether a disk image's metadata names encryption, without building its block map.
+///
+/// * **QCOW2** — the crypt method field in the header.
+/// * **DMG** — the `encrcdsa` v2 wrapper at the front, the `cdsaencr` v1 tag at the end, or an
+///   explicit encryption marker in the `koly` property list.
+/// * **VMDK** — encryption keys in a text descriptor (standalone or embedded in a sparse extent).
+///   The sparse header itself has no documented encryption flag.
+/// * **VDI** — VirtualBox keeps the `CRYPT/KeyId` and `CRYPT/KeyStore` properties in the `.vbox`
+///   machine file, not in the VDI header or block map, so no VDI alone is reported encrypted.
 pub fn probe_encryption(path: &Path, _options: OpenOptions) -> Result<bool> {
     let mut file = File::open(path)?;
     let length = file.metadata()?.len();
-    if length < 0x24 {
+    if length == 0 {
         return Ok(false);
     }
-    let want = usize::try_from(length.min(128)).map_err(|_| {
+    let head_len = usize::try_from(length.min(512)).map_err(|_| {
         Error::Damaged("the disk image header length does not fit this machine".to_string())
     })?;
-    let head = read_at(&mut file, 0, want, length)?;
-    if !head.starts_with(b"QFI\xFB") {
-        return Ok(false);
+    let head = read_at(&mut file, 0, head_len, length)?;
+
+    if head.starts_with(b"QFI\xFB") {
+        if length < 0x24 {
+            return Ok(false);
+        }
+        let version = read_u32_be(&head, 4);
+        if version != 2 && version != 3 {
+            return Ok(false);
+        }
+        return Ok(read_u32_be(&head, 0x20) != 0);
     }
-    let version = read_u32_be(&head, 4);
-    if version != 2 && version != 3 {
+
+    if head.starts_with(b"encrcdsa") {
+        return Ok(true);
+    }
+
+    if length >= 12 {
+        let tag = read_at(&mut file, length - 12, 12, length)?;
+        if &tag[4..12] == b"cdsaencr" && read_u32_be(&tag, 0) == 1 {
+            return Ok(true);
+        }
+    }
+
+    if length >= SECTOR {
+        let tail = read_at(&mut file, length - SECTOR, SECTOR as usize, length)?;
+        if tail.starts_with(b"koly") {
+            return Ok(dmg_plist_marks_encryption(&mut file, length, &tail).unwrap_or(false));
+        }
+    }
+
+    if head.starts_with(b"KDMV") {
+        return Ok(vmdk_sparse_marks_encryption(&mut file, length, &head).unwrap_or(false));
+    }
+
+    if looks_like_vmdk_descriptor(&head) {
+        let want = usize::try_from(length.min(DESCRIPTOR_LIMIT)).map_err(|_| {
+            Error::Damaged("the VMDK descriptor length does not fit this machine".to_string())
+        })?;
+        let descriptor = read_at(&mut file, 0, want, length)?;
+        return Ok(vmdk_descriptor_marks_encryption(&descriptor));
+    }
+
+    // VirtualBox's VDI header carries only the fixed, differencing and zero-expand flags; the
+    // encryption keys live in the VM's .vbox file. A normal VDI must never be false-positived.
+    if head.len() >= 0x44 && head[0x40..0x44] == [0x7F, 0x10, 0xDA, 0xBE] {
         return Ok(false);
     }
 
-    Ok(read_u32_be(&head, 0x20) != 0)
+    Ok(false)
+}
+
+/// Whether a text VMDK descriptor starts with its `# Disk DescriptorFile` signature. Leading
+/// whitespace, a UTF-8 BOM and a few introductory comment lines are tolerated.
+pub(crate) fn looks_like_vmdk_descriptor(head: &[u8]) -> bool {
+    let mut rest = head;
+    if rest.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        rest = &rest[3..];
+    }
+    let window = &rest[..rest.len().min(4096)];
+    let mut rest = window;
+    for _ in 0..16 {
+        if rest.is_empty() {
+            break;
+        }
+        let end = rest.iter().position(|byte| *byte == b'\n').unwrap_or(rest.len());
+        let line = trim_ascii(&rest[..end]);
+        if line.eq_ignore_ascii_case(b"# Disk DescriptorFile") {
+            return true;
+        }
+        if rest.len() <= end {
+            break;
+        }
+        rest = &rest[end + 1..];
+    }
+    false
+}
+
+/// Whether a VMDK descriptor names any encryption key or setting with a non-empty, non-false value.
+fn vmdk_descriptor_marks_encryption(text: &[u8]) -> bool {
+    for raw in text.split(|byte| *byte == b'\n') {
+        let line = trim_ascii(raw);
+        if line.is_empty() || line[0] == b'#' {
+            continue;
+        }
+        let Some(equals) = line.iter().position(|byte| *byte == b'=') else {
+            continue;
+        };
+        let key = trim_ascii(&line[..equals]);
+        let key_lower: Vec<u8> = key.iter().map(|byte| byte.to_ascii_lowercase()).collect();
+        if find(&key_lower, b"encryption").is_none() {
+            continue;
+        }
+        let raw_value = trim_ascii(&line[equals + 1..]);
+        let value = if raw_value.len() >= 2
+            && ((raw_value[0] == b'"' && raw_value[raw_value.len() - 1] == b'"')
+                || (raw_value[0] == b'\'' && raw_value[raw_value.len() - 1] == b'\''))
+        {
+            trim_ascii(&raw_value[1..raw_value.len() - 1])
+        } else {
+            raw_value
+        };
+        let value_lower: Vec<u8> = value.iter().map(|byte| byte.to_ascii_lowercase()).collect();
+        let disabled: [&[u8]; 5] = [b"0", b"false", b"none", b"off", b"no"];
+        if value.is_empty() || disabled.contains(&value_lower.as_slice()) {
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
+/// A sparse VMDK can embed its descriptor inside the extent data file. The sparse header has no
+/// documented encryption flag, so only an embedded descriptor with encryption keys is a marker.
+fn vmdk_sparse_marks_encryption(file: &mut File, length: u64, head: &[u8]) -> Result<bool> {
+    if head.len() < 80 {
+        return Ok(false);
+    }
+    let descriptor_sector = read_u64(head, 28);
+    let descriptor_sectors = read_u64(head, 36);
+    if descriptor_sector == 0 || descriptor_sectors == 0 {
+        return Ok(false);
+    }
+    let Some(at) = descriptor_sector.checked_mul(SECTOR) else {
+        return Ok(false);
+    };
+    let span = descriptor_sectors.saturating_mul(SECTOR).min(DESCRIPTOR_LIMIT);
+    if at >= length || span == 0 {
+        return Ok(false);
+    }
+    let want = usize::try_from(length.saturating_sub(at).min(span)).map_err(|_| {
+        Error::Damaged("the VMDK descriptor length does not fit this machine".to_string())
+    })?;
+    let descriptor = read_at(file, at, want, length)?;
+    Ok(vmdk_descriptor_marks_encryption(&descriptor))
+}
+
+/// Whether a `koly` DMG's XML property list contains an explicit encryption marker. A damaged
+/// trailer or property list is not evidence of encryption, so the probe returns false for it.
+fn dmg_plist_marks_encryption(file: &mut File, length: u64, trailer: &[u8]) -> Result<bool> {
+    let fork = read_u64_be(trailer, 0x18);
+    let fork_length = read_u64_be(trailer, 0x20);
+    let xml_at = read_u64_be(trailer, 0xd8);
+    let xml_len = read_u64_be(trailer, 0xe0);
+    if fork.saturating_add(fork_length) > length
+        || xml_at == 0
+        || xml_len == 0
+        || xml_len > XML_LIMIT
+        || xml_at.saturating_add(xml_len) > length
+    {
+        return Ok(false);
+    }
+    let xml = read_at(file, xml_at, xml_len as usize, length)?;
+    Ok(dmg_plist_has_encryption_marker(&xml))
+}
+
+fn dmg_plist_has_encryption_marker(xml: &[u8]) -> bool {
+    plist_key_is_true(xml, b"Encrypted")
+        || plist_key_is_true(xml, b"encrypted")
+        || find(xml, b"<key>encrypted-encoding</key>").is_some()
+        || find(xml, b"<key>EncryptedEncoding</key>").is_some()
+}
+
+fn plist_key_is_true(xml: &[u8], key: &[u8]) -> bool {
+    let mut needle = Vec::with_capacity(key.len() + 11);
+    needle.extend_from_slice(b"<key>");
+    needle.extend_from_slice(key);
+    needle.extend_from_slice(b"</key>");
+    let mut at = 0usize;
+    while at < xml.len() {
+        let Some(offset) = find(&xml[at..], &needle) else {
+            break;
+        };
+        let after = &xml[at + offset + needle.len()..];
+        let value = trim_ascii(after);
+        if value.starts_with(b"<true") {
+            return true;
+        }
+        at += offset + needle.len();
+    }
+    false
+}
+
+fn trim_ascii(mut bytes: &[u8]) -> &[u8] {
+    while let Some((first, rest)) = bytes.split_first() {
+        if first.is_ascii_whitespace() {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    while let Some((last, rest)) = bytes.split_last() {
+        if last.is_ascii_whitespace() {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    bytes
 }
 
 /// An opened disk image.
@@ -205,7 +404,7 @@ fn detect(file: &mut File, length: u64, flat_vmdk: bool) -> Result<(Format, Imag
     {
         return Ok((Format::Vdi, Image::Vdi(Vdi::open(file, length)?)));
     }
-    if head.starts_with(b"# Disk DescriptorFile") || head.starts_with(b"# disk DescriptorFile") {
+    if looks_like_vmdk_descriptor(&head) {
         return Err(Error::Unsupported(
             "this is a VMDK descriptor, not an extent: the bytes of the disk are in the files it \
              names, which this reader does not follow"

@@ -42,8 +42,9 @@ public sealed class ArchiveEngineWriteTests : IDisposable
     public void Dispose() => Try.Run(() => Directory.Delete(_root, true));
 
     private CompressRequest Request(string format, int level = 5, string? method = null,
-        string? encryption = null, string? password = null, long? split = null, string name = "bundle") =>
-        new([_source], _root, name, format, level, method, encryption, password, split);
+        string? encryption = null, string? password = null, long? split = null, string name = "bundle",
+        bool encryptHeader = false) =>
+        new([_source], _root, name, format, level, method, encryption, password, split, encryptHeader);
 
     /// <summary>The archive a call wrote, or the failure it answered with.</summary>
     private static string Written(PathOperationPayload result)
@@ -94,6 +95,35 @@ public sealed class ArchiveEngineWriteTests : IDisposable
         Assert.ThrowsAny<Exception>(() => Archives.Extract(archive, Path.Combine(_root, "bad"), 0, "wrong"));
     }
 
+    [Fact]
+    public async Task An_encrypted_7z_header_round_trips_with_its_password()
+    {
+        const string password = "open sesame";
+        var archive = Written(await FileOperations.CompressAsync(
+            Request("7z", level: 0, encryption: "aes256", password: password, encryptHeader: true)));
+
+        Assert.EndsWith(".7z", archive, StringComparison.OrdinalIgnoreCase);
+
+        var required = Assert.Throws<ArchiveEngineException>(() => ArchiveEngine.List(archive));
+        Assert.Equal("PasswordRequired", required.Status);
+
+        var wrong = Assert.Throws<ArchiveEngineException>(() => ArchiveEngine.List(archive, "not the password"));
+        Assert.Equal("WrongPassword", wrong.Status);
+
+        Assert.True(ArchiveEngine.IsEncrypted(archive));
+        Assert.True(Archives.IsEncrypted(archive));
+
+        var listing = ArchiveEngine.List(archive, password);
+        Assert.True(listing.Encrypted);
+        Assert.Contains(listing.Entries, entry => entry.Name == "data/readme.txt" && entry.Size == Text.Length);
+
+        var target = Path.Combine(_root, "sealed-header-out");
+        Archives.Extract(archive, target, 0, password);
+
+        Assert.Equal(Text, File.ReadAllText(Path.Combine(target, "data", "readme.txt")));
+        Assert.Equal(Note, File.ReadAllText(Path.Combine(target, "data", "docs", "note.txt")));
+    }
+
     [Theory]
     [InlineData("7z", "zipcrypto", "secret")]
     [InlineData("7z", "aes128", "secret")]
@@ -112,6 +142,42 @@ public sealed class ArchiveEngineWriteTests : IDisposable
         Assert.False(result.Ok);
         Assert.False(string.IsNullOrEmpty(result.Error));
         Assert.Equal(before, Directory.GetFiles(_root).Length);
+    }
+
+    [Theory]
+    [InlineData("zip", "aes256", "secret")]
+    [InlineData("zipx", "aes256", "secret")]
+    [InlineData("tar", "aes256", "secret")]
+    [InlineData("tar.gz", "none", "secret")]
+    [InlineData("7z", "none", "secret")]
+    [InlineData("7z", "none", null)]
+    [InlineData("7z", "zipcrypto", "secret")]
+    [InlineData("7z", "aes256", null)]
+    [InlineData("7z", "aes256", "")]
+    public async Task Compression_refuses_header_encryption_the_format_or_request_cannot_honour(
+        string format, string encryption, string? password)
+    {
+        var before = Directory.GetFiles(_root).Length;
+        var result = await FileOperations.CompressAsync(
+            Request(format, method: "lzma2", encryption: encryption, password: password, encryptHeader: true));
+
+        Assert.False(result.Ok);
+        Assert.False(string.IsNullOrEmpty(result.Error));
+        Assert.Equal(before, Directory.GetFiles(_root).Length);
+    }
+
+    [Fact]
+    public void The_engine_refuses_header_encryption_for_a_zip()
+    {
+        var path = Path.Combine(_root, "sealed.zip");
+        var source = Path.Combine(_source, "readme.txt");
+
+        var error = Assert.Throws<ArchiveEngineException>(() => ArchiveEngine.Create(path, ArchiveFormat.Zip,
+            new CreateOptions("deflate", 5, "aes256", "open sesame", EncryptHeader: true),
+            [ArchiveMember.File("readme.txt", source)]));
+
+        Assert.True(error.Unsupported);
+        Assert.False(File.Exists(path));
     }
 
     [Theory]

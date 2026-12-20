@@ -347,6 +347,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "encrypted": true;
         "encrypted_archive": true;
         "encryption": true;
+        "encrypt_file_names": true;
         "error.invalidjson": true;
         "error.invalidsettings": true;
         "error.unsupported": true;

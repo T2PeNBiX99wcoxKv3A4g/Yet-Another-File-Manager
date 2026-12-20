@@ -50,9 +50,20 @@ pub fn signature(head: &[u8]) -> Option<Format> {
 }
 
 /// Opens a compound document and indexes its storages and streams.
+///
+/// Password-protected Office documents are ordinary compound files whose root storage holds the
+/// `EncryptionInfo` and `EncryptedPackage` streams. The index is built from directory metadata only,
+/// so stream data is never loaded, and the normal listing still shows the streams unchanged.
 pub fn probe_encryption(path: &Path, options: OpenOptions) -> Result<bool> {
     let archive = open(path, options)?;
-    Ok(archive.entries().iter().any(|entry| entry.encrypted))
+    Ok(archive.entries().iter().any(|entry| {
+        entry.encrypted || is_office_encryption_stream(&entry.name)
+    }))
+}
+
+fn is_office_encryption_stream(path: &str) -> bool {
+    let leaf = path.rsplit('/').next().unwrap_or(path);
+    leaf.eq_ignore_ascii_case("EncryptionInfo") || leaf.eq_ignore_ascii_case("EncryptedPackage")
 }
 
 pub fn open(path: &Path, _options: OpenOptions) -> Result<Box<dyn Archive>> {

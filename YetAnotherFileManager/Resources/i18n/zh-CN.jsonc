@@ -170,6 +170,7 @@
   "method": "压缩方式",
   "encryption": "加密方式",
   "password": "密码",
+  "encrypt_file_names": "加密文件名",
   "split_volumes": "分卷大小",
   "zipx_archive": "ZIPX 压缩包",
   "zip_crypto": "ZipCrypto",

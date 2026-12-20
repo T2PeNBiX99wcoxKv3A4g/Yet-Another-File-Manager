@@ -2108,6 +2108,12 @@ const WRITABLE: [Method; 6] = [
 
 /// Starts a ZIP for writing.
 pub fn create(path: &Path, options: CreateOptions) -> Result<Box<dyn ArchiveWriter>> {
+    if options.encrypt_header {
+        return Err(Error::Unsupported(
+            "ZIP archives cannot encrypt their header".to_string(),
+        ));
+    }
+
     if !WRITABLE.contains(&options.method) {
         return Err(Error::Unsupported(format!(
             "writing ZIP members with {:?}",

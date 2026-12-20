@@ -24,7 +24,7 @@
 use std::io::Write;
 use std::path::PathBuf;
 
-use yafm_archive::{open, Archive, Error, Format, Method, OpenOptions};
+use yafm_archive::{detect, open, probe_encryption, Archive, Error, Format, Method, OpenOptions};
 
 // ---------------------------------------------------------------------------------------------
 // Helpers
@@ -1036,6 +1036,10 @@ fn blkx_table(data_start: u64, runs: &[(u32, u64, u64, u64, u64)]) -> Vec<u8> {
 /// because a `Writer` from [`yafm_archive::codec`] cannot be finished — the xz and bzip2 encoders
 /// under it need an explicit `finish()` that the shared trait does not offer.
 fn build_dmg() -> Vec<u8> {
+    build_dmg_with_extra_xml("")
+}
+
+fn build_dmg_with_extra_xml(extra: &str) -> Vec<u8> {
     // Two sectors of raw data: the first two sectors of the image.
     let mut raw = pattern(21).to_vec();
     raw.extend_from_slice(&pattern(22));
@@ -1063,11 +1067,11 @@ fn build_dmg() -> Vec<u8> {
     let table = blkx_table(0, &runs);
 
     let xml = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
-         <key>resource-fork</key><dict><key>blkx</key><array><dict>\
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>{}<key>resource-fork</key><dict><key>blkx</key><array><dict>\
          <key>Attributes</key><string>0x0050</string>\
          <key>Data</key><data>{}</data>\
          </dict></array></dict></dict></plist>",
+        extra,
         base64(&table)
     );
     let xml_at = file.len() as u64;
@@ -1144,6 +1148,178 @@ fn a_truncated_image_is_reported_as_damaged() {
         matches!(error, Error::Damaged(_)),
         "an allocation table that cannot fit is damage, got {error:?}"
     );
+}
+
+#[test]
+fn encrypted_dmg_markers_are_reported_only_when_explicit() {
+    let (_directory, plain) = fixture("plain.dmg", &build_dmg());
+    assert!(!probe_encryption(&plain, OpenOptions::default()).expect("a probe"));
+
+    let mut wrapper = vec![0u8; 256];
+    wrapper[..8].copy_from_slice(b"encrcdsa");
+    wrapper[8..12].copy_from_slice(&2u32.to_be_bytes());
+    let (_directory, path) = fixture("encrypted.dmg", &wrapper);
+    assert_eq!(detect(&path).expect("a format"), Format::Dmg);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("a probe"));
+    // The outer wrapper magic names the image even without a .dmg suffix.
+    let (_directory, path) = fixture("encrypted.bin", &wrapper);
+    assert_eq!(detect(&path).expect("a format"), Format::Dmg);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("a probe"));
+
+    let mut legacy = pattern(5).to_vec();
+    legacy.extend_from_slice(&1u32.to_be_bytes());
+    legacy.extend_from_slice(b"cdsaencr");
+    let (_directory, path) = fixture("legacy-encrypted.dmg", &legacy);
+    assert_eq!(detect(&path).expect("a format"), Format::Dmg);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("a probe"));
+
+    let (_directory, path) = fixture(
+        "marked.dmg",
+        &build_dmg_with_extra_xml("<key>Encrypted</key><true/>"),
+    );
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("a probe"));
+    let (_directory, path) = fixture(
+        "marked-false.dmg",
+        &build_dmg_with_extra_xml("<key>Encrypted</key><false/>"),
+    );
+    assert!(!probe_encryption(&path, OpenOptions::default()).expect("a probe"));
+    let (_directory, path) = fixture(
+        "marked-encoding.dmg",
+        &build_dmg_with_extra_xml("<key>encrypted-encoding</key><string>AES-256</string>"),
+    );
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("a probe"));
+
+    // A damaged trailer whose property list points outside the file is not encryption.
+    let mut broken = build_dmg();
+    let trailer = broken.len() - 512;
+    broken[trailer + 0xd8..trailer + 0xe0].copy_from_slice(&u64::MAX.to_be_bytes());
+    let (_directory, path) = fixture("broken.dmg", &broken);
+    assert!(!probe_encryption(&path, OpenOptions::default()).expect("a probe"));
+}
+
+#[test]
+fn vmdk_descriptor_and_embedded_descriptor_encryption_are_detected() {
+    let plain = b"# Disk DescriptorFile\nversion=1\nCID=12345678\nparentCID=ffffffff\ncreateType=\"monolithicFlat\"\n\n# Extent description\nRW 1024 FLAT \"disk-flat.vmdk\" 0\n\n# The Disk Data Base\n#DDB\nddb.adapterType = \"lsilogic\"\n";
+    let (_directory, path) = fixture("plain.vmdk", plain);
+    assert_eq!(detect(&path).expect("a format"), Format::Vmdk);
+    assert!(!probe_encryption(&path, OpenOptions::default()).expect("a probe"));
+    let error = open(&path, OpenOptions::default())
+        .err()
+        .expect("a descriptor is not an extent");
+    assert!(matches!(error, Error::Unsupported(_)), "{error:?}");
+
+    let encrypted = b"# Disk DescriptorFile\nversion=1\nCID=12345678\nparentCID=ffffffff\ncreateType=\"vmfs\"\nencryptionKeys=\"vmware:key/fqid/example\"\n\n# Extent description\nRW 1024 VMFS \"disk-flat.vmdk\"\n";
+    let (_directory, path) = fixture("encrypted.vmdk", encrypted);
+    assert_eq!(detect(&path).expect("a format"), Format::Vmdk);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("a probe"));
+    let (_directory, path) = fixture("encrypted-without-extension", encrypted);
+    assert_eq!(detect(&path).expect("a format"), Format::Vmdk);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("a probe"));
+
+    let ddb = b"# Disk DescriptorFile\nversion=1\nCID=00000001\nparentCID=ffffffff\ncreateType=\"monolithicFlat\"\nddb.encryption = \"AES-256\"\n";
+    let (_directory, path) = fixture("ddb.vmdk", ddb);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("a probe"));
+    let disabled = b"# Disk DescriptorFile\nversion=1\nCID=00000001\nparentCID=ffffffff\nddb.encryption = \"none\"\n";
+    let (_directory, path) = fixture("disabled.vmdk", disabled);
+    assert!(!probe_encryption(&path, OpenOptions::default()).expect("a probe"));
+
+    // A sparse extent whose embedded descriptor sits in sector 1.
+    let mut sparse = vec![0u8; 4 * 512];
+    sparse[..4].copy_from_slice(b"KDMV");
+    sparse[4..8].copy_from_slice(&1u32.to_le_bytes());
+    sparse[28..36].copy_from_slice(&1u64.to_le_bytes());
+    sparse[36..44].copy_from_slice(&1u64.to_le_bytes());
+    let embedded = b"# Disk DescriptorFile\nversion=1\nencryptionKeys=\"vmware:key/fqid/example\"\n";
+    sparse[512..512 + embedded.len()].copy_from_slice(embedded);
+    let (_directory, path) = fixture("embedded.vmdk", &sparse);
+    assert_eq!(detect(&path).expect("a format"), Format::Vmdk);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("a probe"));
+
+    let mut sparse_plain = sparse.clone();
+    sparse_plain[512..512 + embedded.len()].fill(0);
+    let plain_embedded = b"# Disk DescriptorFile\nversion=1\nCID=12345678\n";
+    sparse_plain[512..512 + plain_embedded.len()].copy_from_slice(plain_embedded);
+    let (_directory, path) = fixture("embedded-plain.vmdk", &sparse_plain);
+    assert!(!probe_encryption(&path, OpenOptions::default()).expect("a probe"));
+}
+
+#[test]
+fn a_vdi_without_external_key_metadata_is_not_reported_encrypted() {
+    let file = vdi_fixture();
+    let (_directory, path) = fixture("plain.vdi", &file);
+    assert!(!probe_encryption(&path, OpenOptions::default()).expect("a probe"));
+
+    let mut flagged = file;
+    flagged[0x50..0x54].copy_from_slice(&0x0001_0100u32.to_le_bytes());
+    let (_directory, path) = fixture("flagged.vdi", &flagged);
+    assert!(!probe_encryption(&path, OpenOptions::default()).expect("a probe"));
+}
+
+#[test]
+fn bitlocker_luks_and_veracrypt_boot_sectors_are_reported_encrypted() {
+    let mut bitlocker = vec![0u8; 512];
+    bitlocker[0] = 0xEB;
+    bitlocker[1] = 0x58;
+    bitlocker[2] = 0x90;
+    bitlocker[3..11].copy_from_slice(b"-FVE-FS-");
+    bitlocker[510] = 0x55;
+    bitlocker[511] = 0xAA;
+    let (_directory, path) = fixture("locked.img", &bitlocker);
+    assert_eq!(detect(&path).expect("a format"), Format::BitLocker);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("a probe"));
+    assert!(matches!(
+        open(&path, OpenOptions::default()),
+        Err(Error::Unsupported(_))
+    ));
+    assert_eq!(yafm_archive::container::ntfs::signature(&bitlocker), None);
+
+    let mut luks1 = vec![0u8; 512];
+    luks1[..6].copy_from_slice(b"LUKS\xBA\xBE");
+    luks1[6..8].copy_from_slice(&1u16.to_be_bytes());
+    let (_directory, path) = fixture("volume.luks", &luks1);
+    assert_eq!(detect(&path).expect("a format"), Format::Luks);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("a probe"));
+
+    let mut luks2 = luks1.clone();
+    luks2[6..8].copy_from_slice(&2u16.to_be_bytes());
+    let (_directory, path) = fixture("volume2.luks", &luks2);
+    assert_eq!(detect(&path).expect("a format"), Format::Luks);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("a probe"));
+
+    // A LUKS2 secondary header alone is still a reliable marker.
+    let mut secondary = vec![0u8; 0x5000];
+    secondary[0x4000..0x4006].copy_from_slice(b"SKUL\xBA\xBE");
+    secondary[0x4006..0x4008].copy_from_slice(&2u16.to_be_bytes());
+    let (_directory, path) = fixture("secondary.luks", &secondary);
+    assert_eq!(detect(&path).expect("a format"), Format::Luks);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("a probe"));
+
+    let mut vera = vec![0x90u8; 512];
+    let marker = b" VeraCrypt Boot Loader\r\n";
+    vera[5..5 + marker.len()].copy_from_slice(marker);
+    vera[510] = 0x55;
+    vera[511] = 0xAA;
+    let (_directory, path) = fixture("boot.img", &vera);
+    assert_eq!(detect(&path).expect("a format"), Format::VeraCrypt);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("a probe"));
+
+    // Ordinary text and deterministic pseudo-random bytes must not be false positives.
+    let (_directory, path) = fixture("notes.txt", b"an ordinary text file, not an encrypted volume\n");
+    assert!(!matches!(
+        detect(&path).expect("a format"),
+        Format::BitLocker | Format::Luks | Format::VeraCrypt | Format::Ntfs
+    ));
+    assert!(!probe_encryption(&path, OpenOptions::default()).expect("a probe"));
+
+    let random: Vec<u8> = (0..1024usize)
+        .map(|index| (index as u8).wrapping_mul(73).wrapping_add(19))
+        .collect();
+    let (_directory, path) = fixture("random.bin", &random);
+    assert!(!matches!(
+        detect(&path).expect("a format"),
+        Format::BitLocker | Format::Luks | Format::VeraCrypt | Format::Ntfs
+    ));
+    assert!(!probe_encryption(&path, OpenOptions::default()).expect("a probe"));
 }
 
 // ---------------------------------------------------------------------------------------------

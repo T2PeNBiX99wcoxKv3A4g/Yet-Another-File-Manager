@@ -1,4 +1,5 @@
 import {Native} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
+import {getArchivePassword} from "./archivePassword";
 import {openProperties, type PathPropertiesInfo} from "./properties";
 import {askConflictDecisions} from "./conflicts";
 import {askProtected, type GuardedChange} from "./safety";
@@ -10,6 +11,15 @@ export interface PathOperation {
     error: string | null;
     /** The user stopped the operation from the status center. */
     cancelled?: boolean;
+}
+
+/** One password all archive paths of an operation share, so mixed selections stay safe. */
+function sharedArchivePassword(paths: string[]): string | undefined {
+    const shared = new Set(paths
+        .map((path) => getArchivePassword(path))
+        .filter((value): value is string => Boolean(value)));
+
+    return shared.size === 1 ? [...shared][0] : undefined;
 }
 
 /** Puts the selected paths on the clipboard as files; `cut` makes the next paste a move. */
@@ -78,10 +88,12 @@ export async function transferPaths(paths: string[], target: string, move: boole
         }
     }
 
+    const password = getArchivePassword(target) ?? sharedArchivePassword(paths);
+
     return await askProtectedChange(
         {action: move ? "move" : "write"},
         (confirm) => Native.request<TransferResult & GuardedChange>("fs.operation.transfer",
-            {paths, target, move, decisions: decisions ?? null, confirm}),
+            {paths, target, move, decisions: decisions ?? null, confirm, password}),
         (result) => ({
             ok: result.ok,
             error: result.error,
@@ -134,8 +146,9 @@ export interface TransferDecision {
 export async function transferConflicts(paths: string[], target: string, move: boolean): Promise<TransferConflict[]> {
     if (!Native.available || paths.length === 0) return [];
 
+    const password = getArchivePassword(target) ?? sharedArchivePassword(paths);
     const data = await Native.request<{ conflicts: TransferConflict[] }>("fs.operation.transfer.conflicts",
-        {paths, target, move});
+        {paths, target, move, password});
 
     return data.conflicts ?? [];
 }
@@ -215,7 +228,7 @@ export async function pasteInto(directory: string, move = false,
     return await askProtectedChange(
         {action: move ? "move" : "write"},
         (confirm) => Native.request<{ ok: boolean; created?: string[] } & GuardedChange>("fs.clipboard.paste",
-            {directory, decisions: decisions ?? null, confirm}),
+            {directory, decisions: decisions ?? null, confirm, password: getArchivePassword(directory)}),
         (data) => ({ok: data.ok, created: data.created ?? [], cancelled: data.cancelled === true}),
         () => ({ok: false, created: [], cancelled: true}),
     );
@@ -238,7 +251,9 @@ export async function deletePaths(paths: string[], permanent = false, runningCon
 
     // A protected path blocks the first request. The dialog waits the countdown, then the token
     // is sent back; the backend checks that the wait really happened.
-    let result = await Native.request<DeleteResult>("fs.operation.delete", {paths, permanent, runningConfirmed});
+    const password = sharedArchivePassword(paths);
+    let result = await Native.request<DeleteResult>("fs.operation.delete",
+        {paths, permanent, runningConfirmed, password});
     let cancelled = false;
 
     for (let attempt = 0; attempt < 2 && result.required; attempt++) {
@@ -258,7 +273,7 @@ export async function deletePaths(paths: string[], permanent = false, runningCon
         }
 
         result = await Native.request<DeleteResult>("fs.operation.delete",
-            {paths, permanent, runningConfirmed, confirm: result.token});
+            {paths, permanent, runningConfirmed, confirm: result.token, password});
     }
 
     return cancelled ? {...result, ok: false, cancelled: true} : result;
@@ -270,7 +285,8 @@ export async function renamePath(path: string, name: string): Promise<PathOperat
 
     return await askProtectedChange(
         {action: "rename"},
-        (confirm) => Native.request<PathOperation & GuardedChange>("fs.operation.rename", {path, name, confirm}),
+        (confirm) => Native.request<PathOperation & GuardedChange>("fs.operation.rename",
+            {path, name, confirm, password: getArchivePassword(path)}),
         (result) => ({ok: result.ok, path: result.path, error: result.error}),
         () => ({ok: false, path: null, error: null, cancelled: true}),
     );
@@ -280,7 +296,8 @@ export async function renamePath(path: string, name: string): Promise<PathOperat
 export async function newFolder(directory: string, caseSensitive = false): Promise<PathOperation> {
     if (!Native.available) return {ok: false, path: null, error: "Creating folders needs the desktop app."};
 
-    return await Native.request<PathOperation>("fs.operation.newFolder", {directory, caseSensitive});
+    return await Native.request<PathOperation>("fs.operation.newFolder",
+        {directory, caseSensitive, password: getArchivePassword(directory)});
 }
 
 /** Whether names in a folder are compared with case; null when the platform has no such flag. */
@@ -327,7 +344,8 @@ export async function createLink(kind: LinkKind, source: string, link: string): 
 export async function newFile(directory: string, extension?: string | null): Promise<PathOperation> {
     if (!Native.available) return {ok: false, path: null, error: "Creating files needs the desktop app."};
 
-    return await Native.request<PathOperation>("fs.operation.newFile", {directory, extension});
+    return await Native.request<PathOperation>("fs.operation.newFile",
+        {directory, extension, password: getArchivePassword(directory)});
 }
 
 /**
@@ -337,7 +355,11 @@ export async function newFile(directory: string, extension?: string | null): Pro
 export async function createShortcut(target: string, directory?: string | null): Promise<PathOperation> {
     if (!Native.available) return {ok: false, path: null, error: "Creating shortcuts needs the desktop app."};
 
-    return await Native.request<PathOperation>("fs.operation.shortcut", {target, directory: directory ?? null});
+    return await Native.request<PathOperation>("fs.operation.shortcut", {
+        target,
+        directory: directory ?? null,
+        password: getArchivePassword(target) ?? (directory ? getArchivePassword(directory) : undefined),
+    });
 }
 
 /** Opens the shell's property sheet for the selected entries, or the app's own page. */
@@ -545,6 +567,8 @@ export interface CompressOptions {
     /** "none", "zipcrypto", "aes128", "aes192" or "aes256". */
     encryption?: string;
     password?: string;
+    /** Seal the 7z header and member names; needs AES-256 and a password. */
+    encryptHeader?: boolean;
     /** Volume size in bytes; 0 keeps one file. */
     splitSize?: number;
 }

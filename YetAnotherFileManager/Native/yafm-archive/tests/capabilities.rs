@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
 use yafm_archive::format::{capabilities, Format};
+use yafm_archive::{detect, probe_encryption, OpenOptions};
 
 fn file(root: &TempDir, name: &str, bytes: &[u8]) -> PathBuf {
     let path = root.path().join(name);
@@ -218,6 +219,50 @@ fn a_read_only_image_and_a_legacy_byte_name_image_are_detected() {
     assert!(answer.supports_encoding);
     assert!(answer.supports_extraction);
     assert!(!answer.supports_in_place);
+}
+
+#[test]
+fn encrypted_volume_formats_are_named_but_not_readable_archives() {
+    let root = TempDir::new().expect("a scratch folder");
+
+    let mut bitlocker = vec![0u8; 512];
+    bitlocker[3..11].copy_from_slice(b"-FVE-FS-");
+    bitlocker[510] = 0x55;
+    bitlocker[511] = 0xAA;
+    let path = file(&root, "locked.img", &bitlocker);
+    assert_eq!(detect(&path).expect("a format"), Format::BitLocker);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("a probe"));
+
+    let mut luks = vec![0u8; 512];
+    luks[..6].copy_from_slice(b"LUKS\xBA\xBE");
+    luks[6..8].copy_from_slice(&2u16.to_be_bytes());
+    let path = file(&root, "volume.luks", &luks);
+    assert_eq!(detect(&path).expect("a format"), Format::Luks);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("a probe"));
+
+    let mut vera = vec![0x90u8; 512];
+    let marker = b" VeraCrypt Boot Loader\r\n";
+    vera[5..5 + marker.len()].copy_from_slice(marker);
+    vera[510] = 0x55;
+    vera[511] = 0xAA;
+    let path = file(&root, "boot.img", &vera);
+    assert_eq!(detect(&path).expect("a format"), Format::VeraCrypt);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("a probe"));
+
+    for (format, id) in [
+        (Format::BitLocker, "bitlocker"),
+        (Format::Luks, "luks"),
+        (Format::VeraCrypt, "veracrypt"),
+    ] {
+        assert_eq!(format.id(), id);
+        assert!(!format.readable(), "{id} is detected only");
+    }
+
+    // Like other detected-only formats, an encrypted volume is not an archive the engine opens.
+    let answer = capabilities(&path);
+    assert!(!answer.is_archive);
+    assert_eq!("unknown", answer.format);
+    assert!(!answer.supports_extraction);
 }
 
 #[test]

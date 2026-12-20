@@ -16,6 +16,7 @@ fn options(method: Method, password: Option<&str>) -> CreateOptions {
             None => Encryption::None,
         },
         password: password.map(str::to_string),
+        encrypt_header: false,
         threads: 0,
     }
 }

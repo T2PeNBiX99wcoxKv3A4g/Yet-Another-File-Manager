@@ -73,6 +73,7 @@ export function CompressDialog({initialDirectory, initialName, onCancel, onCompr
     const [method, setMethod] = useState("default");
     const [encryption, setEncryption] = useState("none");
     const [password, setPassword] = useState("");
+    const [encryptHeader, setEncryptHeader] = useState(false);
     const [split, setSplit] = useState("0");
     const [busy, setBusy] = useState(false);
 
@@ -88,6 +89,7 @@ export function CompressDialog({initialDirectory, initialName, onCancel, onCompr
     const canEncrypt = zipFormat || format === "7z";
     const encryptions = format === "7z" ? SevenZipEncryptions : Encryptions;
     const encrypted = canEncrypt && encryption !== "none";
+    const canEncryptHeader = format === "7z" && encryption !== "none";
     const canSplit = format === "zip" || format === "7z";
     const submit = async () => {
         if (busy || !name.trim() || !directory) return;
@@ -101,6 +103,7 @@ export function CompressDialog({initialDirectory, initialName, onCancel, onCompr
             method: zipFormat ? method : format === "7z" ? null : null,
             encryption: canEncrypt ? encryption : "none",
             password: encrypted ? password : undefined,
+            encryptHeader: canEncryptHeader && encryptHeader,
             splitSize: canSplit ? Number(split) : 0,
         });
 
@@ -137,6 +140,7 @@ export function CompressDialog({initialDirectory, initialName, onCancel, onCompr
                         onChange={(value) => {
                             const next = value as CompressOptions["format"];
                             setFormat(next);
+                            if (next !== "7z") setEncryptHeader(false);
                             if (next !== "zip" && next !== "zipx" && next !== "7z") {
                                 setEncryption("none");
                                 setPassword("");
@@ -167,7 +171,10 @@ export function CompressDialog({initialDirectory, initialName, onCancel, onCompr
                         disabled={!canEncrypt}
                         onChange={(value) => {
                             setEncryption(value);
-                            if (value === "none") setPassword("");
+                            if (value === "none") {
+                                setPassword("");
+                                setEncryptHeader(false);
+                            }
                         }}
                         options={encryptions.map((item) => ({...item, label: t(item.label as LocalizationKey)}))}
                         value={canEncrypt ? encryption : "none"}
@@ -184,6 +191,19 @@ export function CompressDialog({initialDirectory, initialName, onCancel, onCompr
                             type="password"
                             value={password}
                         />
+                    </Field>
+                )}
+                {canEncryptHeader && (
+                    <Field>
+                        <Label />
+                        <Choice>
+                            <input
+                                checked={encryptHeader}
+                                onChange={(event) => setEncryptHeader(event.target.checked)}
+                                type="checkbox"
+                            />
+                            <span>{t("encrypt_file_names")}</span>
+                        </Choice>
                     </Field>
                 )}
                 <Field>
@@ -260,6 +280,21 @@ const NameInput = styled(InlineInput)`
     height: 32px;
     padding: 0 9px;
     font-size: 12px;
+`;
+
+const Choice = styled.label`
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    align-items: center;
+    gap: 7px;
+    color: var(--text-secondary);
+    font-size: 11px;
+    cursor: pointer;
+
+    input {
+        accent-color: var(--accent-primary);
+    }
 `;
 
 const Extension = styled.span`

@@ -170,6 +170,7 @@
   "method": "圧縮方式",
   "encryption": "暗号化方式",
   "password": "パスワード",
+  "encrypt_file_names": "ファイル名を暗号化",
   "split_volumes": "分割サイズ",
   "zipx_archive": "ZIPX アーカイブ",
   "zip_crypto": "ZipCrypto",

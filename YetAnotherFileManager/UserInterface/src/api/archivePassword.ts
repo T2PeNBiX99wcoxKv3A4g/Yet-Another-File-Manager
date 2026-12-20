@@ -51,6 +51,27 @@ export function clearArchivePasswordSession() {
     passwords.clear();
 }
 
+/**
+ * Whether a listing reply proves the supplied password decrypted protected content. A plain
+ * listing of a member-encrypted ZIP or plaintext-header 7z succeeds with any password, so only the
+ * host's verified flag counts.
+ */
+export function listingProvesArchivePassword(
+    listing: {passwordVerified?: boolean | null} | null | undefined,
+): boolean {
+    return listing?.passwordVerified === true;
+}
+
+/** Whether a finished extraction proves the password opened protected content. */
+export function extractionProvesArchivePassword(ok: boolean, written: number): boolean {
+    return ok && written > 0;
+}
+
+/** Whether a single entry was actually written out, which proves its password was right. */
+export function entryOpenProvesArchivePassword(path: string | null | undefined): boolean {
+    return typeof path === "string" && path.length > 0;
+}
+
 /** The saved passwords and remembered archives, newest first. */
 export async function getArchivePasswordState(): Promise<ArchivePasswordState> {
     if (!Native.available) return emptyState;

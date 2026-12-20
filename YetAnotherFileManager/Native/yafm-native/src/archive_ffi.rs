@@ -61,7 +61,7 @@
 //! [`yafm_archive_create`] takes the writer's settings as JSON:
 //!
 //! ```json
-//! { "method": "deflate", "level": 6, "encryption": "aes256", "password": "secret" }
+//! { "method": "deflate", "level": 6, "encryption": "aes256", "password": "secret", "encryptHeader": false }
 //! ```
 //!
 //! * `method` is `store`, `deflate`, `deflate64`, `bzip2`, `lzma`, `lzma2`, `xz`, `ppmd`, `zstd` or
@@ -70,6 +70,9 @@
 //! * `level` is 0 to 9.
 //! * `encryption` is `none`, `zipcrypto`, `aes128`, `aes192` or `aes256`.
 //! * `password` is a string, or null for none.
+//! * `encryptHeader` is a boolean; true seals a 7z archive's header and file names behind AES-256,
+//!   which needs `encryption: "aes256"` and a non-empty `password`. Containers without a sealed
+//!   header fail with [`Error::Unsupported`].
 //! * `threads` is how many cores a parallel compressor may use; 0 means the machine's count.
 //!
 //! Every field is optional and an empty document takes the engine's defaults. An unknown key, an
@@ -859,6 +862,7 @@ unsafe fn create_options(json: *const c_char) -> Result<CreateOptions> {
             "level" => options.level = level_of(&value)?,
             "encryption" => options.encryption = encryption_of(&value)?,
             "password" => options.password = password_of(&value)?,
+            "encryptHeader" => options.encrypt_header = boolean_of("encryptHeader", &value)?,
             "threads" => options.threads = number_of("threads", &value)? as usize,
             other => return Err(Error::Unsupported(format!("create option \"{other}\""))),
         }
@@ -915,6 +919,12 @@ fn string_of<'a>(name: &str, value: &'a Value) -> Result<&'a str> {
     value
         .as_str()
         .ok_or_else(|| Error::Other(format!("the create {name} must be a string")))
+}
+
+fn boolean_of(name: &str, value: &Value) -> Result<bool> {
+    value
+        .as_bool()
+        .ok_or_else(|| Error::Other(format!("the create {name} must be a boolean")))
 }
 
 fn number_of(name: &str, value: &Value) -> Result<u64> {

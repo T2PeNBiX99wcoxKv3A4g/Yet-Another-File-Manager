@@ -24,11 +24,12 @@ internal enum ArchiveFormat : uint
 }
 
 /// <summary>
-///     How a new archive is written: the method and the level, the protection and its password. The
-///     names cross as they are, so a method a container cannot write fails instead of quietly
-///     becoming another one.
+///     How a new archive is written: the method and the level, the protection and its password, and
+///     whether a 7z header and its file names are sealed too. The names cross as they are, so a
+///     method a container cannot write fails instead of quietly becoming another one.
 /// </summary>
-internal sealed record CreateOptions(string Method, int Level, string Encryption, string? Password);
+internal sealed record CreateOptions(string Method, int Level, string Encryption, string? Password,
+    bool EncryptHeader = false);
 
 /// <summary>
 ///     The archive engine's C ABI: one opened archive lists its members and hands them back one at a

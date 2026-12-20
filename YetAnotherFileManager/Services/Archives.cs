@@ -486,7 +486,39 @@ internal static class Archives
         var listing = resolved.Listing ?? ArchiveEngine.List(resolved.ArchivePath, password,
             EngineCodePage(resolved.ArchivePath, resolved.CodePage, password));
 
-        return EngineList(archivePath, inner, resolved.Inner, listing, Describe(resolved.ArchivePath));
+        // A listing only proves the password when the index itself is encrypted: member-encrypted
+        // ZIP and plaintext-header 7z archives list successfully with any password at all.
+        var verified = false;
+        if (password is { Length: > 0 })
+        {
+            verified = ListingNeedsPassword(resolved.ArchivePath, resolved.CodePage);
+            if (!verified && !string.Equals(Path.GetFullPath(resolved.ArchivePath), Path.GetFullPath(archivePath),
+                    PathComparison.Comparison))
+                verified = ListingNeedsPassword(archivePath, codePage);
+        }
+
+        return EngineList(archivePath, inner, resolved.Inner, listing, Describe(resolved.ArchivePath), verified);
+    }
+
+    /// <summary>
+    ///     Whether the archive's own index cannot be read without a password. A true answer after a
+    ///     listing with a password succeeded means that password actually decrypted protected content.
+    /// </summary>
+    private static bool ListingNeedsPassword(string archivePath, int codePage)
+    {
+        try
+        {
+            ArchiveEngine.List(archivePath, null, EngineCodePage(archivePath, codePage, null));
+            return false;
+        }
+        catch (ArchiveEngineException fault) when (IsPasswordStatus(fault.Status))
+        {
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     /// <summary>
@@ -509,7 +541,7 @@ internal static class Archives
     ///     never renamed, so every row has a unique path for selection, sorting and extraction.
     /// </summary>
     private static FsListPayload EngineList(string archivePath, string inner, string physicalInner,
-        ArchiveListing listing, ArchiveCapabilities capabilities)
+        ArchiveListing listing, ArchiveCapabilities capabilities, bool passwordVerified = false)
     {
         var prefix = physicalInner.Trim(Path.DirectorySeparatorChar).Replace('\\', '/');
         var children = Children(listing.Entries, prefix);
@@ -535,7 +567,7 @@ internal static class Archives
                 ? Path.GetDirectoryName(archivePath)
                 : VirtualPath(archivePath, parentInner, ""),
             entries, new(), null, new(),
-            new(), [], new(), listing.Encrypted, capabilities);
+            new(), [], new(), listing.Encrypted, capabilities, PasswordVerified: passwordVerified);
     }
 
     /// <summary>
@@ -1036,9 +1068,10 @@ internal static class Archives
     }
 
     /// <summary>Maps an archive's virtual directory to a writable temporary workspace.</summary>
-    public static async Task<string?> WorkspaceDirectoryAsync(string path, int codePage = 0)
+    public static async Task<string?> WorkspaceDirectoryAsync(string path, int codePage = 0,
+        string? password = null)
     {
-        var directory = await WorkspacePathAsync(path, codePage);
+        var directory = await WorkspacePathAsync(path, codePage, password);
         if (directory is null) return null;
         Directory.CreateDirectory(directory);
 
@@ -1090,7 +1123,7 @@ internal static class Archives
                 // member and returns a nested archive itself as a temporary file. A folder needs the
                 // staging copy the listing already builds for an edit.
                 var source = folder
-                    ? await WorkspacePathAsync(virtualPath, codePage)
+                    ? await WorkspacePathAsync(virtualPath, codePage, password)
                     : ExtractEntry(virtualPath, codePage, password);
 
                 if (source is null)
@@ -1112,12 +1145,12 @@ internal static class Archives
     }
 
     /// <summary>Maps a virtual path to its staging copy, creating the copy on the first mutation.</summary>
-    public static async Task<string?> WorkspacePathAsync(string path, int codePage = 0)
+    public static async Task<string?> WorkspacePathAsync(string path, int codePage = 0, string? password = null)
     {
         if (!TrySplit(path, out var archivePath, out var inner))
             return null;
 
-        var workspace = await EnsureWorkspaceAsync(archivePath, codePage);
+        var workspace = await EnsureWorkspaceAsync(archivePath, codePage, password);
         return WorkspacePath(workspace, inner);
     }
 
@@ -1190,8 +1223,12 @@ internal static class Archives
         return true;
     }
 
-    /// <summary>Rebuilds a staged ZIP into a sibling file and swaps it over the original.</summary>
-    public static bool ApplyChanges(string path, out string? error)
+    /// <summary>
+    ///     Rebuilds a staged ZIP into a sibling file and swaps it over the original. A staged ZIP
+    ///     that was encrypted stays encrypted with the same password, and an encrypted archive is
+    ///     never written back unprotected when its password is unavailable.
+    /// </summary>
+    public static bool ApplyChanges(string path, out string? error, string? password = null)
     {
         error = null;
         if (!TrySplit(path, out var archivePath, out _)
@@ -1201,20 +1238,39 @@ internal static class Archives
             return false;
         }
 
-        if (!Workspaces.TryGetValue(Path.GetFullPath(archivePath), out var workspace))
+        var fullArchive = Path.GetFullPath(archivePath);
+        if (!Workspaces.TryGetValue(fullArchive, out var workspace))
             return true;
 
         lock (workspace.Gate)
         {
+            var encrypted = workspace.Encrypted || IsEncrypted(archivePath);
+            var rebuildPassword = workspace.Password is { Length: > 0 }
+                ? workspace.Password
+                : ResolvePassword(archivePath, password);
+
+            if (encrypted && string.IsNullOrEmpty(rebuildPassword))
+            {
+                error = Localization.Get("this_archive_is_encrypted_enter_its_password");
+                return false;
+            }
+
             var output = Path.Combine(Path.GetDirectoryName(archivePath)!,
                 $".{Path.GetFileName(archivePath)}.{Guid.NewGuid():N}.tmp");
 
             try
             {
-                ZipFile.CreateFromDirectory(workspace.Root, output, CompressionLevel.Optimal, false, Encoding.UTF8);
+                if (encrypted)
+                    ArchiveEngine.Create(output, ArchiveFormat.Zip,
+                        new CreateOptions("deflate", 6, "aes256", rebuildPassword!), WorkspaceMembers(workspace.Root));
+                else
+                    ZipFile.CreateFromDirectory(workspace.Root, output, CompressionLevel.Optimal, false,
+                        Encoding.UTF8);
+
                 File.Move(output, archivePath, true);
-                Workspaces.TryRemove(Path.GetFullPath(archivePath), out _);
-                Detected.TryRemove(Path.GetFullPath(archivePath), out _);
+                Workspaces.TryRemove(fullArchive, out _);
+                Detected.TryRemove(fullArchive, out _);
+                ForgetEncryption(fullArchive);
                 TryDeleteDirectory(workspace.Root);
                 return true;
             }
@@ -1227,7 +1283,64 @@ internal static class Archives
         }
     }
 
-    private static async Task<Workspace> EnsureWorkspaceAsync(string archivePath, int codePage)
+    /// <summary>
+    ///     Every file and folder below a workspace root, named the way the archive root holds them.
+    ///     Empty folders are kept because a folder member is what preserves them in the rebuilt ZIP.
+    /// </summary>
+    private static List<ArchiveMember> WorkspaceMembers(string root)
+    {
+        var members = new List<ArchiveMember>();
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var options = new EnumerationOptions
+        {
+            IgnoreInaccessible = true,
+            RecurseSubdirectories = false,
+            AttributesToSkip = FileAttributes.ReparsePoint
+        };
+
+        List<string> Children(string directory) =>
+            Try.Run(() => Directory.EnumerateFileSystemEntries(directory, "*", options)
+                    .OrderBy(child => child, StringComparer.OrdinalIgnoreCase)
+                    .ToList())
+                .GetOrElse(_ => []);
+
+        void AddFile(string file, string name)
+        {
+            if (names.Add(name))
+                members.Add(ArchiveMember.File(name, file));
+        }
+
+        void AddFolder(string folder, string name)
+        {
+            if (names.Add(name))
+                members.Add(ArchiveMember.Folder(name));
+
+            foreach (var child in Children(folder))
+            {
+                var childName = $"{name}/{Path.GetFileName(child)}";
+
+                if (Directory.Exists(child))
+                    AddFolder(child, childName);
+                else if (File.Exists(child))
+                    AddFile(child, childName);
+            }
+        }
+
+        foreach (var child in Children(root))
+        {
+            var name = Path.GetFileName(child);
+
+            if (Directory.Exists(child))
+                AddFolder(child, name);
+            else if (File.Exists(child))
+                AddFile(child, name);
+        }
+
+        return members;
+    }
+
+    private static async Task<Workspace> EnsureWorkspaceAsync(string archivePath, int codePage,
+        string? password = null)
     {
         var fullArchive = Path.GetFullPath(archivePath);
         if (Workspaces.TryGetValue(fullArchive, out var existing))
@@ -1240,12 +1353,19 @@ internal static class Archives
                 if (Workspaces.TryGetValue(fullArchive, out var found))
                     return found;
 
+                var encrypted = IsEncrypted(fullArchive);
+                var resolved = ResolvePassword(fullArchive, password);
+
+                if (encrypted && string.IsNullOrEmpty(resolved))
+                    throw new ArchiveEngineException("PasswordRequired",
+                        Localization.Get("this_archive_is_encrypted_enter_its_password"));
+
                 var root = Path.Combine(TempRoot, "edit", Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(root);
                 try
                 {
-                    Extract(fullArchive, root, codePage);
-                    var workspace = new Workspace(root);
+                    Extract(fullArchive, root, codePage, resolved);
+                    var workspace = new Workspace(root, encrypted, encrypted ? resolved : null);
                     Workspaces[fullArchive] = workspace;
                     return workspace;
                 }
@@ -1528,9 +1648,11 @@ internal static class Archives
         return new(EncodingDetection.Badness(names), counted == 0 ? 0 : total / counted);
     }
 
-    private sealed class Workspace(string root)
+    private sealed class Workspace(string root, bool encrypted, string? password)
     {
         public string Root { get; } = root;
+        public bool Encrypted { get; } = encrypted;
+        public string? Password { get; } = password;
         public object Gate { get; } = new();
     }
 }

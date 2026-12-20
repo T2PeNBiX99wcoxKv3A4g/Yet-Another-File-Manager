@@ -9,7 +9,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use tempfile::TempDir;
-use yafm_archive::{detect, open, Archive, Error, Format, Method, OpenOptions};
+use yafm_archive::{detect, open, probe_encryption, Archive, Error, Format, Method, OpenOptions};
 
 const ENDOFCHAIN: u32 = 0xFFFF_FFFE;
 const FREESECT: u32 = 0xFFFF_FFFF;
@@ -778,6 +778,53 @@ fn unsupported_versions_are_named() {
         Error::Unsupported(message) => assert!(message.contains("version"), "{message}"),
         other => panic!("expected Unsupported, got {other:?}"),
     }
+}
+
+#[test]
+fn encrypted_office_streams_are_detected_without_changing_the_listing() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+
+    let plain = build(
+        3,
+        &[stream("WordDocument", b"plain"), stream("1Table", b"table")],
+    );
+    let path = write(&dir, "plain.doc", &plain.bytes);
+    assert!(!probe_encryption(&path, OpenOptions::default()).expect("a probe"));
+
+    let encrypted = build(
+        3,
+        &[
+            stream("EncryptionInfo", b"info"),
+            stream("EncryptedPackage", b"ciphertext"),
+            stream("readme.txt", b"still listed"),
+        ],
+    );
+    let path = write(&dir, "secret.docx", &encrypted.bytes);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("a probe"));
+    let archive = open(&path, OpenOptions::default()).expect("the compound opens");
+    let names: HashSet<String> = archive.entries().iter().map(|entry| entry.name.clone()).collect();
+    assert!(names.contains("EncryptionInfo"));
+    assert!(names.contains("EncryptedPackage"));
+    assert!(names.contains("readme.txt"));
+    assert!(archive.entries().iter().all(|entry| !entry.encrypted));
+
+    let mixed = build(
+        3,
+        &[storage(
+            "Encrypted",
+            vec![stream("ENCRYPTIONINFO", b"x")],
+        )],
+    );
+    let path = write(&dir, "mixed.docx", &mixed.bytes);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("a probe"));
+
+    let package_only = build(3, &[stream("encryptedpackage", b"x")]);
+    let path = write(&dir, "package-only.docx", &package_only.bytes);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("a probe"));
+
+    let info_only = build(3, &[stream("encryptioninfo", b"")]);
+    let path = write(&dir, "info-only.docx", &info_only.bytes);
+    assert!(probe_encryption(&path, OpenOptions::default()).expect("a probe"));
 }
 
 #[test]

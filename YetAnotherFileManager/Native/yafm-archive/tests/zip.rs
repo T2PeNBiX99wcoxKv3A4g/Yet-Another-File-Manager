@@ -61,6 +61,7 @@ fn options(method: Method, encryption: Encryption, password: Option<&str>) -> Cr
         level: 6,
         encryption,
         password: password.map(str::to_string),
+        encrypt_header: false,
         threads: 0,
     }
 }

@@ -7,7 +7,8 @@ namespace YetAnotherFileManager.Services;
 internal partial class FileSystemService
 {
     /// <summary>Maps a virtual archive entry to a writable per-archive staging directory.</summary>
-    private static async Task<string> MapWorkspacePathAsync(string path, bool directory = false)
+    private static async Task<string> MapWorkspacePathAsync(string path, bool directory = false,
+        string? password = null)
     {
         if (!Archives.TrySplit(path, out var archivePath, out _))
             return path;
@@ -18,7 +19,7 @@ internal partial class FileSystemService
                 PathComparison.Comparison))
             return path;
 
-        return await Archives.WorkspacePathAsync(path) ?? path;
+        return await Archives.WorkspacePathAsync(path, 0, password) ?? path;
     }
 
     private static async Task<string> ResolveArchiveEntryAsync(string path)
@@ -32,11 +33,12 @@ internal partial class FileSystemService
         return path;
     }
 
-    private static async Task<List<string>> MapWorkspacePathsAsync(IReadOnlyList<string> paths)
+    private static async Task<List<string>> MapWorkspacePathsAsync(IReadOnlyList<string> paths,
+        string? password = null)
     {
         var mapped = new List<string>(paths.Count);
         foreach (var path in paths)
-            mapped.Add(await MapWorkspacePathAsync(path));
+            mapped.Add(await MapWorkspacePathAsync(path, false, password));
 
         return mapped;
     }
@@ -47,7 +49,8 @@ internal partial class FileSystemService
     ///     read-only formats, nested archives and duplicate-name aliases all transfer as ordinary files.
     ///     Sources and targets in the same archive keep the staged-workspace path for in-archive moves.
     /// </summary>
-    private static async Task<List<string>> MapTransferSourcesAsync(IReadOnlyList<string> paths, string target)
+    private static async Task<List<string>> MapTransferSourcesAsync(IReadOnlyList<string> paths, string target,
+        string? password = null)
     {
         var sameArchive = Archives.TrySplit(target, out var targetArchive, out _)
             ? targetArchive
@@ -61,7 +64,7 @@ internal partial class FileSystemService
                 && string.Equals(Path.GetFullPath(archivePath), Path.GetFullPath(sameArchive),
                     PathComparison.Comparison))
             {
-                mapped.Add(await MapWorkspacePathAsync(path));
+                mapped.Add(await MapWorkspacePathAsync(path, false, password));
                 continue;
             }
 

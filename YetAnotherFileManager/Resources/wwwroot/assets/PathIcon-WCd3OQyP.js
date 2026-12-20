@@ -1,0 +1,1 @@
+import{St as e}from"./files-DUk05U_M.js";import{Y as t,un as n}from"./panel-Co6G2Po3.js";import{n as r,t as i}from"./fileTypes-BXPSLKS0.js";var a=n();function o({path:n,name:o,isDirectory:s,size:c=18}){let l=e(n,s);return l?(0,a.jsx)(`img`,{alt:``,height:c,src:l,style:{objectFit:`contain`},width:c}):s?(0,a.jsx)(t,{size:c}):(0,a.jsx)(i,{name:r(o),size:c})}export{o as t};

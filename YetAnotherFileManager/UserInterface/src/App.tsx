@@ -108,7 +108,10 @@ import {clearIconCache, refreshIconCache} from "./api/icons";
 import {
     clearArchivePassword,
     clearArchivePasswordSession,
+    entryOpenProvesArchivePassword,
+    extractionProvesArchivePassword,
     getArchivePassword,
+    listingProvesArchivePassword,
     rememberArchivePassword
 } from "./api/archivePassword";
 import {
@@ -1598,9 +1601,9 @@ export default function App() {
                         path ? remember?.password ?? archivePasswordFor(path) : undefined, id, keepFresh, trace);
             if (!current()) return;
 
-            // Only a retry that actually listed the archive reaches here, so a wrong password is
-            // never saved as the one that opens this archive.
-            if (remember)
+            // Only a listing that had to decrypt the archive's own index proves the password:
+            // member-encrypted ZIP and plaintext-header 7z list successfully with any password.
+            if (remember && listingProvesArchivePassword(listing))
                 void rememberArchivePassword(remember.archive, remember.password).catch(() => undefined);
 
             // The share still holds what the tab already shows.
@@ -2006,7 +2009,9 @@ export default function App() {
                         remember?.password ?? archivePasswordFor(target), id, false, trace);
             if (!current()) return;
 
-            if (remember)
+            // Only a listing that had to decrypt the archive's own index proves the password:
+            // member-encrypted ZIP and plaintext-header 7z list successfully with any password.
+            if (remember && listingProvesArchivePassword(listing))
                 void rememberArchivePassword(remember.archive, remember.password).catch(() => undefined);
 
             // Walking Back/Forward is a real visit just like opening the folder from a list.
@@ -4767,7 +4772,7 @@ export default function App() {
 
                                 if (typed) {
                                     result = await extractArchiveEntry(file, archiveEncodingRef.current, typed);
-                                    if (result.path)
+                                    if (entryOpenProvesArchivePassword(result.path))
                                         void rememberArchivePassword(archive, typed).catch(() => undefined);
                                 }
                             }
@@ -4873,7 +4878,7 @@ export default function App() {
             if (typed) {
                 result = await extractArchive(archive, target, archiveEncodingRef.current, typed,
                     run.deleteAfter, run);
-                if (result.ok && result.written > 0)
+                if (extractionProvesArchivePassword(result.ok, result.written))
                     void rememberArchivePassword(archive, typed).catch(() => undefined);
             }
         }
@@ -4910,7 +4915,7 @@ export default function App() {
 
             if (typed) {
                 result = await extractArchiveEntries(paths, target, archiveEncodingRef.current, typed);
-                if (result.ok && result.written > 0)
+                if (extractionProvesArchivePassword(result.ok, result.written))
                     void rememberArchivePassword(archive, typed).catch(() => undefined);
             }
         }
@@ -4943,10 +4948,10 @@ export default function App() {
                 entries = active.listing?.entries ?? [];
             } else {
                 const read = async (password: string | undefined) =>
-                    (await listDirectory(archive, false, false, archiveEncodingRef.current, password)).entries;
+                    await listDirectory(archive, false, false, archiveEncodingRef.current, password);
 
                 try {
-                    entries = await read(archivePasswordFor(archive));
+                    entries = (await read(archivePasswordFor(archive))).entries;
                 } catch (cause) {
                     const status = archiveErrorStatus(cause);
                     if (!archiveNeedsPassword(status))
@@ -4959,8 +4964,10 @@ export default function App() {
                     if (!typed) return null;
 
                     try {
-                        entries = await read(typed);
-                        void rememberArchivePassword(archive, typed).catch(() => undefined);
+                        const listed = await read(typed);
+                        entries = listed.entries;
+                        if (listingProvesArchivePassword(listed))
+                            void rememberArchivePassword(archive, typed).catch(() => undefined);
                     } catch (retryCause) {
                         void showMessage(errorText(retryCause));
                         return null;

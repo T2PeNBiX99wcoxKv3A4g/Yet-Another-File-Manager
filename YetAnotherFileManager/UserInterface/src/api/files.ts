@@ -320,6 +320,8 @@ export interface DirectoryMeta {
     errorStatus?: string | null;
     /** The human-readable failure paired with {@link errorStatus}. */
     error?: string | null;
+    /** True when the supplied password was needed to decrypt the archive's own index. */
+    passwordVerified?: boolean | null;
     /** Direct child folders that are git repository roots, by name. */
     repositories?: string[] | null;
     /** The repository around this folder; absent outside one and while git is unavailable. */
@@ -887,13 +889,13 @@ export async function extractArchiveEntry(path: string, codePage = 0,
 }
 
 /** Rebuilds the staged working copy over the original ZIP archive. */
-export async function applyArchiveChanges(path: string, codePage = 0): Promise<{
+export async function applyArchiveChanges(path: string, codePage = 0, password?: string): Promise<{
     ok: boolean;
     changed: boolean;
     error: string | null;
 }> {
     return await Native.request<{ ok: boolean; changed: boolean; error: string | null }>(
-        "fs.archive.apply", {path, codePage});
+        "fs.archive.apply", {path, codePage, password});
 }
 
 /** Deletes the temporary copies an archive left behind; called when its last tab closes. */

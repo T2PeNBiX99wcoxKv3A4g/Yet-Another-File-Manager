@@ -54,6 +54,9 @@ pub enum Format {
     Hfs,
     Ntfs,
     Apfs,
+    BitLocker,
+    Luks,
+    VeraCrypt,
     Compound,
     Elf,
     Pe,
@@ -205,6 +208,9 @@ impl Format {
             Format::Hfs => "hfs",
             Format::Ntfs => "ntfs",
             Format::Apfs => "apfs",
+            Format::BitLocker => "bitlocker",
+            Format::Luks => "luks",
+            Format::VeraCrypt => "veracrypt",
             Format::Compound => "compound",
             Format::Elf => "elf",
             Format::Pe => "pe",
@@ -245,9 +251,19 @@ impl Format {
     }
 
     /// Whether `container::open` has a reader that can actually open this format. Formats that are
-    /// only recognised by their signature (HXS/LIT, ACE) and the virtual split marker are not.
+    /// only recognised by their signature (HXS/LIT, ACE), encrypted whole volumes and the virtual
+    /// split marker are not.
     pub fn readable(&self) -> bool {
-        !matches!(self, Format::Ace | Format::Hxs | Format::Split | Format::Unknown(_))
+        !matches!(
+            self,
+            Format::Ace
+                | Format::Hxs
+                | Format::Split
+                | Format::BitLocker
+                | Format::Luks
+                | Format::VeraCrypt
+                | Format::Unknown(_)
+        )
     }
 
     /// Whether `container::open` passes `OpenOptions::codepage` down to member-name decoding in a
@@ -447,6 +463,27 @@ fn signature(path: &Path, head: &[u8]) -> Option<Format> {
         return Some(Format::Vhdx);
     }
 
+    // Encrypted disk images whose outer wrapper replaces the normal container signature.
+    if head.starts_with(b"encrcdsa") {
+        return Some(Format::Dmg);
+    }
+
+    if head.starts_with(b"KDMV") || crate::container::disk::looks_like_vmdk_descriptor(head) {
+        return Some(Format::Vmdk);
+    }
+
+    if head.len() >= 512 && &head[3..11] == b"-FVE-FS-" {
+        return Some(Format::BitLocker);
+    }
+
+    if is_luks(head) {
+        return Some(Format::Luks);
+    }
+
+    if is_veracrypt_bootloader(head) {
+        return Some(Format::VeraCrypt);
+    }
+
     if crate::container::fat::looks_like(head) {
         return Some(Format::Fat);
     }
@@ -528,6 +565,35 @@ fn signature(path: &Path, head: &[u8]) -> Option<Format> {
     }
 
     crate::container::partition::signature(head)
+}
+
+/// A LUKS/LUKS2 primary header starts with `LUKS\xBA\xBE` and a version of 1 or 2. The secondary
+/// LUKS2 header at 0x4000 starts with the byte-swapped `SKUL\xBA\xBE`; it is still a reliable marker
+/// when the primary header was overwritten.
+fn is_luks(head: &[u8]) -> bool {
+    let has = |at: usize, magic: &[u8]| {
+        head.len() >= at + magic.len() + 2 && &head[at..at + magic.len()] == magic
+    };
+    let version = |at: usize| u16::from_be_bytes([head[at + 6], head[at + 7]]);
+
+    (has(0, b"LUKS\xBA\xBE") && matches!(version(0), 1 | 2))
+        || (has(0x4000, b"SKUL\xBA\xBE") && version(0x4000) == 2)
+}
+
+/// VeraCrypt and TrueCrypt file-hosted volumes have no magic and look like random bytes. Their
+/// system-encryption boot sector is the one reliably identifiable form: a valid boot signature and
+/// the bootloader's own name string in the first sector.
+fn is_veracrypt_bootloader(head: &[u8]) -> bool {
+    if head.len() < 512 || head[510] != 0x55 || head[511] != 0xAA {
+        return false;
+    }
+    let sector = &head[..512];
+    [
+        b" VeraCrypt Boot Loader".as_slice(),
+        b" TrueCrypt Boot Loader".as_slice(),
+    ]
+    .into_iter()
+    .any(|marker| sector.windows(marker.len()).any(|window| window == marker))
 }
 
 /// What the window needs to know about a file's archive capabilities. Every field is resolved from
