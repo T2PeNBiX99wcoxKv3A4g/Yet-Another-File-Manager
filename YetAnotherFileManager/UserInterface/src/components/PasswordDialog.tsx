@@ -6,7 +6,7 @@ import {
     type SavedArchivePassword,
 } from "../api/archivePassword";
 import {setPasswordAsker} from "../api/dialogs";
-import {EyeIcon, EyeOffIcon, LockIcon} from "./Icons";
+import {LockIcon} from "./Icons";
 import {PrimaryButton, TextButton} from "../ui/buttons";
 import {DialogActions, DialogCard, DialogOverlay, DialogTitle} from "../ui/dialog";
 import {Field} from "../ui/inputs";
@@ -24,7 +24,6 @@ export function PasswordDialog() {
     const [prompt, setPrompt] = useState<Prompt | null>(null);
     const [value, setValue] = useState("");
     const [savedPasswords, setSavedPasswords] = useState<SavedArchivePassword[]>([]);
-    const [revealed, setRevealed] = useState<string | null>(null);
     const resolve = useRef<((password: string | null) => void) | null>(null);
     const input = useRef<HTMLInputElement | null>(null);
     const generation = useRef(0);
@@ -34,7 +33,6 @@ export function PasswordDialog() {
             const token = ++generation.current;
             resolve.current = done;
             setValue("");
-            setRevealed(null);
             setSavedPasswords([]);
             setPrompt({archive, wrong});
 
@@ -52,7 +50,6 @@ export function PasswordDialog() {
         const done = resolve.current;
         resolve.current = null;
         setPrompt(null);
-        setRevealed(null);
         setSavedPasswords([]);
         done?.(password);
     };
@@ -100,34 +97,24 @@ export function PasswordDialog() {
                     <>
                         <SavedLabel>{t("saved_passwords_click_to_fill")}</SavedLabel>
                         <SavedList>
-                            {savedPasswords.map((entry) => {
-                                const shown = revealed === entry.password;
-                                const revealLabel = shown ? t("hide_saved_password") : t("show_saved_password");
-                                return (
-                                    <SavedRow key={entry.password}>
-                                        <SavedPick
-                                            onClick={() => {
-                                                setValue(entry.password);
-                                                input.current?.focus();
-                                            }}
-                                            title={t("fill_saved_password")}
-                                            type="button"
-                                        >
-                                            <LockIcon size={11}/>
-                                            <SavedMask $shown={shown}>{shown ? entry.password : "••••••••••"}</SavedMask>
-                                        </SavedPick>
-                                        <SavedReveal
-                                            aria-label={revealLabel}
-                                            aria-pressed={shown}
-                                            onClick={() => setRevealed(shown ? null : entry.password)}
-                                            title={revealLabel}
-                                            type="button"
-                                        >
-                                            {shown ? <EyeOffIcon size={12}/> : <EyeIcon size={12}/>}
-                                        </SavedReveal>
-                                    </SavedRow>
-                                );
-                            })}
+                            {savedPasswords.map((entry) => (
+                                <SavedPick
+                                    aria-label={t("fill_saved_password")}
+                                    key={entry.password}
+                                    onClick={() => {
+                                        setValue(entry.password);
+                                        input.current?.focus();
+                                    }}
+                                    title={entry.password}
+                                    type="button"
+                                >
+                                    <LockIcon size={11}/>
+                                    <SavedMask>
+                                        <SavedFirst>{Array.from(entry.password)[0] ?? ""}</SavedFirst>
+                                        <SavedDots>{"•".repeat(8)}</SavedDots>
+                                    </SavedMask>
+                                </SavedPick>
+                            ))}
                         </SavedList>
                     </>
                 )}
@@ -185,16 +172,10 @@ const SavedList = styled.div`
     overflow: auto;
 `;
 
-const SavedRow = styled.div`
-    display: flex;
-    align-items: stretch;
-    gap: 4px;
-`;
-
 const SavedPick = styled.button`
     display: flex;
     align-items: center;
-    flex: 1;
+    width: 100%;
     min-width: 0;
     gap: 7px;
     padding: 6px 9px;
@@ -218,38 +199,21 @@ const SavedPick = styled.button`
     }
 `;
 
-const SavedMask = styled.span<{ $shown: boolean }>`
-    flex: 1;
+const SavedMask = styled.span`
+    display: inline-flex;
+    align-items: baseline;
     min-width: 0;
-    color: var(--text-secondary);
     font-family: var(--font-mono);
     font-size: 11px;
-    letter-spacing: ${({$shown}) => $shown ? "0" : "0.06em"};
-    overflow-wrap: anywhere;
-    white-space: ${({$shown}) => $shown ? "normal" : "nowrap"};
 `;
 
-const SavedReveal = styled.button`
-    display: grid;
-    place-items: center;
-    width: 30px;
-    flex-shrink: 0;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    background: var(--bg-input);
+const SavedFirst = styled.span`
+    color: var(--text-primary);
+`;
+
+const SavedDots = styled.span`
     color: var(--text-muted);
-    cursor: pointer;
-
-    &:hover {
-        border-color: var(--border-color-hover);
-        background: var(--bg-card-hover);
-        color: var(--text-primary);
-    }
-
-    &:focus-visible {
-        outline: 2px solid var(--border-color-focus);
-        outline-offset: 1px;
-    }
+    letter-spacing: 0.08em;
 `;
 
 const Actions = styled(DialogActions)`

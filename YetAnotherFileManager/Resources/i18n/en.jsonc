@@ -1252,7 +1252,5 @@
   "used_by_count_archives": "Used by {count} archives",
   "saved_passwords_click_to_fill": "Previously entered passwords — click to fill",
   "could_not_update_saved_archive_passwords": "Could not update the saved archive passwords.",
-  "show_saved_password": "Show saved password",
-  "hide_saved_password": "Hide saved password",
   "fill_saved_password": "Use this saved password"
 }

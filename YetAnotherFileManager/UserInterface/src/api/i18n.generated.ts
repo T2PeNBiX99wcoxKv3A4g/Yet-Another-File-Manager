@@ -474,7 +474,6 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "hide_details_panel": true;
         "hide_files_and_folders_whose_names_start_with_a_dot": true;
         "hide_file_tray": true;
-        "hide_saved_password": true;
         "hide_the_tray": true;
         "history": true;
         "history_clear_note": true;
@@ -1005,7 +1004,6 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "show_in_file_manager": true;
         "show_metadata_records_whose_content_is_already_gone": true;
         "show_recent_timestamps_as_seconds_and_minutes_ago": true;
-        "show_saved_password": true;
         "simplified_chinese_cp936": true;
         "size": true;
         "size_on_disk": true;
