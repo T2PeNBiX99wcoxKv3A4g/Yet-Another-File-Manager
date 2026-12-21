@@ -397,7 +397,7 @@
   "refresh": "重新整理",
   "register": "註冊",
   "registers_this_app_for_yafm_links_for_the_current_user_only_turning_it_on_writes_this_copy_s_path_starting_the_app_never_touches_the_registry": "僅為目前使用者註冊此應用程式處理 yafm:// 連結。開啟時會寫入目前副本的路徑，啟動應用程式不會更動登錄。",
-  "registers_this_app_for_zip_7z_rar_tar_and_the_other_archive_types_on_this_account_so_double_clicking_one_shows_it_as_a_folder_here_windows_may_still_ask_once_which_app_to_use": "為目前使用者註冊此應用程式處理 ZIP、7z、RAR、TAR 等壓縮檔，雙擊後會在這裡以資料夾方式顯示。Windows 第一次可能仍會詢問要使用哪個應用程式。",
+  "registers_this_app_for_zip_7z_rar_tar_and_the_other_archive_types_on_this_account_so_double_clicking_one_shows_it_as_a_folder_here_windows_may_still_ask_once_which_app_to_use": "為目前使用者註冊此應用程式處理 ZIP、7z、RAR、TAR 等壓縮檔。系統預設由其他應用程式開啟的格式，在這裡雙擊仍會交給該應用程式；若要改用本軟體開啟，請使用「作為壓縮檔打開」。",
   "the_registered_path_points_to_path_register_again_to_use_this_build": "登錄的執行檔路徑為 {path}。請重新註冊以使用目前版本。",
   "regular_expression": "規則運算式",
   "remove": "移除",

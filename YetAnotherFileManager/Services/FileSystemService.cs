@@ -914,6 +914,13 @@ internal partial class FileSystemService : INativeMessageHandler
                     new ArchiveCapabilitiesPayload(capabilities));
             }
 
+            case "fs.assoc.default":
+            {
+                var path = context.Payload<PathPayload>()?.Path;
+                return context.Reply("fs.assoc.default.result",
+                    new OkPayload(await Task.Run(() => ArchiveAssociations.IsSystemDefault(path))));
+            }
+
             case "fs.archive.extractEntry":
             {                var request = context.Payload<ArchivePathRequest>();
                 try

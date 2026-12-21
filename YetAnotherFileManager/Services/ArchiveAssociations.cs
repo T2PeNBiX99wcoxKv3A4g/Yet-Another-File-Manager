@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using Microsoft.Win32;
 using PhotinoNetUtils.Extensions;
@@ -12,9 +13,11 @@ namespace YetAnotherFileManager.Services;
 ///     extensions pointing at one ProgId, plus an "Open with" entry. Turning the setting off puts
 ///     back whatever the user had before, so the change is always reversible.
 /// </summary>
-internal static class ArchiveAssociations
+internal static unsafe partial class ArchiveAssociations
 {
     private const string ProgId = "YAFM.Archive";
+    private const int AssocStrExecutable = 2;
+    private const int SFalse = 1;
 
     private static readonly string[] Associations = ArchiveFormats.Associations;
 
@@ -31,6 +34,76 @@ internal static class ArchiveAssociations
                 ApplyLinux(enabled);
         }).OnFailure(ex => Log.Warning(ex, "Could not apply the archive associations"));
     }
+
+    /// <summary>
+    ///     Reports whether the shell actually routes this file's type to this executable. A global
+    ///     archive registration is not enough: Windows keeps a per-extension default (UserChoice)
+    ///     such as Unity for <c>.unitypackage</c>, and the user expects that handler to win. Opening
+    ///     an archive in its own tab is therefore only right when the system would start this app
+    ///     for the file as well; everything else goes to the shell's default application.
+    /// </summary>
+    public static bool IsSystemDefault(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+
+        var extension = Path.GetExtension(path);
+        if (extension.Length == 0)
+            return false;
+
+        return Try.Run(() =>
+        {
+            if (OperatingSystem.IsWindows())
+                return IsSystemDefaultWindows(extension);
+            if (OperatingSystem.IsLinux())
+                return IsSystemDefaultLinux(extension);
+            return false;
+        }).GetOrElse(_ => false);
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static bool IsSystemDefaultWindows(string extension) =>
+        SameExecutable(DefaultExecutable(extension), Environment.ProcessPath);
+
+    [SupportedOSPlatform("linux")]
+    private static bool IsSystemDefaultLinux(string extension)
+    {
+        var type = LinuxTypes.FirstOrDefault(item =>
+            string.Equals(item.Extension, extension, StringComparison.OrdinalIgnoreCase));
+
+        if (type.Extension is null
+            || !string.Equals(LinuxAssociations.Query(type.Mime), DesktopName, StringComparison.Ordinal))
+            return false;
+
+        return SameExecutable(LinuxAssociations.ExecutableOf(DesktopName), Environment.ProcessPath);
+    }
+
+    /// <summary>The executable Windows resolves for an extension, or null when there is none.</summary>
+    [SupportedOSPlatform("windows")]
+    internal static string? DefaultExecutable(string extension)
+    {
+        uint length = 0;
+        var probe = AssocQueryString(0, AssocStrExecutable, extension, null, null, ref length);
+        if (probe is not (0 or SFalse) || length == 0)
+            return null;
+
+        var buffer = new char[length];
+        fixed (char* pointer = buffer)
+        {
+            var result = AssocQueryString(0, AssocStrExecutable, extension, null, pointer, ref length);
+            return result == 0 ? new string(pointer) : null;
+        }
+    }
+
+    internal static bool SameExecutable(string? left, string? right) =>
+        left is { Length: > 0 } && right is { Length: > 0 }
+        && Try.Run(() => string.Equals(Path.GetFullPath(left), Path.GetFullPath(right),
+            PathComparison.Comparison)).GetOrElse(_ => false);
+
+    [LibraryImport("shlwapi.dll", EntryPoint = "AssocQueryStringW",
+        StringMarshalling = StringMarshalling.Utf16)]
+    private static partial int AssocQueryString(int flags, int str, string pszAssoc, string? pszExtra,
+        char* pszOut, ref uint pcchOut);
 
     /// <summary>
     ///     Reports the handler currently stored for the app's ProgId. A matching ProgId that points

@@ -35,6 +35,7 @@ import {
     listPlaces,
     listRecent,
     openFile,
+    isSystemDefaultOpener,
     type Place,
     type RecentEntry,
     recordVisit,
@@ -185,6 +186,7 @@ import {
     formatBytes,
     isArchiveLocation,
     isArchivePath,
+    isForcedArchivePath,
     parentLocation,
     rememberArchive,
     normalizePath,
@@ -4750,12 +4752,21 @@ export default function App() {
                     }
 
                     if (isArchivePath(file)) {
-                        if (settings?.archiveHandler ?? configDefaults().archiveHandler) {
+                        void (async () => {
+                            // Only a file the system already routes to this app opens in its own
+                            // archive tab. Another registered default, such as Unity for a
+                            // .unitypackage, keeps receiving the file through the shell.
+                            const opensHere = isForcedArchivePath(file)
+                                || await isSystemDefaultOpener(file);
+
+                            if (!opensHere) {
+                                void openFile(file);
+                                return;
+                            }
+
                             if (newTab) openFiles(file);
-                            else void load(tab.id, file);
-                        } else {
-                            void openFile(file);
-                        }
+                            else await load(tab.id, file);
+                        })();
                         return;
                     }
 

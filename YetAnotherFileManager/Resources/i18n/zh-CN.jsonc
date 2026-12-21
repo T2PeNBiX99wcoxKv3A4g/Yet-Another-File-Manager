@@ -397,7 +397,7 @@
   "refresh": "刷新",
   "register": "注册",
   "registers_this_app_for_yafm_links_for_the_current_user_only_turning_it_on_writes_this_copy_s_path_starting_the_app_never_touches_the_registry": "仅为当前用户注册此应用处理 yafm:// 链接。开启时会写入当前副本的路径，启动应用不会改动注册表。",
-  "registers_this_app_for_zip_7z_rar_tar_and_the_other_archive_types_on_this_account_so_double_clicking_one_shows_it_as_a_folder_here_windows_may_still_ask_once_which_app_to_use": "为当前用户注册此应用处理 ZIP、7z、RAR、TAR 等压缩包，双击后会在这里以文件夹方式显示。Windows 第一次可能仍会询问要使用哪个应用。",
+  "registers_this_app_for_zip_7z_rar_tar_and_the_other_archive_types_on_this_account_so_double_clicking_one_shows_it_as_a_folder_here_windows_may_still_ask_once_which_app_to_use": "为当前用户注册此应用处理 ZIP、7z、RAR、TAR 等压缩包。系统默认由其他应用打开的格式，在这里双击仍会交给该应用；若要改用本软件打开，请使用“作为压缩文件打开”。",
   "the_registered_path_points_to_path_register_again_to_use_this_build": "注册的可执行文件路径为 {path}。请重新注册以使用当前版本。",
   "regular_expression": "正则表达式",
   "remove": "移除",

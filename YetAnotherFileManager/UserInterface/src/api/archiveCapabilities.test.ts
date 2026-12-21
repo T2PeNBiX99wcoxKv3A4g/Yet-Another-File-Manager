@@ -22,6 +22,7 @@ import {
     archiveMenuState,
     archiveToolbarState,
     getArchiveCapabilities,
+    isSystemDefaultOpener,
     type DirectoryListing,
 } from "./files";
 
@@ -270,5 +271,33 @@ describe("archive capability RPC", () => {
         expect(result["C:\\Users\\Test\\bundle.7z"]?.format).toBe("7z");
         expect(result["C:\\Users\\Test\\bundle.7z"]?.supportsEncoding).toBe(false);
         expect(result["c:/users/test/bundle.7z"]).toBeUndefined();
+    });
+});
+
+describe("system default opener lookup", () => {
+    beforeEach(() => {
+        native.available = true;
+        native.request.mockReset();
+    });
+
+    it("asks the host whether the file type is routed to this app", async () => {
+        native.request.mockResolvedValueOnce({ok: true});
+
+        await expect(isSystemDefaultOpener("C:\\packages\\sample.unitypackage")).resolves.toBe(true);
+        expect(native.request).toHaveBeenCalledWith("fs.assoc.default",
+            {path: "C:\\packages\\sample.unitypackage"});
+    });
+
+    it("treats an unanswered lookup as another app's file", async () => {
+        native.request.mockResolvedValueOnce({ok: false});
+        await expect(isSystemDefaultOpener("C:\\packages\\sample.unitypackage")).resolves.toBe(false);
+
+        native.request.mockRejectedValueOnce(new Error("host unavailable"));
+        await expect(isSystemDefaultOpener("C:\\packages\\sample.unitypackage")).resolves.toBe(false);
+
+        native.available = false;
+        native.request.mockClear();
+        await expect(isSystemDefaultOpener("C:\\packages\\sample.unitypackage")).resolves.toBe(false);
+        expect(native.request).not.toHaveBeenCalled();
     });
 });

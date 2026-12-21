@@ -397,7 +397,7 @@
   "refresh": "更新",
   "register": "登録",
   "registers_this_app_for_yafm_links_for_the_current_user_only_turning_it_on_writes_this_copy_s_path_starting_the_app_never_touches_the_registry": "現在のユーザーのみに対してこのアプリを yafm:// リンクに登録します。オンにすると今のコピーのパスを書き込み、起動時には登録を変更しません。",
-  "registers_this_app_for_zip_7z_rar_tar_and_the_other_archive_types_on_this_account_so_double_clicking_one_shows_it_as_a_folder_here_windows_may_still_ask_once_which_app_to_use": "現在のユーザーに対してこのアプリを ZIP、7z、RAR、TAR などのアーカイブに関連付け、ダブルクリックするとここでフォルダーとして表示します。初回は Windows が使用するアプリを確認する場合があります。",
+  "registers_this_app_for_zip_7z_rar_tar_and_the_other_archive_types_on_this_account_so_double_clicking_one_shows_it_as_a_folder_here_windows_may_still_ask_once_which_app_to_use": "現在のユーザーに対してこのアプリを ZIP、7z、RAR、TAR などのアーカイブに関連付けます。システムの既定が別のアプリになっている形式は、このアプリから開いてもそちらで開きます。ここで開くには「圧縮ファイルとして開く」を使ってください。",
   "the_registered_path_points_to_path_register_again_to_use_this_build": "登録されている実行ファイルは {path} です。このビルドを使うには再登録してください。",
   "regular_expression": "正規表現",
   "remove": "削除",

@@ -407,6 +407,21 @@ export async function openFile(path: string): Promise<boolean> {
     return data.ok;
 }
 
+/**
+ * Whether the system currently routes this file's type to this app. Opening an archive inside the
+ * app is only correct when that is the system default; other formats belong to their own handler.
+ */
+export async function isSystemDefaultOpener(path: string): Promise<boolean> {
+    if (!Native.available) return false;
+
+    try {
+        const data = await Native.request<{ ok?: boolean }>("fs.assoc.default", {path});
+        return data?.ok === true;
+    } catch {
+        return false;
+    }
+}
+
 export interface Place {
     name: string;
     path: string;

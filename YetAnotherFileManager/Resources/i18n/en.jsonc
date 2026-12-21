@@ -397,7 +397,7 @@
   "refresh": "Refresh",
   "register": "Register",
   "registers_this_app_for_yafm_links_for_the_current_user_only_turning_it_on_writes_this_copy_s_path_starting_the_app_never_touches_the_registry": "Registers this app for yafm:// links, for the current user only. Turning it on writes this copy's path; starting the app never touches the registry.",
-  "registers_this_app_for_zip_7z_rar_tar_and_the_other_archive_types_on_this_account_so_double_clicking_one_shows_it_as_a_folder_here_windows_may_still_ask_once_which_app_to_use": "Registers this app for ZIP, 7z, RAR, TAR and the other archive types on this account, so double-clicking one shows it as a folder here. Windows may still ask once which app to use.",
+  "registers_this_app_for_zip_7z_rar_tar_and_the_other_archive_types_on_this_account_so_double_clicking_one_shows_it_as_a_folder_here_windows_may_still_ask_once_which_app_to_use": "Registers this app for ZIP, 7z, RAR, TAR and the other archive types on this account. Formats whose system default is another app still open there, even from this app; use Open as archive to open one here instead.",
   "the_registered_path_points_to_path_register_again_to_use_this_build": "The registered path points to {path}. Register again to use this build.",
   "regular_expression": "Regular expression",
   "remove": "Remove",
