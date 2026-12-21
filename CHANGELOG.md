@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.98.2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.98.1..v0.98.2) - 2026-12-21
+
+### 🐛 Bug Fixes
+
+- *(open)* Respect the system default app for archive files - ([6a8ecd2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/6a8ecd2741518a26e15a932baef8738a99a86e26))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([6e2fd74](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/6e2fd747e9806417038ff7acb04d105156ac88b3))
+
+
 ## [0.98.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.98.0..v0.98.1) - 2026-12-20
 
 ### 🐛 Bug Fixes
