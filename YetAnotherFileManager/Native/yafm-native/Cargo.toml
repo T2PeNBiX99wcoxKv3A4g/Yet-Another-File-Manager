@@ -23,7 +23,7 @@ rayon = "1"
 walkdir = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress", "aes256", "util"] }
+sevenz-rust2 = { version = "0.29", default-features = false, features = ["compress", "aes256", "util"] }
 base64 = "0.23"
 # The XZ method inside a ZIP, which 7-Zip writes and Windows cannot, plus the other methods and
 # the encryption the managed writer cannot produce.

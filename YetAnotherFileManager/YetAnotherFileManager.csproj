@@ -90,7 +90,7 @@
              assets are excluded because the package ships the whole FFmpeg set, including avdevice
              and avfilter the engine never imports. The slim runtime DLLs packed beside the app for
              Windows live in Native\ffmpeg\win-x64. -->
-        <PackageReference Include="FFmpeg.LGPL" Version="20261218.1.0" GeneratePathProperty="true"
+        <PackageReference Include="FFmpeg.LGPL" Version="20261222.1.0" GeneratePathProperty="true"
                           ExcludeAssets="runtime;native;build" />
     </ItemGroup>
 
