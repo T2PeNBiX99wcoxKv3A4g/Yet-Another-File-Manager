@@ -1925,7 +1925,7 @@ export function FileList({
             return;
         }
 
-        startPathDrag(event, paths);
+        startPathDrag(event, paths, true, element);
     }, [busyPaths, selected]);
 
     const overListDrag = useCallback((event: ReactDragEvent<HTMLDivElement>) => {

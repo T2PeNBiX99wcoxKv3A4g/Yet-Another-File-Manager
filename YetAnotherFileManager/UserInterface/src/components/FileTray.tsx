@@ -199,9 +199,15 @@ export function writeDraggedPaths(event: { dataTransfer: DataTransfer }, paths: 
  * already advertises the URI list those desktops expect.
  */
 export function startPathDrag(
-    event: {dataTransfer: DataTransfer; preventDefault: () => void},
+    event: {
+        dataTransfer: DataTransfer;
+        preventDefault: () => void;
+        clientX?: number;
+        clientY?: number;
+    },
     paths: string[],
     move = true,
+    source?: Element | null,
 ) {
     if (!UsesWindowsPaths) {
         writeDraggedPaths(event, paths, move);
@@ -212,7 +218,19 @@ export function startPathDrag(
     // treat it like the in-page drag it replaces.
     event.dataTransfer.setData(DragType, JSON.stringify({paths, move}));
     event.preventDefault();
-    void Native.request("fs.drag.start", {paths: [...paths], move}, 10 * 60_000)
+
+    const rect = source?.getBoundingClientRect();
+    const scale = Math.max(1, window.devicePixelRatio || 1);
+    const dragImage = rect && rect.width > 0 && rect.height > 0
+        ? {
+            width: Math.max(1, Math.round(rect.width * scale)),
+            height: Math.max(1, Math.round(rect.height * scale)),
+            offsetX: Math.max(0, Math.round(((event.clientX ?? rect.left) - rect.left) * scale)),
+            offsetY: Math.max(0, Math.round(((event.clientY ?? rect.top) - rect.top) * scale)),
+        }
+        : undefined;
+
+    void Native.request("fs.drag.start", {paths: [...paths], move, dragImage}, 10 * 60_000)
         .catch(() => undefined)
         .finally(() => window.dispatchEvent(new Event(PathDragEndEvent)));
 }
@@ -375,7 +393,7 @@ export function FileTray({
                         ? [...new Set([...selectedItems, ...selectedClipboard].map((entry) => entry.path))]
                         : [item.path];
 
-                    startPathDrag(event, paths, move);
+                    startPathDrag(event, paths, move, event.currentTarget);
                 }}
                 title={item.path}
             >

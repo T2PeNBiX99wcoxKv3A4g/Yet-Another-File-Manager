@@ -1,4 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Drawing;
+using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Runtime.Versioning;
@@ -35,12 +37,22 @@ internal static unsafe partial class WindowsFileDrag
     private const short CfHDrop = 15;
     private const int GmemMoveable = 0x0002;
     private const int DropFilesHeaderSize = 20;
+    private const uint ClsCtxInprocServer = 0x1;
+    private const int SystemMetricXVirtualScreen = 76;
+    private const int SystemMetricYVirtualScreen = 77;
+    private const int SystemMetricCVirtualScreen = 78;
+    private const int SystemMetricCVirtualScreenHeight = 79;
+    private const uint MagentaColorKey = 0x00FF00FF;
+    private const byte DragImageOpacity = 150;
 
     private static readonly short PreferredDropEffect = (short)RegisterClipboardFormatW("Preferred DropEffect");
     private static readonly short UriListFormat = (short)RegisterClipboardFormatW("text/uri-list");
     private static readonly short YafmPathsFormat = (short)RegisterClipboardFormatW("application/x-yafm-paths");
+    private static readonly Guid DragDropHelperClsid = new("4657278A-411B-11D2-839A-00C04FD918D0");
+    private static readonly Guid DragSourceHelperIid = new("DE5BF786-477A-11D2-839D-00C04FD918D0");
 
-    public static Task<bool> StartAsync(IReadOnlyList<string> paths, bool move)
+    public static Task<bool> StartAsync(IReadOnlyList<string> paths, bool move,
+        NativeDragImage? dragImage = null)
     {
         if (!OperatingSystem.IsWindows() || paths.Count == 0
             || WindowManager.Instance.MainWindow is not { IsInitialized: true })
@@ -63,7 +75,7 @@ internal static unsafe partial class WindowsFileDrag
         {
             try
             {
-                completion.TrySetResult(Run(files, move));
+                completion.TrySetResult(Run(files, move, dragImage));
             }
             catch (Exception ex)
             {
@@ -82,7 +94,8 @@ internal static unsafe partial class WindowsFileDrag
     [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(IDataObject))]
     [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(IEnumFORMATETC))]
     [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(IDropSource))]
-    private static bool Run(string[] paths, bool move)
+    [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(IDragSourceHelper))]
+    private static bool Run(string[] paths, bool move, NativeDragImage? dragImage)
     {
         var initialized = OleInitialize(IntPtr.Zero);
         if (initialized < 0)
@@ -94,16 +107,24 @@ internal static unsafe partial class WindowsFileDrag
         try
         {
             var data = new FileDataObject(paths, move);
-            var source = new FileDropSource();
-            var effect = DoDragDrop(data, source, DropEffectCopy | DropEffectMove, out var result);
-            if (effect < 0)
+            try
             {
-                Log.Warning("Native file drag did not start: 0x{Error:X8}", effect);
-                return false;
-            }
+                AttachDragImage(data, dragImage);
+                var source = new FileDropSource();
+                var effect = DoDragDrop(data, source, DropEffectCopy | DropEffectMove, out var result);
+                if (effect < 0)
+                {
+                    Log.Warning("Native file drag did not start: 0x{Error:X8}", effect);
+                    return false;
+                }
 
-            Log.Debug("Native file drag finished with effect 0x{Effect:X8}", result);
-            return true;
+                Log.Debug("Native file drag finished with effect 0x{Effect:X8}", result);
+                return true;
+            }
+            finally
+            {
+                data.ReleaseFormats();
+            }
         }
         catch (Exception ex)
         {
@@ -114,6 +135,200 @@ internal static unsafe partial class WindowsFileDrag
         {
             OleUninitialize();
         }
+    }
+
+    /// <summary>
+    ///     Gives the drag the same visual feedback as Explorer: a translucent snapshot of the row
+    ///     under the cursor that follows the pointer while dragging. Capturing the screen keeps the
+    ///     preview identical for the file list and the floating tray without needing window handles.
+    /// </summary>
+    [UnconditionalSuppressMessage("Trimming", "IL2050",
+        Justification = "The shell helper interface is preserved for the drag image.")]
+    [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(IDragSourceHelper))]
+    private static void AttachDragImage(FileDataObject data, NativeDragImage? dragImage)
+    {
+        var bitmapHandle = IntPtr.Zero;
+        var handedOff = false;
+        try
+        {
+            if (!GetCursorPos(out var cursor))
+                return;
+
+            var virtualLeft = GetSystemMetrics(SystemMetricXVirtualScreen);
+            var virtualTop = GetSystemMetrics(SystemMetricYVirtualScreen);
+            var virtualWidth = GetSystemMetrics(SystemMetricCVirtualScreen);
+            var virtualHeight = GetSystemMetrics(SystemMetricCVirtualScreenHeight);
+            if (virtualWidth <= 0 || virtualHeight <= 0)
+                return;
+
+            int width;
+            int height;
+            int offsetX;
+            int offsetY;
+            if (dragImage is { Width: > 0, Height: > 0 } preview)
+            {
+                width = Math.Min(virtualWidth, preview.Width);
+                height = Math.Min(virtualHeight, preview.Height);
+                offsetX = Math.Clamp(preview.OffsetX, 0, width);
+                offsetY = Math.Clamp(preview.OffsetY, 0, height);
+            }
+            else
+            {
+                var dpi = GetDpiForSystem();
+                var scale = Math.Max(1.0, (dpi > 0 ? dpi : 96) / 96.0);
+                width = Math.Min(virtualWidth, Math.Max(1, (int)Math.Round(280 * scale)));
+                height = Math.Min(virtualHeight, Math.Max(1, (int)Math.Round(36 * scale)));
+                offsetX = (int)Math.Round(20 * scale);
+                offsetY = (int)Math.Round(18 * scale);
+            }
+
+            var left = Math.Clamp(cursor.X - offsetX, virtualLeft, virtualLeft + virtualWidth - width);
+            var top = Math.Clamp(cursor.Y - offsetY, virtualTop, virtualTop + virtualHeight - height);
+
+            using var bitmap = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+            using (var graphics = Graphics.FromImage(bitmap))
+            {
+                graphics.CopyFromScreen(left, top, 0, 0, new Size(width, height),
+                    CopyPixelOperation.SourceCopy);
+            }
+
+            Fade(bitmap, DragImageOpacity);
+            bitmapHandle = bitmap.GetHbitmap();
+
+            var classId = DragDropHelperClsid;
+            var interfaceId = DragSourceHelperIid;
+            var result = CoCreateInstance(ref classId, IntPtr.Zero, ClsCtxInprocServer,
+                ref interfaceId, out var helper);
+            if (result < 0)
+            {
+                Log.Debug("The shell drag image helper is unavailable: 0x{Result:X8}", result);
+                return;
+            }
+
+            try
+            {
+                var shellImage = new ShDragImage
+                {
+                    Size = new NativeSize { Width = width, Height = height },
+                    Offset = new NativePoint
+                    {
+                        X = cursor.X - left,
+                        Y = cursor.Y - top
+                    },
+                    Bitmap = bitmapHandle,
+                    ColorKey = MagentaColorKey
+                };
+                result = helper.InitializeFromBitmap(ref shellImage, data);
+                if (result < 0)
+                {
+                    Log.Debug("The shell drag image could not be initialized: 0x{Result:X8}", result);
+                    return;
+                }
+
+                handedOff = true;
+            }
+            finally
+            {
+                Marshal.ReleaseComObject(helper);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Debug(ex, "Could not attach a drag image");
+        }
+        finally
+        {
+            if (!handedOff && bitmapHandle != IntPtr.Zero)
+                DeleteObject(bitmapHandle);
+        }
+    }
+
+    private static void Fade(Bitmap bitmap, byte alpha)
+    {
+        var bounds = new Rectangle(0, 0, bitmap.Width, bitmap.Height);
+        var data = bitmap.LockBits(bounds, ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+        try
+        {
+            for (var y = 0; y < bitmap.Height; y++)
+            {
+                var row = (byte*)data.Scan0 + y * data.Stride;
+                for (var x = 0; x < bitmap.Width; x++)
+                    row[x * 4 + 3] = alpha;
+            }
+        }
+        finally
+        {
+            bitmap.UnlockBits(data);
+        }
+    }
+
+    private static void CopyGlobal(IntPtr source, IntPtr destination)
+    {
+        var size = (nuint)GlobalSize(source);
+        var targetSize = (nuint)GlobalSize(destination);
+        var sourcePointer = GlobalLock(source);
+        var targetPointer = GlobalLock(destination);
+        try
+        {
+            if (sourcePointer == IntPtr.Zero || targetPointer == IntPtr.Zero || targetSize < size)
+                throw new COMException("The drag medium is too small.", EventTyMed);
+
+            Buffer.MemoryCopy((void*)sourcePointer, (void*)targetPointer, (long)targetSize, (long)size);
+        }
+        finally
+        {
+            if (sourcePointer != IntPtr.Zero)
+                GlobalUnlock(source);
+            if (targetPointer != IntPtr.Zero)
+                GlobalUnlock(destination);
+        }
+    }
+
+    private static STGMEDIUM CloneMedium(STGMEDIUM source)
+    {
+        if (source.tymed == TYMED.TYMED_HGLOBAL)
+        {
+            var size = (nuint)GlobalSize(source.unionmember);
+            var handle = GlobalAlloc(GmemMoveable, Math.Max(size, 1));
+            if (handle == IntPtr.Zero)
+                throw new OutOfMemoryException("Could not copy the drag data.");
+
+            var sourcePointer = GlobalLock(source.unionmember);
+            var targetPointer = GlobalLock(handle);
+            try
+            {
+                if (sourcePointer != IntPtr.Zero && targetPointer != IntPtr.Zero && size > 0)
+                    Buffer.MemoryCopy((void*)sourcePointer, (void*)targetPointer, (long)size, (long)size);
+            }
+            finally
+            {
+                if (sourcePointer != IntPtr.Zero)
+                    GlobalUnlock(source.unionmember);
+                if (targetPointer != IntPtr.Zero)
+                    GlobalUnlock(handle);
+            }
+
+            return new STGMEDIUM
+            {
+                tymed = TYMED.TYMED_HGLOBAL,
+                unionmember = handle,
+                pUnkForRelease = null
+            };
+        }
+
+        if (source.tymed is TYMED.TYMED_ISTREAM or TYMED.TYMED_ISTORAGE
+            && source.unionmember != IntPtr.Zero)
+        {
+            Marshal.AddRef(source.unionmember);
+            return new STGMEDIUM
+            {
+                tymed = source.tymed,
+                unionmember = source.unionmember,
+                pUnkForRelease = null
+            };
+        }
+
+        throw new COMException("The drag medium is not supported.", EventTyMed);
     }
 
     private static IntPtr AllocateGlobal(ReadOnlySpan<byte> bytes)
@@ -225,13 +440,19 @@ internal static unsafe partial class WindowsFileDrag
     {
         private readonly string[] _paths = paths;
         private readonly bool _move = move;
+        private readonly object _gate = new();
+        private readonly Dictionary<FormatKey, StoredFormat> _formats = [];
 
         public void GetData(ref FORMATETC format, out STGMEDIUM medium)
         {
-            if (QueryFormat(ref format) != SOk)
+            if (TryCloneStored(ref format, out medium))
+                return;
+
+            var status = QueryFormat(ref format);
+            if (status != SOk)
             {
                 medium = default;
-                throw new COMException("The requested drag format is not available.", EventFormatEtc);
+                throw new COMException("The requested drag format is not available.", status);
             }
 
             var handle = DataFor(format.cfFormat, _paths, _move);
@@ -251,6 +472,24 @@ internal static unsafe partial class WindowsFileDrag
 
         public void GetDataHere(ref FORMATETC format, ref STGMEDIUM medium)
         {
+            if (TryCloneStored(ref format, out var stored))
+            {
+                try
+                {
+                    if (stored.tymed != TYMED.TYMED_HGLOBAL
+                        || medium.tymed != TYMED.TYMED_HGLOBAL
+                        || medium.unionmember == IntPtr.Zero)
+                        throw new COMException("The requested drag format is not available.", EventTyMed);
+
+                    CopyGlobal(stored.unionmember, medium.unionmember);
+                    return;
+                }
+                finally
+                {
+                    ReleaseStgMedium(ref stored);
+                }
+            }
+
             if (QueryFormat(ref format) != SOk || medium.tymed != TYMED.TYMED_HGLOBAL
                 || medium.unionmember == IntPtr.Zero)
             {
@@ -263,25 +502,7 @@ internal static unsafe partial class WindowsFileDrag
 
             try
             {
-                var size = (nuint)GlobalSize(source);
-                var targetSize = (nuint)GlobalSize(medium.unionmember);
-                var sourcePointer = GlobalLock(source);
-                var targetPointer = GlobalLock(medium.unionmember);
-
-                try
-                {
-                    if (sourcePointer == IntPtr.Zero || targetPointer == IntPtr.Zero || targetSize < size)
-                        throw new COMException("The drag medium is too small.", EventTyMed);
-
-                    Buffer.MemoryCopy((void*)sourcePointer, (void*)targetPointer, (long)targetSize, (long)size);
-                }
-                finally
-                {
-                    if (sourcePointer != IntPtr.Zero)
-                        GlobalUnlock(source);
-                    if (targetPointer != IntPtr.Zero)
-                        GlobalUnlock(medium.unionmember);
-                }
+                CopyGlobal(source, medium.unionmember);
             }
             finally
             {
@@ -289,7 +510,17 @@ internal static unsafe partial class WindowsFileDrag
             }
         }
 
-        public int QueryGetData(ref FORMATETC format) => QueryFormat(ref format);
+        public int QueryGetData(ref FORMATETC format)
+        {
+            lock (_gate)
+            {
+                if (_formats.TryGetValue(KeyOf(ref format), out var stored)
+                    && (stored.Format.tymed & format.tymed) != 0)
+                    return SOk;
+            }
+
+            return QueryFormat(ref format);
+        }
 
         public int GetCanonicalFormatEtc(ref FORMATETC formatIn, out FORMATETC formatOut)
         {
@@ -298,21 +529,63 @@ internal static unsafe partial class WindowsFileDrag
             return DataSameFormatEtc;
         }
 
-        public void SetData(ref FORMATETC formatIn, ref STGMEDIUM medium, bool release) =>
-            throw new COMException("Drag data is read-only.", EventFormatEtc);
+        public void SetData(ref FORMATETC formatIn, ref STGMEDIUM medium, bool release)
+        {
+            var owned = release ? medium : CloneMedium(medium);
+            var storedFormat = formatIn;
+            storedFormat.ptd = IntPtr.Zero;
+            storedFormat.tymed = medium.tymed;
+
+            lock (_gate)
+            {
+                if (_formats.TryGetValue(KeyOf(ref storedFormat), out var previous))
+                {
+                    var old = previous.Medium;
+                    ReleaseStgMedium(ref old);
+                }
+
+                _formats[KeyOf(ref storedFormat)] = new StoredFormat(storedFormat, owned);
+            }
+        }
 
         public IEnumFORMATETC EnumFormatEtc(DATADIR direction)
         {
             if (direction != DATADIR.DATADIR_GET)
                 throw new COMException("Only drag data can be enumerated.", EventFormatEtc);
 
-            return new FormatEnumerator([
+            var formats = new List<FORMATETC>
+            {
                 Format(CfHDrop),
                 Format(CfUnicodeText),
                 Format(PreferredDropEffect),
                 Format(UriListFormat),
                 Format(YafmPathsFormat)
-            ]);
+            };
+
+            lock (_gate)
+            {
+                foreach (var stored in _formats.Values)
+                {
+                    if (!formats.Any(format => format.cfFormat == stored.Format.cfFormat))
+                        formats.Add(stored.Format);
+                }
+            }
+
+            return new FormatEnumerator([.. formats]);
+        }
+
+        public void ReleaseFormats()
+        {
+            lock (_gate)
+            {
+                foreach (var stored in _formats.Values)
+                {
+                    var medium = stored.Medium;
+                    ReleaseStgMedium(ref medium);
+                }
+
+                _formats.Clear();
+            }
         }
 
         public int DAdvise(ref FORMATETC formatetc, ADVF advf, IAdviseSink adviseSink, out int connection)
@@ -330,6 +603,25 @@ internal static unsafe partial class WindowsFileDrag
             return EventAdvise;
         }
 
+        private bool TryCloneStored(ref FORMATETC format, out STGMEDIUM medium)
+        {
+            lock (_gate)
+            {
+                if (_formats.TryGetValue(KeyOf(ref format), out var stored)
+                    && (stored.Format.tymed & format.tymed) != 0)
+                {
+                    medium = CloneMedium(stored.Medium);
+                    return true;
+                }
+            }
+
+            medium = default;
+            return false;
+        }
+
+        private static FormatKey KeyOf(ref FORMATETC format) =>
+            new(format.cfFormat, format.dwAspect, format.lindex);
+
         private static FORMATETC Format(short format) => new()
         {
             cfFormat = format,
@@ -338,6 +630,14 @@ internal static unsafe partial class WindowsFileDrag
             lindex = -1,
             tymed = TYMED.TYMED_HGLOBAL
         };
+
+        private readonly record struct FormatKey(short Format, DVASPECT Aspect, int Index);
+
+        private sealed class StoredFormat(FORMATETC format, STGMEDIUM medium)
+        {
+            public FORMATETC Format { get; } = format;
+            public STGMEDIUM Medium { get; } = medium;
+        }
     }
 
     [ComVisible(true)]
@@ -404,6 +704,40 @@ internal static unsafe partial class WindowsFileDrag
         int GiveFeedback(int dwEffect);
     }
 
+    [ComImport]
+    [Guid("DE5BF786-477A-11D2-839D-00C04FD918D0")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IDragSourceHelper
+    {
+        [PreserveSig]
+        int InitializeFromBitmap(
+            ref ShDragImage dragImage,
+            [MarshalAs(UnmanagedType.Interface)] IDataObject dataObject);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint
+    {
+        public int X;
+        public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeSize
+    {
+        public int Width;
+        public int Height;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ShDragImage
+    {
+        public NativeSize Size;
+        public NativePoint Offset;
+        public IntPtr Bitmap;
+        public uint ColorKey;
+    }
+
     [DllImport("ole32.dll")]
     private static extern int OleInitialize(IntPtr reserved);
 
@@ -417,8 +751,33 @@ internal static unsafe partial class WindowsFileDrag
         int okEffects,
         out int effect);
 
+    [DllImport("ole32.dll")]
+    private static extern int CoCreateInstance(
+        ref Guid rclsid,
+        IntPtr punkOuter,
+        uint context,
+        ref Guid riid,
+        [MarshalAs(UnmanagedType.Interface)] out IDragSourceHelper helper);
+
+    [DllImport("ole32.dll")]
+    private static extern void ReleaseStgMedium(ref STGMEDIUM medium);
+
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern uint RegisterClipboardFormatW(string format);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetCursorPos(out NativePoint point);
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int index);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForSystem();
+
+    [DllImport("gdi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeleteObject(IntPtr resource);
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     private static partial IntPtr GlobalAlloc(uint flags, nuint bytes);

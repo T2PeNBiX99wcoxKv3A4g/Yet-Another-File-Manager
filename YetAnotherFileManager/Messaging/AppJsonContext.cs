@@ -344,4 +344,5 @@ namespace YetAnotherFileManager.Messaging;
 [JsonSerializable(typeof(TrayResizeRequest))]
 [JsonSerializable(typeof(TrayWindowPosition))]
 [JsonSerializable(typeof(NativeDragRequest))]
+[JsonSerializable(typeof(NativeDragImage))]
 internal sealed partial class AppJsonContext : JsonSerializerContext;

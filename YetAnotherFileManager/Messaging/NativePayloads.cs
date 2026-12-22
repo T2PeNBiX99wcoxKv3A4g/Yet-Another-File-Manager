@@ -1068,8 +1068,14 @@ internal sealed record TrayActionPayload(
 /// <summary>Payload for <c>tray.resize</c>: the content height the tray panel needs.</summary>
 internal sealed record TrayResizeRequest(int Height);
 
+/// <summary>Screen-space snapshot of the dragged row, so the shell drag preview matches it.</summary>
+internal sealed record NativeDragImage(int Width, int Height, int OffsetX, int OffsetY);
+
 /// <summary>Payload for <c>fs.drag.start</c>: files handed to the system's native drag.</summary>
-internal sealed record NativeDragRequest(IReadOnlyList<string>? Paths = null, bool Move = true);
+internal sealed record NativeDragRequest(
+    IReadOnlyList<string>? Paths = null,
+    bool Move = true,
+    NativeDragImage? DragImage = null);
 
 /// <summary>Where the user left the floating tray window, stored in the UI state.</summary>
 internal sealed record TrayWindowPosition(int X, int Y);
