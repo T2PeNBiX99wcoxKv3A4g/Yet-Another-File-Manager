@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.99.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.98.2..v0.99.0) - 2026-12-22
+
+### ⛰️  Features
+
+- *(drag)* Show native drag preview on Windows - ([2628d38](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/2628d38c4d7cdbf8aad10ed1c5952cc02a821b8a))
+- *(drag)* Support native Windows file drags - ([2295940](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/229594095e817ab77be17546b09f18506f516100))
+
+### 🐛 Bug Fixes
+
+- *(drag)* Align preview with row and preserve colors - ([defd900](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/defd9003b326a38996a1105232380bc1e1e7ad2e))
+- *(tray)* Repair Linux file drags and reconcile tray visibility - ([ff419b1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/ff419b16f33f23e875f624bf69efa0068c287fe0))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([5a567e9](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/5a567e948b26d95d5b013d51d878ce32c030d2af))
+
+
 ## [0.98.2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.98.1..v0.98.2) - 2026-12-21
 
 ### 🐛 Bug Fixes
