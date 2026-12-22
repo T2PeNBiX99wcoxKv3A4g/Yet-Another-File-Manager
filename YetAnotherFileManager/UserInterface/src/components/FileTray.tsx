@@ -1,4 +1,4 @@
-import {type DragEvent, useEffect, useMemo, useRef, useState} from "react";
+import {useEffect, useMemo, useRef, useState} from "react";
 import styled from "styled-components";
 import {PathIcon} from "./PathIcon";
 import {CheckIcon, CrossIcon, PackageIcon} from "./Icons";
@@ -36,12 +36,44 @@ interface FileTrayProps {
 
 const DragType = "application/x-yafm-paths";
 
-/** The drag types the app can turn into paths: its own rows, and files dragged in from elsewhere. */
-const PathDragTypes = [DragType, "text/uri-list"];
+/** The drag types the app can turn into paths: its own rows, files dragged in from elsewhere, and plain text paths. */
+const PathDragTypes = [DragType, "text/uri-list", "text/plain", "files"];
 
 /** Whether a drag carries paths the tray or a folder can accept. */
 export function isPathDrag(transfer: DataTransfer | null): boolean {
-    return transfer?.types.some((type) => PathDragTypes.includes(type.toLowerCase())) ?? false;
+    if (!transfer) return false;
+    if ((transfer.files?.length ?? 0) > 0) return true;
+
+    return transfer.types?.some((type) => PathDragTypes.includes(type.toLowerCase())) ?? false;
+}
+
+function htmlDragPaths(html: string): string[] {
+    if (!html)
+        return [];
+
+    const paths: string[] = [];
+
+    for (const match of html.matchAll(/href\s*=\s*(["'])(.*?)\1/gi)) {
+        const path = uriToPath(decodeHtmlEntities(match[2]));
+        if (path !== null && !paths.includes(path))
+            paths.push(path);
+    }
+
+    return paths;
+}
+
+function decodeHtmlEntities(value: string): string {
+    return value.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (entity, code: string) => {
+        const lower = code.toLowerCase();
+        if (lower === "amp") return "&";
+        if (lower === "lt") return "<";
+        if (lower === "gt") return ">";
+        if (lower === "quot") return "\"";
+        if (lower === "apos") return "'";
+        if (lower.startsWith("#x")) return String.fromCodePoint(Number.parseInt(lower.slice(2), 16));
+        if (lower.startsWith("#")) return String.fromCodePoint(Number.parseInt(lower.slice(1), 10));
+        return entity;
+    });
 }
 
 /** Reads the paths another part of the app put on a drag, or the plain-text fallback. */
@@ -78,6 +110,21 @@ export function readDraggedPaths(event: { dataTransfer: DataTransfer | null }): 
         if (paths.length > 0)
             return {paths, move: true};
     }
+
+    // WebKitGTK keeps only a link representation of a URI-list drag between its windows: the
+    // list itself comes back empty and the file URIs sit in anchor hrefs of text/html.
+    const links = htmlDragPaths(transfer.getData("text/html"));
+    if (links.length > 0)
+        return {paths: links, move: true};
+
+    // Desktop files exposed as FileList items (some WebKit builds carry the real path there).
+    const files = [...(transfer.files ?? [])];
+    const filePaths = files
+        .map((file) => (file as File & {path?: unknown}).path)
+        .filter((path): path is string => typeof path === "string" && path.length > 0);
+
+    if (filePaths.length > 0)
+        return {paths: filePaths, move: true};
 
     return {
         paths: transfer.getData("text/plain")
@@ -130,12 +177,16 @@ export function fileUri(path: string): string {
 export function writeDraggedPaths(event: { dataTransfer: DataTransfer }, paths: string[], move = true) {
     event.dataTransfer.setData(DragType, JSON.stringify({paths, move}));
     event.dataTransfer.setData("text/plain", paths.join("\r\n"));
-    // Desktop applications read a drag as a list of URIs; a browser only turns them into files when
-    // the platform hands it real ones, but the list is what everything else expects to find.
-    event.dataTransfer.setData("text/uri-list", paths.map(fileUri).join("\r\n"));
     // The target decides whether it copies or moves; a single effect here would make the tray's
     // copy drop incompatible with a row dragged for a move and the browser would refuse it.
     event.dataTransfer.effectAllowed = "copyMove";
+
+    // Desktop applications read a drag as a list of URIs; a browser only turns them into files when
+    // the platform hands it real ones, but the list is what everything else expects to find.
+    // Keep it last: WebKitGTK turns a drag carrying a URI list into a link drag on its other
+    // windows and can drop the custom and plain-text payloads, which is why the reader below
+    // also recovers file links from its HTML view of the drag.
+    event.dataTransfer.setData("text/uri-list", paths.map(fileUri).join("\r\n"));
 }
 
 /**
@@ -170,20 +221,17 @@ export function FileTray({
     );
     const panelRef = useRef<HTMLDivElement | null>(null);
 
-    // The panel can appear during a drag; hit-testing then misses it. A window listener over the
-    // same rectangle keeps the tray a reliable drop target.
+    // The tray window is one drop surface. Preventing the browser default on every drag keeps
+    // WebKitGTK from navigating the tray page to a dropped file or text; the paths are parsed
+    // here and forwarded to the main window, which owns the tray's state.
     useEffect(() => {
-        const inside = (x: number, y: number) => {
-            const rect = panelRef.current?.getBoundingClientRect();
-            return rect !== undefined && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
-        };
         const over = (event: globalThis.DragEvent) => {
             const transfer = event.dataTransfer;
-            if (!transfer || !isPathDrag(transfer) || !inside(event.clientX, event.clientY))
+            if (!transfer)
                 return;
 
             event.preventDefault();
-            transfer.dropEffect = "copy";
+            transfer.dropEffect = isPathDrag(transfer) ? "copy" : "none";
 
             if (!dragActiveSent.current) {
                 dragActiveSent.current = true;
@@ -195,19 +243,22 @@ export function FileTray({
         };
         const drop = (event: globalThis.DragEvent) => {
             resetDrag();
-            if (event.defaultPrevented || !inside(event.clientX, event.clientY)) return;
-
-            const {paths} = readDraggedPaths(event);
-            if (paths.length === 0) return;
+            const transfer = event.dataTransfer;
+            if (!transfer)
+                return;
 
             event.preventDefault();
-            onAdd(paths);
+            const {paths} = readDraggedPaths(event);
+            if (paths.length > 0)
+                onAdd(paths);
         };
 
+        window.addEventListener("dragenter", over, true);
         window.addEventListener("dragover", over, true);
         window.addEventListener("drop", drop, true);
         window.addEventListener("dragend", resetDrag, true);
         return () => {
+            window.removeEventListener("dragenter", over, true);
             window.removeEventListener("dragover", over, true);
             window.removeEventListener("drop", drop, true);
             window.removeEventListener("dragend", resetDrag, true);
@@ -319,28 +370,8 @@ export function FileTray({
         );
     };
 
-    const acceptDrag = (event: DragEvent<HTMLDivElement>) => {
-        if (!isPathDrag(event.dataTransfer))
-            return;
-
-        event.preventDefault();
-        event.dataTransfer.dropEffect = "copy";
-    };
-
     return (
-        <Panel
-            data-tray="true"
-            ref={panelRef}
-            onDragEnter={acceptDrag}
-            onDragOver={acceptDrag}
-            onDrop={(event) => {
-                const {paths} = readDraggedPaths(event);
-                if (paths.length > 0) {
-                    event.preventDefault();
-                    onAdd(paths);
-                }
-            }}
-        >
+        <Panel data-tray="true" ref={panelRef}>
             <Head onMouseDown={drag.onMouseDown}>
                 <Title>
                     <PackageIcon size={12}/>
@@ -422,6 +453,7 @@ const Panel = styled.div`
     ${popInStyle}
     overflow: hidden;
     user-select: none;
+    -webkit-user-select: none;
 `;
 
 const Head = styled.div`

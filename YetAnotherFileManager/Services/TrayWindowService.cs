@@ -66,6 +66,16 @@ internal partial class TrayWindowService
         return context.Reply("tray.sync.result", new OkPayload());
     }
 
+    [NativeMessage("tray.visible")]
+    private NativeResponse? Visible(NativeContext context)
+    {
+        bool visible;
+        lock (_gate)
+            visible = _visible && !_suspended;
+
+        return context.Reply("tray.visible.result", new OkPayload(visible));
+    }
+
     [NativeMessage("tray.ready")]
     private NativeResponse? Ready(NativeContext context)
     {

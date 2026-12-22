@@ -87,7 +87,7 @@ import {ContextMenu, type ContextMenuItem} from "./components/ContextMenu";
 import {folderName, LocationGlyph} from "./components/LocationGlyph";
 import {type PreviewInfo, PreviewPane} from "./components/PreviewPane";
 import {isPathDrag, type TrayItem} from "./components/FileTray";
-import {syncTrayWindow, type TrayAction} from "./api/tray";
+import {getTrayVisible, syncTrayWindow, traySyncIdle, type TrayAction} from "./api/tray";
 import {type ArchiveExtractOptions, FileMenu} from "./components/FileMenu";
 import {CompressDialog} from "./components/CompressDialog";
 import {ExtractDialog} from "./components/ExtractDialog";
@@ -970,6 +970,25 @@ export default function App() {
             currentDirectory: kind === "files" ? location : "",
         }).catch(() => undefined);
     }, [trayVisible, trayItems, clipboardItems, clipboardMove, kind, location]);
+    // The host owns whether the floating tray is actually on screen. Reconciling when the main
+    // window gains focus recovers the button state even if a close notification was missed.
+    useEffect(() => {
+        if (!Native.available)
+            return;
+
+        const reconcile = () => {
+            void (async () => {
+                await traySyncIdle();
+                const visible = await getTrayVisible();
+                if (visible !== null)
+                    setTrayVisible(visible);
+            })();
+        };
+
+        window.addEventListener("focus", reconcile);
+        return () => window.removeEventListener("focus", reconcile);
+    }, []);
+
     const activeFolder = folderOf(active);
     const activeParent = kind === "files" ? active.listing?.parent ?? parentLocation(activeFolder) : null;
     const secondary = active.splitWith
@@ -3240,6 +3259,29 @@ export default function App() {
             document.removeEventListener("dragleave", onDragLeave);
         };
     }, [showTray, settings?.trayAutoShow]);
+
+    // Dropping a file or path outside an explicit drop target must never navigate the page to it.
+    // WebKitGTK otherwise replaces the interface with the dropped file's contents or a directory
+    // listing; the file list, title tabs and tray handle the paths themselves.
+    useEffect(() => {
+        const blockPageDrop = (event: globalThis.DragEvent) => {
+            const transfer = event.dataTransfer;
+            if (!transfer)
+                return;
+
+            if (event.type === "drop" || isPathDrag(transfer))
+                event.preventDefault();
+        };
+
+        window.addEventListener("dragenter", blockPageDrop);
+        window.addEventListener("dragover", blockPageDrop);
+        window.addEventListener("drop", blockPageDrop);
+        return () => {
+            window.removeEventListener("dragenter", blockPageDrop);
+            window.removeEventListener("dragover", blockPageDrop);
+            window.removeEventListener("drop", blockPageDrop);
+        };
+    }, []);
 
     /** Drops tray entries that were moved away by a paste, so a cut does not leave stale rows. */
     const pruneTray = useCallback(async () => {

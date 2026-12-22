@@ -37,6 +37,12 @@ async function drain(type: string): Promise<void> {
     try {
         const since = cursors.get(type) ?? 0;
         const page = await Native.request<PingPage>("app.ping.pending", {type, since});
+
+        // The only listener was removed while the request was in flight. Leave the cursor where
+        // it was so a listener added next still receives these payloads from the host journal.
+        if ((listeners.get(type)?.size ?? 0) === 0)
+            return;
+
         cursors.set(type, page.version ?? since);
 
         for (const item of page.items ?? []) {

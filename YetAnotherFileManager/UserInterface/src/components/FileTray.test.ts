@@ -16,7 +16,7 @@ vi.mock("@t2penbix99wcoxkv3a4g/photino-net-utils", () => ({
     LocalizationProvider: ({children}: { children?: unknown }) => children,
 }));
 
-import {fileUri, readDraggedPaths, uriToPath} from "./FileTray";
+import {fileUri, isPathDrag, readDraggedPaths, uriToPath} from "./FileTray";
 
 describe("drag path URIs", () => {
     it("encodes Linux paths with three slashes", () => {
@@ -47,6 +47,46 @@ describe("drag path URIs", () => {
 
         expect(readDraggedPaths({dataTransfer: transfer})).toEqual({
             paths: ["/home/me/a b.txt", "/home/me/c#d.txt"],
+            move: true,
+        });
+    });
+
+    it("recovers Linux file links from the HTML view of a WebKitGTK drag", () => {
+        const transfer = {
+            types: ["text/uri-list", "text/html"],
+            getData: (type: string) => type === "text/html"
+                ? '<meta charset="utf-8"><a href="file:///tmp/a%20b.txt">file:///tmp/a%20b.txt</a><br><a href="file:///tmp/c&amp;d.txt">file:///tmp/c&amp;d.txt</a>'
+                : "",
+        } as unknown as DataTransfer;
+
+        expect(readDraggedPaths({dataTransfer: transfer})).toEqual({
+            paths: ["/tmp/a b.txt", "/tmp/c&d.txt"],
+            move: true,
+        });
+    });
+
+    it("accepts plain-text and OS file drags as path drags", () => {
+        const plain = {
+            types: ["text/plain"],
+            files: [],
+            getData: (type: string) => type === "text/plain" ? "/home/me/a.txt\r\n/home/me/b.txt" : "",
+        } as unknown as DataTransfer;
+
+        expect(isPathDrag(plain)).toBe(true);
+        expect(readDraggedPaths({dataTransfer: plain})).toEqual({
+            paths: ["/home/me/a.txt", "/home/me/b.txt"],
+            move: true,
+        });
+
+        const files = {
+            types: ["Files"],
+            files: [{path: "/home/me/from-os.txt"}],
+            getData: () => "",
+        } as unknown as DataTransfer;
+
+        expect(isPathDrag(files)).toBe(true);
+        expect(readDraggedPaths({dataTransfer: files})).toEqual({
+            paths: ["/home/me/from-os.txt"],
             move: true,
         });
     });

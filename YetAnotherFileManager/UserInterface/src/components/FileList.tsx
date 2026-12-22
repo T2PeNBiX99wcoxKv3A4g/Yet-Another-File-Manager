@@ -392,6 +392,19 @@ interface ListWindowState {
     path: string;
 }
 
+/** The folder or file row under a drag. Cross-window drags can target the container itself. */
+function rowUnderPointer(event: ReactDragEvent<HTMLDivElement>): HTMLElement | null {
+    const direct = event.target instanceof Element
+        ? event.target.closest<HTMLElement>("[data-path]")
+        : null;
+    if (direct)
+        return direct;
+
+    return typeof document.elementFromPoint === "function"
+        ? document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-path]") ?? null
+        : null;
+}
+
 export function FileList({
                              listing,
                              loading,
@@ -1894,7 +1907,9 @@ export function FileList({
     }, [busyPaths]);
 
     // Drag and drop is delegated to the listing container: every row and tile carries its path, so
-    // the same three handlers work for the list, the grid and the empty background.
+    // the same three handlers work for the list, the grid and the empty background. A drag coming
+    // from another window can reach the container without a row as its target, so hit-testing the
+    // pointer finds the folder under it as a fallback.
     const dropTarget = useRef<string | null>(null);
 
     const startListDrag = useCallback((event: ReactDragEvent<HTMLDivElement>) => {
@@ -1919,7 +1934,7 @@ export function FileList({
 
         event.preventDefault();
 
-        const element = (event.target as HTMLElement | null)?.closest<HTMLElement>("[data-path]");
+        const element = rowUnderPointer(event);
         dropTarget.current = element?.dataset.directory === "true"
             ? element.dataset.path ?? currentDirectory
             : currentDirectory;
@@ -1931,7 +1946,9 @@ export function FileList({
         if (readOnly) return;
 
         const {paths, move} = readDraggedPaths(event);
-        const target = dropTarget.current ?? currentDirectory;
+        const element = dropTarget.current === null ? rowUnderPointer(event) : null;
+        const target = dropTarget.current
+            ?? (element?.dataset.directory === "true" ? element.dataset.path ?? currentDirectory : currentDirectory);
         dropTarget.current = null;
 
         if (paths.length === 0 || !onTransfer) return;
