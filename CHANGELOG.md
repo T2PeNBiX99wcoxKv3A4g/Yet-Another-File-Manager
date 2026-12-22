@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.99.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.99.0..v0.99.1) - 2026-12-22
+
+### ⚙️ Miscellaneous Tasks
+
+- *(ci)* Remove unused local changelog action - ([819ad60](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/819ad603bc6199adedcd72d92aa8327ca0500e98))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([88ace96](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/88ace9612d93a14dad5f628bf54f123258583f65))
+
+
 ## [0.99.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.98.2..v0.99.0) - 2026-12-22
 
 ### ⛰️  Features
