@@ -220,13 +220,15 @@ export function startPathDrag(
     event.preventDefault();
 
     const rect = source?.getBoundingClientRect();
-    const scale = Math.max(1, window.devicePixelRatio || 1);
     const dragImage = rect && rect.width > 0 && rect.height > 0
         ? {
-            width: Math.max(1, Math.round(rect.width * scale)),
-            height: Math.max(1, Math.round(rect.height * scale)),
-            offsetX: Math.max(0, Math.round(((event.clientX ?? rect.left) - rect.left) * scale)),
-            offsetY: Math.max(0, Math.round(((event.clientY ?? rect.top) - rect.top) * scale)),
+            left: rect.left,
+            top: rect.top,
+            width: rect.width,
+            height: rect.height,
+            offsetX: (event.clientX ?? rect.left + rect.width / 2) - rect.left,
+            offsetY: (event.clientY ?? rect.top + rect.height / 2) - rect.top,
+            scale: window.devicePixelRatio || 1,
         }
         : undefined;
 

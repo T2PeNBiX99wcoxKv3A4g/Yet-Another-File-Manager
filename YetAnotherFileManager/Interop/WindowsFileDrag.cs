@@ -1,6 +1,4 @@
 using System.Diagnostics.CodeAnalysis;
-using System.Drawing;
-using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Runtime.Versioning;
@@ -43,7 +41,8 @@ internal static unsafe partial class WindowsFileDrag
     private const int SystemMetricCVirtualScreen = 78;
     private const int SystemMetricCVirtualScreenHeight = 79;
     private const uint MagentaColorKey = 0x00FF00FF;
-    private const byte DragImageOpacity = 150;
+    private const byte DragImageOpacity = 170;
+    private const uint CaptureRop = 0x40CC0020;
 
     private static readonly short PreferredDropEffect = (short)RegisterClipboardFormatW("Preferred DropEffect");
     private static readonly short UriListFormat = (short)RegisterClipboardFormatW("text/uri-list");
@@ -52,7 +51,7 @@ internal static unsafe partial class WindowsFileDrag
     private static readonly Guid DragSourceHelperIid = new("DE5BF786-477A-11D2-839D-00C04FD918D0");
 
     public static Task<bool> StartAsync(IReadOnlyList<string> paths, bool move,
-        NativeDragImage? dragImage = null)
+        NativeDragImage? dragImage = null, IntPtr sourceWindow = default)
     {
         if (!OperatingSystem.IsWindows() || paths.Count == 0
             || WindowManager.Instance.MainWindow is not { IsInitialized: true })
@@ -75,7 +74,7 @@ internal static unsafe partial class WindowsFileDrag
         {
             try
             {
-                completion.TrySetResult(Run(files, move, dragImage));
+                completion.TrySetResult(Run(files, move, dragImage, sourceWindow));
             }
             catch (Exception ex)
             {
@@ -95,7 +94,7 @@ internal static unsafe partial class WindowsFileDrag
     [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(IEnumFORMATETC))]
     [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(IDropSource))]
     [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(IDragSourceHelper))]
-    private static bool Run(string[] paths, bool move, NativeDragImage? dragImage)
+    private static bool Run(string[] paths, bool move, NativeDragImage? dragImage, IntPtr sourceWindow)
     {
         var initialized = OleInitialize(IntPtr.Zero);
         if (initialized < 0)
@@ -109,7 +108,7 @@ internal static unsafe partial class WindowsFileDrag
             var data = new FileDataObject(paths, move);
             try
             {
-                AttachDragImage(data, dragImage);
+                AttachDragImage(data, dragImage, sourceWindow);
                 var source = new FileDropSource();
                 var effect = DoDragDrop(data, source, DropEffectCopy | DropEffectMove, out var result);
                 if (effect < 0)
@@ -139,21 +138,18 @@ internal static unsafe partial class WindowsFileDrag
 
     /// <summary>
     ///     Gives the drag the same visual feedback as Explorer: a translucent snapshot of the row
-    ///     under the cursor that follows the pointer while dragging. Capturing the screen keeps the
-    ///     preview identical for the file list and the floating tray without needing window handles.
+    ///     that follows the pointer while dragging. The row bounds come from the DOM so the preview
+    ///     is exact even if the pointer moved before the native drag started.
     /// </summary>
     [UnconditionalSuppressMessage("Trimming", "IL2050",
         Justification = "The shell helper interface is preserved for the drag image.")]
     [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(IDragSourceHelper))]
-    private static void AttachDragImage(FileDataObject data, NativeDragImage? dragImage)
+    private static void AttachDragImage(FileDataObject data, NativeDragImage? dragImage, IntPtr sourceWindow)
     {
         var bitmapHandle = IntPtr.Zero;
         var handedOff = false;
         try
         {
-            if (!GetCursorPos(out var cursor))
-                return;
-
             var virtualLeft = GetSystemMetrics(SystemMetricXVirtualScreen);
             var virtualTop = GetSystemMetrics(SystemMetricYVirtualScreen);
             var virtualWidth = GetSystemMetrics(SystemMetricCVirtualScreen);
@@ -161,39 +157,71 @@ internal static unsafe partial class WindowsFileDrag
             if (virtualWidth <= 0 || virtualHeight <= 0)
                 return;
 
+            int left;
+            int top;
             int width;
             int height;
             int offsetX;
             int offsetY;
-            if (dragImage is { Width: > 0, Height: > 0 } preview)
+            var origin = default(NativePoint);
+            if (dragImage is { Width: > 0, Height: > 0 } preview
+                && sourceWindow != IntPtr.Zero
+                && ClientToScreen(sourceWindow, ref origin))
             {
-                width = Math.Min(virtualWidth, preview.Width);
-                height = Math.Min(virtualHeight, preview.Height);
-                offsetX = Math.Clamp(preview.OffsetX, 0, width);
-                offsetY = Math.Clamp(preview.OffsetY, 0, height);
+                var scale = preview.Scale > 0
+                    ? preview.Scale
+                    : Math.Max(1.0, GetDpiForWindow(sourceWindow) / 96.0);
+                left = origin.X + (int)Math.Round(preview.Left * scale);
+                top = origin.Y + (int)Math.Round(preview.Top * scale);
+                width = Math.Max(1, (int)Math.Round(preview.Width * scale));
+                height = Math.Max(1, (int)Math.Round(preview.Height * scale));
+                offsetX = (int)Math.Round(preview.OffsetX * scale);
+                offsetY = (int)Math.Round(preview.OffsetY * scale);
+
+                if (left < virtualLeft)
+                {
+                    var clip = virtualLeft - left;
+                    left = virtualLeft;
+                    width -= clip;
+                    offsetX -= clip;
+                }
+
+                if (top < virtualTop)
+                {
+                    var clip = virtualTop - top;
+                    top = virtualTop;
+                    height -= clip;
+                    offsetY -= clip;
+                }
+
+                width = Math.Min(width, virtualLeft + virtualWidth - left);
+                height = Math.Min(height, virtualTop + virtualHeight - top);
+                if (width <= 0 || height <= 0)
+                    return;
+
+                offsetX = Math.Clamp(offsetX, 0, width);
+                offsetY = Math.Clamp(offsetY, 0, height);
             }
             else
             {
-                var dpi = GetDpiForSystem();
+                if (!GetCursorPos(out var cursor))
+                    return;
+
+                var dpi = sourceWindow != IntPtr.Zero
+                    ? GetDpiForWindow(sourceWindow)
+                    : GetDpiForSystem();
                 var scale = Math.Max(1.0, (dpi > 0 ? dpi : 96) / 96.0);
                 width = Math.Min(virtualWidth, Math.Max(1, (int)Math.Round(280 * scale)));
                 height = Math.Min(virtualHeight, Math.Max(1, (int)Math.Round(36 * scale)));
                 offsetX = (int)Math.Round(20 * scale);
                 offsetY = (int)Math.Round(18 * scale);
+                left = Math.Clamp(cursor.X - offsetX, virtualLeft, virtualLeft + virtualWidth - width);
+                top = Math.Clamp(cursor.Y - offsetY, virtualTop, virtualTop + virtualHeight - height);
             }
 
-            var left = Math.Clamp(cursor.X - offsetX, virtualLeft, virtualLeft + virtualWidth - width);
-            var top = Math.Clamp(cursor.Y - offsetY, virtualTop, virtualTop + virtualHeight - height);
-
-            using var bitmap = new Bitmap(width, height, PixelFormat.Format32bppArgb);
-            using (var graphics = Graphics.FromImage(bitmap))
-            {
-                graphics.CopyFromScreen(left, top, 0, 0, new Size(width, height),
-                    CopyPixelOperation.SourceCopy);
-            }
-
-            Fade(bitmap, DragImageOpacity);
-            bitmapHandle = bitmap.GetHbitmap();
+            bitmapHandle = CaptureHBitmap(left, top, width, height, DragImageOpacity);
+            if (bitmapHandle == IntPtr.Zero)
+                return;
 
             var classId = DragDropHelperClsid;
             var interfaceId = DragSourceHelperIid;
@@ -210,11 +238,7 @@ internal static unsafe partial class WindowsFileDrag
                 var shellImage = new ShDragImage
                 {
                     Size = new NativeSize { Width = width, Height = height },
-                    Offset = new NativePoint
-                    {
-                        X = cursor.X - left,
-                        Y = cursor.Y - top
-                    },
+                    Offset = new NativePoint { X = offsetX, Y = offsetY },
                     Bitmap = bitmapHandle,
                     ColorKey = MagentaColorKey
                 };
@@ -243,22 +267,68 @@ internal static unsafe partial class WindowsFileDrag
         }
     }
 
-    private static void Fade(Bitmap bitmap, byte alpha)
+    private static IntPtr CaptureHBitmap(int left, int top, int width, int height, byte alpha)
     {
-        var bounds = new Rectangle(0, 0, bitmap.Width, bitmap.Height);
-        var data = bitmap.LockBits(bounds, ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+        var screen = GetDC(IntPtr.Zero);
+        if (screen == IntPtr.Zero)
+            return IntPtr.Zero;
+
+        IntPtr memory = IntPtr.Zero;
+        IntPtr previous = IntPtr.Zero;
+        IntPtr handle = IntPtr.Zero;
         try
         {
-            for (var y = 0; y < bitmap.Height; y++)
+            var header = new BitmapInfoHeader
             {
-                var row = (byte*)data.Scan0 + y * data.Stride;
-                for (var x = 0; x < bitmap.Width; x++)
-                    row[x * 4 + 3] = alpha;
-            }
+                Size = (uint)Marshal.SizeOf<BitmapInfoHeader>(),
+                Width = width,
+                Height = -height,
+                Planes = 1,
+                BitCount = 32,
+                Compression = 0
+            };
+
+            handle = CreateDIBSection(screen, ref header, 0, out var bits, IntPtr.Zero, 0);
+            if (handle == IntPtr.Zero || bits == IntPtr.Zero)
+                return IntPtr.Zero;
+
+            memory = CreateCompatibleDC(screen);
+            if (memory == IntPtr.Zero)
+                return IntPtr.Zero;
+
+            var old = SelectObject(memory, handle);
+            if (old == IntPtr.Zero || old == new IntPtr(-1))
+                return IntPtr.Zero;
+
+            previous = old;
+            if (!BitBlt(memory, 0, 0, width, height, screen, left, top, CaptureRop))
+                return IntPtr.Zero;
+
+            // The shell drag helper multiplies RGB by alpha when it builds the preview, so the DIB
+            // keeps the captured straight colours and only its alpha channel carries the fade.
+            var pixels = (byte*)bits;
+            var length = width * height * 4;
+            for (var offset = 3; offset < length; offset += 4)
+                pixels[offset] = alpha;
+
+            SelectObject(memory, previous);
+            previous = IntPtr.Zero;
+            var result = handle;
+            handle = IntPtr.Zero;
+            return result;
         }
         finally
         {
-            bitmap.UnlockBits(data);
+            if (memory != IntPtr.Zero)
+            {
+                if (previous != IntPtr.Zero)
+                    SelectObject(memory, previous);
+                DeleteDC(memory);
+            }
+
+            if (handle != IntPtr.Zero)
+                DeleteObject(handle);
+            ReleaseDC(IntPtr.Zero, screen);
         }
     }
 
@@ -738,6 +808,22 @@ internal static unsafe partial class WindowsFileDrag
         public uint ColorKey;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BitmapInfoHeader
+    {
+        public uint Size;
+        public int Width;
+        public int Height;
+        public ushort Planes;
+        public ushort BitCount;
+        public uint Compression;
+        public uint SizeImage;
+        public int XPelsPerMeter;
+        public int YPelsPerMeter;
+        public uint ClrUsed;
+        public uint ClrImportant;
+    }
+
     [DllImport("ole32.dll")]
     private static extern int OleInitialize(IntPtr reserved);
 
@@ -770,10 +856,42 @@ internal static unsafe partial class WindowsFileDrag
     private static extern bool GetCursorPos(out NativePoint point);
 
     [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ClientToScreen(IntPtr window, ref NativePoint point);
+
+    [DllImport("user32.dll")]
     private static extern int GetSystemMetrics(int index);
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForSystem();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr window);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetDC(IntPtr window);
+
+    [DllImport("user32.dll")]
+    private static extern int ReleaseDC(IntPtr window, IntPtr dc);
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern IntPtr CreateDIBSection(IntPtr dc, ref BitmapInfoHeader header, uint usage,
+        out IntPtr bits, IntPtr section, uint offset);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateCompatibleDC(IntPtr dc);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
+
+    [DllImport("gdi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool BitBlt(IntPtr destination, int x, int y, int width, int height,
+        IntPtr source, int sourceX, int sourceY, uint operation);
+
+    [DllImport("gdi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeleteDC(IntPtr dc);
 
     [DllImport("gdi32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

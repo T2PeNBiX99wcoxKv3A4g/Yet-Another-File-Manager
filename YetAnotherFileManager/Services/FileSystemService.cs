@@ -276,7 +276,7 @@ internal partial class FileSystemService : INativeMessageHandler
                 var request = context.Payload<NativeDragRequest>();
                 var started = OperatingSystem.IsWindows()
                     && await WindowsFileDrag.StartAsync(request?.Paths ?? [], request?.Move ?? true,
-                        request?.DragImage);
+                        request?.DragImage, context.Window?.WindowHandle ?? IntPtr.Zero);
 
                 return context.Reply("fs.drag.start.result", new OkPayload(started));
             }

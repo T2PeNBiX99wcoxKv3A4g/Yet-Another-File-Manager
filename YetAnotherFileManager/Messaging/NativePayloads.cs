@@ -1068,8 +1068,18 @@ internal sealed record TrayActionPayload(
 /// <summary>Payload for <c>tray.resize</c>: the content height the tray panel needs.</summary>
 internal sealed record TrayResizeRequest(int Height);
 
-/// <summary>Screen-space snapshot of the dragged row, so the shell drag preview matches it.</summary>
-internal sealed record NativeDragImage(int Width, int Height, int OffsetX, int OffsetY);
+/// <summary>
+///     Snapshot bounds of the dragged row in viewport CSS pixels. The host maps them to the
+///     source window's client area so the drag preview is captured from the exact row.
+/// </summary>
+internal sealed record NativeDragImage(
+    double Left,
+    double Top,
+    double Width,
+    double Height,
+    double OffsetX,
+    double OffsetY,
+    double Scale);
 
 /// <summary>Payload for <c>fs.drag.start</c>: files handed to the system's native drag.</summary>
 internal sealed record NativeDragRequest(
