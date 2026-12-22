@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.99.2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.99.1..v0.99.2) - 2026-12-22
+
+### 🐛 Bug Fixes
+
+- Keep the file view visible after resuming from tray - ([1d2310d](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/1d2310d51b0e7de0c782a13e55d454de278b1f64))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([1b75b59](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/1b75b59433425bb0ec58569f57846dd4cac78854))
+
+
 ## [0.99.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.99.0..v0.99.1) - 2026-12-22
 
 ### ⚙️ Miscellaneous Tasks
