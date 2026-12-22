@@ -54,6 +54,7 @@ import {perfBeginFolderOpen, perfMarkFolderMeta, perfMarkFolderPage} from "./api
 import {placeOf, sortEntries} from "./sorting";
 import {resolveViewLayout} from "./ui/viewMode";
 import {onPing} from "./api/notifications";
+import {resumeActivity} from "./ui/activity";
 import {
     type AppSettings,
     configDefaults,
@@ -4122,6 +4123,11 @@ export default function App() {
         const unsubscribe = Native.on((evt) => {
             if ((evt as { type?: string }).type !== "app.resume") return;
 
+            // The host just brought a frozen or reloaded page back to show the window. Clear any
+            // stale inactive state immediately, so entry animations (the page shell above all)
+            // cannot stay paused at their first frame while the ready handshake is still pending.
+            resumeActivity();
+
             // The host holds pushes until this answers: a frozen page replies at once, a dropped
             // one after it has mounted again.
             window.setTimeout(() => Native.send({type: "app.ready"}), 200);
@@ -6337,6 +6343,12 @@ const ViewShell = styled.div`
     min-width: 0;
     min-height: 0;
     ${pageInStyle}
+
+    /* The page shell must never wait for the inactive animation gate to become visible: a paused
+       entry frame hides the whole page at opacity 0 after a stale or delayed activity update. */
+    html.app-inactive & {
+        animation-play-state: running !important;
+    }
 `;
 
 /**

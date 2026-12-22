@@ -499,7 +499,7 @@ internal partial class WindowManager
         }
 
         TrayWindowService.Instance.ResumeForMain();
-        UpdateActivity();
+        UpdateActivity(force: true);
     }
 
     /// <summary>
@@ -1248,10 +1248,10 @@ internal partial class WindowManager
             if (_minimizeSuspended)
             {
                 _minimizeSuspended = false;
-                Try.Run(() => _pageSuspension?.Shown());
+                RunOnMainWindow(() => Try.Run(() => _pageSuspension?.Shown()));
             }
 
-            UpdateActivity();
+            UpdateActivity(force: true);
             TrayWindowService.Instance.ResumeForMain();
         }
 

@@ -85,6 +85,15 @@ export function isActive(): boolean {
     return active;
 }
 
+/**
+ * The host has resumed this page to show the window; clear a stale inactive mark at once rather
+ * than waiting for the activity ping that follows the page-ready handshake.
+ */
+export function resumeActivity() {
+    hostActive = true;
+    apply(true);
+}
+
 export function subscribeActivity(listener: (active: boolean) => void): () => void {
     listeners.add(listener);
 
