@@ -79,7 +79,7 @@ import {isTextCandidate, snippetPreviewText} from "../utils/textPreview";
 import {PlaceIcon} from "./PlaceIcon";
 import {DefaultTagColor, inkFor, TagPicker} from "./TagPicker";
 import {BuiltinIcon, iconForName} from "../icons/fileTypes";
-import {isPathDrag, readDraggedPaths, writeDraggedPaths} from "./FileTray";
+import {isPathDrag, readDraggedPaths, startPathDrag} from "./FileTray";
 import {showMessage} from "../api/dialogs";
 import {downloadSharedFile, isShareLocation} from "../api/share";
 import {downloadSshFile} from "../api/ssh";
@@ -1925,7 +1925,7 @@ export function FileList({
             return;
         }
 
-        writeDraggedPaths(event, paths);
+        startPathDrag(event, paths);
     }, [busyPaths, selected]);
 
     const overListDrag = useCallback((event: ReactDragEvent<HTMLDivElement>) => {

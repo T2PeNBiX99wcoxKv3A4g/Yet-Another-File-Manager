@@ -78,6 +78,19 @@ describe("drag path URIs", () => {
             move: true,
         });
 
+        const copy = {
+            types: ["text/plain"],
+            files: [],
+            getData: (type: string) => type === "text/plain"
+                ? "C:\\a.txt\r\n#yafm:copy"
+                : "",
+        } as unknown as DataTransfer;
+
+        expect(readDraggedPaths({dataTransfer: copy})).toEqual({
+            paths: ["C:\\a.txt"],
+            move: false,
+        });
+
         const files = {
             types: ["Files"],
             files: [{path: "/home/me/from-os.txt"}],

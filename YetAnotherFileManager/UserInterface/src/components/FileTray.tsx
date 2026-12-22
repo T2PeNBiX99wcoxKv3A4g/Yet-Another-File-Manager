@@ -6,7 +6,7 @@ import {elevatedPanel} from "../ui/panel";
 import {MetaTag} from "../ui/atoms";
 import {popInStyle} from "../ui/motion";
 import {parentPath, pathSeparator} from "../utils/format";
-import {useTranslation, useWindowDrag} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
+import {Native, useTranslation, useWindowDrag} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 
 /** One entry the tray holds; it can come from an in-app copy, a cut, or the system clipboard. */
 export interface TrayItem {
@@ -35,6 +35,9 @@ interface FileTrayProps {
 }
 
 const DragType = "application/x-yafm-paths";
+
+/** Fired in the window that began a native drag once the operating system reports it finished. */
+export const PathDragEndEvent = "yafm.path-drag-end";
 
 /** The drag types the app can turn into paths: its own rows, files dragged in from elsewhere, and plain text paths. */
 const PathDragTypes = [DragType, "text/uri-list", "text/plain", "files"];
@@ -126,12 +129,13 @@ export function readDraggedPaths(event: { dataTransfer: DataTransfer | null }): 
     if (filePaths.length > 0)
         return {paths: filePaths, move: true};
 
+    const lines = transfer.getData("text/plain")
+        .split(/\r?\n/)
+        .map((path) => path.trim());
+
     return {
-        paths: transfer.getData("text/plain")
-            .split(/\r?\n/)
-            .map((path) => path.trim())
-            .filter((path) => /^[a-zA-Z]:[\\/]|^\\\\|^\//.test(path)),
-        move: true,
+        paths: lines.filter((path) => /^[a-zA-Z]:[\\/]|^\\\\|^\//.test(path)),
+        move: !lines.includes("#yafm:copy"),
     };
 }
 
@@ -187,6 +191,30 @@ export function writeDraggedPaths(event: { dataTransfer: DataTransfer }, paths: 
     // windows and can drop the custom and plain-text payloads, which is why the reader below
     // also recovers file links from its HTML view of the drag.
     event.dataTransfer.setData("text/uri-list", paths.map(fileUri).join("\r\n"));
+}
+
+/**
+ * Starts a path drag. Windows uses the native shell drag so files reach Explorer and other
+ * desktop applications (HTML5 drag data cannot carry CF_HDROP); elsewhere the browser's own drag
+ * already advertises the URI list those desktops expect.
+ */
+export function startPathDrag(
+    event: {dataTransfer: DataTransfer; preventDefault: () => void},
+    paths: string[],
+    move = true,
+) {
+    if (!UsesWindowsPaths) {
+        writeDraggedPaths(event, paths, move);
+        return;
+    }
+
+    // Still mark the event as a path drag so window-level observers (the tray auto-show guard)
+    // treat it like the in-page drag it replaces.
+    event.dataTransfer.setData(DragType, JSON.stringify({paths, move}));
+    event.preventDefault();
+    void Native.request("fs.drag.start", {paths: [...paths], move}, 10 * 60_000)
+        .catch(() => undefined)
+        .finally(() => window.dispatchEvent(new Event(PathDragEndEvent)));
 }
 
 /**
@@ -347,7 +375,7 @@ export function FileTray({
                         ? [...new Set([...selectedItems, ...selectedClipboard].map((entry) => entry.path))]
                         : [item.path];
 
-                    writeDraggedPaths(event, paths, move);
+                    startPathDrag(event, paths, move);
                 }}
                 title={item.path}
             >

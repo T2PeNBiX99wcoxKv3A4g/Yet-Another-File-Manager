@@ -86,7 +86,7 @@ import {BackgroundTasksButton} from "./components/BackgroundTasksButton";
 import {ContextMenu, type ContextMenuItem} from "./components/ContextMenu";
 import {folderName, LocationGlyph} from "./components/LocationGlyph";
 import {type PreviewInfo, PreviewPane} from "./components/PreviewPane";
-import {isPathDrag, type TrayItem} from "./components/FileTray";
+import {isPathDrag, PathDragEndEvent, type TrayItem} from "./components/FileTray";
 import {getTrayVisible, syncTrayWindow, traySyncIdle, type TrayAction} from "./api/tray";
 import {type ArchiveExtractOptions, FileMenu} from "./components/FileMenu";
 import {CompressDialog} from "./components/CompressDialog";
@@ -970,23 +970,31 @@ export default function App() {
             currentDirectory: kind === "files" ? location : "",
         }).catch(() => undefined);
     }, [trayVisible, trayItems, clipboardItems, clipboardMove, kind, location]);
-    // The host owns whether the floating tray is actually on screen. Reconciling when the main
-    // window gains focus recovers the button state even if a close notification was missed.
+    // The host owns whether the floating tray is actually on screen. Reconciling shortly after
+    // the main window gains focus recovers the button state if a close notification was missed,
+    // while giving a click that just opened the tray time to send its own sync first.
     useEffect(() => {
         if (!Native.available)
             return;
 
+        let timer = 0;
         const reconcile = () => {
-            void (async () => {
-                await traySyncIdle();
-                const visible = await getTrayVisible();
-                if (visible !== null)
-                    setTrayVisible(visible);
-            })();
+            window.clearTimeout(timer);
+            timer = window.setTimeout(() => {
+                void (async () => {
+                    await traySyncIdle();
+                    const visible = await getTrayVisible();
+                    if (visible !== null)
+                        setTrayVisible(visible);
+                })();
+            }, 300);
         };
 
         window.addEventListener("focus", reconcile);
-        return () => window.removeEventListener("focus", reconcile);
+        return () => {
+            window.removeEventListener("focus", reconcile);
+            window.clearTimeout(timer);
+        };
     }, []);
 
     const activeFolder = folderOf(active);
@@ -3249,6 +3257,7 @@ export default function App() {
         window.addEventListener("dragenter", onDragEnter);
         window.addEventListener("drop", onDrop);
         window.addEventListener("dragend", onDragEnd);
+        window.addEventListener(PathDragEndEvent, finish);
         document.addEventListener("dragleave", onDragLeave);
 
         return () => {
@@ -3256,6 +3265,7 @@ export default function App() {
             window.removeEventListener("dragenter", onDragEnter);
             window.removeEventListener("drop", onDrop);
             window.removeEventListener("dragend", onDragEnd);
+            window.removeEventListener(PathDragEndEvent, finish);
             document.removeEventListener("dragleave", onDragLeave);
         };
     }, [showTray, settings?.trayAutoShow]);

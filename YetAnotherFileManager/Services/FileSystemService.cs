@@ -271,6 +271,15 @@ internal partial class FileSystemService : INativeMessageHandler
                         && await OpenFileAsync(path)));
             }
 
+            case "fs.drag.start":
+            {
+                var request = context.Payload<NativeDragRequest>();
+                var started = OperatingSystem.IsWindows()
+                    && await WindowsFileDrag.StartAsync(request?.Paths ?? [], request?.Move ?? true);
+
+                return context.Reply("fs.drag.start.result", new OkPayload(started));
+            }
+
             case "fs.icon":
                 return context.Reply("fs.icon.result", new IconPayload(await IconAsync(context.Payload<IconRequest>())));
 
