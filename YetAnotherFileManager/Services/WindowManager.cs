@@ -64,6 +64,9 @@ internal partial class WindowManager
 
     private WebViewRecovery? _webViewRecovery;
 
+    /// <summary>Cancels an earlier resume-report retry loop once a newer prompt or app.ready arrives.</summary>
+    private int _reportInGeneration;
+
     /// <summary>
     ///     How long the main window may stay hidden before its page is dropped. A window that comes
     ///     back within it is exactly as fast as before; one left in the tray gives the page's memory
@@ -235,6 +238,7 @@ internal partial class WindowManager
     private void OnWebViewReady()
     {
         var ready = _paths.PageReportedReady();
+        Interlocked.Increment(ref _reportInGeneration);
 
         // The recycle bin changes outside the app; the watcher lets its page refresh on a ping.
         // An isolated profile stays off the real machine's recycle-bin watchers.
@@ -311,12 +315,42 @@ internal partial class WindowManager
     /// </summary>
     private void AskInterfaceToReportIn()
     {
+        var generation = Interlocked.Increment(ref _reportInGeneration);
+        _ = ReportInAsync(generation);
+    }
+
+    /// <summary>
+    ///     Keeps prompting a resumed page until its <c>app.ready</c> arrives. Resuming WebView2 can
+    ///     discard the first web message while the renderer wakes, and a lost prompt used to leave
+    ///     the event queue held and the interface permanently marked inactive.
+    /// </summary>
+    private async Task ReportInAsync(int generation)
+    {
+        const int attempts = 20;
+
         var message = Try.Run(() => NativeBridge.SerializeEvent("app.resume")).GetOrNull();
-        if (message is null || _mainWindow is not { } window)
+        if (message is null)
             return;
 
-        Try.Run(() => window.Invoke(() => window.SendWebMessage(message)))
-            .OnFailure(ex => Log.Debug(ex, "Could not ask the interface to report in"));
+        for (var attempt = 0; attempt < attempts; attempt++)
+        {
+            if (generation != Volatile.Read(ref _reportInGeneration) || _mainWindow is not { } window)
+                return;
+
+            Try.Run(() => window.Invoke(() => window.SendWebMessage(message)))
+                .OnFailure(ex => Log.Debug(ex, "Could not ask the interface to report in"));
+
+            // ReleasePageMemory already marks the page ready before asking for a repaint sync;
+            // a suspended page reports in through OnWebViewReady after its app.ready arrives.
+            if (_paths.PageReady)
+                return;
+
+            await Task.Delay(attempt == 0 ? 250 : 350).ConfigureAwait(false);
+            if (generation != Volatile.Read(ref _reportInGeneration) || _paths.PageReady)
+                return;
+        }
+
+        Log.Warning("The resumed interface did not report ready after {Attempts} prompts", attempts);
     }
 
     [NativeMessage("app.navigate.done")]

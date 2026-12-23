@@ -65,23 +65,31 @@ export function installActivity() {
         return;
     }
 
-    window.addEventListener("focus", () => {
-        // Focus is visible evidence that the window is back, even if a stale inactive ping or a
-        // lost resume message left the CSS loop gate and preview loading paused.
+    // The host marks the page inactive while it is hidden or covered. A resumed page must be able
+    // to recover even if its one-shot resume message was lost while WebView2 was waking: visible
+    // input, focus and visibility all clear the cached inactive state and report the page ready
+    // again, which releases the host's held event queue.
+    const wakeFromInteraction = () => {
+        const inactive = !active || document.documentElement.classList.contains("app-inactive");
         resumeActivity();
+
+        if (inactive && Native.available)
+            Native.send({type: "app.ready"});
+    };
+
+    window.addEventListener("focus", () => {
+        wakeFromInteraction();
         Native.send({type: "app.focus", payload: {focused: true}});
     });
     window.addEventListener("blur", () => {
         Native.send({type: "app.focus", payload: {focused: false}});
     });
     document.addEventListener("visibilitychange", () => {
-        if (!document.hidden) resumeActivity();
+        if (!document.hidden)
+            wakeFromInteraction();
     });
-    window.addEventListener("pointerdown", () => resumeActivity(), true);
-    window.addEventListener("pointerover", () => {
-        if (document.documentElement.classList.contains("app-inactive"))
-            resumeActivity();
-    }, {passive: true});
+    window.addEventListener("pointerdown", wakeFromInteraction, true);
+    window.addEventListener("pointerover", wakeFromInteraction, {passive: true});
 
     onPing<{ active?: boolean }>("app.activity", (data) => {
         hostActive = data?.active !== false;
