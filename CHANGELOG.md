@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.99.3](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.99.2..v0.99.3) - 2026-12-23
+
+### 🐛 Bug Fixes
+
+- Retry resume handshake until the page reports ready - ([f8fa61e](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/f8fa61eade718dc16ebba1e8696b95afb839a1ed))
+- Never hold entry animations behind the inactive gate - ([8b2a8d7](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/8b2a8d7124f2df4817e6050d68ac9641a4a107bc))
+
+### ◀️ Revert
+
+- Pause all animations while inactive and rely on auto-resume - ([dfbe46b](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/dfbe46bff67263cf19141b4340f747aa2ac85bab))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([1a6d022](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/1a6d02245730072524221d6e4c8d917c342faa4c))
+
+
 ## [0.99.2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.99.1..v0.99.2) - 2026-12-22
 
 ### 🐛 Bug Fixes
