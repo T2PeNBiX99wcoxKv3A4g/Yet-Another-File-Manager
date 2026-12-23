@@ -283,6 +283,7 @@ const LoadingIndeterminate = styled.span`
     border-radius: 999px;
     background: var(--accent-gradient);
     animation: ${loadingSlide} 1.1s ease-in-out infinite;
+    animation-play-state: var(--yafm-loop-play, running);
 `;
 
 const Meta = styled.div<{ $raised?: boolean }>`

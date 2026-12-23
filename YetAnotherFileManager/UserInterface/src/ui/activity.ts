@@ -66,11 +66,22 @@ export function installActivity() {
     }
 
     window.addEventListener("focus", () => {
+        // Focus is visible evidence that the window is back, even if a stale inactive ping or a
+        // lost resume message left the CSS loop gate and preview loading paused.
+        resumeActivity();
         Native.send({type: "app.focus", payload: {focused: true}});
     });
     window.addEventListener("blur", () => {
         Native.send({type: "app.focus", payload: {focused: false}});
     });
+    document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) resumeActivity();
+    });
+    window.addEventListener("pointerdown", () => resumeActivity(), true);
+    window.addEventListener("pointerover", () => {
+        if (document.documentElement.classList.contains("app-inactive"))
+            resumeActivity();
+    }, {passive: true});
 
     onPing<{ active?: boolean }>("app.activity", (data) => {
         hostActive = data?.active !== false;

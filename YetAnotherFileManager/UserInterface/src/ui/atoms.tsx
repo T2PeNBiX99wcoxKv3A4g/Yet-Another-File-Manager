@@ -53,6 +53,7 @@ const SpinnerRing = styled.span<{
     border-top-color: ${({$head}) => $head};
     border-radius: 50%;
     animation: ${spin} ${({$duration}) => $duration}ms linear infinite;
+    animation-play-state: var(--yafm-loop-play, running);
 `;
 
 /**

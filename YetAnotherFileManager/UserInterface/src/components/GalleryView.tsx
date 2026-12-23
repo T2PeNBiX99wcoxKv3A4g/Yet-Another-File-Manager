@@ -584,6 +584,7 @@ const Spin = styled.span<{ $spinning: boolean }>`
     animation-duration: 900ms;
     animation-timing-function: linear;
     animation-iteration-count: infinite;
+    animation-play-state: var(--yafm-loop-play, running);
 `;
 
 const Sentinel = styled.div<{ $space: number }>`

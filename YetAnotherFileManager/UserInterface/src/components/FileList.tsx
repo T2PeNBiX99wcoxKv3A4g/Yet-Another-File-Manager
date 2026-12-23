@@ -4394,6 +4394,7 @@ const Bone = styled.span`
     border-radius: 4px;
     background: var(--border-color);
     animation: yafm-bone 1.25s ease-in-out infinite;
+    animation-play-state: var(--yafm-loop-play, running);
 
     @keyframes yafm-bone {
         0%, 100% {

@@ -267,6 +267,7 @@ const Fill = styled.div<{ $percent: number; $indeterminate: boolean }>`
     background: var(--accent-gradient);
     transition: width 120ms linear;
     animation: ${({$indeterminate}) => $indeterminate ? "yafm-task-slide 1.1s ease-in-out infinite" : "none"};
+    animation-play-state: var(--yafm-loop-play, running);
 
     @keyframes yafm-task-slide {
         0% {
