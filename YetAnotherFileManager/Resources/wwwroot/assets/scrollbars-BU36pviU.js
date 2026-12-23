@@ -220,7 +220,6 @@ Please report this to https://github.com/markedjs/marked.`;if(e){let e=`<p>An er
     border-top-color: ${({$head:e})=>e};
     border-radius: 50%;
     animation: ${_b} ${({$duration:e})=>e}ms linear infinite;
-    animation-play-state: var(--yafm-loop-play, running);
 `;function yb({size:e,width:t,track:n,head:r,duration:i,className:a,...o}){return L.jsx(vb,{$duration:i,$head:r,$size:e,$track:n,$width:t,className:a,...o})}var bb=F.span`
     display: block;
     overflow: hidden;

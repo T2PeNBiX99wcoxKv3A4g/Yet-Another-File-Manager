@@ -298,7 +298,6 @@ const LiveDot = styled.span`
     background: var(--accent-primary);
     box-shadow: 0 0 8px rgba(var(--accent-rgb), 0.7);
     animation: ${glow} 1.35s ease-in-out infinite;
-    animation-play-state: var(--yafm-loop-play, running);
 `;
 
 const Row = styled.div<{ $busy: boolean }>`

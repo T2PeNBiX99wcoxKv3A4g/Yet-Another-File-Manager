@@ -6574,7 +6574,6 @@ const UpdatePill = styled.button`
        change rather than a flash, so it eases in like every other button in the bar. */
     transition: border-color 130ms ease, background 130ms ease;
     animation: updatePulse 2.4s ease-in-out infinite;
-    animation-play-state: var(--yafm-loop-play, running);
 
     &:hover {
         border-color: var(--accent-primary);

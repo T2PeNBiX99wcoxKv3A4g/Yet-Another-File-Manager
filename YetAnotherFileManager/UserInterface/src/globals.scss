@@ -222,12 +222,12 @@ html.window-rounded body {
 // Motion: the interface animates page entries, buttons and inputs. Anyone who asked the OS to
 // reduce motion gets the same UI with the durations collapsed instead of a separate code path.
 // Smooth scrolling is a motion as well, so it goes back to the instant jump it used to be.
-// While the window is unfocused, covered or hidden the host marks the page inactive. Only
-// repeating animations use the loop gate: finite page and menu entry animations must still run
-// when mounted during that state, or a resumed window can leave whole views and popups stuck at
-// their opacity-0 first frame.
-html.app-inactive {
-  --yafm-loop-play: paused;
+// While the window is unfocused, covered or hidden the host marks the page inactive and every
+// repeated animation freezes; it resumes from where it stopped when the window comes back.
+html.app-inactive *,
+html.app-inactive *::before,
+html.app-inactive *::after {
+  animation-play-state: paused !important;
 }
 @media (prefers-reduced-motion: reduce) {
   *,
