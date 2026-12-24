@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.99.4](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.99.3..v0.99.4) - 2026-12-24
+
+### 🐛 Bug Fixes
+
+- *(ui)* Label newer conflict side and identical files - ([bb76a45](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/bb76a45d260babf98b82a4ec750d45f973998c4b))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([1ff532d](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/1ff532d20e2696f1dfc4892e1ecc7ea6ab1a4426))
+
+
 ## [0.99.3](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.99.2..v0.99.3) - 2026-12-23
 
 ### 🐛 Bug Fixes
