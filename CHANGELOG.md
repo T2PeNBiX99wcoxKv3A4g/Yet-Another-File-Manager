@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.99.5](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.99.4..v0.99.5) - 2026-12-24
+
+### 🐛 Bug Fixes
+
+- *(ui)* Let view menu grow to fit all groups - ([8805de4](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/8805de45133a1a817c6ed9ba2d0a0e39b79fd2b2))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([198b2d0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/198b2d011e8084bd0265a26ca77082423625ade0))
+
+
 ## [0.99.4](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.99.3..v0.99.4) - 2026-12-24
 
 ### 🐛 Bug Fixes
