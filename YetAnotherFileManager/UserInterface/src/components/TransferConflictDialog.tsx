@@ -11,6 +11,7 @@ import {SmallButton, TextButton} from "../ui/buttons";
 import {DialogActions, DialogCard, DialogOverlay} from "../ui/dialog";
 import {InlineInput} from "../ui/inputs";
 import {useDialogKeys} from "../ui/dialogKeys";
+import {compareTransferConflict} from "../ui/transferConflict";
 
 type Action = "overwrite" | "rename" | "skip";
 
@@ -142,16 +143,7 @@ export function TransferConflictDialog({conflicts, move, defaultAction, remember
                 <List>
                     {conflicts.map((conflict) => {
                         const choice = choices[conflict.source];
-                        const sameModified = conflict.targetModified > 0 && conflict.sourceModified === conflict.targetModified;
-                        const sameCreated = conflict.targetCreated > 0 && conflict.sourceCreated === conflict.targetCreated;
-                        // A save dialog has no source file yet, so its zero timestamps are not "older".
-                        const older = conflict.sourceModified > 0 && conflict.targetModified > 0
-                            && conflict.sourceModified < conflict.targetModified;
-                        const newer = conflict.sourceModified > 0 && conflict.targetModified > 0
-                            && conflict.sourceModified > conflict.targetModified;
-                        const createdNewer = conflict.sourceCreated > 0 && conflict.sourceCreated > conflict.targetCreated;
-                        const createdOlder = conflict.sourceCreated > 0 && conflict.targetCreated > 0
-                            && conflict.sourceCreated < conflict.targetCreated;
+                        const comparison = compareTransferConflict(conflict);
 
                         return (
                             <Row key={conflict.source}>
@@ -159,31 +151,29 @@ export function TransferConflictDialog({conflicts, move, defaultAction, remember
                                     <Side title={conflict.source}>
                                         <ConflictIcon directory={conflict.directory} path={conflict.source}/>
                                         <Name>{conflict.name}</Name>
+                                        {comparison.sourceNewer && <NewerBadge>{t("newer")}</NewerBadge>}
                                     </Side>
                                     <Arrow>→</Arrow>
                                     <Side title={conflict.destination}>
                                         <ConflictIcon directory={conflict.directory} path={conflict.destination}/>
                                         <Name>{conflict.name}</Name>
+                                        {comparison.targetNewer && <NewerBadge>{t("newer")}</NewerBadge>}
                                     </Side>
                                     {conflict.samePath
                                         ? <Warning>{t("this_is_the_same_path")}</Warning>
-                                        : conflict.sourceModified === 0
-                                            ? <Hint $older={false} $newer={false}/>
-                                            : <Hint $older={older} $newer={newer}>{older
-                                                ? t("source_is_older")
-                                                : newer ? t("source_is_newer") : t("same_time")}</Hint>}
+                                        : comparison.identical && <Hint>{t("identical_files")}</Hint>}
                                 </RowHead>
 
                                 <Compare>
                                     <span/>
                                     <Column>{t("source")}</Column>
                                     <Column>{t("destination")}</Column>
-                                    <Label>{t("modified")}{sameModified && <> · {t("same_time")}</>}</Label>
-                                    <Value $new={newer}>{formatDate(conflict.sourceModified)}</Value>
-                                    <Value $new={older}>{conflict.targetModified > 0 ? formatDate(conflict.targetModified) : "—"}</Value>
-                                    <Label>{t("created")}{sameCreated && <> · {t("same_time")}</>}</Label>
-                                    <Value $new={createdNewer}>{formatDate(conflict.sourceCreated)}</Value>
-                                    <Value $new={createdOlder}>{conflict.targetCreated > 0 ? formatDate(conflict.targetCreated) : "—"}</Value>
+                                    <Label>{t("modified")}</Label>
+                                    <Value $new={comparison.sourceNewer}>{formatDate(conflict.sourceModified)}</Value>
+                                    <Value $new={comparison.targetNewer}>{conflict.targetModified > 0 ? formatDate(conflict.targetModified) : "—"}</Value>
+                                    <Label>{t("created")}</Label>
+                                    <Value $new={comparison.sourceCreatedNewer}>{formatDate(conflict.sourceCreated)}</Value>
+                                    <Value $new={comparison.targetCreatedNewer}>{conflict.targetCreated > 0 ? formatDate(conflict.targetCreated) : "—"}</Value>
                                     {!conflict.directory && (
                                         <>
                                             <Label>{t("size")}</Label>
@@ -348,12 +338,27 @@ const Name = styled.span`
     white-space: nowrap;
 `;
 
-const Hint = styled.span<{ $older: boolean; $newer: boolean }>`
+const Hint = styled.span`
     flex: 0 0 auto;
     margin-left: auto;
-    color: ${({$older, $newer}) => $older ? "#fbbf24" : $newer ? "#4ade80" : "var(--text-muted)"};
+    color: #4ade80;
     font-size: 9.5px;
-    font-weight: ${({$newer}) => $newer ? 600 : 400};
+    font-weight: 600;
+    white-space: nowrap;
+`;
+
+const NewerBadge = styled.span`
+    flex: 0 0 auto;
+    margin-left: 2px;
+    padding: 1px 6px;
+    border: 1px solid rgba(74, 222, 128, 0.35);
+    border-radius: 999px;
+    background: rgba(74, 222, 128, 0.14);
+    color: #4ade80;
+    font-size: 9px;
+    font-weight: 600;
+    line-height: 1.45;
+    white-space: nowrap;
 `;
 
 const Warning = styled.span`

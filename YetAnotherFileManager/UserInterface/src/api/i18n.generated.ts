@@ -496,6 +496,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "icons": true;
         "icons_by_extension": true;
         "icons_view": true;
+        "identical_files": true;
         "image": true;
         "images": true;
         "image_2": true;
@@ -597,6 +598,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "nested_extraction_stopped_at_the_size_limit": true;
         "network": true;
         "new": true;
+        "newer": true;
         "new_file": true;
         "new_folder": true;
         "new_folder_or_file": true;
@@ -891,7 +893,6 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "run_as_administrator": true;
         "russian_dos_cp866": true;
         "safety": true;
-        "same_time": true;
         "saturation": true;
         "save": true;
         "saved": true;
@@ -1021,8 +1022,6 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "sort_by": true;
         "source": true;
         "source_file": true;
-        "source_is_newer": true;
-        "source_is_older": true;
         "split_view": true;
         "split_volumes": true;
         "spreadsheet": true;
