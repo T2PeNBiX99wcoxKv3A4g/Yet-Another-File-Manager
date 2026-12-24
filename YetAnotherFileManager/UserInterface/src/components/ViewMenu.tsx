@@ -147,7 +147,7 @@ export function ViewMenu({
             </PanelTrigger>
 
             {open && (
-                <PanelSurface $maxHeight="min(600px, calc(100vh - 60px))" $width="320px">
+                <PanelSurface $maxHeight="calc(100vh - 60px)" $width="320px">
                     <PanelHead>
                         <PanelTitle><PanelIcon size={12}/>{t("view")}</PanelTitle>
                         <PanelClose onClick={() => setOpen(false)} title={t("close")} type="button">
