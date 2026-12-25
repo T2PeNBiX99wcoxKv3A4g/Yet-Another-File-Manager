@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.100.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.99.6..v0.100.0) - 2026-12-25
+
+### ⛰️  Features
+
+- *(overview)* Add sort controls to folder panels - ([6a6ae24](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/6a6ae24c2479b1cbc6ca15b5e16e8e5c0c8931bc))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([d37e899](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/d37e899dce51312637f26058e17ceb70e8f194a0))
+
+
 ## [0.99.6](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.99.5..v0.99.6) - 2026-12-25
 
 ### 🐛 Bug Fixes
