@@ -39,6 +39,8 @@ import {
 import {CheckIcon} from "../../Icons";
 import {PathIcon} from "../../PathIcon";
 import {PlaceIcon} from "../../PlaceIcon";
+import {sortEntries} from "../../../sorting";
+import {GridSortControls, GridSortOptions} from "../../GridSortControls";
 import {useOverviewPanel} from "../context";
 import {Empty, Meta, Row, RowText, Rows} from "../styles";
 
@@ -136,6 +138,8 @@ function FolderBody({
     const t = useTranslation();
     const [listing, setListing] = useState<DirectoryListing | null>(null);
     const [selected, setSelected] = useState<Set<string>>(() => new Set());
+    const [sort, setSort] = useState("name");
+    const [descending, setDescending] = useState(false);
     const anchor = useRef<string | null>(null);
     const quick = useQuickAccess();
 
@@ -165,10 +169,20 @@ function FolderBody({
     useEffect(() => setSelected(new Set()), [path]);
 
     // The grid looks its sections up in the same engine the file browser groups with, so the two
-    // pages cannot disagree about which section an entry belongs to.
+    // pages cannot disagree about which section an entry belongs to. The panel's own sort runs
+    // before grouping so every section follows the choice while keeping folders first.
     const groups = useMemo(
-        () => listing ? groupEntries(listing.entries, GridRules, (entry) => entry) : [],
-        [listing],
+        () => listing
+            ? groupEntries(sortEntries(listing.entries, {
+                mode,
+                iconSize,
+                gridSize,
+                sort,
+                sortDescending: descending,
+                columns: [],
+            }), GridRules, (entry) => entry)
+            : [],
+        [listing, mode, iconSize, gridSize, sort, descending],
     );
 
     /** Every entry in the order the panel draws it, so a Shift range follows what is on screen. */
@@ -377,26 +391,35 @@ function FolderBody({
                 ? <Empty>{t("this_folder_is_empty")}</Empty>
                 : (
                     <>
-                        {showCheckboxes && (
-                            <GridSelectAll>
-                                <SelectAll
-                                    $checked={allSelected}
-                                    $partial={someSelected}
-                                    aria-label={allSelected ? t("select_none") : t("select_all")}
-                                    onClick={(event) => {
-                                        // The scroll box clears the selection on a click that misses
-                                        // an entry; without this the select-all click is undone at once.
-                                        event.stopPropagation();
-                                        toggleAll();
-                                    }}
-                                    title={allSelected ? t("select_none") : t("select_all")}
-                                    type="button"
-                                >
-                                    {allSelected ? <CheckIcon size={10}/> : someSelected ? <Dash/> : null}
-                                </SelectAll>
-                                <span>{allSelected ? t("select_none") : t("select_all")}</span>
-                            </GridSelectAll>
-                        )}
+                        <GridSelectAll>
+                            {showCheckboxes && (
+                                <>
+                                    <SelectAll
+                                        $checked={allSelected}
+                                        $partial={someSelected}
+                                        aria-label={allSelected ? t("select_none") : t("select_all")}
+                                        onClick={(event) => {
+                                            // The scroll box clears the selection on a click that misses
+                                            // an entry; without this the select-all click is undone at once.
+                                            event.stopPropagation();
+                                            toggleAll();
+                                        }}
+                                        title={allSelected ? t("select_none") : t("select_all")}
+                                        type="button"
+                                    >
+                                        {allSelected ? <CheckIcon size={10}/> : someSelected ? <Dash/> : null}
+                                    </SelectAll>
+                                    <span>{allSelected ? t("select_none") : t("select_all")}</span>
+                                </>
+                            )}
+                            <GridSortControls
+                                descending={descending}
+                                onChange={setSort}
+                                onToggle={() => setDescending((value) => !value)}
+                                options={GridSortOptions}
+                                sort={sort}
+                            />
+                        </GridSelectAll>
 
                         {groups.map((group) => {
                             const paths = group.items.map((entry) => entry.fullPath);

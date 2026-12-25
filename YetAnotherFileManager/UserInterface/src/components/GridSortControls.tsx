@@ -3,11 +3,18 @@ import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import styled from "styled-components";
 import {ArrowUpIcon} from "./Icons";
 import {SelectMenu} from "./SelectMenu";
+import {ViewColumns} from "../ui/viewColumns";
 
 export interface GridSortOption {
     id: string;
     label: LocalizationKey;
 }
+
+/** Everything a folder grid can sort by; the list offers the same fields through its headers. */
+export const GridSortOptions: GridSortOption[] = [
+    {id: "name", label: "name"},
+    ...ViewColumns.map((column) => ({id: column.id, label: column.label})),
+];
 
 /**
  * The sort field and direction of a grid. A list changes both through its column headers;

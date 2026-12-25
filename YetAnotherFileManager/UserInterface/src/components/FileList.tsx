@@ -73,7 +73,7 @@ import {
     TileTextPage,
     Tiles,
 } from "./EntryTiles";
-import {GridSortControls, type GridSortOption} from "./GridSortControls";
+import {GridSortControls, GridSortOptions} from "./GridSortControls";
 import {useTextSnippet} from "../api/textPreview";
 import {isTextCandidate, snippetPreviewText} from "../utils/textPreview";
 import {PlaceIcon} from "./PlaceIcon";
@@ -281,14 +281,6 @@ const ListBodyPadding = 8 + 22;
 
 /** The fixed height of a category heading in the grouped list, so the virtual window can place it. */
 const ListSectionHeaderHeight = 32;
-
-/** Everything a folder grid can sort by; the list offers the same fields through its headers. */
-const GridSortOptions: GridSortOption[] = [
-    {id: "name", label: "name"},
-    ...ViewColumns
-        .filter((column) => column.id !== "linkTarget")
-        .map((column) => ({id: column.id, label: column.label})),
-];
 
 /** Key for one row of a listing; the source index keeps duplicate archive paths distinct. */
 export function listingRowKey(path: string, index: number): string {
