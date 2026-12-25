@@ -184,7 +184,7 @@ internal partial class WindowManager
     ///     Answers the interface, its calls and its data over <see cref="AppScheme" />. Set before the
     ///     window is created; a debug build leaves it null because the page comes from Vite.
     /// </summary>
-    public AppSchemeHandler? Scheme { get; set; }
+    public SchemeServer? Scheme { get; set; }
 
     /// <summary>Whether the window is shown at startup instead of hiding to the tray.</summary>
     public bool ShowMainWindowOnStartup { get; set; } = true;
@@ -785,7 +785,7 @@ internal partial class WindowManager
                 if (Scheme is { } scheme)
                     return scheme.Handle(sender, requestId, method, url, headers, body);
 
-                return AppSchemeHandler.Error(404, "Not Found");
+                return SchemeServer.Error(404, "Not Found");
             })
             .RegisterWindowClosingHandler((_, _) =>
             {
@@ -1160,7 +1160,7 @@ internal partial class WindowManager
                 if (Scheme is { } scheme)
                     return scheme.Handle(sender, requestId, method, url, headers, body);
 
-                return AppSchemeHandler.Error(404, "Not Found");
+                return SchemeServer.Error(404, "Not Found");
             })
             .RegisterWindowClosingHandler((_, _) =>
             {

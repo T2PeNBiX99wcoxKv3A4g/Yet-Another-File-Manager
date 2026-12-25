@@ -180,11 +180,11 @@ internal partial class FileSystemService : INativeMessageHandler
 
             case "app.thumbnails":
                 return context.Reply("app.thumbnails.result",
-                    new ThumbnailServerPayload(AppServer.DataUrl));
+                    new ThumbnailServerPayload(DataPlane.DataUrl));
 
             case "app.data":
                 return context.Reply("app.data.result",
-                    new ThumbnailServerPayload(AppServer.DataUrl));
+                    new ThumbnailServerPayload(DataPlane.DataUrl));
 
             case "fs.recent":
                 return context.Reply("fs.recent.result",

@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Xml.Linq;
 using PhotinoNetUtils;
 using PhotinoNetUtils.Extensions;
+using PhotinoNetUtils.Hosting;
 using PhotinoNetUtils.Interop;
 using PhotinoNetUtils.Localization;
 using PhotinoNetUtils.Messaging;
@@ -342,10 +343,13 @@ internal static partial class Program
             // before it renders, while the message bridge is not answering yet.
             var storedState = UiStateService.Instance.Encoded;
 
+            // A release answers data in process through the scheme; a debug build keeps the loopback
+            // server Vite forwards /data to.
+            using var dataServer = StartDataServer();
+
 #if DEBUG
             // The interface comes from the Vite dev server. A page on http cannot fetch yafm://, so
             // the same data plane answers on the loopback port Vite forwards /data to.
-            using var server = AppServer.Start();
             var appUrl = $"{Constants.DevServerUrl}/index.html?state={storedState}&v={AppInfoService.BuildToken}";
 #else
             // The page is loaded from the app's own scheme: the host answers every asset, every call
@@ -376,8 +380,9 @@ internal static partial class Program
 
 #if !DEBUG
             // The interface, its calls and its data all answer over yafm:// in this process.
-            var scheme = AppSchemeHandler.Create(Constants.DataDirectory, typeof(Program).Assembly);
+            var scheme = SchemeServer.Create(Constants.DataDirectory, typeof(Program).Assembly);
             scheme.WarmUp();
+            scheme.ForwardData(dataServer);
             manager.Scheme = scheme;
 #endif
             manager.IconPath = AppIconFile.EnsureExtracted(typeof(Program).Assembly, Constants.DataDirectory);
@@ -467,6 +472,38 @@ internal static partial class Program
     }
 
     /// <summary>
+    ///     Starts the data routes: in process on the release scheme, or on the loopback port Vite
+    ///     forwards <c>/data</c> to in a debug build.
+    /// </summary>
+    private static StaticServer StartDataServer()
+    {
+#if DEBUG
+        var port = int.TryParse(Environment.GetEnvironmentVariable("YAFM_DEV_PORT"), out var configured)
+            ? configured
+            : 3101;
+        var server = StaticServer.Start(
+            Constants.DataDirectory,
+            typeof(Program).Assembly,
+            "Resources/wwwroot",
+            (app, token) => DataHandlerRoute.Map(app, token, DataPlane.HandleAsync),
+            scheme: WindowManager.AppScheme,
+            useUnixSocket: false,
+            port: port,
+            relativeDataUrl: true);
+        Log.Information("Debug data plane at {Url}", server.DataUrl);
+#else
+        var server = StaticServer.StartInProcess(
+            Constants.DataDirectory,
+            typeof(Program).Assembly,
+            "Resources/wwwroot",
+            (app, token) => DataHandlerRoute.Map(app, token, DataPlane.HandleAsync),
+            scheme: WindowManager.AppScheme);
+#endif
+        DataPlane.DataUrl = server.DataUrl;
+        return server;
+    }
+
+    /// <summary>
     ///     Opens the in-app picker as the whole window. The caller gets the paths through standard
     ///     output (and <c>--output</c> when given); cancelling exits with code 1.
     /// </summary>
@@ -478,9 +515,7 @@ internal static partial class Program
             picker.SaveMode ? "save" : picker.FileMode ? "file" : "folder", picker.Initial, picker.InitialName,
             picker.DefaultExtension, string.Join(';', picker.Extensions), picker.TypeIndex, picker.Types);
 
-#if DEBUG
-        using var server = AppServer.Start();
-#endif
+        using var dataServer = StartDataServer();
 
 #if !DEBUG
         var appUrl = $"{WindowManager.AppScheme}://app/index.html?v={AppInfoService.BuildToken}";
@@ -496,8 +531,9 @@ internal static partial class Program
         manager.AppUrl = CliPicker.AppendTo(appUrl, picker);
 
 #if !DEBUG
-        var scheme = AppSchemeHandler.Create(Constants.DataDirectory, typeof(Program).Assembly);
+        var scheme = SchemeServer.Create(Constants.DataDirectory, typeof(Program).Assembly);
         scheme.WarmUp();
+        scheme.ForwardData(dataServer);
         manager.Scheme = scheme;
 #endif
         manager.IconPath = AppIconFile.EnsureExtracted(typeof(Program).Assembly, Constants.DataDirectory);

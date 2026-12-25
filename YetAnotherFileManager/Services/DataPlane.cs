@@ -21,6 +21,9 @@ namespace YetAnotherFileManager.Services;
 /// </summary>
 internal static class DataPlane
 {
+    /// <summary>Where the interface reaches the data plane: the scheme in a release, a prefix in debug.</summary>
+    public static string DataUrl { get; set; } = $"{WindowManager.AppScheme}://app/data";
+
     private const ushort HistoryKind = 1;
     private const ushort RecycleKind = 2;
 
@@ -62,13 +65,13 @@ internal static class DataPlane
                 "model" => await ModelAsync(values, request),
                 "modelinfo" => await ModelInfoAsync(values),
                 "live" => await LiveAsync(),
-                _ => AppSchemeHandler.Error(404, "Not Found")
+                _ => SchemeServer.Error(404, "Not Found")
             };
         }
         catch (Exception ex)
         {
             Log.Warning(ex, "Data request /{Route} failed", route);
-            return AppSchemeHandler.Error(500, "Internal Server Error");
+            return SchemeServer.Error(500, "Internal Server Error");
         }
     }
 
@@ -78,7 +81,7 @@ internal static class DataPlane
         var path = query["path"];
 
         if (path.Length == 0)
-            return AppSchemeHandler.Error(400, "Bad Request");
+            return SchemeServer.Error(400, "Bad Request");
 
         var from = Math.Max(0, query.Number("from", 0));
         var count = Math.Clamp(query.Number("count", 400), 0, 100_000);
@@ -109,7 +112,7 @@ internal static class DataPlane
         catch (Exception ex)
         {
             Log.Debug(ex, "Could not list {Path} for the data plane", path);
-            return AppSchemeHandler.Error(404, "Not Found");
+            return SchemeServer.Error(404, "Not Found");
         }
     }
 
@@ -141,7 +144,7 @@ internal static class DataPlane
         var path = query["path"];
 
         if (path.Length == 0)
-            return AppSchemeHandler.Error(400, "Bad Request");
+            return SchemeServer.Error(400, "Bad Request");
 
         var (sizes, counts) = FolderMeasureService.Instance.Latest(path);
 
@@ -162,7 +165,7 @@ internal static class DataPlane
         var path = query["path"];
 
         if (path.Length == 0)
-            return AppSchemeHandler.Error(400, "Bad Request");
+            return SchemeServer.Error(400, "Bad Request");
 
         var encrypted = ArchiveEncryptionService.Encrypted(path);
 
@@ -303,14 +306,14 @@ internal static class DataPlane
         var path = query["path"];
 
         if (path.Length == 0)
-            return AppSchemeHandler.Error(404, "Not Found");
+            return SchemeServer.Error(404, "Not Found");
 
         // The details pane asks for a 1024px preview; the native decoders cap at the same size.
         var size = Math.Clamp(query.Number("size", 128), 32, 1024);
         var content = await Thumbnails.GetContentAsync(path, size, query["v"], CancellationToken.None);
 
         return content is null
-            ? AppSchemeHandler.Error(404, "Not Found")
+            ? SchemeServer.Error(404, "Not Found")
             : Bytes(content.Bytes, Thumbnails.ContentTypeOf(path), TimeSpan.FromDays(30), content.ETag);
     }
 
@@ -320,7 +323,7 @@ internal static class DataPlane
         var content = await Thumbnails.PdfContentAsync(query["path"], query["v"], CancellationToken.None);
 
         return content is null
-            ? AppSchemeHandler.Error(404, "Not Found")
+            ? SchemeServer.Error(404, "Not Found")
             : Bytes(content.Bytes, "image/png", TimeSpan.FromDays(1), content.ETag);
     }
 
@@ -328,7 +331,7 @@ internal static class DataPlane
     private static async Task<PhotinoResourceResponse> LiveAsync()
     {
         var url = await LiveMediaServer.EnsureStartedAsync();
-        return AppSchemeHandler.Text($"{{\"url\":\"{url}\"}}", "application/json; charset=utf-8");
+        return SchemeServer.Text($"{{\"url\":\"{url}\"}}", "application/json; charset=utf-8");
     }
 
     /// <summary>A video or audio file, answered in byte ranges so seeking works.</summary>
@@ -337,7 +340,7 @@ internal static class DataPlane
         var path = query["path"];
 
         if (path.Length == 0 || !File.Exists(path))
-            return AppSchemeHandler.Error(404, "Not Found");
+            return SchemeServer.Error(404, "Not Found");
 
         return await FileRangeAsync(path, MediaType(path, query["ext"]), request["Range"]);
     }
@@ -350,7 +353,7 @@ internal static class DataPlane
     {
         var modelPath = query["path"];
         if (modelPath.Length == 0)
-            return AppSchemeHandler.Error(400, "Bad Request");
+            return SchemeServer.Error(400, "Bad Request");
 
         var resource = query["resource"];
         string target;
@@ -362,13 +365,13 @@ internal static class DataPlane
         else
         {
             if (Path.IsPathRooted(resource))
-                return AppSchemeHandler.Error(400, "Bad Request");
+                return SchemeServer.Error(400, "Bad Request");
 
             try
             {
                 var directory = Path.GetDirectoryName(Path.GetFullPath(modelPath));
                 if (string.IsNullOrEmpty(directory))
-                    return AppSchemeHandler.Error(400, "Bad Request");
+                    return SchemeServer.Error(400, "Bad Request");
 
                 target = Path.GetFullPath(Path.Combine(directory, resource));
                 var relative = Path.GetRelativePath(directory, target);
@@ -376,23 +379,23 @@ internal static class DataPlane
                 if (relative == ".." ||
                     relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) ||
                     Path.IsPathRooted(relative))
-                    return AppSchemeHandler.Error(400, "Bad Request");
+                    return SchemeServer.Error(400, "Bad Request");
             }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException
                                            or IOException or SecurityException)
             {
-                return AppSchemeHandler.Error(400, "Bad Request");
+                return SchemeServer.Error(400, "Bad Request");
             }
         }
 
         if (!File.Exists(target))
-            return AppSchemeHandler.Error(404, "Not Found");
+            return SchemeServer.Error(404, "Not Found");
 
         if (resource.Length == 0 && string.Equals(query["format"], "glb", StringComparison.OrdinalIgnoreCase))
         {
             var glb = await ConvertGlbAsync(target);
             return glb is null
-                ? AppSchemeHandler.Error(415, "Unsupported Media Type")
+                ? SchemeServer.Error(415, "Unsupported Media Type")
                 : new PhotinoResourceResponse
                 {
                     StatusCode = 200,
@@ -478,15 +481,15 @@ internal static class DataPlane
     {
         var path = query["path"];
         if (path.Length == 0)
-            return AppSchemeHandler.Error(400, "Bad Request");
+            return SchemeServer.Error(400, "Bad Request");
 
         if (!File.Exists(path))
-            return AppSchemeHandler.Error(404, "Not Found");
+            return SchemeServer.Error(404, "Not Found");
 
         var probe = await Task.Run(() => RustNative.ModelProbe(path));
         return probe is null
-            ? AppSchemeHandler.Error(415, "Unsupported Media Type")
-            : AppSchemeHandler.Text(probe, "application/json; charset=utf-8");
+            ? SchemeServer.Error(415, "Unsupported Media Type")
+            : SchemeServer.Text(probe, "application/json; charset=utf-8");
     }
 
     /// <summary>

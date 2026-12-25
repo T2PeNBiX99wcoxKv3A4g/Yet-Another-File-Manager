@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using Photino.NET;
 using PhotinoNetUtils.Extensions;
+using PhotinoNetUtils.Hosting;
 using PhotinoNetUtils.Interop;
 using PhotinoNetUtils.Localization;
 using PhotinoNetUtils.Messaging;
@@ -218,7 +219,7 @@ internal partial class TrayWindowService
             if (manager.Scheme is { } scheme)
                 return scheme.Handle(window, requestId, method, url, headers, body);
 
-            return AppSchemeHandler.Error(404, "Not Found");
+            return SchemeServer.Error(404, "Not Found");
         });
 
         lock (_gate)
