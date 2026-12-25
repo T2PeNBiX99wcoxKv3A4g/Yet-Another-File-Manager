@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.100.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.100.0..v0.100.1) - 2026-12-25
+
+### 🐛 Bug Fixes
+
+- *(picker)* Keep visible picker active regardless of foreground window - ([56ecfd5](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/56ecfd51c68153a96d3627a64d43ed6c55d88b7b))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([877d27e](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/877d27ec2b09dfbb3b28e45dd7f2261f0cefbc8a))
+
+
 ## [0.100.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.99.6..v0.100.0) - 2026-12-25
 
 ### ⛰️  Features
