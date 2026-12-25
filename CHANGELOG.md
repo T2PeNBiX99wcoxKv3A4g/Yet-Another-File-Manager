@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.100.2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.100.1..v0.100.2) - 2026-12-25
+
+### 🚜 Refactor
+
+- *(data)* Use shared scheme and in-process data server - ([fc09295](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/fc0929563241a9e0f09ba1a5b54bda9df20e03da))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([8be829a](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/8be829ad7142532ee416cd006e83998063d9703f))
+
+
 ## [0.100.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.100.0..v0.100.1) - 2026-12-25
 
 ### 🐛 Bug Fixes
