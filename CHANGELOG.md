@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.99.6](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.99.5..v0.99.6) - 2026-12-25
+
+### 🐛 Bug Fixes
+
+- *(picker)* Keep visible topmost picker active so thumbnails load - ([43d0bcc](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/43d0bcc3424a9bbb233f43667d763b6cfb24fd4f))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([b8c668f](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/b8c668f90e9b81b6fa048f66d63e9d80bd57a088))
+
+
 ## [0.99.5](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.99.4..v0.99.5) - 2026-12-24
 
 ### 🐛 Bug Fixes
