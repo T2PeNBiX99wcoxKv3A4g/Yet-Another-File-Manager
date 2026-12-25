@@ -555,12 +555,24 @@ internal partial class WindowManager
         if (processId == (uint)Environment.ProcessId)
             return false;
 
+        // A topmost picker sits above the foreground app even when that app's window covers its
+        // rectangle. Treating that as hidden pauses its thumbnail queue while the picker is plainly
+        // visible and unfocused, leaving every picture tile on its fallback icon.
+        if (((long)GetWindowLongPtr(window.WindowHandle, GwlExStyle) & WsExTopMost) != 0)
+            return false;
+
         if (!GetWindowRect(foreground, out var front) || !GetWindowRect(window.WindowHandle, out var own))
             return false;
 
         return front.Left <= own.Left && front.Top <= own.Top
                                          && front.Right >= own.Right && front.Bottom >= own.Bottom;
     }
+
+    private const int GwlExStyle = -20;
+    private const long WsExTopMost = 0x00000008;
+
+    [LibraryImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    private static partial nint GetWindowLongPtr(IntPtr window, int index);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct WindowRect
