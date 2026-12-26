@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.100.4](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.100.3..v0.100.4) - 2026-12-26
+
+### 🐛 Bug Fixes
+
+- *(picker)* Stop search scroll from re-jumping on list updates - ([ffea5d1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/ffea5d13913e294676519c9a3b8657d65454dd19))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([9f51a13](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/9f51a13de7b6d81417c79d53fdacb204dd4a2600))
+
+
 ## [0.100.3](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.100.2..v0.100.3) - 2026-12-26
 
 ### 🐛 Bug Fixes
