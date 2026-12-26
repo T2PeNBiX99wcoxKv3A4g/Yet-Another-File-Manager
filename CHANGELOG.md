@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.100.7](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.100.6..v0.100.7) - 2026-12-26
+
+### 🐛 Bug Fixes
+
+- *(history)* Search records by name and absolute path - ([c53071a](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/c53071afe89951f739f5e9d13382727b806d2116))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([fba3c48](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/fba3c48aab4dec59f387047c35025d14ced09e69))
+
+
 ## [0.100.6](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.100.5..v0.100.6) - 2026-12-26
 
 ### 🐛 Bug Fixes
