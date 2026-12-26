@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.100.6](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.100.5..v0.100.6) - 2026-12-26
+
+### 🐛 Bug Fixes
+
+- *(refresh)* Catch up directory views when returning to the window - ([007fcf5](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/007fcf59bb8010b6b0b95c3b17ebabcd41e773e4))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([5e26741](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/5e26741f2bcf742edf402673feea4328f39b321e))
+
+
 ## [0.100.5](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.100.4..v0.100.5) - 2026-12-26
 
 ### Action
