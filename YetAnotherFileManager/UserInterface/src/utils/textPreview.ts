@@ -23,6 +23,51 @@ export function isTextCandidate(name: string): boolean {
     return TextExtensions.has(name.slice(dot + 1).toLowerCase());
 }
 
+/** One chunk of a text preview, with the line count used to reserve its off-screen height. */
+export interface PreviewTextChunk {
+    text: string;
+    lines: number;
+}
+
+/**
+ * Splits a preview into blocks the browser can lay out lazily with `content-visibility: auto`.
+ * Splits prefer newline boundaries and keep every character so the whole preview stays selectable.
+ */
+export function previewTextChunks(text: string, maxChars = 8 * 1024): PreviewTextChunk[] {
+    if (text.length === 0)
+        return [];
+
+    const limit = Math.max(1, Math.floor(maxChars));
+    const chunks: PreviewTextChunk[] = [];
+
+    for (let start = 0; start < text.length;) {
+        let end = Math.min(text.length, start + limit);
+
+        if (end < text.length) {
+            const newline = text.lastIndexOf("\n", end - 1);
+            if (newline >= start)
+                end = newline + 1;
+        }
+
+        const slice = text.slice(start, end);
+        let lines = 0;
+
+        for (let index = 0; index < slice.length; index++)
+            if (slice.charCodeAt(index) === 10)
+                lines += 1;
+
+        // A block ending in a newline occupies exactly that many line boxes; one without a
+        // trailing newline adds the last partial line.
+        if (!slice.endsWith("\n"))
+            lines += 1;
+
+        chunks.push({text: slice, lines: Math.max(1, lines)});
+        start = end;
+    }
+
+    return chunks;
+}
+
 /**
  * The opening lines a grid tile can show. Leading blank lines are skipped, tabs become spaces,
  * overlong lines are shortened and the trailing blanks are dropped so an empty file renders as

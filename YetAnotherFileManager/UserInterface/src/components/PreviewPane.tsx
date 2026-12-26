@@ -1,4 +1,4 @@
-import {type PointerEvent as ReactPointerEvent, useEffect, useRef, useState, useSyncExternalStore} from "react";
+import {type PointerEvent as ReactPointerEvent, useEffect, useMemo, useRef, useState, useSyncExternalStore} from "react";
 import styled from "styled-components";
 import {previewText, type TextPreview} from "../api/textPreview";
 import {useArchiveEntryPath, useIcon, useMediaUrl, usePdfPreview, useThumbnail} from "../api/icons";
@@ -7,6 +7,7 @@ import {readStoredNumber, writeStoredNumber} from "../storage";
 import {isArchiveLocation} from "../utils/format";
 import {isSshLocation} from "../sshLocation";
 import {previewKindOf} from "../preview";
+import {previewTextChunks} from "../utils/textPreview";
 import {paneSurface} from "../ui/panel";
 import {Range, rangeFill} from "../ui/inputs";
 import {useVideoPreviewVolume} from "../ui/previewVolume";
@@ -75,6 +76,23 @@ const ImageExtensions = new Set([
     "heic", "heif", "tif", "tiff", "psd", "psb", "tga", "dds", "hdr", "exr", "pcx", "dib", "jxl",
     "qoi", "pnm", "pbm", "pgm", "ppm", "pam", "ff", "cur",
 ]);
+
+/**
+ * Large text previews are drawn in chunks so the browser only lays out the part near the
+ * viewport. A single 256 KB YAML node used to block the UI thread for ~0.7 s when inserted.
+ */
+function PreviewText({text}: {text: string}) {
+    const chunks = useMemo(() => previewTextChunks(text), [text]);
+
+    return (
+        <Pre>
+            {chunks.map((chunk, index) => (
+                <PreChunk $lines={chunk.lines} key={index}>{chunk.text}</PreChunk>
+            ))}
+        </Pre>
+    );
+}
+
 /**
  * The right-side details pane shared by the file browser and the recycle bin. The media area shows
  * an image, a playable video/audio file, or the entry's icon; the splitter on its left resizes it.
@@ -548,7 +566,7 @@ export function PreviewPane({
                                         : text && shownText?.text != null
                                             ? (
                                                 <TextBox>
-                                                    <Pre>{shownText.text}</Pre>
+                                                    <PreviewText text={shownText.text}/>
                                                     {shownText.truncated && (
                                                         <TextNote>{t("showing_the_first_256_kb")}</TextNote>
                                                     )}
@@ -775,6 +793,13 @@ const Pre = styled.pre`
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     user-select: text;
+`;
+
+/** One lazily laid out block of the text preview; 10px font at 1.5 line-height is 15px a line. */
+const PreChunk = styled.span<{ $lines: number }>`
+    display: block;
+    content-visibility: auto;
+    contain-intrinsic-size: auto ${({$lines}) => $lines * 15}px;
 `;
 
 const TextNote = styled.span`
