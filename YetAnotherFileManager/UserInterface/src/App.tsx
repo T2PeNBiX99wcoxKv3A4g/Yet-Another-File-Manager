@@ -5938,7 +5938,9 @@ export default function App() {
                                 />
                             ) : kind === "history" ? (
                                 <HistoryView
+                                    find={pageFind}
                                     onOpen={(path, newTab) => newTab ? openFiles(path) : navigate(path)}
+                                    onSearchMatches={setViewFindTotal}
                                     onStatusChange={reportPageStatus}
                                     toolbarSlot={pageActions}
                                 />

@@ -1,15 +1,17 @@
-import {useCallback, useEffect, useState} from "react";
+import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {createPortal} from "react-dom";
 import styled from "styled-components";
 import {Native, useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {clearVisits, type VisitEntry, listVisits} from "../api/visits";
 import {inspectPaths} from "../api/operations";
 import {showMessage} from "../api/dialogs";
-import {formatClock, plural} from "../utils/format";
+import {formatClock, formatDate, plural} from "../utils/format";
 import {viewKind} from "../views";
 import {ToolbarButton, ToolbarSeparator} from "../ui/toolbar";
 import {ConfirmDialog} from "./ConfirmDialog";
 import {EraserIcon, FileIcon, FolderIcon} from "./Icons";
+import {type PageFind, useTextSearch} from "../ui/textSearch";
+import {filterHistory} from "../ui/historySearch";
 
 interface HistoryViewProps {
     /** Opens a visited place; Ctrl opens it in a new tab. */
@@ -18,19 +20,25 @@ interface HistoryViewProps {
     toolbarSlot?: HTMLElement | null;
     /** The window's footer, where this page reports what it is showing. */
     onStatusChange?: (text: string) => void;
+    /** The page search; matching records stay and are highlighted. */
+    find?: PageFind | null;
+    /** Reports how many history records matched, for the find bar's counter. */
+    onSearchMatches?: (count: number) => void;
 }
 
 /**
  * Every place a tab has opened, newest first. Unlike the recently closed tabs this list is kept in
  * the host's history database, so it is still there after a restart.
  */
-export function HistoryView({onOpen, toolbarSlot, onStatusChange}: HistoryViewProps) {
+export function HistoryView({onOpen, toolbarSlot, onStatusChange, find, onSearchMatches}: HistoryViewProps) {
     const t = useTranslation();
     const [entries, setEntries] = useState<VisitEntry[]>([]);
     const [loading, setLoading] = useState(true);
     const [confirm, setConfirm] = useState(false);
     /** The day whose entries fill the right side; null picks the newest day. */
     const [selectedDay, setSelectedDay] = useState<string | null>(null);
+    const entriesRef = useRef<HTMLDivElement | null>(null);
+    const ignoreMatches = useCallback(() => undefined, []);
 
     const load = useCallback((quiet = false) => {
         if (!quiet) setLoading(true);
@@ -52,9 +60,13 @@ export function HistoryView({onOpen, toolbarSlot, onStatusChange}: HistoryViewPr
         });
     }, [load]);
 
+    const searching = Boolean(find?.open && find.query.trim().length > 0);
+    const visibleEntries = useMemo(() => filterHistory(entries, find),
+        [entries, find?.open, find?.query, find?.matchCase, find?.regex]);
+
     // The list is newest first, so the days come out in order without another sort.
     const days: Array<{ key: string; at: number; items: VisitEntry[] }> = [];
-    for (const entry of entries) {
+    for (const entry of visibleEntries) {
         const date = new Date(entry.at);
         const key = `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
         const last = days[days.length - 1];
@@ -65,7 +77,7 @@ export function HistoryView({onOpen, toolbarSlot, onStatusChange}: HistoryViewPr
 
     // A refresh can drop the chosen day; the newest one then takes over.
     const shownDay = days.find((day) => day.key === selectedDay) ?? days[0];
-    const shownCount = shownDay?.items.length ?? 0;
+    const shownCount = searching ? visibleEntries.length : shownDay?.items.length ?? 0;
 
     const dayLabel = (at: number): string => {
         const date = new Date(at);
@@ -82,6 +94,15 @@ export function HistoryView({onOpen, toolbarSlot, onStatusChange}: HistoryViewPr
     useEffect(() => {
         onStatusChange?.(loading ? t("scanning") : plural(t, shownCount, "k_1_item", "count_items"));
     }, [loading, shownCount, onStatusChange, t]);
+
+    // The page search filters the whole history by name and absolute path; the rows that remain
+    // are highlighted and the find bar's counter follows their count.
+    useTextSearch(entriesRef, searching ? find ?? null : null, "[data-search-block]",
+        ignoreMatches, [visibleEntries, searching]);
+
+    useEffect(() => {
+        onSearchMatches?.(searching ? visibleEntries.length : 0);
+    }, [searching, visibleEntries.length, onSearchMatches]);
 
     const clear = async () => {
         setConfirm(false);
@@ -122,40 +143,47 @@ export function HistoryView({onOpen, toolbarSlot, onStatusChange}: HistoryViewPr
 
             {!loading && entries.length === 0
                 ? <Empty>{t("no_history_yet")}</Empty>
-                : (
-                    <Content>
-                        <DateRail>
-                            {days.map((day) => (
-                                <DateButton
-                                    key={day.key}
-                                    $active={shownDay?.key === day.key}
-                                    onClick={() => setSelectedDay(day.key)}
-                                    title={dayLabel(day.at)}
-                                    type="button"
-                                >
-                                    <span>{dayLabel(day.at)}</span>
-                                    <Count>{day.items.length}</Count>
-                                </DateButton>
-                            ))}
-                        </DateRail>
+                : !loading && searching && visibleEntries.length === 0
+                    ? <Empty>{t("no_matching_items")}</Empty>
+                    : (
+                        <Content>
+                            {!searching && (
+                                <DateRail>
+                                    {days.map((day) => (
+                                        <DateButton
+                                            key={day.key}
+                                            $active={shownDay?.key === day.key}
+                                            onClick={() => setSelectedDay(day.key)}
+                                            title={dayLabel(day.at)}
+                                            type="button"
+                                        >
+                                            <span>{dayLabel(day.at)}</span>
+                                            <Count>{day.items.length}</Count>
+                                        </DateButton>
+                                    ))}
+                                </DateRail>
+                            )}
 
-                        <Entries>
-                            {shownDay?.items.map((entry, index) => (
-                                <Row
-                                    key={`${entry.path}-${entry.at}-${index}`}
-                                    onClick={(event) => void openEntry(entry, event.ctrlKey || event.metaKey)}
-                                    title={entry.path}
-                                    type="button"
-                                >
-                                    <Glyph>{entry.isDirectory ? <FolderIcon size={16}/> : <FileIcon size={16}/>}</Glyph>
-                                    <Name>{entry.name}</Name>
-                                    <Where>{entry.path}</Where>
-                                    <When>{formatClock(entry.at)}</When>
-                                </Row>
-                            ))}
-                        </Entries>
-                    </Content>
-                )}
+                            <Entries ref={entriesRef}>
+                                {(searching ? visibleEntries : shownDay?.items ?? []).map((entry, index) => (
+                                    <Row
+                                        key={`${entry.path}-${entry.at}-${index}`}
+                                        data-search-block=""
+                                        onClick={(event) => void openEntry(entry, event.ctrlKey || event.metaKey)}
+                                        title={entry.path}
+                                        type="button"
+                                    >
+                                        <Glyph>{entry.isDirectory ? <FolderIcon size={16}/> : <FileIcon size={16}/>}</Glyph>
+                                        <Name>{entry.name}</Name>
+                                        <Where>{entry.path}</Where>
+                                        <When>{searching
+                                            ? `${formatDate(entry.at)} ${formatClock(entry.at)}`
+                                            : formatClock(entry.at)}</When>
+                                    </Row>
+                                ))}
+                            </Entries>
+                        </Content>
+                    )}
 
             <ConfirmDialog
                 confirmLabel={t("clear")}

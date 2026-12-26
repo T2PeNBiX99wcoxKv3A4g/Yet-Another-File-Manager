@@ -1,4 +1,4 @@
-import{Fi as e,Ni as t,Si as n,Zt as r,ki as i,nt as a,xi as o}from"./scrollbars-6M1_Fk_3.js";import{Et as s,Tt as c}from"./main-ujwsfiSj.js";var l=e(t(),1),u=`/assets/attributions-E5Raw3kH.json`,d=n(),f=i.div`
+import{Fi as e,Ni as t,Si as n,Zt as r,ki as i,nt as a,xi as o}from"./scrollbars-6M1_Fk_3.js";import{Et as s,Tt as c}from"./main-eQu2ZRDE.js";var l=e(t(),1),u=`/assets/attributions-E5Raw3kH.json`,d=n(),f=i.div`
     display: flex;
     flex-direction: column;
     width: min(920px, 100%);

@@ -49,7 +49,7 @@ export function rangesOf(name: string, find: FindQuery): [number, number][] | nu
 
     if (!find.regex) {
         const haystack = find.matchCase ? name : name.toLowerCase();
-        const needle = lowerNeedle(find);
+        const needle = find.matchCase ? find.query : lowerNeedle(find);
         const ranges: [number, number][] = [];
 
         let from = 0;
