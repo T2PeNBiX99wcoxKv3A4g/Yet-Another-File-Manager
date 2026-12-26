@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.100.3](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.100.2..v0.100.3) - 2026-12-26
+
+### 🐛 Bug Fixes
+
+- *(preview)* Lazily lay out large text previews in chunks - ([66b0d8f](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/66b0d8fcc53783078b13bb57781108d84a21546a))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([20d40a4](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/20d40a4523c7b91d074afb561536a17a2ebb37a8))
+
+
 ## [0.100.2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.100.1..v0.100.2) - 2026-12-25
 
 ### 🚜 Refactor
