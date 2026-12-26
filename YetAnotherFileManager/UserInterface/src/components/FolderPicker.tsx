@@ -125,8 +125,8 @@ export function FolderPicker({
     const locationName = useLocationName();
     const selectionMenu = useSelectionMenu("picker");
     const isFileMode = mode === "file";
-    const supported = extensions ?? [];
-    const offered = types ?? [];
+    const supported = useMemo(() => extensions ?? [], [extensions]);
+    const offered = useMemo(() => types ?? [], [types]);
     // Programs spell their default extension in every way there is: "jpeg", "tif;*tiff", "".
     const defaultExtensions = defaultExtension
         .split(/[;,|]/)
@@ -171,11 +171,15 @@ export function FolderPicker({
 
         return typeIndex >= 1 && typeIndex <= offered.length ? typeIndex - 1 : 0;
     });
-    const chosenType = typeof typeChoice === "number" ? offered[typeChoice] ?? null : null;
-    // The type on screen decides which files are listed and which extension a save gets.
-    const typeExtensions = typeof typeChoice === "number"
+    const chosenType = useMemo(
+        () => typeof typeChoice === "number" ? offered[typeChoice] ?? null : null,
+        [typeChoice, offered],
+    );
+    // The type on screen decides which files are listed and which extension a save gets. Keep the
+    // array's identity stable across metadata updates so the list does not rebuild and re-scroll.
+    const typeExtensions = useMemo(() => typeof typeChoice === "number"
         ? chosenType?.extensions ?? []
-        : typeChoice === "supported" ? supported : [];
+        : typeChoice === "supported" ? supported : [], [typeChoice, chosenType, supported]);
     const chosenTypeNumber = typeof typeChoice === "number" ? typeChoice + 1 : 0;
 
     /** Hands the picked paths back with the type and its extension, so the caller can remember it. */
@@ -561,14 +565,16 @@ export function FolderPicker({
         });
     }, [currentFolder]);
 
-    const visibleEntries = (listing?.entries ?? []).filter((entry) =>
+    const visibleEntries = useMemo(() => (listing?.entries ?? []).filter((entry) =>
         entry.isDirectory
         || (isFileMode && (typeExtensions.length === 0
-            || typeExtensions.some((extension) => entry.name.toLowerCase().endsWith(extension.toLowerCase())))));
+            || typeExtensions.some((extension) => entry.name.toLowerCase().endsWith(extension.toLowerCase()))))
+    ), [listing?.entries, isFileMode, typeExtensions]);
 
-    const pickerListing: DirectoryListing | null = listing
-        ? {...listing, entries: visibleEntries}
-        : null;
+    const pickerListing: DirectoryListing | null = useMemo(
+        () => listing ? {...listing, entries: visibleEntries} : null,
+        [listing, visibleEntries],
+    );
 
     const searching = find.open && find.query.length > 0;
     const findHits = useMemo(

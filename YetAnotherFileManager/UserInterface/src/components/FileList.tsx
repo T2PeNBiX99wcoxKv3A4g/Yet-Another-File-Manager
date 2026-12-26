@@ -1245,24 +1245,6 @@ export function FileList({
             node.scrollTo({top: maxListTop, behavior: "instant"});
     }, [currentPath, listWindow.path, listWindow.top, maxListTop, cancelListScrollFrame]);
 
-    // A search hit can be far outside the rendered window; scroll the list to its row.
-    useEffect(() => {
-        if (!find.currentPath) return;
-
-        if (layout === "list") {
-            const row = rows.find((item) => item.entry.fullPath === find.currentPath);
-            const node = body.current;
-            if (!row || !node) return;
-
-            const top = listDisplay?.rowTops.get(row) ?? rows.indexOf(row) * rowHeight;
-            if (top < node.scrollTop || top + rowHeight > node.scrollTop + node.clientHeight)
-                smoothScrollTo(node, Math.max(0, top - node.clientHeight / 2));
-            return;
-        }
-
-        currentRow.current?.scrollIntoView({block: "nearest"});
-    }, [find.currentPath, layout, listDisplay, rows, rowHeight]);
-
     // The grid mounts only the rows around the viewport, but its scrollbar covers every row the
     // folder has loaded: a section's height follows from the tile size, the column count and its
     // header, so the rows that are not mounted become one spacer above and one below. Dragging the
@@ -1585,12 +1567,47 @@ export function FileList({
         if (gridPane.current) gridPane.current.scrollTo({top: 0, behavior: "instant"});
     }, [gridSections.length, gridStart.section]);
 
-    // A search hit can be anywhere in the folder; the grid scrolls to it and mounts its section.
-    useEffect(() => {
-        if (!find.currentPath || layout !== "grid") return;
+    // A search hit can be far outside the rendered window; the list or grid scrolls to it once per
+    // search target/query/layout change. Gating on that key keeps metadata updates (for example
+    // fs.measure changing folder counts) from recomputing rows and pulling the viewport back while
+    // the user scrolls.
+    const searchScrollKey = find.currentPath
+        ? `${find.query}\u0000${find.matchCase ? 1 : 0}\u0000${find.regex ? 1 : 0}\u0000${layout}\u0000${find.currentPath}`
+        : "";
+    const searchedPath = useRef("");
 
-        scrollGridToPath(find.currentPath);
-    }, [find.currentPath, scrollGridToPath, layout]);
+    useEffect(() => {
+        if (!find.currentPath) {
+            searchedPath.current = "";
+            return;
+        }
+
+        if (searchedPath.current === searchScrollKey)
+            return;
+
+        if (layout === "list") {
+            const row = rows.find((item) => item.entry.fullPath === find.currentPath);
+            const node = body.current;
+            if (!row || !node)
+                return;
+
+            const top = listDisplay?.rowTops.get(row) ?? rows.indexOf(row) * rowHeight;
+            if (top < node.scrollTop || top + rowHeight > node.scrollTop + node.clientHeight)
+                smoothScrollTo(node, Math.max(0, top - node.clientHeight / 2));
+
+            searchedPath.current = searchScrollKey;
+            return;
+        }
+
+        // Wait for the grid's first column measurement so the target row is computed with the
+        // real column count; the effect runs again once the measurement state arrives.
+        if (gridMetrics.columns <= 0)
+            return;
+
+        if (scrollGridToPath(find.currentPath))
+            searchedPath.current = searchScrollKey;
+    }, [searchScrollKey, find.currentPath, layout, listDisplay, rows, rowHeight, scrollGridToPath,
+        gridMetrics.columns]);
 
     const remoteListing = isSshLocation(listing?.path ?? "");
 
