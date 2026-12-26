@@ -4520,24 +4520,46 @@ export default function App() {
         Native.send({type: "fs.focus", payload: {path: focusPath || null}});
     }, [focusPath]);
 
+    /** Re-reads one file tab in place, without clearing the rows already on screen. */
+    const refreshTab = useCallback((tab: Tab) => {
+        // A tab in the middle of a read is already getting the answer this would ask for, and a
+        // pending refresh of its own is what a change during that read schedules.
+        if (kindOf(tab) !== "files" || tab.loading) return;
+
+        const folder = folderOf(tab);
+
+        if (folder) void load(tab.id, folder, true);
+    }, [load]);
+
     /** Re-reads the folder of the active tab, without clearing the rows already on screen. */
     const refreshActiveTab = useCallback(() => {
         const {tabs: current, activeId: currentActive} = stateRef.current;
-
-        // A tab in the middle of a read is already getting the answer this would ask for, and a
-        // pending refresh of its own is what a change during that read schedules.
         const tab = current.find((item) => item.id === currentActive);
 
-        if (!tab || kindOf(tab) !== "files" || tab.loading) return;
+        if (tab) refreshTab(tab);
+    }, [refreshTab]);
 
-        const folder = folderOf(tab);
-        if (folder) void load(tab.id, folder, true);
-    }, [load]);
+    /** Re-reads every file pane on screen: the active tab and the other half of a split view. */
+    const refreshVisibleTabs = useCallback(() => {
+        const {tabs: current, activeId: currentActive} = stateRef.current;
+        const activeTab = current.find((item) => item.id === currentActive);
+
+        if (!activeTab) return;
+
+        refreshTab(activeTab);
+
+        if (activeTab.splitWith) {
+            const partner = current.find((item) => item.id === activeTab.splitWith);
+
+            if (partner) refreshTab(partner);
+        }
+    }, [refreshTab]);
 
     // The tab that comes on screen is read again: what changed while it was in the background is on
     // the disk, not in its listing, and the watcher does not report everything that happened while
     // the window was away.
     const refreshedAt = useRef(new Map<string, number>());
+    const revalidatedAt = useRef(0);
     const previousTab = useRef(activeId);
 
     useEffect(() => {
@@ -4555,18 +4577,28 @@ export default function App() {
     }, [activeId, refreshActiveTab]);
 
     // Coming back to the window is the other moment a listing can be behind: the app may have been
-    // in the tray while something wrote into the folder, and a frozen page answers late.
+    // covered, minimized or in the tray while something wrote into the folder, and a covered window
+    // regains focus without changing visibility. Re-read the visible panes once per return.
     useEffect(() => {
         if (!Native.available) return;
 
         const revalidate = () => {
-            if (document.visibilityState === "visible")
-                refreshActiveTab();
+            if (document.visibilityState !== "visible") return;
+
+            const now = Date.now();
+            if (now - revalidatedAt.current < 500) return;
+            revalidatedAt.current = now;
+            refreshVisibleTabs();
         };
 
         document.addEventListener("visibilitychange", revalidate);
-        return () => document.removeEventListener("visibilitychange", revalidate);
-    }, [refreshActiveTab]);
+        window.addEventListener("focus", revalidate);
+
+        return () => {
+            document.removeEventListener("visibilitychange", revalidate);
+            window.removeEventListener("focus", revalidate);
+        };
+    }, [refreshVisibleTabs]);
 
     // A share or SSH folder has no local watcher: nothing tells the window that the folder changed,
     // so it is read again on a timer instead. The tab on screen is followed closely; the ones behind

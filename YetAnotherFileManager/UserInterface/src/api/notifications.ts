@@ -72,6 +72,33 @@ async function drain(type: string): Promise<void> {
     }
 }
 
+/** Reads every subscribed queue again, so pings missed while the page was covered catch up. */
+function drainAll(): void {
+    for (const type of [...listeners.keys()])
+        void drain(type);
+}
+
+let wakeInstalled = false;
+
+/**
+ * A window that regains focus or visibility reads the host journal again: while it was covered or
+ * hidden the renderer may not have received the pings that announced changes in the meantime.
+ */
+function installWakeDrain(): void {
+    if (wakeInstalled || typeof window === "undefined") return;
+
+    wakeInstalled = true;
+
+    const wake = () => {
+        if (typeof document !== "undefined" && document.hidden) return;
+        if (Native.available) drainAll();
+    };
+
+    window.addEventListener("focus", wake);
+    if (typeof document !== "undefined")
+        document.addEventListener("visibilitychange", wake);
+}
+
 /**
  * Follows one kind of ping. The returned function removes the listener; the payloads are pulled
  * from the host and handed to every listener of that type.
@@ -95,6 +122,7 @@ export function onPing<T>(type: string, listener: (payload: T) => void): () => v
     }
 
     // Fetch whatever was queued before this listener existed.
+    installWakeDrain();
     if (set.size === 1)
         void drain(type);
 
