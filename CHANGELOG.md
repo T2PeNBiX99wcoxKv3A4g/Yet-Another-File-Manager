@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.101.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.100.7..v0.101.0) - 2026-12-30
+
+### ⛰️  Features
+
+- *(files)* Show preview thumbnails in list rows - ([5190915](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/51909154e27072f7f12df036b79a1418a82fd628))
+- Copy image pixels from context menu - ([57791d8](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/57791d87a7543fd2e438de69aeda91227037c2ab))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([827a9ca](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/827a9cae82ae5eeb2e7162ebd56df79c1de876c8))
+
+
 ## [0.100.7](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.100.6..v0.100.7) - 2026-12-26
 
 ### 🐛 Bug Fixes
