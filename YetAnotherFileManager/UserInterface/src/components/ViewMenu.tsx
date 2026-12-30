@@ -41,6 +41,9 @@ export interface ViewMenuProps {
     /** The preview strip under the list; a page without one leaves it out. */
     showImages?: boolean;
     onShowImages?: (value: boolean) => void;
+    /** File previews in list rows. */
+    showListPreviews?: boolean;
+    onShowListPreviews?: (value: boolean) => void;
     /** Off for a page that exists once, where no setting can reach other folders. */
     global?: boolean;
     /** Off where the columns keep fixed widths, so there is nothing to reset. */
@@ -88,6 +91,8 @@ export function ViewMenu({
                              onShowGridCategories,
                              showImages,
                              onShowImages,
+                             showListPreviews,
+                             onShowListPreviews,
                              global = true,
                              resetWidths = true,
                              listIconSize = true,
@@ -323,20 +328,33 @@ export function ViewMenu({
                             </Group>
                         )}
 
-                        {showImages !== undefined && onShowImages !== undefined && (
+                        {((showImages !== undefined && onShowImages !== undefined)
+                            || (showListPreviews !== undefined && onShowListPreviews !== undefined)) && (
                             <Group>
                                 <GroupHead>
                                     <GroupTitle><EyeIcon size={11}/>{t("preview_panel")}</GroupTitle>
                                     {global && <GlobalTag/>}
                                 </GroupHead>
-                                <Check>
-                                    <input
-                                        checked={showImages}
-                                        onChange={(event) => onShowImages(event.currentTarget.checked)}
-                                        type="checkbox"
-                                    />
-                                    <span>{t("preview_under_the_list")}</span>
-                                </Check>
+                                {showImages !== undefined && onShowImages !== undefined && (
+                                    <Check>
+                                        <input
+                                            checked={showImages}
+                                            onChange={(event) => onShowImages(event.currentTarget.checked)}
+                                            type="checkbox"
+                                        />
+                                        <span>{t("preview_under_the_list")}</span>
+                                    </Check>
+                                )}
+                                {showListPreviews !== undefined && onShowListPreviews !== undefined && (
+                                    <Check>
+                                        <input
+                                            checked={showListPreviews}
+                                            onChange={(event) => onShowListPreviews(event.currentTarget.checked)}
+                                            type="checkbox"
+                                        />
+                                        <span>{t("show_previews_in_list_view")}</span>
+                                    </Check>
+                                )}
                             </Group>
                         )}
                     </PanelBody>

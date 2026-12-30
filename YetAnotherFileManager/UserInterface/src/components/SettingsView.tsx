@@ -3068,6 +3068,27 @@ export function SettingsView({
                         </Row>
                         <Row>
                             <RowText>
+                                <LabelRow>
+                                    <Label>{t("show_previews_in_list_view")}</Label>
+                                    <GlobalTag/>
+                                </LabelRow>
+                                <Note>{t("shows_thumbnails_for_pictures_videos_models_documents_and_designs_in_list_rows")}</Note>
+                            </RowText>
+                            <Toggle
+                                $on={defaultView.listPreviews ?? true}
+                                onClick={() => void update({
+                                    defaultView: {
+                                        ...defaultView,
+                                        listPreviews: !(defaultView.listPreviews ?? true),
+                                    },
+                                })}
+                                type="button"
+                            >
+                                <Knob/>
+                            </Toggle>
+                        </Row>
+                        <Row>
+                            <RowText>
                                 <Label>{t("list_icon_size")}</Label>
                                 <Note>{t("the_icon_in_the_list_rows")}</Note>
                             </RowText>

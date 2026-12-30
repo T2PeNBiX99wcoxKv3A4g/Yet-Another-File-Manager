@@ -1136,6 +1136,7 @@ export default function App() {
     const imageStripHeight = settings?.defaultView?.imageStripHeight ?? defaultViewSettings().imageStripHeight;
     const showListCategories = settings?.defaultView?.showListCategories ?? defaultViewSettings().showListCategories;
     const showGridCategories = settings?.defaultView?.showGridCategories ?? defaultViewSettings().showGridCategories;
+    const listPreviews = settings?.defaultView?.listPreviews ?? defaultViewSettings().listPreviews ?? true;
 
     const viewIcon = kind === "home" ? <OverviewIcon size={13}/>
         : kind === "settings" ? <GearIcon size={13}/>
@@ -3615,6 +3616,19 @@ export default function App() {
         void saveSettings(next);
     }, []);
 
+    const setListPreviews = useCallback((value: boolean) => {
+        const current = settingsRef.current;
+        if (!current) return;
+
+        const next = {
+            ...current,
+            defaultView: {...(current.defaultView ?? defaultViewSettings()), listPreviews: value},
+        };
+
+        setSettings(next);
+        void saveSettings(next);
+    }, []);
+
     /** The categories headings are window-wide, like the preview panel. */
     const setShowListCategories = useCallback((value: boolean) => {
         const current = settingsRef.current;
@@ -4921,6 +4935,7 @@ export default function App() {
                 shortcuts={shortcuts}
                 showCheckboxes={settings?.showCheckboxes ?? configDefaults().showCheckboxes}
                 showImages={showImages}
+                listPreviews={listPreviews}
                 view={tabView}
             />
         );
@@ -5467,11 +5482,13 @@ export default function App() {
             onShowGridCategories: setShowGridCategories,
             onShowImages: changeRecyclePreview,
             onShowListCategories: setShowListCategories,
+            onShowListPreviews: setListPreviews,
             resetSizes: {iconSize: RecycleIconSize},
             resetWidths: false,
             showGridCategories,
             showImages: recyclePreview,
             showListCategories,
+            showListPreviews: listPreviews,
             toggles: hiddenToggles,
             togglesTitle: "display" as const,
             view: recycleView,
@@ -5495,16 +5512,19 @@ export default function App() {
                 onShowGridCategories: setShowGridCategories,
                 onShowImages: setShowImages,
                 onShowListCategories: setShowListCategories,
+                onShowListPreviews: setListPreviews,
                 showGridCategories,
                 showImages,
                 showListCategories,
+                showListPreviews: listPreviews,
                 toggles: hiddenToggles,
                 togglesTitle: "display" as const,
                 view,
             }, [kind, recycleColumns, recyclePreview, recycleView, changeRecycleColumns,
         changeRecyclePreview, changeRecycleView, galleryView, changeGalleryView,
         view, changeView, setColumns, showImages, showListCategories, showGridCategories,
-        setShowImages, setShowListCategories, setShowGridCategories, hiddenToggles]);
+        listPreviews, setShowImages, setListPreviews, setShowListCategories, setShowGridCategories,
+        hiddenToggles]);
 
     return (
         <QuickAccessProvider value={quickAccess}>
@@ -5951,6 +5971,7 @@ export default function App() {
                                     columns={recycleColumns}
                                     gridSize={recycleGridSize}
                                     iconSize={recycleIconSize}
+                                    listPreviews={listPreviews}
                                     imageStripHeight={imageStripHeight}
                                     mode={recycleMode}
                                     onImageStripHeight={setImageStripHeight}

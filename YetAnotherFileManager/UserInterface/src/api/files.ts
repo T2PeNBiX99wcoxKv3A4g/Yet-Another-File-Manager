@@ -227,6 +227,8 @@ export interface ViewDefaults {
     showListCategories: boolean;
     /** Whether grid view draws the type sections. */
     showGridCategories: boolean;
+    /** Whether list rows show thumbnails for previewable files. */
+    listPreviews?: boolean;
 }
 
 /**

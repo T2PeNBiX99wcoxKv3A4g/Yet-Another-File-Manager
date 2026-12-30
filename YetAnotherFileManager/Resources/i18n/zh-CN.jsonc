@@ -1231,6 +1231,8 @@
   "show_categories_in_grid_view": "在网格视图显示分类",
   "auto_view_note": "自动视图会在图片或视频文件达到至少 80% 时使用网格，否则使用列表。",
   "show_categories_in_list_view_note": "在列表视图显示文件夹、图片、视频等类型分类。",
+  "show_previews_in_list_view": "在列表视图显示预览",
+  "shows_thumbnails_for_pictures_videos_models_documents_and_designs_in_list_rows": "在列表行中以缩略图显示图片、视频、模型、文档和设计文件。",
   "show_categories_in_grid_view_note": "在网格视图显示文件夹、图片、视频等类型分类。",
   "the_mode_every_folder_starts_with_auto_list_or_grid_a_folder_can_still_remember_its_own_from_the_title_bar": "每个文件夹起始时的模式。文件夹仍可从标题栏记住自己的自动、列表或网格模式。",
   "sort_by": "排序方式",

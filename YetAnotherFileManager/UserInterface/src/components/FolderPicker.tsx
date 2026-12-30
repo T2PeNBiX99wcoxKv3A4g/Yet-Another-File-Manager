@@ -1138,6 +1138,7 @@ export function FolderPicker({
                                 showCheckboxes={settings?.showCheckboxes ?? configDefaults().showCheckboxes}
                                 showDetails={false}
                                 showImages={stripVisible}
+                                listPreviews={settings?.defaultView?.listPreviews ?? true}
                                 singleSelect={!multiple}
                                 view={pickerView}
                             />

@@ -994,6 +994,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "shows_recent_timestamps_as_seconds_and_minutes_ago_and_keeps_them_counting": true;
         "shows_the_next_file_tab_beside_the_current_one": true;
         "shows_the_pictures_videos_and_documents_the_shell_can_preview_as_grid_tiles_below_the_list_the_tiles_follow_the_grid_size_and_the_panel_only_appears_in_list_mode": true;
+        "shows_thumbnails_for_pictures_videos_models_documents_and_designs_in_list_rows": true;
         "show_all_admin": true;
         "show_a_checkbox_before_every_name_the_way_explorer_does_checked_entries_can_be_copied_cut_or_deleted_together": true;
         "show_categories_in_grid_view": true;
@@ -1006,6 +1007,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "show_in_explorer": true;
         "show_in_file_manager": true;
         "show_metadata_records_whose_content_is_already_gone": true;
+        "show_previews_in_list_view": true;
         "show_recent_timestamps_as_seconds_and_minutes_ago": true;
         "simplified_chinese_cp936": true;
         "size": true;

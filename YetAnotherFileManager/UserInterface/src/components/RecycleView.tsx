@@ -111,6 +111,8 @@ interface RecycleViewProps {
     iconSize: number;
     /** Draws the picture strip under the list. */
     showPreview: boolean;
+    /** Shows preview thumbnails in list rows. */
+    listPreviews?: boolean;
     /** The strip's height, and where a drag of the divider above it is remembered. */
     imageStripHeight: number;
     onImageStripHeight: (height: number) => void;
@@ -153,6 +155,7 @@ export function RecycleView({
                                 gridSize,
                                 iconSize,
                                 showPreview,
+                                listPreviews = true,
                                 imageStripHeight,
                                 onImageStripHeight,
                                 onSearchMatches,
@@ -996,7 +999,7 @@ export function RecycleView({
                     {selected.has(entry.id) && <CheckIcon size={10}/>}
                 </SelectionBox>
                 <NameCell>
-                    <EntryIcon entry={entry} size={iconSize}/>
+                    <EntryIcon entry={entry} preview={listPreviews} size={iconSize}/>
                     <span>{entry.name}</span>
                     {deleting && <DeletingPill active={active}/>}
                     {entry.isOrphan && (
@@ -1527,17 +1530,26 @@ function typeOf(entry: RecycleEntry): string {
     return dot > 0 && dot < entry.name.length - 1 ? entry.name.slice(dot + 1).toUpperCase() : "file";
 }
 
-function EntryIcon({entry, size = 18, near = true}: { entry: RecycleEntry; size?: number; near?: boolean }) {
-    // The stored file no longer exists, so the shell answers from the extension. A tile asks for
-    // the large variant, the way the folder list's own tiles do. A tile that is not on screen yet
-    // asks for nothing: the bin can hold thousands of entries and each one is a separate request.
+function EntryIcon({entry, size = 18, near = true, preview = false}: {
+    entry: RecycleEntry;
+    size?: number;
+    near?: boolean;
+    preview?: boolean;
+}) {
     const icon = useIcon(near ? entry.originalPath : null, entry.isDirectory, size > 32);
+    const previewable = preview && near && !entry.isDirectory && entry.hasContent && canPreview(entry.name);
+    const thumbnail = useThumbnail(previewable ? entry.contentPath || entry.originalPath : null,
+        Math.min(256, Math.max(48, Math.ceil(size * 2))), entry.deleted);
+    const [failed, setFailed] = useState<string | null>(null);
+    const image = thumbnail !== null && failed !== thumbnail ? thumbnail : null;
 
     return (
         <IconSlot $size={size}>
-            {icon
-                ? <img alt="" height={size} src={icon} width={size}/>
-                : entry.isDirectory ? <FolderIcon size={size}/> : <FileIcon size={size}/>}
+            {image
+                ? <ListPreviewImage alt="" decoding="async" onError={() => setFailed(image)} src={image}/>
+                : icon
+                    ? <img alt="" height={size} src={icon} width={size}/>
+                    : entry.isDirectory ? <FolderIcon size={size}/> : <FileIcon size={size}/>}
         </IconSlot>
     );
 }
@@ -1798,6 +1810,14 @@ const NameCell = styled(Cell)`
  */
 const Caption = styled(TileCaption)`
     user-select: none;
+`;
+
+const ListPreviewImage = styled.img`
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    border-radius: var(--radius-sm);
 `;
 
 const IconSlot = styled.span<{ $size?: number }>`

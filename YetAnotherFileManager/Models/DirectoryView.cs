@@ -27,4 +27,5 @@ public sealed record ViewDefaults(
     string Sort = "name",
     bool SortDescending = false,
     bool? ShowListCategories = null,
-    bool? ShowGridCategories = null);
+    bool? ShowGridCategories = null,
+    bool ListPreviews = true);

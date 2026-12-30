@@ -14,6 +14,7 @@ public sealed class ViewDefaultsTests
         Assert.Equal("auto", view.Mode);
         Assert.False(view.ShowListCategories);
         Assert.True(view.ShowGridCategories);
+        Assert.True(view.ListPreviews);
     }
 
     [Fact]

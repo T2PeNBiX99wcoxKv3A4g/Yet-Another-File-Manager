@@ -130,8 +130,10 @@ interface FileListProps {
     find?: FindView;
     /** List or grid, the icon size, the visible columns and the sort order. */
     view: ResolvedView;
-    /** Draw the preview panel (pictures, videos, documents) under the list; a window-wide setting. */
+    /** Show the preview panel under the list; a window-wide setting. */
     showImages: boolean;
+    /** Show file previews in list rows; a window-wide setting. */
+    listPreviews?: boolean;
     /** How tall the panel is; the divider above it changes this. */
     imageStripHeight?: number;
     onImageStripHeight?: (height: number) => void;
@@ -404,6 +406,7 @@ export function FileList({
                              find = NoFind,
                              view,
                              showImages,
+                             listPreviews = true,
                              imageStripHeight = DefaultStripHeight,
                              onImageStripHeight,
                              onSort,
@@ -2630,6 +2633,7 @@ export function FileList({
                 dim={searching && row.ranges === null}
                 height={rowHeight}
                 iconSize={view.iconSize}
+                listPreviews={listPreviews}
                 innerRef={currentRow}
                 key={`row:${row.key}`}
                 folderSizes={listing!.folderSizes}
@@ -3458,7 +3462,7 @@ function sizeOf(entry: FileEntry, folderSizes: Record<string, number>): string {
  * Icon precedence: an icon recorded in the folder's index, then the shell (or the folder's own
  * desktop.ini when that is enabled), then the built-in icon for the file type.
  */
-function EntryIcon({entry, size = 18}: { entry: FileEntry; size?: number }) {
+function EntryIcon({entry, size = 18, preview = false}: { entry: FileEntry; size?: number; preview?: boolean }) {
     const t = useTranslation();
     const slot = useRef<HTMLSpanElement | null>(null);
     const [onScreen, setOnScreen] = useState(false);
@@ -3486,18 +3490,25 @@ function EntryIcon({entry, size = 18}: { entry: FileEntry; size?: number }) {
     const shellIcon = useIcon(onScreen ? entry.fullPath : null, entry.isDirectory, size > 32);
     const customFile = entry.iconSource?.startsWith("file:") ? entry.iconSource.slice(5) : null;
     const customImage = useIconFile(customFile);
+    const previewable = preview && !entry.isDirectory && canPreview(entry.name);
+    const thumbnail = useThumbnail(previewable && onScreen ? entry.fullPath : null,
+        Math.min(256, Math.max(48, Math.ceil(size * 2))), entry.modified, onScreen ? 0 : 1);
+    const [failed, setFailed] = useState<string | null>(null);
+    const previewImage = previewable && thumbnail !== null && failed !== thumbnail ? thumbnail : null;
 
     return (
         <IconSlot $size={size} ref={slot}>
-            {entry.iconSource?.startsWith("icon:")
-                ? <BuiltinIcon name={entry.iconSource.slice(5)} size={size}/>
-                : customImage
-                    ? <img alt="" height={size} src={customImage} width={size}/>
-                    : shellIcon
-                        ? <img alt="" height={size} src={shellIcon} width={size}/>
-                        : entry.isDirectory
-                            ? <FolderIcon size={size}/>
-                            : <BuiltinIcon name={iconForName(entry.name)} size={size}/>}
+            {previewImage
+                ? <PreviewImage alt="" decoding="async" onError={() => setFailed(previewImage)} src={previewImage}/>
+                : entry.iconSource?.startsWith("icon:")
+                    ? <BuiltinIcon name={entry.iconSource.slice(5)} size={size}/>
+                    : customImage
+                        ? <img alt="" height={size} src={customImage} width={size}/>
+                        : shellIcon
+                            ? <img alt="" height={size} src={shellIcon} width={size}/>
+                            : entry.isDirectory
+                                ? <FolderIcon size={size}/>
+                                : <BuiltinIcon name={iconForName(entry.name)} size={size}/>}
             {entry.isEncrypted && (
                 <EncryptedMark title={t("this_archive_is_encrypted_and_asks_for_a_password_when_opened")}>
                     <LockIcon size={Math.max(8, Math.round(size * 0.52))}/>
@@ -4017,8 +4028,8 @@ function RenameInput({
  */
 const ListRow = memo(function ListRow({
                                           row, busy, current, dim, selected, showCheckboxes, showTarget,
-                                          openOnSingleClick, iconSize, height, template, visible, folderSizes,
-                                          counts, tagColors, innerRef, renaming,
+                                          openOnSingleClick, iconSize, listPreviews, height, template, visible,
+                                          folderSizes, counts, tagColors, innerRef, renaming,
                                           onSelect, onToggle, onContextMenu, onOpen, onTagEdit,
                                           onRenameChange, onRenameCommit, onRenameCancel,
                                       }: {
@@ -4032,6 +4043,7 @@ const ListRow = memo(function ListRow({
     showTarget: boolean;
     openOnSingleClick: boolean;
     iconSize: number;
+    listPreviews: boolean;
     height: number;
     template: string;
     visible: typeof ViewColumns;
@@ -4118,7 +4130,7 @@ const ListRow = memo(function ListRow({
                 )}
                 {row.place && quick.useIcons
                     ? <IconSlot><PlaceIcon place={row.place} size={iconSize}/></IconSlot>
-                    : <EntryIcon entry={row.entry} size={iconSize}/>}
+                    : <EntryIcon entry={row.entry} preview={listPreviews} size={iconSize}/>}
                 {renaming
                     ? (
                         <RenameInput
@@ -4224,6 +4236,14 @@ const IconSlot = styled.span<{ $size?: number }>`
     img {
         display: block;
     }
+`;
+
+const PreviewImage = styled.img`
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    border-radius: var(--radius-sm);
 `;
 
 /** Sits on the icon itself, so an encrypted archive is obvious even in a dense list. */
