@@ -758,6 +758,17 @@ internal partial class FileSystemService : INativeMessageHandler
                     new OkPayload(await CopyToClipboardAsync(
                         context.Payload<PathsPayload>()?.Paths ?? [], true)));
 
+            case "fs.clipboard.copyImage":
+            {
+                var path = context.Payload<PathPayload>()?.Path;
+                if (string.IsNullOrWhiteSpace(path) || BusyPaths.FirstConflict([path]) is not null)
+                    return context.Reply("fs.clipboard.copyImage.result", new OkPayload(false));
+
+                var source = await ResolveArchiveEntryAsync(path);
+                return context.Reply("fs.clipboard.copyImage.result",
+                    new OkPayload(await ClipboardService.WriteImageAsync(source)));
+            }
+
             case "fs.clipboard.hasFiles":
                 return context.Reply("fs.clipboard.hasFiles.result",
                     new ClipboardFilesPayload(await ClipboardService.HasContentAsync()));

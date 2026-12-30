@@ -18,6 +18,15 @@ static FONTS: LazyLock<usvg::FontdbResolver> = LazyLock::new(usvg::FontdbResolve
 
 /// Rasterizes an SVG/SVGZ to fit `size` pixels, preserving aspect ratio and alpha.
 pub(crate) fn render(bytes: &[u8], extension: &str, size: u32) -> Option<RgbaImage> {
+    render_inner(bytes, extension, size, true)
+}
+
+/// Rasterizes an SVG/SVGZ at its own size, shrinking to fit `max_size` but never enlarging it.
+pub(crate) fn render_native(bytes: &[u8], extension: &str, max_size: u32) -> Option<RgbaImage> {
+    render_inner(bytes, extension, max_size, false)
+}
+
+fn render_inner(bytes: &[u8], extension: &str, size: u32, upscale: bool) -> Option<RgbaImage> {
     let data = if extension == "svgz" || bytes.starts_with(&[0x1f, 0x8b]) {
         gunzip(bytes)?
     } else {
@@ -50,6 +59,7 @@ pub(crate) fn render(bytes: &[u8], extension: &str, size: u32) -> Option<RgbaIma
 
     let max = size as f32;
     let scale = (max / source_width).min(max / source_height);
+    let scale = if upscale { scale } else { scale.min(1.0) };
     if !scale.is_finite() || scale <= 0.0 {
         return None;
     }

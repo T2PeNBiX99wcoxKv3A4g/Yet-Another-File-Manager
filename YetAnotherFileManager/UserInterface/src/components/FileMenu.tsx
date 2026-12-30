@@ -3,6 +3,7 @@ import {
     cachedShellVerbs,
     type CompressOptions,
     compressPaths,
+    copyImage,
     createLink,
     createShortcut,
     inspectPaths,
@@ -33,6 +34,7 @@ import {
 } from "../api/files";
 import {baseName, normalizePath, pathSeparator} from "../utils/format";
 import {copyText} from "../utils/clipboard";
+import {previewKindOf} from "../preview";
 import {setLinkSource, useLinkSource} from "../ui/linkSource";
 import {useTranslation} from "@t2penbix99wcoxkv3a4g/photino-net-utils";
 import {ContextMenu, type ContextMenuItem} from "./ContextMenu";
@@ -59,6 +61,7 @@ import {
     GlobeIcon,
     HeartIcon,
     HeartMinusIcon,
+    ImageIcon,
     PackageIcon,
     PasteIcon,
     PencilIcon,
@@ -389,6 +392,17 @@ export function FileMenu({
     };
 
     const copyAsPath = (paths: string[]) => copyText(paths.join("\n"));
+
+    const copyImageTarget = single && target && !target.isDirectory
+        && previewKindOf(baseName(target.path)) === "image"
+        ? target.path
+        : null;
+
+    const copyPicture = (path: string) => {
+        void copyImage(path).then((copied) => {
+            if (!copied) void showMessage(t("could_not_copy_the_image"));
+        });
+    };
 
     // The menu sits on one folder, so a path's status is its file name in the folder's git map.
     const gitByLower = new Map(Object.entries(gitEntries ?? {}).map(([name, code]) => [name.toLowerCase(), code]));
@@ -1134,6 +1148,15 @@ export function FileMenu({
             label: t("copy_as_path"), icon: <CopyIcon size={14}/>,
             onSelect: () => void copyAsPath(menu.paths),
         });
+
+        if (copyImageTarget) {
+            items.push({
+                id: "copy_image",
+                label: t("copy_image"),
+                icon: <ImageIcon size={14}/>,
+                onSelect: () => copyPicture(copyImageTarget),
+            });
+        }
 
         if (onAddToTray) {
             items.push({

@@ -8,11 +8,15 @@ import {
     GearIcon,
     HeartIcon,
     HeartMinusIcon,
+    ImageIcon,
     PlusIcon,
     TerminalIcon,
 } from "./Icons";
 import {copyText} from "../utils/clipboard";
-import {openTerminal, showInExplorer, showProperties} from "../api/operations";
+import {baseName} from "../utils/format";
+import {previewKindOf} from "../preview";
+import {copyImage, openTerminal, showInExplorer, showProperties} from "../api/operations";
+import {showMessage} from "../api/dialogs";
 
 export interface CardMenuState {
     /** The overview is in layout edit mode, so cards expose their edit controls instead. */
@@ -69,6 +73,14 @@ export function locationMenuItems(t: Translate, options: LocationMenuOptions): C
             label: t("copy_as_path"), icon: <CopyIcon size={14}/>, separatorBefore: true,
             onSelect: () => void copyText(options.path),
         });
+
+        if (!options.isDirectory && previewKindOf(baseName(options.path)) === "image")
+            items.push({
+                label: t("copy_image"), icon: <ImageIcon size={14}/>,
+                onSelect: () => void copyImage(options.path).then((copied) => {
+                    if (!copied) void showMessage(t("could_not_copy_the_image"));
+                }),
+            });
 
         if (options.isDirectory)
             items.push({

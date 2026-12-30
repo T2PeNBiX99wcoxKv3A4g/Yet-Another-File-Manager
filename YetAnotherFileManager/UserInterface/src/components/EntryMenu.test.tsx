@@ -4,10 +4,12 @@ import {canOpenCardMenu, locationMenuItems, viewMenuItems} from "./EntryMenu";
 
 // The menu labels are what these tests check; the host calls stay out of the node test run.
 vi.mock("../api/operations", () => ({
+    copyImage: vi.fn(),
     openTerminal: vi.fn(),
     showInExplorer: vi.fn(),
     showProperties: vi.fn(),
 }));
+vi.mock("../api/dialogs", () => ({showMessage: vi.fn()}));
 
 const t = ((key: string) => key) as unknown as Translate;
 const labels = (items: { label: string }[]) => items.map((item) => item.label);
@@ -99,6 +101,22 @@ describe("entry context menus", () => {
             "open",
             "copy_as_path",
             "remove_from_favorites",
+            "show_in_file_manager",
+            "properties",
+        ]);
+    });
+
+    it("offers copying the pixels of an image file", () => {
+        const items = locationMenuItems(t, {
+            path: "C:\\folder\\photo.png",
+            isDirectory: false,
+            onOpen: () => undefined,
+        });
+
+        expect(labels(items)).toEqual([
+            "open",
+            "copy_as_path",
+            "copy_image",
             "show_in_file_manager",
             "properties",
         ]);

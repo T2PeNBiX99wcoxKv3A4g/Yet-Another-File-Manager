@@ -41,6 +41,31 @@ pub(crate) fn decode(bytes: &[u8], size: u32) -> Option<Media> {
     }
 }
 
+/// Decodes the first frame of a WebP into a full still image.
+pub(crate) fn decode_first(bytes: &[u8], size: u32) -> Option<DynamicImage> {
+    let features = features(bytes)?;
+    if features.width <= 0 || features.height <= 0 {
+        return None;
+    }
+    let pixels = u64::from(features.width as u32).checked_mul(u64::from(features.height as u32))?;
+    if pixels > MAX_PIXELS {
+        return None;
+    }
+
+    let media = if features.has_animation == 1 {
+        decode_animation_once(bytes, size).or_else(|| decode_still(bytes))
+    } else {
+        decode_still(bytes)
+    }?;
+    match media {
+        Media::Image(image) => Some(image),
+        Media::Animation(frames, _) => frames
+            .into_iter()
+            .next()
+            .map(|frame| DynamicImage::ImageRgba8(frame.image)),
+    }
+}
+
 /// Decodes a static WebP into an RGBA image.
 pub(crate) fn decode_still(bytes: &[u8]) -> Option<Media> {
     let mut width = 0_i32;
@@ -68,6 +93,15 @@ pub(crate) fn decode_still(bytes: &[u8]) -> Option<Media> {
 
 /// Decodes an animated WebP, composing its frames through libwebp.
 fn decode_animation(bytes: &[u8], size: u32) -> Option<Media> {
+    decode_animation_with(bytes, size, false)
+}
+
+/// Decodes only the first frame of an animated WebP.
+fn decode_animation_once(bytes: &[u8], size: u32) -> Option<Media> {
+    decode_animation_with(bytes, size, true)
+}
+
+fn decode_animation_with(bytes: &[u8], size: u32, first_only: bool) -> Option<Media> {
     unsafe {
         let mut options = MaybeUninit::<WebPAnimDecoderOptions>::zeroed();
         if WebPAnimDecoderOptionsInitInternal(options.as_mut_ptr(), WEBP_DEMUX_ABI_VERSION as i32)
@@ -84,7 +118,7 @@ fn decode_animation(bytes: &[u8], size: u32) -> Option<Media> {
         if decoder.is_null() {
             return None;
         }
-        let result = decode_animation_frames(decoder, size);
+        let result = decode_animation_frames(decoder, size, first_only);
         WebPAnimDecoderDelete(decoder);
         result
     }
@@ -93,6 +127,7 @@ fn decode_animation(bytes: &[u8], size: u32) -> Option<Media> {
 unsafe fn decode_animation_frames(
     decoder: *mut libwebp_sys::WebPAnimDecoder,
     size: u32,
+    first_only: bool,
 ) -> Option<Media> {
     unsafe {
         let mut info = WebPAnimInfo::default();
@@ -137,7 +172,7 @@ unsafe fn decode_animation_frames(
                 build.degrade();
                 break;
             };
-            if !build.push(&image, duration, size) {
+            if !build.push(&image, duration, size) || first_only {
                 break;
             }
         }

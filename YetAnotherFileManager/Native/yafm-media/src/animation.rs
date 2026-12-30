@@ -151,6 +151,26 @@ pub(crate) fn decode_apng(bytes: &[u8], size: u32) -> Option<Media> {
     build.into_media(loop_count)
 }
 
+/// Decodes the first frame of a GIF, fit to `size` pixels.
+pub(crate) fn decode_gif_first(bytes: &[u8], size: u32) -> Option<DynamicImage> {
+    let decoder = GifDecoder::new(Cursor::new(bytes)).ok()?;
+    let frame = decoder.into_frames().next()?.ok()?;
+    let (image, _) = fit_frame(&frame.into_buffer(), size);
+    Some(DynamicImage::ImageRgba8(image))
+}
+
+/// Decodes the first frame of an APNG, fit to `size` pixels; plain PNG returns `None`.
+pub(crate) fn decode_apng_first(bytes: &[u8], size: u32) -> Option<DynamicImage> {
+    let decoder = PngDecoder::new(Cursor::new(bytes)).ok()?;
+    if !decoder.is_apng().ok()? {
+        return None;
+    }
+    let animation = decoder.apng().ok()?;
+    let frame = animation.into_frames().next()?.ok()?;
+    let (image, _) = fit_frame(&frame.into_buffer(), size);
+    Some(DynamicImage::ImageRgba8(image))
+}
+
 /// Converts an image-crate loop count to WebP's (0 means infinitely).
 pub(crate) fn loop_count_to_webp(count: LoopCount) -> i32 {
     match count {

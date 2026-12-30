@@ -54,6 +54,46 @@ pub(crate) fn decode_media(path: &Path, extension: &str, size: u32) -> Option<Me
     })
 }
 
+/// Decodes the full picture at `path` for copying to the clipboard. Animations use their first
+/// frame and SVG stays at its own size; both are capped at `max_size` pixels on the longest edge.
+pub(crate) fn decode_copy_image(
+    path: &Path,
+    extension: &str,
+    max_size: u32,
+) -> Option<DynamicImage> {
+    Some(match extension {
+        "psd" | "psb" => psd_preview(path)?,
+        "dib" => decode_bytes(&dib_image(&read(path)?)?, ImageFormat::Bmp)?,
+        "pcx" => pcx_image(&read(path)?)?,
+        "jxl" => jxl_image(&read(path)?)?,
+        "svg" | "svgz" => {
+            DynamicImage::ImageRgba8(svg::render_native(&read(path)?, extension, max_size)?)
+        }
+        "png" | "apng" => {
+            let bytes = read(path)?;
+            animation::decode_apng_first(&bytes, max_size)
+                .or_else(|| decode_bytes(&bytes, ImageFormat::Png))?
+        }
+        "gif" => {
+            let bytes = read(path)?;
+            animation::decode_gif_first(&bytes, max_size)
+                .or_else(|| decode_bytes(&bytes, ImageFormat::Gif))?
+        }
+        "webp" => webp::decode_first(&read(path)?, max_size)?,
+        "avif" | "avis" | "heic" | "heif" | "heics" => heifer_copy_image(&read(path)?, max_size)?,
+        "ico" | "cur" => {
+            let bytes = read(path)?;
+            let bytes = if extension == "cur" {
+                normalize_cur(&bytes)?
+            } else {
+                bytes
+            };
+            decode_bytes(&bytes, ImageFormat::Ico)?
+        }
+        other => decode_file(path, format_of(other)?)?,
+    })
+}
+
 /// A file read as a whole, for the formats the reader cannot open from a path.
 fn read(path: &Path) -> Option<Vec<u8>> {
     std::fs::read(path).ok()
@@ -149,6 +189,37 @@ fn heifer_media(bytes: &[u8], size: u32) -> Option<Media> {
     }
     let rgba = RgbaImage::from_raw(image.width, image.height, image.data)?;
     Some(Media::Image(DynamicImage::ImageRgba8(rgba)))
+}
+
+/// The primary still image of an AVIF/HEIC file, using the first frame of a sequence.
+fn heifer_copy_image(bytes: &[u8], max_size: u32) -> Option<DynamicImage> {
+    let options = heifer::Options::new()
+        .with_max_pixels(MAX_PIXELS)
+        .with_fallback_to_coded_color(true);
+
+    if let Ok(Some(info)) = heifer::read_sequence(bytes) {
+        if info.frames.len() > 1 {
+            if let Some(Media::Image(image)) = heifer_first_sequence_frame(bytes, &options) {
+                return Some(fit_dynamic(image, max_size));
+            }
+        }
+    }
+
+    let image = heifer::decode_srgb_rgba8(bytes, &options).ok()?;
+    let pixels = u64::from(image.width).checked_mul(u64::from(image.height))?;
+    if image.width == 0 || image.height == 0 || pixels > MAX_PIXELS {
+        return None;
+    }
+    let rgba = RgbaImage::from_raw(image.width, image.height, image.data)?;
+    Some(DynamicImage::ImageRgba8(rgba))
+}
+
+fn fit_dynamic(image: DynamicImage, max_size: u32) -> DynamicImage {
+    if image.width() <= max_size && image.height() <= max_size {
+        return image;
+    }
+    let (resized, _) = crate::fit_frame(&image.to_rgba8(), max_size);
+    DynamicImage::ImageRgba8(resized)
 }
 
 fn heifer_sequence(

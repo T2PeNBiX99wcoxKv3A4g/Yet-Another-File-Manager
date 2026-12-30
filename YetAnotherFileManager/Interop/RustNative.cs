@@ -43,6 +43,7 @@ internal static unsafe class RustNative
     // The video and model exports are resolved on first use so unrelated native features keep
     // working with a library built before they were added, and a missing export still throws when
     // called.
+    private static readonly Lazy<nint> ImagePngNative = Optional("yafm_image_png");
     private static readonly Lazy<nint> ModelProbeNative = Optional("yafm_model_probe");
     private static readonly Lazy<nint> ModelThumbnailNative = Optional("yafm_model_thumbnail");
     private static readonly Lazy<nint> ModelGlbNative = Optional("yafm_model_glb");
@@ -161,6 +162,39 @@ internal static unsafe class RustNative
         fixed (char* pointer = path)
         {
             var status = ThumbnailNative((ushort*)pointer, (nuint)path.Length, (uint)size, &result, &length);
+
+            if (status != 0 || result is null || length == 0)
+            {
+                if (result is not null)
+                    FreeBufferNative(result, length);
+
+                return null;
+            }
+        }
+
+        try
+        {
+            return new ReadOnlySpan<byte>(result, (int)length).ToArray();
+        }
+        finally
+        {
+            FreeBufferNative(result, length);
+        }
+    }
+
+    /// <summary>
+    ///     The picture at <paramref name="path" /> encoded as PNG for the clipboard, or null when
+    ///     the file is not a supported picture or could not be decoded.
+    /// </summary>
+    public static byte[]? ImagePng(string path)
+    {
+        byte* result = null;
+        nuint length = 0;
+
+        fixed (char* pointer = path)
+        {
+            var status = ((delegate* unmanaged[Cdecl]<ushort*, nuint, byte**, nuint*, int>)
+                ImagePngNative.Value)((ushort*)pointer, (nuint)path.Length, &result, &length);
 
             if (status != 0 || result is null || length == 0)
             {

@@ -30,6 +30,18 @@ export async function copyPaths(paths: string[], cut = false): Promise<boolean> 
     return data.ok;
 }
 
+/** Copies the decoded pixels of one image file to the clipboard. */
+export async function copyImage(path: string): Promise<boolean> {
+    if (!Native.available || !path) return false;
+
+    try {
+        const data = await Native.request<{ ok: boolean }>("fs.clipboard.copyImage", {path});
+        return data.ok;
+    } catch {
+        return false;
+    }
+}
+
 /** Whether the clipboard has files that can be pasted into the folder. */
 export async function hasClipboardFiles(): Promise<boolean> {
     if (!Native.available) return false;

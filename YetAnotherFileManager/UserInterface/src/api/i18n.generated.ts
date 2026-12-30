@@ -214,6 +214,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "copy_as_path": true;
         "copy_conflicts": true;
         "copy_count_items": true;
+        "copy_image": true;
         "copy_n_items": true;
         "copy_original_path": true;
         "could_not_add_the_shortcut": true;
@@ -223,6 +224,7 @@ declare module "@t2penbix99wcoxkv3a4g/photino-net-utils"
         "could_not_change_the_properties": true;
         "could_not_change_the_tag_s_color": true;
         "could_not_check_for_updates": true;
+        "could_not_copy_the_image": true;
         "could_not_create_the_archive": true;
         "could_not_create_the_folder": true;
         "could_not_create_the_item": true;

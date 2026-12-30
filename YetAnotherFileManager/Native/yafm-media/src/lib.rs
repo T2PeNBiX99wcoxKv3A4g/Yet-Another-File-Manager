@@ -6,11 +6,12 @@
 //! Rust apart from the statically linked libwebp C sources; no OS codecs, shell extension or system
 //! image API is used.
 //!
-//! The public surface is one call: [`thumbnail_webp`]. Safety limits apply to every decoder: a
-//! source file above 512 MB is refused (PSD/PSB stream only their embedded preview), a decoded
-//! image above 120 million pixels is refused, and an animation is capped at 300 frames, 120
-//! seconds and 120 million decoded pixels. A corrupt or oversized animation degrades to its first
-//! frame as a static WebP instead of failing the whole thumbnail.
+//! The public surface has two calls: [`thumbnail_webp`] for tiles and [`image_png`] for copying a
+//! picture to the clipboard. Safety limits apply to every decoder: a source file above 512 MB is
+//! refused (PSD/PSB stream only their embedded preview), a decoded image above 120 million pixels
+//! is refused, and an animation is capped at 300 frames, 120 seconds and 120 million decoded
+//! pixels. A corrupt or oversized animation degrades to its first frame as a static WebP instead
+//! of failing the whole thumbnail.
 
 mod animation;
 mod decode;
@@ -19,13 +20,17 @@ mod webp;
 
 use std::path::Path;
 
-use image::{DynamicImage, RgbaImage};
+use image::codecs::png::PngEncoder;
+use image::{DynamicImage, ExtendedColorType, ImageEncoder, RgbaImage};
 
 /// The smallest thumbnail edge accepted from callers.
 pub const MIN_SIZE: u32 = 16;
 
 /// The largest thumbnail edge accepted from callers.
 pub const MAX_SIZE: u32 = 1024;
+
+/// The largest edge a copied animation frame or rasterized SVG is scaled down to.
+const MAX_COPY_SIZE: u32 = 4096;
 
 /// How many pixels a decode may produce before it is refused; a game texture atlas or a 16-bit EXR
 /// can be far larger than a tile ever needs.
@@ -80,6 +85,35 @@ pub fn thumbnail_webp(path: &Path, size: u32) -> Option<Vec<u8>> {
 
     let media = decode::decode_media(path, &extension, size)?;
     encode_media(media, size, synthetic(&extension))
+}
+
+/// Encodes the picture at `path` as PNG bytes for the system clipboard.
+///
+/// Still pictures keep their full resolution; animated pictures use their first frame and SVG is
+/// rasterized at its own size, both capped at [`MAX_COPY_SIZE`] pixels on the longest edge.
+pub fn image_png(path: &Path) -> Option<Vec<u8>> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    let metadata = std::fs::metadata(path).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+
+    let document = matches!(extension.as_str(), "psd" | "psb");
+    if !document && metadata.len() > MAX_FILE_BYTES {
+        return None;
+    }
+
+    let image = decode::decode_copy_image(path, &extension, MAX_COPY_SIZE)?.to_rgba8();
+    let mut bytes = Vec::new();
+    PngEncoder::new(&mut bytes)
+        .write_image(
+            image.as_raw(),
+            image.width(),
+            image.height(),
+            ExtendedColorType::Rgba8,
+        )
+        .ok()?;
+    Some(bytes)
 }
 
 /// Formats whose pixels are synthetic or text-like, or already lossless, and therefore stay

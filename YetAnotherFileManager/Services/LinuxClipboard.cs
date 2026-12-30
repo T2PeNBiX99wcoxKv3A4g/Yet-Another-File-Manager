@@ -83,6 +83,11 @@ internal static class LinuxClipboard
         RunBytes("wl-paste", ["--no-newline", "--type", "image/png"])
         ?? RunBytes("xclip", ["-selection", "clipboard", "-t", "image/png", "-o"]);
 
+    /// <summary>Puts PNG bytes on the clipboard as <c>image/png</c>.</summary>
+    public static bool WriteImagePng(byte[] png) =>
+        RunBytesWithInput("wl-copy", ["--type", "image/png"], png)
+        || RunBytesWithInput("xclip", ["-selection", "clipboard", "-t", "image/png", "-in"], png);
+
     private static string[] Types()
     {
         var types = Run("wl-paste", ["--list-types"])
@@ -164,6 +169,29 @@ internal static class LinuxClipboard
             try
             {
                 process.StandardInput.Write(input);
+                process.StandardInput.Close();
+
+                return process.WaitForExit(2000) && process.ExitCode == 0;
+            }
+            catch
+            {
+                return false;
+            }
+    }
+
+    private static bool RunBytesWithInput(string command, string[] arguments, byte[] input)
+    {
+        var startInfo = Command(command, arguments);
+        startInfo.RedirectStandardInput = true;
+
+        var process = Try.Run(() => Process.Start(startInfo)).GetOrNull();
+        if (process is null)
+            return false;
+
+        using (process)
+            try
+            {
+                process.StandardInput.BaseStream.Write(input, 0, input.Length);
                 process.StandardInput.Close();
 
                 return process.WaitForExit(2000) && process.ExitCode == 0;

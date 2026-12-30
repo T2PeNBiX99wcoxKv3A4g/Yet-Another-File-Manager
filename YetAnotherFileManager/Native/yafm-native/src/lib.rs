@@ -5,7 +5,8 @@
 //! the module and the buffers it hands out are released with [`yafm_free`]. Whole archives are the
 //! one job that has a set of entry points of its own: `archive_ffi` opens, lists, extracts and
 //! creates them on top of the `yafm-archive` engine. Picture thumbnails are decoded and encoded as
-//! WebP by the `yafm-media` engine through the single `yafm_thumbnail` export. Video probing,
+//! WebP by the `yafm-media` engine through `yafm_thumbnail`, and `yafm_image_png` exports a
+//! clipboard copy as PNG. Video probing,
 //! PNG frame thumbnails and progressive WebM streaming live in the `yafm-video` engine behind the
 //! `yafm_video_*` exports in `src/video.rs`. 3D model probing and PNG thumbnails live in the
 //! `yafm-model` engine behind the `yafm_model_*` exports in `src/model.rs`.

@@ -10,6 +10,7 @@ import {
     FolderIcon,
     GitBranchIcon,
     HeartIcon,
+    ImageIcon,
     PackageIcon,
     PasteIcon,
     PlusIcon,
@@ -42,6 +43,7 @@ export type ContextMenuEntryId =
     | "create_shortcut"
     | "case_sensitive_names"
     | "copy_as_path"
+    | "copy_image"
     | "add_to_file_tray"
     | "add_to_favorites"
     | "show_in_explorer"
@@ -138,6 +140,9 @@ export const ContextMenuEntries: ContextMenuEntry[] = [
     },
     {
         id: "copy_as_path", label: "copy_as_path", scope: "both", icon: <CopyIcon size={14}/>,
+    },
+    {
+        id: "copy_image", label: "copy_image", scope: "file", icon: <ImageIcon size={14}/>,
     },
     {
         id: "add_to_file_tray", label: "add_to_file_tray", scope: "both", icon: <PackageIcon size={14}/>,

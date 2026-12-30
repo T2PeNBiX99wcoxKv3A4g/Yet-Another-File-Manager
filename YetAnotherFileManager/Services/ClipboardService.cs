@@ -6,6 +6,7 @@ using System.Text;
 using PhotinoNetUtils.Interop;
 using PhotinoNetUtils.Utils;
 using Serilog;
+using YetAnotherFileManager.Interop;
 using YetAnotherFileManager.Messaging;
 
 namespace YetAnotherFileManager.Services;
@@ -103,6 +104,26 @@ internal static partial class ClipboardService
 
         return await ReadFilesWindowsAsync();
     }
+
+    /// <summary>Decodes the picture at <paramref name="path" /> and puts its bitmap on the clipboard.</summary>
+    public static async Task<bool> WriteImageAsync(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            return false;
+
+        var png = await Task.Run(() => RustNative.ImagePng(path));
+        if (png is null || png.Length == 0)
+            return false;
+
+        if (OperatingSystem.IsLinux())
+            return await WriteImagePngLinuxAsync(png);
+
+        return OperatingSystem.IsWindows() && await WriteImageWindowsAsync(png);
+    }
+
+    [SupportedOSPlatform("linux")]
+    private static Task<bool> WriteImagePngLinuxAsync(byte[] png) =>
+        Task.Run(() => LinuxClipboard.WriteImagePng(png));
 
     /// <summary>Reads the clipboard's text, or null when it has none.</summary>
     public static async Task<string?> ReadTextAsync()
@@ -338,6 +359,83 @@ internal static partial class ClipboardService
         {
             NativeMethods.GlobalUnlock(memory);
         }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static async Task<bool> WriteImageWindowsAsync(byte[] png)
+    {
+        var dib = PngToDib(png);
+
+        if (!await OpenClipboardAsync())
+            return false;
+
+        try
+        {
+            EmptyClipboard();
+
+            var wrote = false;
+            if (dib is not null)
+                wrote |= WriteClipboardBytes(CfDib, dib);
+
+            var pngFormat = RegisterClipboardFormat("PNG");
+            if (pngFormat != 0)
+                wrote |= WriteClipboardBytes(pngFormat, png);
+
+            return wrote;
+        }
+        finally
+        {
+            NativeMethods.CloseClipboard();
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static byte[]? PngToDib(byte[] png)
+    {
+        try
+        {
+            using var source = new MemoryStream(png);
+            using var image = Image.FromStream(source);
+            using var buffer = new MemoryStream();
+            image.Save(buffer, ImageFormat.Bmp);
+            var bytes = buffer.ToArray();
+            return bytes.Length > 14 ? bytes[14..] : null;
+        }
+        catch (Exception ex)
+        {
+            Log.Debug(ex, "Could not convert the clipboard image to a DIB");
+            return null;
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static bool WriteClipboardBytes(uint format, byte[] bytes)
+    {
+        var handle = GlobalAlloc(GmemMoveable, (nuint)bytes.Length);
+        if (handle == IntPtr.Zero)
+            return false;
+
+        var memory = NativeMethods.GlobalLock(handle);
+        if (memory == IntPtr.Zero)
+        {
+            GlobalFree(handle);
+            return false;
+        }
+
+        try
+        {
+            Marshal.Copy(bytes, 0, memory, bytes.Length);
+        }
+        finally
+        {
+            NativeMethods.GlobalUnlock(handle);
+        }
+
+        if (SetClipboardData(format, handle) != IntPtr.Zero)
+            return true;
+
+        GlobalFree(handle);
+        return false;
     }
 
     [SupportedOSPlatform("windows")]
