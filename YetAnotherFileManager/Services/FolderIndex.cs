@@ -11,8 +11,9 @@ using YetAnotherFileManager.Models;
 namespace YetAnotherFileManager.Services;
 
 /// <summary>
-///     The per-folder index: <c>.yafm-index.db</c> beside the files. It holds icons, cached folder
-///     sizes and the last listing, so a folder can be painted before the disk is walked again.
+///     The per-folder index: <c>.yafm-index.db</c> beside the files. It holds the same directory
+///     data as the central database — icons, cached sizes, counts, the last listing, tags, details,
+///     tag colours and the folder view.
 /// </summary>
 /// <remarks>
 ///     Everything here is best effort. A read-only volume, a locked file or a database written by an
@@ -523,7 +524,10 @@ internal static class FolderIndex
             await SizesAsync(directory),
             await CountsAsync(directory),
             await ViewAsync(directory),
-            await StampsAsync(directory));
+            await StampsAsync(directory),
+            await TagsAsync(directory),
+            await MetaEntriesAsync(directory),
+            await TagColorsAsync(directory));
     }
 
     /// <summary>
@@ -568,7 +572,7 @@ internal static class FolderIndex
             await command.ExecuteNonQueryAsync(token);
         });
 
-    /// <summary>Every entry that has tags, by entry name. Tags only ever live in the folder itself.</summary>
+    /// <summary>Every entry that has tags, by entry name.</summary>
     public static Task<Dictionary<string, List<string>>> TagsAsync(string directory) =>
         ReadAsync(directory, async (connection, token) =>
             await ReadOnConnectionAsync(connection, "SELECT name, tags FROM tags", async reader =>
@@ -588,6 +592,20 @@ internal static class FolderIndex
             await ReadOnConnectionAsync(connection, "SELECT value FROM meta WHERE key = $key",
                 async reader => await reader.ReadAsync(token) ? reader.GetString(0) : "",
                 command => command.Parameters.AddWithValue("$key", key), token), "");
+
+    /// <summary>Every metadata row except the listing timestamp, which the central index tracks itself.</summary>
+    private static Task<Dictionary<string, string>> MetaEntriesAsync(string directory) =>
+        ReadAsync(directory, async (connection, token) =>
+            await ReadOnConnectionAsync(connection, "SELECT key, value FROM meta WHERE key <> 'listing'",
+                async reader =>
+                {
+                    var values = new Dictionary<string, string>(StringComparer.Ordinal);
+
+                    while (await reader.ReadAsync(token))
+                        values[reader.GetString(0)] = reader.GetString(1);
+
+                    return values;
+                }, token: token), new Dictionary<string, string>(StringComparer.Ordinal));
 
     /// <summary>Stores one metadata value; an empty value removes the row.</summary>
     public static Task<bool> SetMetaAsync(string directory, string key, string value) =>
@@ -1453,8 +1471,8 @@ internal static class FolderIndex
     {
         var forgotten = Shapes.TryRemove(directory, out _);
 
-        // A local write is also the only way a folder that keeps its data centrally can gain tags,
-        // so a decision not to open its own index again has to go with the shape it was made from.
+        // A local write can add tags or details to an index that had none, so a decision not to
+        // open it again has to go with the shape it was made from.
         DirectoryIndex.ForgetLocalAdds(directory);
         return forgotten;
     }
@@ -1622,4 +1640,7 @@ internal sealed record IndexSnapshot(
     Dictionary<string, long> Sizes,
     Dictionary<string, long> Counts,
     DirectoryView? View,
-    Dictionary<string, long> Stamps);
+    Dictionary<string, long> Stamps,
+    Dictionary<string, List<string>> Tags,
+    Dictionary<string, string> Meta,
+    Dictionary<string, string> TagColors);

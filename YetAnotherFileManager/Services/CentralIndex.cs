@@ -10,8 +10,8 @@ namespace YetAnotherFileManager.Services;
 /// <summary>
 ///     The central directory index, used instead of the per-folder <c>.yafm-index.db</c> when the
 ///     user turns that option off or a folder matches a rule that keeps its index out of the tree. It
-///     keeps icons, cached folder sizes, item counts and the last listing for every folder in one
-///     SQLite database next to the settings.
+///     keeps the same directory data — icons, sizes, item counts, the last listing, tags, details and
+///     the per-folder view — in one SQLite database next to the settings.
 /// </summary>
 /// <remarks>
 ///     Reads run on their own connections without a lock; only writes are serialized, which is what
@@ -73,6 +73,20 @@ internal partial class CentralIndex
             Key          TEXT NOT NULL,
             Value        TEXT NOT NULL,
             CONSTRAINT PK_Settings PRIMARY KEY (DirectoryKey, Key)
+        );
+
+        CREATE TABLE IF NOT EXISTS Tags (
+            DirectoryKey TEXT NOT NULL,
+            Name         TEXT NOT NULL,
+            Tags         TEXT NOT NULL,
+            CONSTRAINT PK_Tags PRIMARY KEY (DirectoryKey, Name)
+        );
+
+        CREATE TABLE IF NOT EXISTS Meta (
+            DirectoryKey TEXT NOT NULL,
+            Key          TEXT NOT NULL,
+            Value        TEXT NOT NULL,
+            CONSTRAINT PK_Meta PRIMARY KEY (DirectoryKey, Key)
         );
         """;
 
@@ -402,22 +416,240 @@ internal partial class CentralIndex
                     counts[reader.GetString(0)] = reader.GetInt64(1);
             }
 
+            var tags = new Dictionary<string, List<string>>(PathComparison.Comparer);
+
             await using (var command = connection.CreateCommand())
             {
-                command.CommandText = "SELECT Value FROM Settings WHERE DirectoryKey = $key AND Key = 'view'";
+                command.CommandText = "SELECT Name, Tags FROM Tags WHERE DirectoryKey = $key";
                 command.Parameters.AddWithValue("$key", key);
 
+                await using var reader = await command.ExecuteReaderAsync();
+                while (await reader.ReadAsync())
+                    if (TagsOf(reader.GetString(1)) is { Count: > 0 } list)
+                        tags[reader.GetString(0)] = list;
+            }
+
+            await using (var command = connection.CreateCommand())
+            {
+                command.CommandText = "SELECT Value FROM Settings WHERE DirectoryKey = $key AND Key = 'tag_colors'";
+                command.Parameters.AddWithValue("$key", key);
+
+                var colors = await command.ExecuteScalarAsync() is string json ? ColorsOf(json) : null;
+
+                command.CommandText = "SELECT Value FROM Settings WHERE DirectoryKey = $key AND Key = 'view'";
                 var value = await command.ExecuteScalarAsync();
-                var view = value is string json
-                    ? Try.Run(() => JsonSerializer.Deserialize(json, AppJsonContext.Default.DirectoryView)).GetOrNull()
+                var view = value is string viewJson
+                    ? Try.Run(() => JsonSerializer.Deserialize(viewJson, AppJsonContext.Default.DirectoryView)).GetOrNull()
                     : null;
 
-                return new DirectoryIndex.MetadataSnapshot(icons, sizes, view, [], [], counts, stamps, aged);
+                return new DirectoryIndex.MetadataSnapshot(
+                    icons, sizes, view, tags, colors ?? [], counts, stamps, aged);
             }
         });
 
         return result.OnFailure(ex => Log.Debug(ex, "Could not read the index of {Directory}", directory))
             .GetOrElse(_ => DirectoryIndex.MetadataSnapshot.Empty);
+    }
+
+    /// <summary>Tags recorded for entries of this directory, by entry name.</summary>
+    public async Task<Dictionary<string, List<string>>> TagsAsync(string directory)
+    {
+        await _ready.Value;
+
+        var result = await Try.Run(async () =>
+        {
+            await using var connection = await OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT Name, Tags FROM Tags WHERE DirectoryKey = $key";
+            command.Parameters.AddWithValue("$key", KeyFor(directory));
+
+            await using var reader = await command.ExecuteReaderAsync();
+            var tags = new Dictionary<string, List<string>>(PathComparison.Comparer);
+            while (await reader.ReadAsync())
+                if (TagsOf(reader.GetString(1)) is { Count: > 0 } list)
+                    tags[reader.GetString(0)] = list;
+
+            return tags;
+        });
+
+        return result.OnFailure(ex => Log.Debug(ex, "Could not read the tags of {Directory}", directory))
+            .GetOrElse(_ => []);
+    }
+
+    /// <summary>Replaces one entry's tags; an empty list removes the row.</summary>
+    public async Task<bool> SetTagsAsync(string directory, string name, IReadOnlyList<string> tags)
+    {
+        await _ready.Value;
+
+        return await WriteAsync(directory, async (connection, transaction) =>
+        {
+            await using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = tags.Count == 0
+                ? "DELETE FROM Tags WHERE DirectoryKey = $key AND Name = $name"
+                : "INSERT INTO Tags (DirectoryKey, Name, Tags) VALUES ($key, $name, $tags) " +
+                  "ON CONFLICT(DirectoryKey, Name) DO UPDATE SET Tags = excluded.Tags";
+
+            command.Parameters.AddWithValue("$key", KeyFor(directory));
+            command.Parameters.AddWithValue("$name", name);
+            if (tags.Count > 0)
+                command.Parameters.AddWithValue("$tags",
+                    JsonSerializer.Serialize(tags.ToList(), AppJsonContext.Default.ListString));
+
+            await command.ExecuteNonQueryAsync();
+            return true;
+        });
+    }
+
+    /// <summary>Removes one tag from every entry of this directory and its legacy colour row.</summary>
+    public async Task<bool> RemoveTagAsync(string directory, string tag)
+    {
+        await _ready.Value;
+
+        return await WriteAsync(directory, async (connection, transaction) =>
+        {
+            var rows = await ReadTagRowsAsync(connection, transaction, directory, tag);
+
+            foreach (var (name, tags) in rows)
+            {
+                tags.RemoveAll(value => string.Equals(value, tag, StringComparison.OrdinalIgnoreCase));
+
+                await using var command = connection.CreateCommand();
+                command.Transaction = transaction;
+                command.CommandText = tags.Count == 0
+                    ? "DELETE FROM Tags WHERE DirectoryKey = $key AND Name = $name"
+                    : "UPDATE Tags SET Tags = $tags WHERE DirectoryKey = $key AND Name = $name";
+                command.Parameters.AddWithValue("$key", KeyFor(directory));
+                command.Parameters.AddWithValue("$name", name);
+                if (tags.Count > 0)
+                    command.Parameters.AddWithValue("$tags",
+                        JsonSerializer.Serialize(tags, AppJsonContext.Default.ListString));
+                await command.ExecuteNonQueryAsync();
+            }
+
+            var colors = await ReadTagColorsAsync(connection, transaction, directory);
+            var key = colors?.Keys.FirstOrDefault(value =>
+                string.Equals(value, tag, StringComparison.OrdinalIgnoreCase));
+
+            if (colors is not null && key is not null)
+            {
+                colors.Remove(key);
+                await WriteTagColorsAsync(connection, transaction, directory, colors);
+            }
+
+            return true;
+        });
+    }
+
+    /// <summary>Renames one tag in every entry and colour row of this directory.</summary>
+    public async Task<bool> RenameTagAsync(string directory, string tag, string next)
+    {
+        await _ready.Value;
+
+        return await WriteAsync(directory, async (connection, transaction) =>
+        {
+            var rows = await ReadTagRowsAsync(connection, transaction, directory, tag);
+
+            foreach (var (name, tags) in rows)
+            {
+                var renamed = new List<string>(tags.Count);
+                foreach (var value in tags)
+                {
+                    var text = string.Equals(value, tag, StringComparison.OrdinalIgnoreCase) ? next : value;
+                    if (!renamed.Contains(text, StringComparer.OrdinalIgnoreCase))
+                        renamed.Add(text);
+                }
+
+                await using var command = connection.CreateCommand();
+                command.Transaction = transaction;
+                command.CommandText = "UPDATE Tags SET Tags = $tags WHERE DirectoryKey = $key AND Name = $name";
+                command.Parameters.AddWithValue("$key", KeyFor(directory));
+                command.Parameters.AddWithValue("$name", name);
+                command.Parameters.AddWithValue("$tags",
+                    JsonSerializer.Serialize(renamed, AppJsonContext.Default.ListString));
+                await command.ExecuteNonQueryAsync();
+            }
+
+            var colors = await ReadTagColorsAsync(connection, transaction, directory);
+            var key = colors?.Keys.FirstOrDefault(value =>
+                string.Equals(value, tag, StringComparison.OrdinalIgnoreCase));
+
+            if (colors is not null && key is not null)
+            {
+                var color = colors[key];
+                colors.Remove(key);
+
+                if (!colors.Keys.Any(value => string.Equals(value, next, StringComparison.OrdinalIgnoreCase)))
+                    colors[next] = color;
+
+                await WriteTagColorsAsync(connection, transaction, directory, colors);
+            }
+
+            return true;
+        });
+    }
+
+    /// <summary>The colours recorded for this directory's tags, by name.</summary>
+    public async Task<Dictionary<string, string>> TagColorsAsync(string directory)
+    {
+        await _ready.Value;
+
+        var result = await Try.Run(async () =>
+        {
+            await using var connection = await OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT Value FROM Settings WHERE DirectoryKey = $key AND Key = 'tag_colors'";
+            command.Parameters.AddWithValue("$key", KeyFor(directory));
+
+            return await command.ExecuteScalarAsync() is string json ? ColorsOf(json) ?? [] : [];
+        });
+
+        return result.OnFailure(ex => Log.Debug(ex, "Could not read the tag colours of {Directory}", directory))
+            .GetOrElse(_ => []);
+    }
+
+    /// <summary>Stores the colour of every tag in this directory.</summary>
+    public async Task<bool> SaveTagColorsAsync(string directory, IReadOnlyDictionary<string, string> colors)
+    {
+        await _ready.Value;
+
+        return await WriteAsync(directory, async (connection, transaction) =>
+        {
+            await WriteTagColorsAsync(connection, transaction, directory, colors);
+            return true;
+        });
+    }
+
+    /// <summary>One free-form metadata value for this directory; empty when the key is absent.</summary>
+    public async Task<string> MetaAsync(string directory, string key)
+    {
+        await _ready.Value;
+
+        var result = await Try.Run(async () =>
+        {
+            await using var connection = await OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT Value FROM Meta WHERE DirectoryKey = $directoryKey AND Key = $key";
+            command.Parameters.AddWithValue("$directoryKey", KeyFor(directory));
+            command.Parameters.AddWithValue("$key", key);
+
+            return await command.ExecuteScalarAsync() as string ?? "";
+        });
+
+        return result.OnFailure(ex => Log.Debug(ex, "Could not read the metadata of {Directory}", directory))
+            .GetOrElse(_ => "");
+    }
+
+    /// <summary>Stores one metadata value; an empty value removes the row.</summary>
+    public async Task<bool> SetMetaAsync(string directory, string key, string value)
+    {
+        await _ready.Value;
+
+        return await WriteAsync(directory, async (connection, transaction) =>
+        {
+            await WriteMetaAsync(connection, transaction, directory, key, value);
+            return true;
+        });
     }
 
     /// <summary>Stores this directory's own view settings, so it opens the same way next time.</summary>
@@ -504,7 +736,8 @@ internal partial class CentralIndex
             command.Transaction = transaction;
             command.CommandText =
                 "INSERT INTO Counts (DirectoryKey, Name, Count, ComputedAt) VALUES ($key, $name, $count, $now) " +
-                "ON CONFLICT(DirectoryKey, Name) DO UPDATE SET Count = excluded.Count, ComputedAt = excluded.ComputedAt";
+                "ON CONFLICT(DirectoryKey, Name) DO UPDATE SET Count = excluded.Count, ComputedAt = excluded.ComputedAt " +
+                "WHERE Count <> excluded.Count";
 
             command.Parameters.AddWithValue("$key", KeyFor(directory));
             command.Parameters.AddWithValue("$now", Now());
@@ -562,14 +795,14 @@ internal partial class CentralIndex
         });
     }
 
-    /// <summary>Moves the sizes, counts and icons of one entry to its new name.</summary>
+    /// <summary>Moves the sizes, counts, icons, tags and details of one entry to its new name.</summary>
     public async Task<bool> RenameAsync(string directory, string name, string next)
     {
         await _ready.Value;
 
         return await WriteAsync(directory, async (connection, transaction) =>
         {
-            foreach (var table in new[] { "Sizes", "Counts", "Icons" })
+            foreach (var table in new[] { "Sizes", "Counts", "Icons", "Tags" })
             {
                 await using var command = connection.CreateCommand();
                 command.Transaction = transaction;
@@ -578,6 +811,18 @@ internal partial class CentralIndex
                 command.Parameters.AddWithValue("$key", KeyFor(directory));
                 command.Parameters.AddWithValue("$name", name);
                 command.Parameters.AddWithValue("$next", next);
+                await command.ExecuteNonQueryAsync();
+            }
+
+            foreach (var prefix in new[] { "rating:", "comment:" })
+            {
+                await using var command = connection.CreateCommand();
+                command.Transaction = transaction;
+                command.CommandText =
+                    "UPDATE OR REPLACE Meta SET Key = $next WHERE DirectoryKey = $key AND Key = $old";
+                command.Parameters.AddWithValue("$key", KeyFor(directory));
+                command.Parameters.AddWithValue("$old", prefix + name);
+                command.Parameters.AddWithValue("$next", prefix + next);
                 await command.ExecuteNonQueryAsync();
             }
 
@@ -645,6 +890,89 @@ internal partial class CentralIndex
     }
 
     // ---- plumbing ----
+
+    private static List<string>? TagsOf(string json) =>
+        Try.Run(() => JsonSerializer.Deserialize(json, AppJsonContext.Default.ListString)).GetOrNull();
+
+    private static Dictionary<string, string>? ColorsOf(string json) =>
+        Try.Run(() => JsonSerializer.Deserialize(json, AppJsonContext.Default.DictionaryStringString)).GetOrNull();
+
+    private static async Task<List<(string Name, List<string> Tags)>> ReadTagRowsAsync(
+        SqliteConnection connection, SqliteTransaction transaction, string directory, string tag)
+    {
+        var rows = new List<(string Name, List<string> Tags)>();
+
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "SELECT Name, Tags FROM Tags WHERE DirectoryKey = $key";
+        command.Parameters.AddWithValue("$key", KeyFor(directory));
+
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+            if (TagsOf(reader.GetString(1)) is { Count: > 0 } tags
+                && tags.Contains(tag, StringComparer.OrdinalIgnoreCase))
+                rows.Add((reader.GetString(0), tags));
+
+        return rows;
+    }
+
+    private static async Task<Dictionary<string, string>?> ReadTagColorsAsync(
+        SqliteConnection connection, SqliteTransaction transaction, string directory)
+    {
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "SELECT Value FROM Settings WHERE DirectoryKey = $key AND Key = 'tag_colors'";
+        command.Parameters.AddWithValue("$key", KeyFor(directory));
+
+        return await command.ExecuteScalarAsync() is string json ? ColorsOf(json) : null;
+    }
+
+    private static async Task WriteTagColorsAsync(SqliteConnection connection, SqliteTransaction transaction,
+        string directory, IReadOnlyDictionary<string, string> colors)
+    {
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+
+        if (colors.Count == 0)
+        {
+            command.CommandText = "DELETE FROM Settings WHERE DirectoryKey = $key AND Key = 'tag_colors'";
+            command.Parameters.AddWithValue("$key", KeyFor(directory));
+        }
+        else
+        {
+            command.CommandText =
+                "INSERT INTO Settings (DirectoryKey, Key, Value) VALUES ($key, 'tag_colors', $value) " +
+                "ON CONFLICT(DirectoryKey, Key) DO UPDATE SET Value = excluded.Value";
+            command.Parameters.AddWithValue("$key", KeyFor(directory));
+            command.Parameters.AddWithValue("$value",
+                JsonSerializer.Serialize(colors, AppJsonContext.Default.DictionaryStringString));
+        }
+
+        await command.ExecuteNonQueryAsync();
+    }
+
+    private static async Task WriteMetaAsync(SqliteConnection connection, SqliteTransaction transaction,
+        string directory, string key, string value)
+    {
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+
+        if (value.Length == 0)
+        {
+            command.CommandText = "DELETE FROM Meta WHERE DirectoryKey = $directoryKey AND Key = $key";
+        }
+        else
+        {
+            command.CommandText =
+                "INSERT INTO Meta (DirectoryKey, Key, Value) VALUES ($directoryKey, $key, $value) " +
+                "ON CONFLICT(DirectoryKey, Key) DO UPDATE SET Value = excluded.Value";
+            command.Parameters.AddWithValue("$value", value);
+        }
+
+        command.Parameters.AddWithValue("$directoryKey", KeyFor(directory));
+        command.Parameters.AddWithValue("$key", key);
+        await command.ExecuteNonQueryAsync();
+    }
 
     private static long Now() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
@@ -757,13 +1085,15 @@ internal partial class CentralIndex
         mark.Parameters.AddWithValue("$now", Now());
         await mark.ExecuteNonQueryAsync();
 
-        // Sizes are a cache of entries that are here now; a row left behind by a delete would only
-        // ride along in every listing the interface asks for.
+        // Sizes and counts are a cache of entries that are here now; a row left behind by a delete
+        // would only ride along in every listing the interface asks for.
         await using (var prune = connection.CreateCommand())
         {
             prune.Transaction = transaction;
             prune.CommandText =
                 "DELETE FROM Sizes WHERE DirectoryKey = $key AND Name NOT IN " +
+                "(SELECT Name FROM Listing WHERE DirectoryKey = $key); " +
+                "DELETE FROM Counts WHERE DirectoryKey = $key AND Name NOT IN " +
                 "(SELECT Name FROM Listing WHERE DirectoryKey = $key)";
             prune.Parameters.AddWithValue("$key", key);
             await prune.ExecuteNonQueryAsync();
@@ -802,6 +1132,11 @@ internal partial class CentralIndex
             await MergeIconsAsync(connection, (SqliteTransaction)transaction, directory, data.Icons);
             await MergeSizesAsync(connection, (SqliteTransaction)transaction, directory, data.Sizes, data.Stamps);
             await MergeCountsAsync(connection, (SqliteTransaction)transaction, directory, data.Counts);
+            await MergeTagsAsync(connection, (SqliteTransaction)transaction, directory, data.Tags);
+            await MergeMetaAsync(connection, (SqliteTransaction)transaction, directory, data.Meta);
+
+            if (data.TagColors.Count > 0)
+                await WriteTagColorsAsync(connection, (SqliteTransaction)transaction, directory, data.TagColors);
 
             if (data.View is { } view)
                 await MergeViewAsync(connection, (SqliteTransaction)transaction, directory, view);
@@ -897,6 +1232,53 @@ internal partial class CentralIndex
         {
             name.Value = entry;
             count.Value = value;
+            await command.ExecuteNonQueryAsync();
+        }
+    }
+
+    private static async Task MergeTagsAsync(SqliteConnection connection, SqliteTransaction transaction,
+        string directory, Dictionary<string, List<string>> tags)
+    {
+        if (tags.Count == 0)
+            return;
+
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText =
+            "INSERT OR REPLACE INTO Tags (DirectoryKey, Name, Tags) VALUES ($key, $name, $tags)";
+        command.Parameters.AddWithValue("$key", KeyFor(directory));
+        var name = command.Parameters.Add("$name", SqliteType.Text);
+        var value = command.Parameters.Add("$tags", SqliteType.Text);
+
+        foreach (var (entry, list) in tags)
+        {
+            if (list.Count == 0)
+                continue;
+
+            name.Value = entry;
+            value.Value = JsonSerializer.Serialize(list, AppJsonContext.Default.ListString);
+            await command.ExecuteNonQueryAsync();
+        }
+    }
+
+    private static async Task MergeMetaAsync(SqliteConnection connection, SqliteTransaction transaction,
+        string directory, Dictionary<string, string> meta)
+    {
+        if (meta.Count == 0)
+            return;
+
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText =
+            "INSERT OR REPLACE INTO Meta (DirectoryKey, Key, Value) VALUES ($key, $metaKey, $value)";
+        command.Parameters.AddWithValue("$key", KeyFor(directory));
+        var key = command.Parameters.Add("$metaKey", SqliteType.Text);
+        var value = command.Parameters.Add("$value", SqliteType.Text);
+
+        foreach (var (entry, text) in meta)
+        {
+            key.Value = entry;
+            value.Value = text;
             await command.ExecuteNonQueryAsync();
         }
     }

@@ -112,17 +112,24 @@ internal static class DirectoryIndex
         if (local is { Tags.Count: 0, TagColors.Count: 0, Counts.Count: 0 })
             LocalAddsNothing[directory] = true;
 
-        var counts = local?.Counts ?? new Dictionary<string, long>(PathComparison.Comparer);
+        var tags = new Dictionary<string, List<string>>(central.Tags, PathComparison.Comparer);
+        foreach (var (name, list) in local?.Tags ?? [])
+            tags[name] = list;
 
-        foreach (var (name, count) in central.Counts)
-            counts.TryAdd(name, count);
+        var tagColors = new Dictionary<string, string>(central.TagColors, StringComparer.OrdinalIgnoreCase);
+        foreach (var (tag, color) in local?.TagColors ?? [])
+            tagColors[tag] = color;
+
+        var counts = new Dictionary<string, long>(central.Counts, PathComparison.Comparer);
+        foreach (var (name, count) in local?.Counts ?? [])
+            counts[name] = count;
 
         return new(
             central.Icons,
             central.Sizes,
             central.View,
-            local?.Tags ?? [],
-            local?.TagColors ?? [],
+            tags,
+            tagColors,
             counts,
             central.Stamps,
             central.Aged);
@@ -179,17 +186,17 @@ internal static class DirectoryIndex
             () => FolderIndex.SaveViewAsync(directory, view),
             () => CentralIndex.Instance.SaveViewAsync(directory, view));
 
-    /// <summary>Tags recorded in this folder, by entry name. They never move to the central index.</summary>
+    /// <summary>Tags recorded in this folder, by entry name.</summary>
     public static Task<Dictionary<string, List<string>>> TagsAsync(string directory) =>
         File.Exists(FolderIndex.PathFor(directory))
             ? FolderIndex.TagsAsync(directory)
-            : Task.FromResult(new Dictionary<string, List<string>>());
+            : CentralIndex.Instance.TagsAsync(directory);
 
-    /// <summary>Stores one entry's tags, which is only possible while the folder keeps its own index.</summary>
+    /// <summary>Stores one entry's tags in the folder's own index or the central database.</summary>
     public static Task<bool> SetTagsAsync(string directory, string name, IReadOnlyList<string> tags) =>
-        HoldsOwnIndex(directory)
-            ? FolderIndex.SetTagsAsync(directory, name, tags)
-            : Task.FromResult(false);
+        WriteAsync(directory,
+            () => FolderIndex.SetTagsAsync(directory, name, tags),
+            () => CentralIndex.Instance.SetTagsAsync(directory, name, tags));
 
     /// <summary>The tags, rating and comment of one entry, as the details tab shows them.</summary>
     public static async Task<EntryDetailsPayload> DetailsAsync(string path)
@@ -204,15 +211,10 @@ internal static class DirectoryIndex
         if (!File.Exists(path) && !Directory.Exists(path))
             return NoDetails();
 
-        // Tags, rating and comment only live in the folder's own index, so a folder that keeps its
-        // data centrally shows them read-only rather than pretending a write would stick.
-        if (!HoldsOwnIndex(directory))
-            return NoDetails();
-
         var catalog = TagCatalog.Instance;
 
         // The index keeps tag ids; the dialog speaks names, exactly like the file list.
-        var stored = (await FolderIndex.TagsAsync(directory)).GetValueOrDefault(name) ?? [];
+        var stored = (await TagsAsync(directory)).GetValueOrDefault(name) ?? [];
         var names = catalog.ResolveIds(stored)
             .Select(catalog.NameOf)
             .OfType<string>()
@@ -233,14 +235,26 @@ internal static class DirectoryIndex
         foreach (var tag in names.Where(tag => all.All(choice => !choice.Name.Equals(tag, StringComparison.OrdinalIgnoreCase))))
             all.Add(new EntryTagChoice(tag, colors.GetValueOrDefault(tag)));
 
-        var rating = int.TryParse(await FolderIndex.MetaAsync(directory, $"rating:{name}"), out var stars)
+        var rating = int.TryParse(await MetaAsync(directory, $"rating:{name}"), out var stars)
             ? Math.Clamp(stars, 0, 5)
             : 0;
-        var comment = await FolderIndex.MetaAsync(directory, $"comment:{name}");
+        var comment = await MetaAsync(directory, $"comment:{name}");
 
         return new(names, rating, comment.Length > 0 ? comment : null, true,
             [.. all.OrderBy(choice => choice.Name, StringComparer.OrdinalIgnoreCase)], colors);
     }
+
+    /// <summary>One free-form metadata value for an entry; empty when the key is absent.</summary>
+    public static Task<string> MetaAsync(string directory, string key) =>
+        File.Exists(FolderIndex.PathFor(directory))
+            ? FolderIndex.MetaAsync(directory, key)
+            : CentralIndex.Instance.MetaAsync(directory, key);
+
+    /// <summary>Stores one free-form metadata value in the folder's own index or the central database.</summary>
+    public static Task<bool> SetMetaAsync(string directory, string key, string value) =>
+        WriteAsync(directory,
+            () => FolderIndex.SetMetaAsync(directory, key, value),
+            () => CentralIndex.Instance.SetMetaAsync(directory, key, value));
 
     private static EntryDetailsPayload NoDetails() => new([], 0, null, false, [], []);
 
@@ -253,9 +267,6 @@ internal static class DirectoryIndex
         var directory = Path.GetDirectoryName(request.Path) ?? request.Path;
         var name = Path.GetFileName(request.Path);
 
-        if (!HoldsOwnIndex(directory))
-            return false;
-
         var catalog = TagCatalog.Instance;
         var ok = true;
 
@@ -267,17 +278,17 @@ internal static class DirectoryIndex
         if (request.Tags is { } tags)
         {
             var ids = catalog.ResolveIds(tags, request.Colors);
-            ok &= await FolderIndex.SetTagsAsync(directory, name, ids);
+            ok &= await SetTagsAsync(directory, name, ids);
 
             if (ok)
                 catalog.Record(directory, tags, request.Colors);
         }
 
         if (request.Rating is { } rating)
-            ok &= await FolderIndex.SetMetaAsync(directory, $"rating:{name}", rating > 0 ? rating.ToString() : "");
+            ok &= await SetMetaAsync(directory, $"rating:{name}", rating > 0 ? rating.ToString() : "");
 
         if (request.Comment is { } comment)
-            ok &= await FolderIndex.SetMetaAsync(directory, $"comment:{name}", comment);
+            ok &= await SetMetaAsync(directory, $"comment:{name}", comment);
 
         // The list behind the dialog reads the folder from its index, so a tag or comment change
         // has to be announced like any other change.
@@ -288,17 +299,17 @@ internal static class DirectoryIndex
         return ok;
     }
 
-    /// <summary>The colors of this folder's tags, by tag name. They never move to the central index.</summary>
+    /// <summary>The colors of this folder's tags, by tag name.</summary>
     public static Task<Dictionary<string, string>> TagColorsAsync(string directory) =>
         File.Exists(FolderIndex.PathFor(directory))
             ? FolderIndex.TagColorsAsync(directory)
-            : Task.FromResult(new Dictionary<string, string>());
+            : CentralIndex.Instance.TagColorsAsync(directory);
 
-    /// <summary>Stores the tag colors, which is only possible while the folder keeps its own index.</summary>
+    /// <summary>Stores the tag colors in the folder's own index or the central database.</summary>
     public static Task<bool> SaveTagColorsAsync(string directory, IReadOnlyDictionary<string, string> colors) =>
-        HoldsOwnIndex(directory)
-            ? FolderIndex.SaveTagColorsAsync(directory, colors)
-            : Task.FromResult(false);
+        WriteAsync(directory,
+            () => FolderIndex.SaveTagColorsAsync(directory, colors),
+            () => CentralIndex.Instance.SaveTagColorsAsync(directory, colors));
 
     /// <summary>Child counts recorded in this folder, by entry name.</summary>
     public static Task<Dictionary<string, long>> CountsAsync(string directory) =>
@@ -312,31 +323,27 @@ internal static class DirectoryIndex
             () => FolderIndex.SetCountAsync(directory, name, count),
             () => CentralIndex.Instance.SetCountAsync(directory, name, count));
 
-    /// <summary>Only clean up legacy folder-local tags when that index file already exists.</summary>
     public static Task<bool> RemoveTagAsync(string directory, string tag) =>
         File.Exists(FolderIndex.PathFor(directory))
             ? FolderIndex.RemoveTagAsync(directory, tag)
-            : Task.FromResult(true);
+            : CentralIndex.Instance.RemoveTagAsync(directory, tag);
 
     public static Task<bool> RenameTagAsync(string directory, string tag, string next) =>
         File.Exists(FolderIndex.PathFor(directory))
             ? FolderIndex.RenameTagAsync(directory, tag, next)
-            : Task.FromResult(true);
+            : CentralIndex.Instance.RenameTagAsync(directory, tag, next);
 
     /// <summary>
     ///     Moves what the index remembers about an entry to its new name. A folder that has no index
     ///     of its own is left alone: renaming an entry must not create one, and a folder that keeps
-    ///     its data centrally has nothing but its sizes and icons to follow.
+    ///     its data centrally has nothing but its cached rows to follow.
     /// </summary>
-    public static Task<bool> RenameAsync(string directory, string name, string next)
-    {
-        if (!HoldsOwnIndex(directory))
-            return CentralIndex.Instance.RenameAsync(directory, name, next);
-
-        return File.Exists(FolderIndex.PathFor(directory))
+    public static Task<bool> RenameAsync(string directory, string name, string next) =>
+        File.Exists(FolderIndex.PathFor(directory))
             ? FolderIndex.RenameAsync(directory, name, next)
-            : Task.FromResult(false);
-    }
+            : HoldsOwnIndex(directory)
+                ? Task.FromResult(false)
+                : CentralIndex.Instance.RenameAsync(directory, name, next);
 
     /// <summary>Stores the complete listing, hidden and system entries included.</summary>
     public static Task<bool> SaveListingAsync(string directory, IReadOnlyList<FileEntry> entries) =>
