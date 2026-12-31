@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.101.2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.101.1..v0.101.2) - 2026-12-31
+
+### 🐛 Bug Fixes
+
+- Align central directory data with folder index - ([4ccff15](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/4ccff15f89ed6e27a5ff023ecceddc9bdc85099d))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([82f7f02](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/82f7f02fbeaf2e026b8550fae7bab4b58ae1ae32))
+
+
 ## [0.101.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.101.0..v0.101.1) - 2026-12-31
 
 ### 🐛 Bug Fixes
