@@ -100,10 +100,10 @@ internal static class DirectoryIndex
 
         var central = await CentralIndex.Instance.ReadMetadataAsync(directory, agedBefore);
 
-        // Tags, tag colors and child counts always stay with the folder's own index when it exists.
-        // A folder that keeps its data centrally may still have an index from before that choice,
-        // so it is opened once; after a read that found nothing in it worth carrying, the second
-        // database is left alone rather than paying for it on every listing of that folder.
+        // Tags and tag colours stay with the folder's own index when it exists. A folder that keeps
+        // its data centrally may still have an index from before that choice, so it is opened once;
+        // after a read that found nothing in it worth carrying, the second database is left alone
+        // rather than paying for it on every listing of that folder.
         var local = LocalAddsNothing.ContainsKey(directory) || !File.Exists(FolderIndex.PathFor(directory))
             ? null
             : await FolderIndex.ReadMetadataAsync(directory, agedBefore);
@@ -112,13 +112,18 @@ internal static class DirectoryIndex
         if (local is { Tags.Count: 0, TagColors.Count: 0, Counts.Count: 0 })
             LocalAddsNothing[directory] = true;
 
+        var counts = local?.Counts ?? new Dictionary<string, long>(PathComparison.Comparer);
+
+        foreach (var (name, count) in central.Counts)
+            counts.TryAdd(name, count);
+
         return new(
             central.Icons,
             central.Sizes,
             central.View,
             local?.Tags ?? [],
             local?.TagColors ?? [],
-            local?.Counts ?? [],
+            counts,
             central.Stamps,
             central.Aged);
     }
@@ -295,17 +300,17 @@ internal static class DirectoryIndex
             ? FolderIndex.SaveTagColorsAsync(directory, colors)
             : Task.FromResult(false);
 
-    /// <summary>Child counts recorded in this folder, by entry name. They never move to the central index.</summary>
+    /// <summary>Child counts recorded in this folder, by entry name.</summary>
     public static Task<Dictionary<string, long>> CountsAsync(string directory) =>
         File.Exists(FolderIndex.PathFor(directory))
             ? FolderIndex.CountsAsync(directory)
-            : Task.FromResult(new Dictionary<string, long>());
+            : CentralIndex.Instance.CountsAsync(directory);
 
-    /// <summary>Stores a child count, which is only possible while the folder keeps its own index.</summary>
+    /// <summary>Stores a child count in the folder's own index or the central database.</summary>
     public static Task<bool> SetCountAsync(string directory, string name, long count) =>
-        HoldsOwnIndex(directory)
-            ? FolderIndex.SetCountAsync(directory, name, count)
-            : Task.FromResult(false);
+        WriteAsync(directory,
+            () => FolderIndex.SetCountAsync(directory, name, count),
+            () => CentralIndex.Instance.SetCountAsync(directory, name, count));
 
     /// <summary>Only clean up legacy folder-local tags when that index file already exists.</summary>
     public static Task<bool> RemoveTagAsync(string directory, string tag) =>
@@ -463,11 +468,11 @@ internal static class DirectoryIndex
             ? Task.FromResult(false)
             : SetSizesAsync(directory, sizes);
 
-    /// <summary>Stores the item counts of several entries, which only the folder's own index keeps.</summary>
+    /// <summary>Stores the item counts of several entries in one transaction.</summary>
     public static Task<bool> SetCountsAsync(string directory, IReadOnlyDictionary<string, long> counts) =>
-        HoldsOwnIndex(directory)
-            ? FolderIndex.SetCountsAsync(directory, counts)
-            : Task.FromResult(false);
+        WriteAsync(directory,
+            () => FolderIndex.SetCountsAsync(directory, counts),
+            () => CentralIndex.Instance.SetCountsAsync(directory, counts));
 
     public static Task<bool> SetSizeAsync(string directory, string name, long bytes) =>
         WriteAsync(directory,

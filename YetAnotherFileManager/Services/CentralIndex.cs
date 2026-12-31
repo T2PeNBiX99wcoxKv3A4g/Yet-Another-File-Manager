@@ -9,8 +9,9 @@ namespace YetAnotherFileManager.Services;
 
 /// <summary>
 ///     The central directory index, used instead of the per-folder <c>.yafm-index.db</c> when the
-///     user turns that option off. It keeps the same data — icons, cached folder sizes and the last
-///     listing — for every folder in one SQLite database next to the settings.
+///     user turns that option off or a folder matches a rule that keeps its index out of the tree. It
+///     keeps icons, cached folder sizes, item counts and the last listing for every folder in one
+///     SQLite database next to the settings.
 /// </summary>
 /// <remarks>
 ///     Reads run on their own connections without a lock; only writes are serialized, which is what
@@ -57,6 +58,14 @@ internal partial class CentralIndex
             ComputedAt   INTEGER NOT NULL,
             Stamp        INTEGER NOT NULL DEFAULT 0,
             CONSTRAINT PK_Sizes PRIMARY KEY (DirectoryKey, Name)
+        );
+
+        CREATE TABLE IF NOT EXISTS Counts (
+            DirectoryKey TEXT NOT NULL,
+            Name         TEXT NOT NULL,
+            Count        INTEGER NOT NULL,
+            ComputedAt   INTEGER NOT NULL,
+            CONSTRAINT PK_Counts PRIMARY KEY (DirectoryKey, Name)
         );
 
         CREATE TABLE IF NOT EXISTS Settings (
@@ -311,7 +320,31 @@ internal partial class CentralIndex
             .GetOrNull();
     }
 
-    /// <summary>Icons, sizes and view for one directory over a single connection.</summary>
+    /// <summary>How many entries each child directory holds, as last counted.</summary>
+    public async Task<Dictionary<string, long>> CountsAsync(string directory)
+    {
+        await _ready.Value;
+
+        var result = await Try.Run(async () =>
+        {
+            await using var connection = await OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT Name, Count FROM Counts WHERE DirectoryKey = $key";
+            command.Parameters.AddWithValue("$key", KeyFor(directory));
+
+            await using var reader = await command.ExecuteReaderAsync();
+            var counts = new Dictionary<string, long>(PathComparison.Comparer);
+            while (await reader.ReadAsync())
+                counts[reader.GetString(0)] = reader.GetInt64(1);
+
+            return counts;
+        });
+
+        return result.OnFailure(ex => Log.Debug(ex, "Could not read the counts of {Directory}", directory))
+            .GetOrElse(_ => []);
+    }
+
+    /// <summary>Icons, sizes, counts and view for one directory over a single connection.</summary>
     public async Task<DirectoryIndex.MetadataSnapshot> ReadMetadataAsync(string directory, long agedBefore)
     {
         await _ready.Value;
@@ -357,6 +390,18 @@ internal partial class CentralIndex
                 }
             }
 
+            var counts = new Dictionary<string, long>(PathComparison.Comparer);
+
+            await using (var command = connection.CreateCommand())
+            {
+                command.CommandText = "SELECT Name, Count FROM Counts WHERE DirectoryKey = $key";
+                command.Parameters.AddWithValue("$key", key);
+
+                await using var reader = await command.ExecuteReaderAsync();
+                while (await reader.ReadAsync())
+                    counts[reader.GetString(0)] = reader.GetInt64(1);
+            }
+
             await using (var command = connection.CreateCommand())
             {
                 command.CommandText = "SELECT Value FROM Settings WHERE DirectoryKey = $key AND Key = 'view'";
@@ -367,7 +412,7 @@ internal partial class CentralIndex
                     ? Try.Run(() => JsonSerializer.Deserialize(json, AppJsonContext.Default.DirectoryView)).GetOrNull()
                     : null;
 
-                return new DirectoryIndex.MetadataSnapshot(icons, sizes, view, [], [], [], stamps, aged);
+                return new DirectoryIndex.MetadataSnapshot(icons, sizes, view, [], [], counts, stamps, aged);
             }
         });
 
@@ -446,6 +491,41 @@ internal partial class CentralIndex
         });
     }
 
+    /// <summary>Stores the item counts of several entries in one transaction.</summary>
+    public async Task<bool> SetCountsAsync(string directory, IReadOnlyDictionary<string, long> counts)
+    {
+        await _ready.Value;
+        if (counts.Count == 0)
+            return true;
+
+        return await WriteAsync(directory, async (connection, transaction) =>
+        {
+            await using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText =
+                "INSERT INTO Counts (DirectoryKey, Name, Count, ComputedAt) VALUES ($key, $name, $count, $now) " +
+                "ON CONFLICT(DirectoryKey, Name) DO UPDATE SET Count = excluded.Count, ComputedAt = excluded.ComputedAt";
+
+            command.Parameters.AddWithValue("$key", KeyFor(directory));
+            command.Parameters.AddWithValue("$now", Now());
+            var name = command.Parameters.Add("$name", SqliteType.Text);
+            var count = command.Parameters.Add("$count", SqliteType.Integer);
+
+            foreach (var (entry, value) in counts)
+            {
+                name.Value = entry;
+                count.Value = value;
+                await command.ExecuteNonQueryAsync();
+            }
+
+            return true;
+        });
+    }
+
+    /// <summary>Stores one child count in the central database.</summary>
+    public Task<bool> SetCountAsync(string directory, string name, long count) =>
+        SetCountsAsync(directory, new Dictionary<string, long>(PathComparison.Comparer) { [name] = count });
+
     /// <summary>Stores the sizes of several entries in one transaction, with the folder timestamps.</summary>
     public async Task<bool> SetSizesAsync(string directory, IReadOnlyDictionary<string, MeasuredValue> sizes)
     {
@@ -482,17 +562,14 @@ internal partial class CentralIndex
         });
     }
 
-    /// <summary>
-    ///     Moves the sizes and icons of one entry to its new name. Counts and tags never live in the
-    ///     central database, so a rename only has this to follow.
-    /// </summary>
+    /// <summary>Moves the sizes, counts and icons of one entry to its new name.</summary>
     public async Task<bool> RenameAsync(string directory, string name, string next)
     {
         await _ready.Value;
 
         return await WriteAsync(directory, async (connection, transaction) =>
         {
-            foreach (var table in new[] { "Sizes", "Icons" })
+            foreach (var table in new[] { "Sizes", "Counts", "Icons" })
             {
                 await using var command = connection.CreateCommand();
                 command.Transaction = transaction;
@@ -724,6 +801,7 @@ internal partial class CentralIndex
 
             await MergeIconsAsync(connection, (SqliteTransaction)transaction, directory, data.Icons);
             await MergeSizesAsync(connection, (SqliteTransaction)transaction, directory, data.Sizes, data.Stamps);
+            await MergeCountsAsync(connection, (SqliteTransaction)transaction, directory, data.Counts);
 
             if (data.View is { } view)
                 await MergeViewAsync(connection, (SqliteTransaction)transaction, directory, view);
@@ -795,6 +873,30 @@ internal partial class CentralIndex
             name.Value = entry;
             bytes.Value = value;
             stamp.Value = stamps.TryGetValue(entry, out var ticks) ? ticks : 0;
+            await command.ExecuteNonQueryAsync();
+        }
+    }
+
+    private static async Task MergeCountsAsync(SqliteConnection connection, SqliteTransaction transaction,
+        string directory, Dictionary<string, long> counts)
+    {
+        if (counts.Count == 0)
+            return;
+
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText =
+            "INSERT OR REPLACE INTO Counts (DirectoryKey, Name, Count, ComputedAt) " +
+            "VALUES ($key, $name, $count, $now)";
+        command.Parameters.AddWithValue("$key", KeyFor(directory));
+        command.Parameters.AddWithValue("$now", Now());
+        var name = command.Parameters.Add("$name", SqliteType.Text);
+        var count = command.Parameters.Add("$count", SqliteType.Integer);
+
+        foreach (var (entry, value) in counts)
+        {
+            name.Value = entry;
+            count.Value = value;
             await command.ExecuteNonQueryAsync();
         }
     }

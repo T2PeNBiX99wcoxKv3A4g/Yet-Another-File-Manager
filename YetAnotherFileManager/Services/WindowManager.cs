@@ -510,6 +510,15 @@ internal partial class WindowManager
         }
     }
 
+    private void OnMainFocusChanged(bool focused)
+    {
+        if (_mainFocused == focused)
+            return;
+
+        _mainFocused = focused;
+        UpdateActivity();
+    }
+
     private void OnMainMinimized()
     {
         _mainMinimized = true;
@@ -804,6 +813,8 @@ internal partial class WindowManager
                 HideMainWindow();
                 return true;
             })
+            .RegisterFocusInHandler((_, _) => OnMainFocusChanged(true))
+            .RegisterFocusOutHandler((_, _) => OnMainFocusChanged(false))
             .RegisterMinimizedHandler((_, _) => OnMainMinimized())
             .RegisterRestoredHandler((_, _) => OnMainRestored());
 

@@ -330,6 +330,11 @@ internal partial class FolderMeasureService
             }
         }
 
+        // The focus can move while a large listing is still being queued. Reclassifying after the
+        // loop ensures late entries cannot stay in the backlog of the folder now on screen.
+        if (focused != IndexFocus.Is(directory))
+            _queue.Reprioritize(item => IndexFocus.Is(item.Parent));
+
         lock (_recentGate)
             RememberLocked([.. children.Select(child => Path.Combine(directory, child))]);
     }
@@ -423,6 +428,8 @@ internal partial class FolderMeasureService
                 await Task.Delay(100);
                 continue;
             }
+
+            await WaitForActivityAsync().ConfigureAwait(false);
 
             if (slow)
                 await ProcessAsync(item);

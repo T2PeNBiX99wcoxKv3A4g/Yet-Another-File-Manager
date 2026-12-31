@@ -521,6 +521,7 @@ internal static class FolderIndex
             await ListingAsync(directory),
             await IconsAsync(directory),
             await SizesAsync(directory),
+            await CountsAsync(directory),
             await ViewAsync(directory),
             await StampsAsync(directory));
     }
@@ -1619,5 +1620,6 @@ internal sealed record IndexSnapshot(
     List<FileEntry>? Listing,
     Dictionary<string, string> Icons,
     Dictionary<string, long> Sizes,
+    Dictionary<string, long> Counts,
     DirectoryView? View,
     Dictionary<string, long> Stamps);

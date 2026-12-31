@@ -25,46 +25,34 @@ public sealed class DirectoryIndexBlacklistTests : IDisposable
         Try.Run(() => Directory.Delete(_root, true));
     }
 
-    private void AssertEquivalent(string target, params string[] patterns)
-    {
-        var expected = patterns
-            .Where(pattern => !string.IsNullOrWhiteSpace(pattern))
-            .Any(pattern => PathGlob.Covers(target, pattern));
-
-        Assert.Equal(expected, DirectoryIndexBlacklist.Matches(target, patterns));
-    }
-
     [Fact]
-    public void Literal_rules_match_exactly_and_cover_ancestors()
+    public void Literal_rules_match_only_the_folder_itself()
     {
         var child = Path.Combine(_root, "child");
-
-        AssertEquivalent(_root, _root);
-        AssertEquivalent(child, _root);
-        AssertEquivalent(child, child);
-        AssertEquivalent(_root, child);
-        AssertEquivalent(Path.Combine(_root, "other"), child);
+        var deep = Path.Combine(child, "deep");
+        var other = Path.Combine(_root, "other");
 
         Assert.True(DirectoryIndexBlacklist.Matches(_root, [_root]));
+        Assert.True(DirectoryIndexBlacklist.Matches(child, [child]));
         Assert.False(DirectoryIndexBlacklist.Matches(child, [_root]));
-        Assert.True(DirectoryIndexBlacklist.Matches(_root, [child]));
+        Assert.False(DirectoryIndexBlacklist.Matches(_root, [child]));
+        Assert.False(DirectoryIndexBlacklist.Matches(deep, [child]));
+        Assert.False(DirectoryIndexBlacklist.Matches(other, [child]));
     }
 
     [Fact]
-    public void Wildcard_rules_cover_descendants_and_ancestors()
+    public void Wildcard_rules_cover_descendants_but_not_ancestors()
     {
         var child = Path.Combine(_root, "child");
         var childWildcard = Path.Combine(child, "**");
         var deep = Path.Combine(child, "a", "b");
+        var other = Path.Combine(_root, "other");
 
-        AssertEquivalent(_root, childWildcard);
-        AssertEquivalent(child, childWildcard);
-        AssertEquivalent(deep, childWildcard);
-        AssertEquivalent(Path.Combine(_root, "other"), childWildcard);
-
-        Assert.True(DirectoryIndexBlacklist.Matches(_root, [childWildcard]));
+        Assert.False(DirectoryIndexBlacklist.Matches(_root, [childWildcard]));
+        Assert.True(DirectoryIndexBlacklist.Matches(child, [childWildcard]));
         Assert.True(DirectoryIndexBlacklist.Matches(deep, [childWildcard]));
-        Assert.False(DirectoryIndexBlacklist.Matches(Path.Combine(_root, "other"), [childWildcard]));
+        Assert.False(DirectoryIndexBlacklist.Matches(other, [childWildcard]));
+        Assert.False(DirectoryIndexBlacklist.Matches(Path.Combine(other, "deep"), [childWildcard]));
     }
 
     [Fact]
@@ -75,14 +63,13 @@ public sealed class DirectoryIndexBlacklistTests : IDisposable
         var target = Path.Combine(_root, "sibling", "file.txt");
 
         Assert.True(PathGlob.Covers(target, pattern));
-        AssertEquivalent(target, pattern);
-        AssertEquivalent(_root, pattern);
-        AssertEquivalent(Path.Combine(_root, "child"), pattern);
         Assert.True(DirectoryIndexBlacklist.Matches(target, [pattern]));
+        Assert.False(DirectoryIndexBlacklist.Matches(_root, [pattern]));
+        Assert.False(DirectoryIndexBlacklist.Matches(child, [pattern]));
     }
 
     [Fact]
-    public void Environment_variables_and_tilde_are_expanded_before_the_prefilter()
+    public void Environment_variables_and_tilde_are_expanded_before_matching()
     {
         const string variable = "YAFM_BLACKLIST_TEST_ROOT";
         Environment.SetEnvironmentVariable(variable, _root);
@@ -90,14 +77,13 @@ public sealed class DirectoryIndexBlacklistTests : IDisposable
         try
         {
             var envPattern = $"${variable}/child/**";
-            var envTarget = Path.Combine(_root, "child", "deep", "file.txt");
+            var child = Path.Combine(_root, "child");
+            var target = Path.Combine(child, "deep", "file.txt");
 
-            Assert.True(PathGlob.Covers(envTarget, envPattern));
-            AssertEquivalent(envTarget, envPattern);
-            AssertEquivalent(_root, envPattern);
-            AssertEquivalent(Path.Combine(_root, "other"), envPattern);
-            Assert.True(DirectoryIndexBlacklist.Matches(envTarget, [envPattern]));
-            Assert.True(DirectoryIndexBlacklist.Matches(_root, [envPattern]));
+            Assert.True(DirectoryIndexBlacklist.Matches(child, [envPattern]));
+            Assert.True(DirectoryIndexBlacklist.Matches(target, [envPattern]));
+            Assert.False(DirectoryIndexBlacklist.Matches(_root, [envPattern]));
+            Assert.False(DirectoryIndexBlacklist.Matches(Path.Combine(_root, "other"), [envPattern]));
         }
         finally
         {
@@ -109,41 +95,35 @@ public sealed class DirectoryIndexBlacklistTests : IDisposable
 
         if (home.Length > 0)
         {
-            Assert.True(PathGlob.Covers(home, tildePattern));
-            AssertEquivalent(home, tildePattern);
-            Assert.True(DirectoryIndexBlacklist.Matches(home, [tildePattern]));
+            Assert.True(DirectoryIndexBlacklist.Matches(
+                Path.Combine(home, "yafm-blacklist-missing", "sub"), [tildePattern]));
+            Assert.False(DirectoryIndexBlacklist.Matches(home, [tildePattern]));
         }
     }
 
     [Fact]
-    public void Wildcard_patterns_match_like_PathGlob()
+    public void Wildcard_patterns_match_names_and_segments()
     {
         var file = Path.Combine(_root, "child", "note.log");
         var other = Path.Combine(_root, "child", "note.txt");
         var cache = Path.Combine(_root, "a", "cache", "nested");
         var segmentPattern = Path.Combine(_root, "*", "cache", "**");
 
-        AssertEquivalent(file, "**/*.log");
-        AssertEquivalent(other, "**/*.log");
-        AssertEquivalent(cache, segmentPattern);
-        AssertEquivalent(Path.Combine(_root, "a", "other"), segmentPattern);
-
         Assert.True(DirectoryIndexBlacklist.Matches(file, ["**/*.log"]));
         Assert.False(DirectoryIndexBlacklist.Matches(other, ["**/*.log"]));
         Assert.True(DirectoryIndexBlacklist.Matches(cache, [segmentPattern]));
+        Assert.False(DirectoryIndexBlacklist.Matches(Path.Combine(_root, "a", "other"), [segmentPattern]));
+        Assert.False(DirectoryIndexBlacklist.Matches(_root, [segmentPattern]));
     }
 
     [Fact]
-    public void Multiple_patterns_match_when_any_rule_covers_the_target()
+    public void Multiple_patterns_match_when_any_rule_matches_the_target()
     {
         var git = Path.Combine(_root, ".git", "objects");
         var cache = Path.Combine(_root, "uv", "cache");
         var other = Path.Combine(_root, "other", "file.txt");
         string[] patterns = ["", "  ", "**/.git/**", "C:\\not-used-here\\*.tmp", "**/uv/cache/**"];
 
-        AssertEquivalent(git, patterns);
-        AssertEquivalent(cache, patterns);
-        AssertEquivalent(other, patterns);
         Assert.True(DirectoryIndexBlacklist.Matches(git, patterns));
         Assert.True(DirectoryIndexBlacklist.Matches(cache, patterns));
         Assert.False(DirectoryIndexBlacklist.Matches(other, patterns));
@@ -155,40 +135,28 @@ public sealed class DirectoryIndexBlacklistTests : IDisposable
         var target = Path.Combine(_root, "mixedcasedir", "file.txt");
         const string pattern = "**/MixedCaseDir/**";
 
-        AssertEquivalent(target, pattern);
-
         var expected = OperatingSystem.IsWindows();
-        Assert.Equal(expected, PathGlob.Covers(target, pattern));
         Assert.Equal(expected, DirectoryIndexBlacklist.Matches(target, [pattern]));
     }
 
     [Fact]
-    public void Default_patterns_match_direct_PathGlob_Covers()
+    public void Default_patterns_match_central_folders_and_their_contents()
     {
         var defaults = DirectoryIndexBlacklist.Defaults();
-        string[] targets =
-        [
-            Path.Combine(_root, ".git"),
-            Path.Combine(_root, ".git", "objects"),
-            Path.Combine(_root, "uv", "cache"),
-            Path.Combine(_root, "uv", "cache", "nested"),
-            Path.Combine(_root, "scoop", "buckets"),
-            Path.Combine(_root, "scoop", "buckets", "bucket"),
-            Path.Combine(_root, "other"),
-            _root
-        ];
+        var git = Path.Combine(_root, ".git");
+        var cache = Path.Combine(_root, "uv", "cache");
+        var buckets = Path.Combine(_root, "scoop", "buckets");
 
-        foreach (var target in targets)
-        {
-            var expected = defaults.Any(pattern => PathGlob.Covers(target, pattern));
-            Assert.Equal(expected, DirectoryIndexBlacklist.Matches(target, defaults));
-            Assert.Equal(expected, DirectoryIndexBlacklist.Matches(target, null));
-        }
-
-        Assert.True(DirectoryIndexBlacklist.Matches(Path.Combine(_root, ".git", "objects"), defaults));
-        Assert.True(DirectoryIndexBlacklist.Matches(Path.Combine(_root, "uv", "cache"), defaults));
-        Assert.True(DirectoryIndexBlacklist.Matches(Path.Combine(_root, "scoop", "buckets"), defaults));
+        Assert.True(DirectoryIndexBlacklist.Matches(git, defaults));
+        Assert.True(DirectoryIndexBlacklist.Matches(Path.Combine(git, "objects"), defaults));
+        Assert.True(DirectoryIndexBlacklist.Matches(cache, defaults));
+        Assert.True(DirectoryIndexBlacklist.Matches(Path.Combine(cache, "nested"), defaults));
+        Assert.True(DirectoryIndexBlacklist.Matches(buckets, defaults));
+        Assert.True(DirectoryIndexBlacklist.Matches(Path.Combine(buckets, "bucket"), defaults));
         Assert.False(DirectoryIndexBlacklist.Matches(Path.Combine(_root, "other"), defaults));
+        Assert.False(DirectoryIndexBlacklist.Matches(_root, defaults));
+        Assert.True(DirectoryIndexBlacklist.Matches(git, null));
+        Assert.False(DirectoryIndexBlacklist.Matches(_root, null));
     }
 
     [Fact]
@@ -198,21 +166,16 @@ public sealed class DirectoryIndexBlacklistTests : IDisposable
         var modules = Path.Combine(_root, "mixedcasedir", "file.txt");
         List<string> patterns = ["**/.git/**"];
 
-        AssertEquivalent(git, [.. patterns]);
         Assert.True(DirectoryIndexBlacklist.Matches(git, patterns));
 
         patterns[0] = "**/MixedCaseDir/**";
-        AssertEquivalent(git, [.. patterns]);
-        AssertEquivalent(modules, [.. patterns]);
         Assert.False(DirectoryIndexBlacklist.Matches(git, patterns));
         Assert.Equal(OperatingSystem.IsWindows(), DirectoryIndexBlacklist.Matches(modules, patterns));
 
         patterns.Add("**/.git/**");
-        AssertEquivalent(git, [.. patterns]);
-        AssertEquivalent(modules, [.. patterns]);
+        Assert.True(DirectoryIndexBlacklist.Matches(git, patterns));
 
         patterns.Clear();
-        AssertEquivalent(git, [.. patterns]);
         Assert.False(DirectoryIndexBlacklist.Matches(git, patterns));
     }
 }
