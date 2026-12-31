@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.101.1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.101.0..v0.101.1) - 2026-12-31
+
+### 🐛 Bug Fixes
+
+- Stop background folder measurements from looping - ([de5bb9f](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/de5bb9fd6421fc28e52185009ab8e571036117c3))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([8c706c1](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/8c706c11cd0691df0945be425f515327211b7073))
+
+
 ## [0.101.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.100.7..v0.101.0) - 2026-12-30
 
 ### ⛰️  Features
