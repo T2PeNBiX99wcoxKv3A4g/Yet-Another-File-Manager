@@ -1,4 +1,5 @@
 import {type FormEvent, useEffect, useMemo, useRef, useState} from "react";
+import {createPortal} from "react-dom";
 import styled, {createGlobalStyle} from "styled-components";
 import {
     TranslationContext,
@@ -30,6 +31,7 @@ import {CheckIcon} from "./components/Icons";
 import {DefaultStripHeight} from "./ui/imageStrip";
 import {ViewColumns} from "./ui/viewColumns";
 import {PrimaryButton} from "./ui/buttons";
+import {DialogActions, DialogButton, DialogCard, DialogOverlay, DialogTitle} from "./ui/dialog";
 import {WallpaperLayer} from "./ui/wallpaper";
 import {builtInUrl, isBuiltInVideo} from "./backgrounds/concepts";
 import {applyTheme} from "./theme";
@@ -139,7 +141,7 @@ const Page = createGlobalStyle`
 `;
 
 /** The browser-facing file server: one page that lists the web shares and lets visitors browse,
- *  download and upload, drawn with the same theme tokens as the desktop app. */
+ *  download, upload and create text files, drawn with the same theme tokens as the desktop app. */
 type SortColumn = "name" | "type" | "size" | "modified" | "created";
 
 interface SortState {
@@ -252,6 +254,11 @@ export function ShareWeb() {
     const [listing, setListing] = useState<ShareWebListing | null>(null);
     const [busy, setBusy] = useState(true);
     const [uploading, setUploading] = useState(false);
+    const [textOpen, setTextOpen] = useState(false);
+    const [textName, setTextName] = useState("");
+    const [textContent, setTextContent] = useState("");
+    const [textBusy, setTextBusy] = useState(false);
+    const [textError, setTextError] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [access, setAccess] = useState<ShareWebAccess | null>(null);
     const [password, setPassword] = useState("");
@@ -277,6 +284,30 @@ export function ShareWeb() {
         return {column: "name", descending: false};
     });
     const upload = useRef<HTMLInputElement | null>(null);
+    const textArea = useRef<HTMLTextAreaElement | null>(null);
+
+    useEffect(() => {
+        if (!textOpen)
+            return;
+
+        const frame = requestAnimationFrame(() => textArea.current?.focus());
+        return () => cancelAnimationFrame(frame);
+    }, [textOpen]);
+
+    useEffect(() => {
+        if (!textOpen)
+            return;
+
+        const onKey = (event: KeyboardEvent) => {
+            if (event.key === "Escape" && !textBusy) {
+                setTextOpen(false);
+                setTextError(null);
+            }
+        };
+
+        window.addEventListener("keydown", onKey);
+        return () => window.removeEventListener("keydown", onKey);
+    }, [textOpen, textBusy]);
 
     // The derivation worker belongs to this page; leaving it stops the worker.
     useEffect(() => () => disposeShareCrypto(), []);
@@ -551,6 +582,71 @@ export function ShareWeb() {
     const toggleAll = () => {
         anchor.current = null;
         setSelected(allSelected ? new Set() : new Set(paths));
+    };
+
+    const suggestedTextName = () => {
+        const base = t.newTextFile;
+        const taken = new Set(entries.map((entry) => entry.name.toLowerCase()));
+        let candidate = `${base}.txt`;
+
+        for (let index = 2; taken.has(candidate.toLowerCase()); index++)
+            candidate = `${base} (${index}).txt`;
+
+        return candidate;
+    };
+
+    const openTextDialog = () => {
+        setTextName(suggestedTextName());
+        setTextContent("");
+        setTextError(null);
+        setTextOpen(true);
+    };
+
+    const closeTextDialog = () => {
+        if (textBusy)
+            return;
+
+        setTextOpen(false);
+        setTextError(null);
+    };
+
+    const createTextFile = async (event: FormEvent) => {
+        event.preventDefault();
+
+        if (!active || !listing || textBusy)
+            return;
+
+        const name = textName.trim();
+        if (!name) {
+            setTextError(t.fileNameRequired);
+            return;
+        }
+
+        setTextBusy(true);
+        setTextError(null);
+
+        try {
+            const folder = listing.path;
+            const response = await fetch(
+                `/api/text/${encodeURIComponent(active)}?path=${encodeURIComponent(folder)}`,
+                {
+                    method: "POST",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({name, content: textContent}),
+                });
+
+            if (!response.ok)
+                throw new Error(await failure(response));
+
+            setTextOpen(false);
+            setTextContent("");
+            setTextName("");
+            await load(active, folder);
+        } catch (cause) {
+            setTextError(errorText(cause));
+        } finally {
+            setTextBusy(false);
+        }
     };
 
     const uploadFiles = async (files: FileList | null) => {
@@ -829,6 +925,15 @@ export function ShareWeb() {
                                                 view={resolvedView}
                                             />
                                         </ViewBox>
+                                        <TextActionButton
+                                            disabled={!listing || uploading || textBusy}
+                                            onClick={openTextDialog}
+                                            title={t.newTextFile}
+                                            type="button"
+                                        >
+                                            <TextGlyph size={14}/>
+                                            {t.newTextFile}
+                                        </TextActionButton>
                                         <UploadButton
                                             disabled={uploading || !listing}
                                             onClick={() => upload.current?.click()}
@@ -1074,6 +1179,53 @@ export function ShareWeb() {
                             </>
                         )}
                 </Main>
+                {textOpen && createPortal(
+                    <DialogOverlay
+                        $zIndex={3000}
+                        onPointerDown={(event) => {
+                            if (event.target === event.currentTarget)
+                                closeTextDialog();
+                        }}
+                    >
+                        <TextDialogCard>
+                            <DialogTitle>{t.newTextFile}</DialogTitle>
+                            <TextDialogForm onSubmit={(event) => void createTextFile(event)}>
+                                <TextDialogLabel>
+                                    {t.fileName}
+                                    <TextDialogInput
+                                        autoComplete="off"
+                                        disabled={textBusy}
+                                        onChange={(event) => setTextName(event.target.value)}
+                                        spellCheck={false}
+                                        value={textName}
+                                    />
+                                </TextDialogLabel>
+                                <TextDialogHint>{t.textNameHint}</TextDialogHint>
+                                <TextDialogLabel>
+                                    {t.textContent}
+                                    <TextDialogArea
+                                        disabled={textBusy}
+                                        onChange={(event) => setTextContent(event.target.value)}
+                                        placeholder={t.textPlaceholder}
+                                        ref={textArea}
+                                        spellCheck={false}
+                                        value={textContent}
+                                    />
+                                </TextDialogLabel>
+                                {textError && <TextDialogError>{textError}</TextDialogError>}
+                                <DialogActions>
+                                    <DialogButton disabled={textBusy} onClick={closeTextDialog} type="button">
+                                        {t.cancel}
+                                    </DialogButton>
+                                    <PrimaryButton disabled={textBusy} type="submit">
+                                        {textBusy ? t.creating : t.create}
+                                    </PrimaryButton>
+                                </DialogActions>
+                            </TextDialogForm>
+                        </TextDialogCard>
+                    </DialogOverlay>,
+                    document.body,
+                )}
             </Root>
         </TranslationContext.Provider>
     );
@@ -1827,6 +1979,105 @@ const ToolButton = styled.button`
         opacity: 0.4;
         cursor: default;
     }
+`;
+
+const TextActionButton = styled.button`
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 34px;
+    padding: 0 12px;
+    border: 1px solid var(--border-color);
+    border-radius: 9px;
+    background: var(--bg-input);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+
+    &:hover:not(:disabled) {
+        border-color: var(--border-color-hover);
+        background: var(--bg-card-hover);
+    }
+
+    &:disabled {
+        opacity: 0.5;
+        cursor: default;
+    }
+`;
+
+const TextDialogCard = styled(DialogCard)`
+    display: flex;
+    flex-direction: column;
+    width: min(560px, 100%);
+    max-height: calc(100dvh - 32px);
+    overflow-y: auto;
+`;
+
+const TextDialogForm = styled.form`
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+`;
+
+const TextDialogLabel = styled.label`
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    color: var(--text-muted);
+    font-size: 12px;
+`;
+
+const TextDialogInput = styled.input`
+    width: 100%;
+    height: 36px;
+    padding: 0 10px;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    background: var(--bg-input);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 13px;
+    outline: 0;
+
+    &:focus {
+        border-color: var(--border-color-focus);
+        box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.12);
+    }
+`;
+
+const TextDialogArea = styled.textarea`
+    width: 100%;
+    min-height: 190px;
+    max-height: 45dvh;
+    padding: 10px;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    background: var(--bg-input);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 13px;
+    line-height: 1.5;
+    outline: 0;
+    resize: vertical;
+
+    &:focus {
+        border-color: var(--border-color-focus);
+        box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.12);
+    }
+`;
+
+const TextDialogHint = styled.span`
+    margin-top: -4px;
+    color: var(--text-muted);
+    font-size: 11px;
+`;
+
+const TextDialogError = styled.p`
+    margin: 0;
+    color: var(--danger);
+    font-size: 12px;
+    overflow-wrap: anywhere;
 `;
 
 const UploadButton = styled.button`

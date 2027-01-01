@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using Microsoft.AspNetCore.Builder;
@@ -24,13 +25,15 @@ namespace YetAnotherFileManager.Services;
 
 /// <summary>
 ///     Serves the folders shared in web mode over plain HTTP, so any device with a browser can
-///     browse, download and upload without installing the app. It runs only while at least one web
-///     share exists and stops when the last one is removed or switched to app-only.
+///     browse, download, upload and create text files without installing the app. It runs only
+///     while at least one web share exists and stops when the last one is removed or switched to
+///     app-only.
 /// </summary>
 [Singleton]
 internal partial class WebShareServer
 {
     private static readonly FileExtensionContentTypeProvider ContentTypes = new();
+    private static readonly UTF8Encoding Utf8NoBom = new(false);
 
     private static readonly Lazy<IFileProvider> IconFiles = new(() =>
         new ManifestEmbeddedFileProvider(typeof(WebShareServer).Assembly, "Resources"));
@@ -330,6 +333,13 @@ internal partial class WebShareServer
                 return;
             }
 
+            if (path.StartsWith("/api/text/", StringComparison.OrdinalIgnoreCase) &&
+                HttpMethods.IsPost(context.Request.Method))
+            {
+                await CreateTextAsync(context, path["/api/text/".Length..]);
+                return;
+            }
+
             if (path.StartsWith("/api/download/", StringComparison.OrdinalIgnoreCase))
             {
                 await DownloadSelectionAsync(context, path["/api/download/".Length..]);
@@ -474,6 +484,88 @@ internal partial class WebShareServer
         }
 
         await WriteJsonAsync(context, new(saved), AppJsonContext.Default.ShareWebUploadPayload);
+    }
+
+    private static async Task CreateTextAsync(HttpContext context, string rest)
+    {
+        var cut = rest.IndexOf('/');
+        var id = Uri.UnescapeDataString(cut < 0 ? rest : rest[..cut]);
+        var relative = SharePaths.Clean(context.Request.Query["path"]);
+
+        var share = FindWebShare(id);
+        if (share is null)
+        {
+            await WriteErrorAsync(context, StatusCodes.Status404NotFound, "This folder is not shared.");
+            return;
+        }
+
+        var folder = SharePaths.Resolve(share.Path, relative);
+        if (folder is null || !Directory.Exists(folder))
+        {
+            await WriteErrorAsync(context, StatusCodes.Status404NotFound, "That folder no longer exists.");
+            return;
+        }
+
+        ShareWebTextRequest? request = null;
+        try
+        {
+            request = await JsonSerializer.DeserializeAsync(context.Request.Body,
+                AppJsonContext.Default.ShareWebTextRequest, context.RequestAborted);
+        }
+        catch (JsonException)
+        {
+            // A malformed body is refused with the same message as a missing one below.
+        }
+
+        var name = TextFileName(request?.Name);
+        if (name is null)
+        {
+            await WriteErrorAsync(context, StatusCodes.Status400BadRequest, "A valid file name is required.");
+            return;
+        }
+
+        var destination = SharePaths.Resolve(share.Path, relative.Length == 0 ? name : $"{relative}/{name}");
+        if (destination is null)
+        {
+            await WriteErrorAsync(context, StatusCodes.Status400BadRequest, "That file name is not allowed.");
+            return;
+        }
+
+        if (File.Exists(destination) || Directory.Exists(destination))
+        {
+            await WriteErrorAsync(context, StatusCodes.Status409Conflict, "A file with that name already exists.");
+            return;
+        }
+
+        try
+        {
+            await File.WriteAllTextAsync(destination, request?.Content ?? "", Utf8NoBom, context.RequestAborted);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            await WriteErrorAsync(context, StatusCodes.Status403Forbidden, ex.Message);
+            return;
+        }
+
+        await WriteJsonAsync(context, new ShareWebTextPayload(name), AppJsonContext.Default.ShareWebTextPayload);
+    }
+
+    internal static string? TextFileName(string? raw)
+    {
+        var name = (raw ?? "").Trim();
+
+        if (name.Length == 0 || name is "." or "..")
+            return null;
+
+        if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
+            || name.IndexOfAny(['/', '\\']) >= 0
+            || name.EndsWith(' ') || name.EndsWith('.'))
+            return null;
+
+        if (name.Any(character => character < ' ' || character == '\u007f'))
+            return null;
+
+        return Path.GetExtension(name).Length == 0 ? name + ".txt" : name;
     }
 
     private static async Task DownloadAsync(HttpContext context, string rest)

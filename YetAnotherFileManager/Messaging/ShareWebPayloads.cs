@@ -51,6 +51,12 @@ internal sealed record ShareWebListingPayload(
 /// <summary>Body for <c>/api/upload</c>: how many files were written.</summary>
 internal sealed record ShareWebUploadPayload(int Saved);
 
+/// <summary>Payload for <c>/api/text</c>: the name and text of a new text file.</summary>
+internal sealed record ShareWebTextRequest(string? Name, string? Content);
+
+/// <summary>Body for <c>/api/text</c>: the file name that was written.</summary>
+internal sealed record ShareWebTextPayload(string Name);
+
 /// <summary>Body for a failed browser request.</summary>
 internal sealed record ShareWebErrorPayload(string Error);
 /// <summary>Body for <c>/api/access/state</c>: what the browser page should show.</summary>

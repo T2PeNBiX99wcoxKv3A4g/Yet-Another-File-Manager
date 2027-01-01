@@ -120,6 +120,8 @@ namespace YetAnotherFileManager.Messaging;
 [JsonSerializable(typeof(ShareWebEntry))]
 [JsonSerializable(typeof(ShareWebListingPayload))]
 [JsonSerializable(typeof(ShareWebUploadPayload))]
+[JsonSerializable(typeof(ShareWebTextRequest))]
+[JsonSerializable(typeof(ShareWebTextPayload))]
 [JsonSerializable(typeof(ShareWebErrorPayload))]
 [JsonSerializable(typeof(ShareDiscoveryMessage))]
 [JsonSerializable(typeof(SharePairRequestMessage))]
