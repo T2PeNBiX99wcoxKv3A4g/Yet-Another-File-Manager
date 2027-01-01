@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.102.0](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.101.2..v0.102.0) - 2027-01-01
+
+### ⛰️  Features
+
+- *(share)* Create text files from pasted text - ([5da630c](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/5da630c239459906bc8eeb44643f8e2a1f5c82d8))
+
+### Action
+
+- Update version and update `CHANGELOG.md` - ([09c3123](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/commit/09c31238be85d1424811e0d7ca857c6f812e8763))
+
+
 ## [0.101.2](https://github.com/T2PeNBiX99wcoxKv3A4g/Yet-Another-File-Manager/compare/v0.101.1..v0.101.2) - 2026-12-31
 
 ### 🐛 Bug Fixes
